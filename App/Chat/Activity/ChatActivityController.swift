@@ -23,6 +23,10 @@ import UIKit
     private var installed = false
     private var attached = false
     private var settingsObserver: NSObjectProtocol?
+    private var teammatesObserver: NSObjectProtocol?
+    private var teammateStore: TeammateWaitsStore {
+        TeammateWaitsStore.of(accountId: (chat?.session as? LiveChatSession)?.account.id ?? "")
+    }
     /// The shelf's height is changing: the transcript's rows on screen stay where they are (§7.3).
     private(set) var shelfChanging = false
 
@@ -163,6 +167,10 @@ import UIKit
             NotificationCenter.default.removeObserver(settingsObserver)
             self.settingsObserver = nil
         }
+        if let teammatesObserver {
+            NotificationCenter.default.removeObserver(teammatesObserver)
+            self.teammatesObserver = nil
+        }
         ActivityClock.shared.unsubscribe(self)
         backgroundPoll?.cancel()        // [background]
         backgroundPoll = nil
@@ -259,6 +267,14 @@ import UIKit
         settingsObserver = NotificationCenter.default.addObserver(forName: ToolCallSettings.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.settingsChanged() }
         }
+        teammatesObserver = NotificationCenter.default.addObserver(forName: TeammateWaitsStore.didChange, object: nil, queue: .main) { [weak self] note in
+            let accountId = note.userInfo?["accountId"] as? String
+            MainActor.assumeIsolated {
+                guard let self, accountId == self.teammateStore.accountId else { return }
+                self.collapseShelfIfTeammatesCleared()
+                self.updateShelf(animated: true)
+            }
+        }
         provider?.onActivityChange = { [weak self] in self?.activityChanged() }
         updateShelf(animated: false)
         updateStatusTap()
@@ -326,19 +342,19 @@ import UIKit
     private var teammatesPollToken: UUID?
 
     private func dismissTeammate(_ id: String, state: BotDeliveryState) {
-        TeammateWaitsStore.shared.dismiss(id, state: state)
+        teammateStore.dismiss(id, state: state)
         collapseShelfIfTeammatesCleared()
         updateShelf(animated: true)
     }
 
     private func dismissAllTeammates(_ rows: [BotDeliveryRow]) {
-        TeammateWaitsStore.shared.dismissAll(rows)
+        teammateStore.dismissAll(rows)
         collapseShelfIfTeammatesCleared()
         updateShelf(animated: true)
     }
 
     private func collapseShelfIfTeammatesCleared() {
-        let remaining = TeammateWaitsStore.shared.visible(teammateWaits, now: Date().timeIntervalSince1970)
+        let remaining = teammateStore.visible(teammateWaits, now: Date().timeIntervalSince1970)
         guard remaining.isEmpty else { return }
         openPieces.remove(.teammates)
         if shelf.visiblePieces.allSatisfy({ $0.kind == .teammates }) {
@@ -442,7 +458,8 @@ import UIKit
                         self.teammatesPollToken = nil
                         return
                     case .rows(let rows):
-                        let visible = TeammateWaitsStore.shared.visible(rows, now: Date().timeIntervalSince1970)
+                        self.teammateStore.migrateLegacy(rows)
+                        let visible = self.teammateStore.visible(rows, now: Date().timeIntervalSince1970)
                         if rows != self.teammateWaits || visible != self.lastVisibleTeammates {
                             self.teammateWaits = rows
                             self.lastVisibleTeammates = visible
@@ -1157,7 +1174,7 @@ import UIKit
         }
         let previousShown = idle && a.liveTodos == nil && !a.retainedTodos.isEmpty
             && !Self.hiddenPieces.contains(hideKey(a.retainedTodos))
-        let visibleTeammates = TeammateWaitsStore.shared.visible(teammateWaits, now: now)
+        let visibleTeammates = teammateStore.visible(teammateWaits, now: now)
         lastVisibleTeammates = visibleTeammates
         let teammateSummary = TeammateWaitsSummary(visibleTeammates)
         var present: Set<ShelfPieceKind> = []

@@ -68,6 +68,12 @@ import UIKit
         // Flush ModelPrefs mutations into SettingsSync immediately (no 300 ms window lost on quick app backgrounding).
         let accountId = account.id
         observers = [
+            NotificationCenter.default.addObserver(forName: TeammateWaitsStore.didChange, object: nil, queue: .main) { [weak self] note in
+                guard note.userInfo?["accountId"] as? String == accountId else { return }
+                MainActor.assumeIsolated {
+                    self?.settings.first(where: { $0.syncName == "settings" })?.checkNow()
+                }
+            },
             NotificationCenter.default.addObserver(forName: ModelPrefs.didChange, object: nil, queue: .main) { [weak self] note in
                 if let changed = note.userInfo?["accountId"] as? String, changed != accountId { return }
                 MainActor.assumeIsolated {
