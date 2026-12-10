@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import HermesHQNative
 
@@ -250,6 +251,130 @@ import Testing
         #expect(device.client.calls("profiles.list").count == baseline + 1)
         #expect(receiver.dismissed == ["remote", "newer"])
         #expect(device.client.calls("profiles.list").allSatisfy { $0.params["include_sessions"]?.bool == false })
+    }
+
+    @Test func deliveryPollRefreshRequiresVisibleNonemptyShelfAndSharesThrottle() async throws {
+        let server = SyncFakeServer()
+        let device = HubDevice(server: server)
+        let deliveries = Mutex<[JSONValue]>([])
+        device.client.onCall { method, params in
+            if method == "bot_delivery.list" { return deliveries.withLock { ["deliveries": .array($0)] } }
+            return server.handle(method, params)
+        }
+        let visibility = AppVisibility.shared.visibleOverride
+        AppVisibility.shared.visibleOverride = true
+        let session = LiveChatSession(client: device.client, account: device.account, profile: "default",
+                                      storedSessionId: "demo-chat", title: "Demo", head: nil,
+                                      cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
+        session.menus.isBotChat = true
+        session.connection = .ready
+        let chat = ChatViewController(session: session)
+        chat.loadViewIfNeeded()
+        defer {
+            chat.activity.setAttached(false)
+            chat.activity.uninstall()
+            device.close()
+            AppVisibility.shared.visibleOverride = visibility
+        }
+        chat.activity.setAttached(true)
+        try await settle { device.client.calls("bot_delivery.list").count == 1 }
+        chat.activity.refreshTeammateSettingsForDeliveryPoll()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.list").isEmpty, "An empty shelf never requests a settings pull")
+
+        let now = Date().timeIntervalSince1970
+        deliveries.withLock { $0 = [["delivery_id": "demo-failed", "target": "ivy", "state": "failed", "since": .number(now)]] }
+        chat.activity.setAttached(false)
+        chat.activity.setAttached(true)
+        try await settle { chat.activity.teammateWaits.count == 1 }
+        try await settle { device.client.calls("profiles.list").count == 1 }
+        await device.hub.sync?.flushNow()
+        try await Task.sleep(for: .milliseconds(30))
+        let sync = try #require(device.hub.sync)
+        var clock = ContinuousClock.now
+        sync.pullClock = { clock }
+        let baseline = device.client.calls("profiles.list").count
+        for _ in 0..<20 { chat.activity.refreshTeammateSettingsForDeliveryPoll() }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.list").count == baseline, "Poll triggers retain the ten-second throttle")
+
+        clock += .seconds(10)
+        AppVisibility.shared.visibleOverride = false
+        chat.activity.refreshTeammateSettingsForDeliveryPoll()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.list").count == baseline, "Background/occluded chats do not request settings")
+        AppVisibility.shared.visibleOverride = true
+        chat.activity.setAttached(false)
+        chat.activity.refreshTeammateSettingsForDeliveryPoll()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.list").count == baseline, "A disappeared chat does not request settings")
+
+        chat.activity.setAttached(true)
+        try await settle { device.client.calls("profiles.list").count == baseline + 1 }
+        try await Task.sleep(for: .milliseconds(30))
+        clock += .seconds(10)
+        let beforePoll = device.client.calls("profiles.list").count
+        for _ in 0..<20 { chat.activity.refreshTeammateSettingsForDeliveryPoll() }
+        try await settle { device.client.calls("profiles.list").count == beforePoll + 1 }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.list").count == beforePoll + 1, "A burst shares the same single-flight pull")
+
+        TeammateWaitsStore.of(accountId: device.account.id).dismiss("demo-failed", now: now)
+        await sync.flushNow()
+        clock += .seconds(10)
+        let afterDismiss = device.client.calls("profiles.list").count
+        chat.activity.refreshTeammateSettingsForDeliveryPoll()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.list").count == afterDismiss, "Retained receipts are not visible shelf rows")
+    }
+
+    @Test func unchangedDeliveryPollAdoptsRemoteDismissalWhileChatStaysOpen() async throws {
+        let server = SyncFakeServer()
+        let device = HubDevice(server: server)
+        let now = Date().timeIntervalSince1970
+        device.client.onCall { method, params in
+            if method == "bot_delivery.list" {
+                return ["deliveries": [["delivery_id": "demo-failed", "target": "ivy", "state": "failed", "since": .number(now)]]]
+            }
+            return server.handle(method, params)
+        }
+        let visibility = AppVisibility.shared.visibleOverride
+        let power = PowerState.shared.override
+        AppVisibility.shared.visibleOverride = true
+        PowerState.shared.override = false
+        let session = LiveChatSession(client: device.client, account: device.account, profile: "default",
+                                      storedSessionId: "demo-chat", title: "Demo", head: nil,
+                                      cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
+        session.menus.isBotChat = true
+        session.connection = .ready
+        let chat = ChatViewController(session: session)
+        chat.loadViewIfNeeded()
+        defer {
+            chat.activity.setAttached(false)
+            chat.activity.uninstall()
+            device.close()
+            AppVisibility.shared.visibleOverride = visibility
+            PowerState.shared.override = power
+        }
+        chat.activity.setAttached(true)
+        try await settle { chat.activity.shelf.summary.entries.contains { $0.kind == .teammates } }
+        try await settle { device.client.calls("profiles.list").count == 1 }
+        await device.hub.sync?.flushNow()
+        try await Task.sleep(for: .milliseconds(30))
+        let sync = try #require(device.hub.sync)
+        let readsBeforePoll = device.client.calls("profiles.list").count
+        // Advance the throttle, not the delivery loop: the real next five-second wakeup must supply the trigger.
+        let clock = ContinuousClock.now + .seconds(10)
+        sync.pullClock = { clock }
+        try remoteDismiss("demo-failed", server: server, at: now * 1000 + 100_000)
+        for _ in 0..<200 {
+            if !chat.activity.shelf.summary.entries.contains(where: { $0.kind == .teammates }) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(device.client.calls("bot_delivery.list").count >= 2)
+        #expect(device.client.calls("profiles.list").count == readsBeforePoll + 1)
+        #expect(chat.activity.teammateWaits.count == 1, "The delivery response never changed")
+        #expect(!chat.activity.shelf.summary.entries.contains { $0.kind == .teammates })
     }
 
     @Test func dismissAndDismissAllFlushWithoutWaitingForDebounce() async throws {

@@ -412,6 +412,14 @@ import UIKit
         root.botsViewController.open(resolved)
     }
 
+    /// Share the existing delivery poll's wakeup, even when its rows have not changed. The sync hub retains the
+    /// per-account ten-second throttle and single-flight; empty/dismissed shelves and hidden chats do not ask.
+    func refreshTeammateSettingsForDeliveryPoll() {
+        guard attached, !AppVisibility.shared.isOccludedOrAway,
+              !teammateStore.visible(teammateWaits, now: Date().timeIntervalSince1970).isEmpty else { return }
+        TeammateWaitsStore.requestRefresh(accountId: teammateStore.accountId)
+    }
+
     /// Polls `bot_delivery.list` every 5 s while a Bot Chat is visible; stops permanently for this screen if the gateway
     /// responds `-32601` (older Hermes). When `immediate` is true (e.g. returning from a teammate's chat or finishing
     /// reconnect), restarts a sleeping poll so changes clear right away instead of waiting up to 5 s.
@@ -444,6 +452,7 @@ import UIKit
                     continue
                 }
                 self?.teammatesAwaitingReady = false
+                self?.refreshTeammateSettingsForDeliveryPoll()
                 do {
                     let result = try await TeammateWaitsAPI.list(client: live.client, profile: profile)
                     guard !Task.isCancelled, let self, self.teammatesPollToken == token else { break }
