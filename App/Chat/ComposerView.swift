@@ -196,9 +196,26 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         didSet {
             oldValue?.removeFromSuperview()
             if let editBanner { addSubview(editBanner) }
-            reservedBannerHeight = editBannerHeight
-            invalidateIntrinsicContentSize(); onHeightChange?(); setNeedsLayout()
+            bannersChanged()
         }
+    }
+    /// Routing is independent of the current reply/edit operation. A reply can share the stack; an explicit
+    /// edit still temporarily hides routing without spending its state or its opt-out action.
+    var routingBanner: UIView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let routingBanner { addSubview(routingBanner) }
+            bannersChanged()
+        }
+    }
+    private var banners: [UIView] {
+        return (editBanner == nil ? [routingBanner] : [editBanner]).compactMap { $0 }
+    }
+    private var bannerGap: CGFloat { DeviceWord.isMac ? ChatMetrics.macFloatGap : 8 }
+    private func bannersChanged() {
+        routingBanner?.isHidden = !banners.contains { $0 === routingBanner }
+        reservedBannerHeight = editBannerHeight
+        invalidateIntrinsicContentSize(); onHeightChange?(); setNeedsLayout()
     }
     /// The banner's height the composer's own height makes room for. Measured when the banner arrives, then again each
     /// layout: before its first layout a wrapping title measures as one line (44 pt), and the owner's 2026-11-23
@@ -207,16 +224,19 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
     /// The banner's height at the row's width: at least 44 (its ✕'s tap target), more when its words wrap at the
     /// largest text sizes. A text-size change re-measures it through `recomputeHeight`.
     private var editBannerHeight: CGFloat {
-        guard let editBanner else { return 0 }
+        let heights = banners.map(bannerHeight)
+        return heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * bannerGap
+    }
+    private func bannerHeight(_ banner: UIView) -> CGFloat {
         let width = bounds.width > 0 ? max(0, bounds.width - 2 * (currentSideInset - bannerOutset)) : 320
-        let fitted = editBanner.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
-                                                        withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        let fitted = banner.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                                                    withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
         return max(44, ceil(fitted.height))
     }
     /// [Mac AAA 2026-11-17] On the Mac 8 pt clear of the box's own line (it rises over the row), as the activity pill
     /// and the arrow: the banner stood 6 pt over it.
     private var editExtra: CGFloat {
-        editBanner == nil ? 0 : reservedBannerHeight + (DeviceWord.isMac ? ChatMetrics.macFloatGap + boxRise : 8)
+        banners.isEmpty ? 0 : reservedBannerHeight + bannerGap + (DeviceWord.isMac ? boxRise : 0)
     }
     var topAccessoryHeight: CGFloat = 0 {
         didSet {
@@ -1068,7 +1088,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         let inlineTop = inlineTopHeight(forBubbleWidth: bubbleW)
         // MENUS. [Mac AAA 2026-11-16] Edge to edge with the one box under it (it stood 4 pt inside the box's edges).
         let bannerSide = side - bannerOutset
-        if editBanner != nil {
+        if !banners.isEmpty {
             let measured = editBannerHeight
             if abs(measured - reservedBannerHeight) > 0.5 {   // its words wrapped differently at this width: grow (or shrink) to fit
                 reservedBannerHeight = measured
@@ -1076,7 +1096,12 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
                 DispatchQueue.main.async { [weak self] in self?.onHeightChange?() }
             }
         }
-        editBanner?.frame = CGRect(x: bannerSide, y: 0, width: max(0, bounds.width - 2 * bannerSide), height: reservedBannerHeight)
+        var bannerTop: CGFloat = 0
+        for banner in banners {
+            let height = bannerHeight(banner)
+            banner.frame = CGRect(x: bannerSide, y: bannerTop, width: max(0, bounds.width - 2 * bannerSide), height: height)
+            bannerTop += height + bannerGap
+        }
         // [composer-bar] The bar's trailing end: the circle is drawn 4 pt in from the bar's edge.
         let pad = controlPad
         primaryButton.frame = CGRect(x: bounds.width - side - c - primaryInset - pad, y: bounds.height - c - pad, width: c, height: c)

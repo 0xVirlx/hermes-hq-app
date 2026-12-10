@@ -118,26 +118,24 @@ extension ChatViewController {
     }
 
     /// [threads] §9: shows or clears the calm proactive-routing banner when sends go straight into a thread.
-    /// Never displaces an explicit edit, reply, queue-edit, or Reply in Thread banner, and never stacks under an
-    /// active "Your message is waiting" hold card.
+    /// Lives in its own composer slot so Reply keeps both controls. Explicit edits still hide routing, and the
+    /// active "Your message is waiting" hold card takes its place.
     func updateBusyThreadBanner() {
         guard isViewLoaded else { return }
         let waitingForOwner = (session as? ChatComposerNotices)?.ownerWaitKind != nil
         let wanted = waitingForOwner ? nil : threadsHost?.busyRoutingBanner()
-        let current = composer.editBanner as? ComposerEditBanner
-        let isOurs = current?.accessibilityIdentifier == ComposerEditBanner.busyThreadIdentifier
+        let current = composer.routingBanner as? ComposerEditBanner
         if let wanted {
-            guard composer.editBanner == nil || isOurs else { return }
-            if isOurs, current?.busyBannerContent == wanted { return }
+            if current?.busyBannerContent == wanted { return }
             let banner = ComposerEditBanner.busyThread(wanted)
             banner.onCancel = { [weak self] in
                 Haptics.play(.selection)
                 self?.threadsHost?.optOutBusyRouting()
                 self?.updateBusyThreadBanner()
             }
-            composer.editBanner = banner
-        } else if isOurs {
-            composer.editBanner = nil
+            composer.routingBanner = banner
+        } else if current != nil {
+            composer.routingBanner = nil
         }
     }
 
