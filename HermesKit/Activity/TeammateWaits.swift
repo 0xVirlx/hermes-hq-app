@@ -245,6 +245,11 @@ nonisolated enum TeammateDismissals {
 /// Dismissals belong to a gateway, not a bot or this device. A different receipt state still resurfaces.
 @MainActor final class TeammateWaitsStore {
     static let didChange = Notification.Name("TeammateWaitsStore.didChange")
+    static let refreshRequested = Notification.Name("TeammateWaitsStore.refreshRequested")
+
+    static func requestRefresh(accountId: String) {
+        NotificationCenter.default.post(name: refreshRequested, object: nil, userInfo: ["accountId": accountId])
+    }
     private static var stores: [String: TeammateWaitsStore] = [:]
     static func of(accountId: String) -> TeammateWaitsStore {
         if let store = stores[accountId] { return store }
@@ -300,8 +305,9 @@ nonisolated enum TeammateDismissals {
         changed()
     }
 
-    private func changed() {
-        NotificationCenter.default.post(name: Self.didChange, object: self, userInfo: ["accountId": accountId])
+    private func changed(local: Bool = false) {
+        NotificationCenter.default.post(name: Self.didChange, object: self,
+                                        userInfo: ["accountId": accountId, "local": local])
     }
 
     func dismiss(_ deliveryId: String, state: BotDeliveryState = .failed, now: Double = Date().timeIntervalSince1970) {
@@ -347,7 +353,7 @@ nonisolated enum TeammateDismissals {
     private func trimAndSave() {
         records = TeammateDismissals.trimmed(records)
         defaults.set(TeammateDismissals.encode(records), forKey: storageKey)
-        changed()
+        changed(local: true)
     }
 }
 

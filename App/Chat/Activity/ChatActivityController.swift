@@ -293,6 +293,7 @@ import UIKit
         if on { updateShelf(animated: false) } else { ActivityClock.shared.unsubscribe(self) }
         if on { pollBackground() } else { backgroundPoll?.cancel(); backgroundPoll = nil }   // [background]
         if on {
+            if !lastVisibleTeammates.isEmpty { TeammateWaitsStore.requestRefresh(accountId: teammateStore.accountId) }
             pollTeammates(immediate: true)
         } else {
             teammatesAwaitingReady = false
@@ -462,7 +463,6 @@ import UIKit
                         let visible = self.teammateStore.visible(rows, now: Date().timeIntervalSince1970)
                         if rows != self.teammateWaits || visible != self.lastVisibleTeammates {
                             self.teammateWaits = rows
-                            self.lastVisibleTeammates = visible
                             self.updateShelf(animated: true)
                         }
                     }
@@ -1175,6 +1175,9 @@ import UIKit
         let previousShown = idle && a.liveTodos == nil && !a.retainedTodos.isEmpty
             && !Self.hiddenPieces.contains(hideKey(a.retainedTodos))
         let visibleTeammates = teammateStore.visible(teammateWaits, now: now)
+        if attached, lastVisibleTeammates.isEmpty, !visibleTeammates.isEmpty {
+            TeammateWaitsStore.requestRefresh(accountId: teammateStore.accountId)
+        }
         lastVisibleTeammates = visibleTeammates
         let teammateSummary = TeammateWaitsSummary(visibleTeammates)
         var present: Set<ShelfPieceKind> = []

@@ -115,6 +115,14 @@ import Testing
         session.connection = .ready
         let chat = ChatViewController(session: session)
         chat.loadViewIfNeeded()
+        final class Refreshes { var count = 0 }
+        let refreshes = Refreshes()
+        let observer = NotificationCenter.default.addObserver(forName: TeammateWaitsStore.refreshRequested, object: nil, queue: .main) { note in
+            let requestedAccount = note.userInfo?["accountId"] as? String
+            MainActor.assumeIsolated { if requestedAccount == accountId { refreshes.count += 1 } }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        #expect(refreshes.count == 0, "An empty, hidden shelf does not request settings")
         chat.activity.setAttached(true)
         let settings = SettingsSync(library: false, accountId: accountId)
         defer {
@@ -126,6 +134,12 @@ import Testing
         }
         for _ in 0..<100 where chat.activity.teammateWaits.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(chat.activity.shelf.summary.entries.contains { $0.kind == .teammates })
+        #expect(refreshes.count == 1, "Rows appearing in a visible chat request settings once")
+        chat.activity.stateChanged()
+        #expect(refreshes.count == 1, "Ordinary shelf redraws do not poll settings")
+        chat.activity.setAttached(false)
+        chat.activity.setAttached(true)
+        #expect(refreshes.count == 2, "Reopening a chat with rows requests a throttled refresh")
         let polls = client.calls("bot_delivery.list").count
         let encoded = try #require(SyncedDefaultsValue.encode(["demo-failed": ["state": "failed", "at": now]]))
         let incoming: JSONValue = .object([TeammateDismissals.prefix + "{account}": ["at": .number(now * 1000), "v": encoded]])
@@ -133,6 +147,9 @@ import Testing
         #expect(!chat.activity.shelf.summary.entries.contains { $0.kind == .teammates })
         #expect(chat.activity.teammateWaits.count == 1, "The receipt is still present; only its synced dismissal changed")
         #expect(client.calls("bot_delivery.list").count == polls)
+        chat.activity.setAttached(false)
+        chat.activity.setAttached(true)
+        #expect(refreshes.count == 2, "Reopening after every row was dismissed does not request settings")
     }
 
     @Test func concurrentDismissalsSurviveRealGatewaySyncRounds() async {
@@ -150,6 +167,160 @@ import Testing
         #expect(left.dismissed == ["a", "b"])
         #expect(right.dismissed == left.dismissed)
         #expect(phone.settings.syncValue() == mac.settings.syncValue())
+    }
+
+    private final class HubDevice {
+        let account: GatewayAccount
+        let client = FakeGatewayClient()
+        let hub = SyncHub()
+        let bots: BotStore
+        let sessions: SessionStore
+        let directory = FileManager.default.temporaryDirectory.appending(path: "teammates-hub-\(UUID().uuidString)")
+
+        init(server: SyncFakeServer) {
+            account = GatewayAccount(id: "teammates-hub-\(UUID().uuidString)", baseURL: URL(string: "https://example.com")!,
+                                     kind: .password, username: "demo", label: "Demo")
+            client.onCall { method, params in server.handle(method, params) }
+            bots = BotStore(client: client, account: account, cacheDirectory: directory, autoStart: false)
+            sessions = SessionStore(client: client, account: account, cacheDirectory: directory, autoStart: false)
+            hub.activated(account: account, client: client, bots: bots, sessions: sessions)
+            hub.sync?.debounceNanoseconds = 60_000_000_000
+        }
+
+        func close() {
+            hub.tearDown()
+            bots.stop(); sessions.stop()
+            SyncHub.forgetLists(accountId: account.id)
+            GatewaySync.forget(accountId: account.id, documents: ["settings", "library", "pins", "hidden", "providers", "favorites"])
+            for key in UserDefaults.standard.dictionaryRepresentation().keys where key.contains(account.id) {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    private func settle(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(condition())
+    }
+
+    private func remoteDismiss(_ id: String, server: SyncFakeServer, at: Double) throws {
+        let key = GatewaySync.keyPrefix + "settings"
+        var data = server.value(key)?["data"]?.object ?? [:]
+        let encoded = try #require(SyncedDefaultsValue.encode([id: ["state": "failed", "at": at / 1000]]))
+        data[TeammateDismissals.prefix + "{account}"] = ["at": .number(at), "v": encoded]
+        server.put(key, GatewaySyncEnvelope(at: at, by: "Other device", data: .object(data)).json)
+    }
+
+    @Test func foregroundAndChatRefreshPullFreshSettingsWithAccountThrottle() async throws {
+        let server = SyncFakeServer()
+        let device = HubDevice(server: server)
+        defer { device.close() }
+        let receiver = TeammateWaitsStore.of(accountId: device.account.id)
+        // No BotStore roster exists; foreground must fetch settings independently.
+        device.hub.appDidBecomeActive()
+        try await settle { device.client.calls("profiles.list").count == 1 }
+        try await Task.sleep(for: .milliseconds(30))
+        await device.hub.sync?.flushNow()
+        let before = device.client.calls("profiles.list").count
+        let at = Date().timeIntervalSince1970 * 1000 + 100_000
+        try remoteDismiss("remote", server: server, at: at)
+        device.hub.appDidBecomeActive() // force bypasses the ten-second window
+        try await settle { receiver.dismissed.contains("remote") }
+        #expect(device.client.calls("profiles.list").count == before + 1)
+        #expect(device.bots.phase == .none)
+        let sync = try #require(device.hub.sync)
+        var clock = ContinuousClock.now
+        sync.pullClock = { clock }
+        // Let first-contact merged settings be published before the next pull.
+        await sync.flushNow()
+        try await Task.sleep(for: .milliseconds(30))
+        let baseline = device.client.calls("profiles.list").count
+        TeammateWaitsStore.requestRefresh(accountId: "another-account")
+        TeammateWaitsStore.requestRefresh(accountId: device.account.id)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.list").count == baseline)
+        clock += .seconds(10)
+        try remoteDismiss("newer", server: server, at: at + 100_000)
+        for _ in 0..<20 { TeammateWaitsStore.requestRefresh(accountId: device.account.id) }
+        try await settle { receiver.dismissed.contains("newer") }
+        #expect(device.client.calls("profiles.list").count == baseline + 1)
+        #expect(receiver.dismissed == ["remote", "newer"])
+        #expect(device.client.calls("profiles.list").allSatisfy { $0.params["include_sessions"]?.bool == false })
+    }
+
+    @Test func dismissAndDismissAllFlushWithoutWaitingForDebounce() async throws {
+        let server = SyncFakeServer()
+        let device = HubDevice(server: server)
+        defer { device.close() }
+        let store = TeammateWaitsStore.of(accountId: device.account.id)
+        let key = GatewaySync.keyPrefix + "settings"
+        let wire = TeammateDismissals.prefix + "{account}"
+        // A 60-second debounce above makes an ordinary delayed publish fail this bounded wait.
+        store.dismiss("single", now: 100)
+        try await settle { server.value(key)?["data"]?[wire] != nil }
+        let first = server.value(key)?["data"]?[wire]
+        store.dismissAll([row("all-a"), row("all-b")], now: 200)
+        try await settle { server.value(key)?["data"]?[wire] != first }
+        let remote = try #require(server.value(key)?["data"]?[wire]?["v"])
+        let decoded = TeammateDismissals.decode(SyncedDefaultsValue.decode(remote))
+        #expect(Set(decoded.keys) == ["single", "all-a", "all-b"])
+        let writes = device.client.calls("profiles.configure").count
+        store.reloadStored() // adoption / no-op must not schedule an immediate push echo
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(device.client.calls("profiles.configure").count == writes)
+    }
+
+    @Test func failedPullIsSingleFlightThrottledAndShutdownStopsReads() async throws {
+        let client = FakeGatewayClient()
+        client.onCall { _, _ in
+            try await Task.sleep(for: .milliseconds(30))
+            throw RPCError(code: -32000, message: "Demo offline")
+        }
+        let (d, name) = defaults()
+        defer { d.removePersistentDomain(forName: name) }
+        let sync = GatewaySync(client: client, accountId: "demo", deviceName: "Phone", defaults: d,
+                               knownDirectory: nil, defaultRow: { nil })
+        for _ in 0..<20 { sync.pullSoon(force: true) }
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(client.calls("profiles.list").count == 1)
+        sync.pullSoon()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(client.calls("profiles.list").count == 1)
+        sync.pullSoon(force: true)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(client.calls("profiles.list").count == 2)
+        sync.shutdown()
+        sync.pullSoon(force: true)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(client.calls("profiles.list").count == 2)
+    }
+
+    @Test func quickReopenGetsOneTrailingPullNotAPollingLoop() async throws {
+        let client = FakeGatewayClient()
+        let (d, name) = defaults()
+        defer { d.removePersistentDomain(forName: name) }
+        let sync = GatewaySync(client: client, accountId: "demo", deviceName: "Phone", defaults: d,
+                               knownDirectory: nil, defaultRow: { nil })
+        defer { sync.shutdown() }
+        sync.pullGap = .milliseconds(150)
+        sync.pullSoon()
+        try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<20 { sync.pullSoon() }
+        #expect(client.calls("profiles.list").count == 1)
+        try await settle { client.calls("profiles.list").count == 2 }
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(client.calls("profiles.list").count == 2, "A trailing refresh never schedules itself again")
+        sync.pullSoon(force: true)
+        try await settle { client.calls("profiles.list").count == 3 }
+        try await Task.sleep(for: .milliseconds(20))
+        sync.pullSoon() // pending trailing check is cancelled on teardown
+        sync.shutdown()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(client.calls("profiles.list").count == 3)
     }
 
     @Test func deterministicMergeAndTrimKeepNewest256() {
