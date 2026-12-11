@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import HermesWatch
 
@@ -105,5 +106,50 @@ import Testing
         source.appendReply(.init(id: "reply", isUser: false, text: "One two"), in: "empty-demo")
         #expect(source.messages(in: "empty-demo").count == 1)
         #expect(source.messages(in: "empty-demo").first?.text == "One two")
+    }
+    @Test func streamingNeverShowsUnclosedMarkers() {
+        let show = WatchMessageFormatter.displayMarkdown
+        #expect(show("**Demo") == "Demo")
+        #expect(show("**Demo*") == "Demo")
+        #expect(show("**Demo reply** and *more") == "**Demo reply** and more")
+        #expect(show("Use `code") == "Use code")
+        #expect(show("~~old") == "old")
+        #expect(show("A __bold") == "A bold")
+    }
+    @Test func finishedMarkersAndPlainTextAreUntouched() {
+        let show = WatchMessageFormatter.displayMarkdown
+        #expect(show("**Demo reply**\n\nDone.") == "**Demo reply**\n\nDone.")
+        #expect(show("*a* and `b` and ~~c~~") == "*a* and `b` and ~~c~~")
+        #expect(show("snake_case_name stays") == "snake_case_name stays")
+        #expect(show("* bullet\n* another") == "* bullet\n* another")
+        #expect(show("`a *b` ok") == "`a *b` ok")
+        #expect(show("2 * 3") == "2 * 3")
+    }
+    @Test func everyPrefixOfAReplyHidesRawBold() {
+        let full = "**Demo reply**\n\nI have **added** your note."
+        var prefix = ""
+        for character in full {
+            prefix.append(character)
+            let shown = WatchMessageFormatter.displayMarkdown(prefix)
+            #expect(shown.components(separatedBy: "**").count % 2 == 1, "odd marker count in \(prefix)")
+            #expect(!shown.hasSuffix("*") || shown.hasSuffix("**"))
+        }
+    }
+    @Test @MainActor func demoEnvironmentAndAvatars() {
+        let source = DemoWatchConversationSource()
+        #expect(source.environmentName == "Demo")
+        #expect(WatchStore(source: source).environmentName == "Demo")
+        #expect(source.bots.allSatisfy { if case .asset = $0.avatar { true } else { false } })
+    }
+    @Test func initialIsOnlyTheFallback() {
+        let bot = WatchBot(id: "x", name: " ivy", avatar: nil, unread: 0, activity: 0)
+        #expect(bot.initial == "I")
+        let remote = WatchBot(id: "y", name: "Wren", avatar: .remote(URL(string: "https://example.com/wren.png")!), unread: 1, activity: 0)
+        #expect(remote.avatar == .remote(URL(string: "https://example.com/wren.png")!))
+    }
+    @Test @MainActor func openedBotMovesToTop() {
+        let store = WatchStore()
+        store.markRead("scout")
+        #expect(store.bots.first?.id == "scout")
     }
 }

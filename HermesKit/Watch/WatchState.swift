@@ -10,5 +10,5 @@ nonisolated enum WatchChatState: String, Sendable {
 nonisolated enum WatchScrollState: String, Sendable { case atEnd, moreBelow }
 
 nonisolated enum WatchChatPresentation: String, Sendable {
-    case none, write, chatMenu, approvalOptions, alwaysAllowConfirmation, phoneHint
+    case none, approvalOptions, alwaysAllowConfirmation, phoneHint
 }

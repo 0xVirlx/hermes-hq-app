@@ -13,21 +13,84 @@ import WatchKit
     }
 }
 
+private enum WatchPalette {
+    /// A deeper blue than the app accent, so white text stays readable on prominent glass.
+    static let strong = Color(red: 0.10, green: 0.42, blue: 0.92)
+}
+
 private enum WatchRoute: Hashable {
     case bots
-    case chat(conversation: String, title: String)
-    case thread(conversation: String, title: String)
+    case chat(bot: String, conversation: String, title: String)
+    case thread(bot: String, conversation: String, title: String)
 
-    init(conversation: String, title: String, isThread: Bool = false) {
-        self = isThread ? .thread(conversation: conversation, title: title) : .chat(conversation: conversation, title: title)
+    init(bot: String, conversation: String, title: String, isThread: Bool = false) {
+        self = isThread ? .thread(bot: bot, conversation: conversation, title: title) : .chat(bot: bot, conversation: conversation, title: title)
+    }
+    var bot: String {
+        switch self { case .bots: ""; case .chat(let bot, _, _), .thread(let bot, _, _): bot }
     }
     var conversation: String {
-        switch self { case .bots: ""; case .chat(let id, _), .thread(let id, _): id }
+        switch self { case .bots: ""; case .chat(_, let id, _), .thread(_, let id, _): id }
     }
     var title: String {
-        switch self { case .bots: "Bots"; case .chat(_, let title), .thread(_, let title): title }
+        switch self { case .bots: ""; case .chat(_, _, let title), .thread(_, _, let title): title }
     }
     var isThread: Bool { if case .thread = self { true } else { false } }
+}
+
+/// The bot's image; the initial is only a fallback while there is no image.
+private struct WatchAvatarView: View {
+    let bot: WatchBot?
+    let name: String
+    var size: CGFloat
+
+    var body: some View {
+        Group {
+            switch bot?.avatar {
+            case .asset(let asset):
+                Image(asset).resizable().scaledToFill()
+            case .remote(let url):
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image { image.resizable().scaledToFill() } else { initial }
+                }
+            case nil:
+                initial
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityLabel(name)
+    }
+
+    private var initial: some View {
+        Text(bot?.initial ?? String(name.prefix(1)).uppercased())
+            .font(.system(size: size * 0.45, weight: .semibold, design: .rounded))
+            .frame(width: size, height: size)
+            .background(Color.accentColor.opacity(0.3))
+    }
+}
+
+private struct WatchBotTile: View {
+    let bot: WatchBot
+
+    var body: some View {
+        VStack(spacing: 6) {
+            WatchAvatarView(bot: bot, name: bot.name, size: 104)
+                .overlay(alignment: .topTrailing) {
+                    if bot.unread > 0 {
+                        Text("\(bot.unread)").font(.caption.bold())
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .glassEffect(.regular.tint(.blue), in: .capsule)
+                            .offset(x: 6, y: -2)
+                            .accessibilityLabel("\(bot.unread) unread")
+                    }
+                }
+            Text(bot.name).font(.headline)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
 }
 
 private struct WatchRootView: View {
@@ -41,36 +104,24 @@ private struct WatchRootView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                Section {
+            ScrollView {
+                LazyVStack(spacing: 10) {
                     ForEach(store.bots) { bot in
-                        NavigationLink(value: WatchRoute(conversation: bot.id, title: bot.name)) {
-                            HStack(spacing: 8) {
-                                Text(String(bot.name.prefix(1)))
-                                    .font(.headline).foregroundStyle(.tint)
-                                    .frame(width: 30, height: 30)
-                                    .background(Color.accentColor.opacity(0.18), in: Circle())
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
-                                        Text(bot.name).font(.headline)
-                                        Spacer(minLength: 2)
-                                        if bot.unread > 0 {
-                                            Text("\(bot.unread)").font(.caption2.bold())
-                                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                                .background(.tint, in: Capsule()).foregroundStyle(.black)
-                                        }
-                                    }
-                                    Text(bot.preview).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                            }
+                        NavigationLink(value: WatchRoute(bot: bot.id, conversation: bot.id, title: bot.name)) {
+                            WatchBotTile(bot: bot)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(bot.unread > 0 ? "\(bot.name), \(bot.unread) unread" : bot.name)
                         .accessibilityIdentifier("watch.bot.\(bot.id)")
                     }
-                } header: { Text("Demo · offline") }
-                Button("Sign-in preview") { appState = .signedOut }
-                    .accessibilityIdentifier("watch.signin")
+                    Button("Sign-in preview") { appState = .signedOut }
+                        .buttonStyle(.glass).buttonBorderShape(.capsule)
+                        .accessibilityIdentifier("watch.signin")
+                }
             }
-            .navigationTitle("Bots")
+            // The environment (account or gateway) takes the system title slot beside the clock.
+            .navigationTitle(store.environmentName)
+            .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: WatchRoute.self) { route in
                 WatchChatView(store: store, route: route) { path.append($0) }
             }
@@ -86,12 +137,12 @@ private struct WatchRootView: View {
                 guard let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1), path.isEmpty else { return }
                 switch arguments[flag + 1] {
                 case "signin": appState = .signedOut
-                case "approval": path = [.init(conversation: "nova", title: "Nova")]
-                case "thread": path = [.init(conversation: "atlas", title: "Atlas"), .init(conversation: "weekend-thread", title: "Atlas", isThread: true)]
-                case "working":
-                    path = [.init(conversation: "scout", title: "Scout")]
+                case "approval": path = [.init(bot: "nova", conversation: "nova", title: "Nova")]
+                case "thread": path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas"), .init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
+                case "working", "streaming":
+                    path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
                     store.startReply(to: "A short plan", in: "scout")
-                case "chat", "details": path = [.init(conversation: "atlas", title: "Atlas")]
+                case "chat", "details": path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
                 default: break
                 }
             }
@@ -111,7 +162,7 @@ private struct WatchSignInView: View {
                     .multilineTextAlignment(.center)
                 Text("Account transfer is not available in this demo.")
                     .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("Done") { dismiss() }
+                Button("Done") { dismiss() }.buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(WatchPalette.strong)
             }.padding(.horizontal, 8)
         }.navigationTitle("Sign In")
     }
@@ -121,12 +172,7 @@ private struct WatchChatView: View {
     let store: WatchStore
     let route: WatchRoute
     let open: (WatchRoute) -> Void
-    @State private var draft = ""
     @State private var presentation: WatchChatPresentation = .none
-    private var writing: Bool {
-        get { presentation == .write }
-        nonmutating set { presentation = newValue ? .write : .none }
-    }
     private var phoneHint: Bool {
         get { presentation == .phoneHint }
         nonmutating set { presentation = newValue ? .phoneHint : .none }
@@ -134,10 +180,6 @@ private struct WatchChatView: View {
     private var confirmAlways: Bool {
         get { presentation == .alwaysAllowConfirmation }
         nonmutating set { presentation = newValue ? .alwaysAllowConfirmation : .none }
-    }
-    private var chatActions: Bool {
-        get { presentation == .chatMenu }
-        nonmutating set { presentation = newValue ? .chatMenu : .none }
     }
     private var moreApproval: Bool {
         get { presentation == .approvalOptions }
@@ -152,12 +194,17 @@ private struct WatchChatView: View {
     @State private var dictation = WatchDictation()
     @State private var scrollState: WatchScrollState = .atEnd
     @State private var scrollRequest = 0
+    private var bot: WatchBot? { store.bot(route.bot) }
+
+    /// Height of the bottom bar's buttons and the room kept clear under the last message.
+    private let barButton: CGFloat = 34
+    private let barClearance: CGFloat = 66
 
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    Text(route.isThread ? "Thread · Demo" : "Main chat · Demo")
+                    Text("\(route.isThread ? "Thread" : "Main chat") · \(store.environmentName)")
                         .font(.caption2).foregroundStyle(.secondary)
                     ForEach(store.messages(in: route.conversation)) { message in
                         messageView(message)
@@ -166,7 +213,7 @@ private struct WatchChatView: View {
                     if dictation.phase.hasBubble {
                         HStack {
                             Spacer(minLength: 20)
-                            VStack(alignment: .leading, spacing: 8) {
+                            Group {
                                 if dictation.phase == .transcribing {
                                     Text("Transcribing…").font(.body)
                                 } else {
@@ -178,49 +225,42 @@ private struct WatchChatView: View {
                                             }
                                         }.frame(height: 32)
                                     }
-                                    .accessibilityLabel("Simulated voice waveform")
-                                    Text(dictation.countdown.progress > 0 ? "Sending after silence…" : "Listening…")
-                                        .font(.caption2)
+                                    .accessibilityLabel(dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
                                 }
-                                Text("Demo · no audio").font(.caption2).foregroundStyle(.white.opacity(0.85))
                             }
-                            .padding(10).background(Color.blue, in: RoundedRectangle(cornerRadius: 14))
+                            .padding(12)
+                            .glassEffect(.regular.tint(WatchPalette.strong), in: RoundedRectangle(cornerRadius: 16))
                         }.accessibilityIdentifier("watch.dictation.bubble")
                     }
                     if store.working.contains(route.conversation) {
                         Text("Working…").font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("watch.working")
                     }
-                    Color.clear.frame(height: 74).id("bottom")
+                    Color.clear.frame(height: barClearance).id("bottom")
                 }
                 .padding(.horizontal, 6).padding(.bottom, 8)
             }
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
-                let remaining = geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height
-                return remaining > 70 ? WatchScrollState.moreBelow : WatchScrollState.atEnd
+                let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
+                return remaining > barClearance ? WatchScrollState.moreBelow : WatchScrollState.atEnd
             } action: { _, state in scrollState = state }
             .overlay(alignment: .bottom) {
-                VStack(spacing: 5) {
-                    if scrollState == .moreBelow && dictation.phase.showsComposer {
-                        HStack {
-                            Spacer()
-                            Button { withAnimation { reader.scrollTo("bottom", anchor: .bottom) } } label: {
-                                Image(systemName: "arrow.down").font(.body.bold()).frame(width: 34, height: 34)
-                            }
-                            .buttonStyle(.plain).background(Color.blue, in: Circle())
-                            .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
-                        }
+                composer { withAnimation { reader.scrollTo("bottom", anchor: .bottom) } }
+                    .padding(.horizontal, 17).padding(.bottom, 9)
+                    .background(alignment: .bottom) {
+                        // Only as tall as the bar, so the last line of text above it stays clear.
+                        LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 70).allowsHitTesting(false)
                     }
-                    composer
-                }
-                .padding(.horizontal, 12).padding(.bottom, 10)
-                .background(alignment: .bottom) {
-                    LinearGradient(colors: [.clear, .black.opacity(0.9), .black], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 64).offset(y: 10).allowsHitTesting(false)
-                }
             }
             .onChange(of: scrollRequest) {
                 Task { try? await Task.sleep(for: .milliseconds(150)); reader.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
+            .onChange(of: store.messages(in: route.conversation).last?.text) {
+                // Follow a reply while it is being written.
+                if store.working.contains(route.conversation) { scrollRequest += 1 }
             }
             .onChange(of: dictation.phase) { _, phase in
                 if phase.hasBubble { scrollRequest += 1 }
@@ -232,7 +272,7 @@ private struct WatchChatView: View {
                 let arguments = ProcessInfo.processInfo.arguments
                 if let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1) {
                     let screen = arguments[flag + 1]
-                    if screen == "details" || screen == "working" {
+                    if screen == "details" || screen == "working" || screen == "streaming" {
                         Task {
                             try? await Task.sleep(for: .milliseconds(500))
                             reader.scrollTo(screen == "details" ? "details" : "bottom", anchor: screen == "details" ? .top : .bottom)
@@ -244,25 +284,18 @@ private struct WatchChatView: View {
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle(route.title)
-        .sheet(isPresented: presenting(.write)) {
-            VStack {
-                TextField("Message", text: $draft, axis: .vertical)
-                    .accessibilityIdentifier("watch.draft")
-                Button("Done") { sendDraft() }
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel", role: .cancel) { writing = false }
-            }.padding(.horizontal, 6).navigationTitle("Write")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    open(.init(bot: route.bot, conversation: "demo-\(UUID().uuidString)", title: route.title))
+                } label: { Label("New Chat", systemImage: "square.and.pencil") }
+                    .foregroundStyle(.black)
+                    .accessibilityIdentifier("watch.newchat")
+            }
         }
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
         } message: { Text("Open this chat in Hermes HQ on your iPhone. This demo does not transfer content.") }
-        .confirmationDialog("Chat", isPresented: presenting(.chatMenu), titleVisibility: .visible) {
-            Button("New Chat") {
-                open(.init(conversation: "demo-\(UUID().uuidString)", title: route.title))
-            }
-            Button("Simulate reply") { store.send("A short plan, please.", in: route.conversation) }
-            Button("Cancel", role: .cancel) { }
-        }
         .confirmationDialog("More…", isPresented: presenting(.approvalOptions), titleVisibility: .visible) {
             Button("Allow for This Chat") { store.approve("Allowed for This Chat", in: route.conversation) }
             Button("Always Allow…") {
@@ -281,11 +314,19 @@ private struct WatchChatView: View {
 
     private func messageView(_ message: WatchMessage) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(message.isUser ? "You" : route.title).font(.caption2.bold()).foregroundStyle(.secondary)
+            if message.isUser {
+                Text("You").font(.caption2.bold()).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 5) {
+                    WatchAvatarView(bot: bot, name: route.title, size: 18)
+                    Text(route.title).font(.caption2.bold()).foregroundStyle(.secondary)
+                }
+            }
             ForEach(Array(WatchMessageFormatter.blocks(message.text).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .text(let text):
-                    Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
+                    let shown = WatchMessageFormatter.displayMarkdown(text)
+                    Text((try? AttributedString(markdown: shown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(shown))
                         .font(.body).fixedSize(horizontal: false, vertical: true)
                 case .onPhone(let kind):
                     Button { phoneHint = true } label: {
@@ -294,7 +335,7 @@ private struct WatchChatView: View {
                                 .font(.caption)
                             Text("Show on iPhone").font(.caption2)
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.bordered)
+                    }.buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 14))
                 }
             }
             ForEach(message.attachments, id: \.self) { attachment in
@@ -309,79 +350,86 @@ private struct WatchChatView: View {
             }
             if let thread = message.threadID {
                 Button {
-                    open(.init(conversation: thread, title: route.title, isThread: true))
+                    open(.init(bot: route.bot, conversation: thread, title: route.title, isThread: true))
                 } label: {
-                    Text("Thread · \(message.replies) replies").font(.caption)
-                }.accessibilityIdentifier("watch.thread")
+                    Text("Thread · \(message.replies) replies").font(.caption).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass).buttonBorderShape(.capsule)
+                .accessibilityIdentifier("watch.thread")
             }
             if message.approval {
                 Text("printf 'Demo ready\\n'").font(.caption.monospaced()).fixedSize(horizontal: false, vertical: true)
                 Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
-                Button("Run") { store.approve("Run Once", in: route.conversation) }
-                Button("More…") { moreApproval = true }
-                Button("Reject", role: .destructive) { store.approve("Rejected", in: route.conversation) }
+                Button { store.approve("Run Once", in: route.conversation) } label: { Text("Run").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent).tint(WatchPalette.strong)
+                Button { moreApproval = true } label: { Text("More…").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glass)
+                Button(role: .destructive) { store.approve("Rejected", in: route.conversation) } label: { Text("Reject").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glass).tint(.red)
             }
         }
+        .buttonBorderShape(.capsule)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(message.isUser ? Color.blue : Color(white: 0.12), in: RoundedRectangle(cornerRadius: 14))
+        .glassEffect(message.isUser ? .regular.tint(WatchPalette.strong.opacity(0.8)) : .regular, in: RoundedRectangle(cornerRadius: 18))
         .padding(message.isUser ? .leading : .trailing, message.approval ? 0 : 14)
     }
 
-    private func sendDraft() {
-        store.send(draft, in: route.conversation)
-        draft = ""
-        writing = false
-        scrollRequest += 1
-    }
-
-    private var composer: some View {
-        HStack {
-            if dictation.phase.showsComposer {
-                Button { writing = true } label: { Image(systemName: "keyboard").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
-            } else {
-                Button { dictation.cancel() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
-            }
-            Spacer(minLength: 4)
-            Button { chatActions = true } label: {
-                Text(String(route.title.prefix(1))).font(.caption.bold()).foregroundStyle(.tint)
-                    .frame(width: 30, height: 30).background(Color.accentColor.opacity(0.2), in: Circle())
-            }.accessibilityLabel("Chat menu").accessibilityIdentifier("watch.chat.menu")
-            Spacer(minLength: 4)
-            if dictation.phase.showsComposer {
-                Button {
-                    dictation.start { text in
+    /// Keyboard (opens the system text input at once), the bot's avatar, and the microphone, as one glass group.
+    private func composer(scrollToBottom: @escaping () -> Void) -> some View {
+        GlassEffectContainer(spacing: 4) {
+            HStack {
+                if dictation.phase.showsComposer {
+                    TextFieldLink(prompt: Text("Message")) {
+                        Image(systemName: "keyboard").frame(width: barButton, height: barButton)
+                    } onSubmit: { text in
                         store.send(text, in: route.conversation)
                         scrollRequest += 1
                     }
-                } label: { Image(systemName: "mic.fill").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
-            } else {
-                Button { dictation.finish() } label: {
-                    Image(systemName: "arrow.up").frame(width: 44, height: 44)
-                        .background(Color.blue, in: Circle())
-                        .overlay {
-                            Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
-                                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                                .rotationEffect(.degrees(-90)).padding(-2)
-                        }
+                    .buttonStyle(.glass).buttonBorderShape(.circle).disabled(inputDisabled)
+                    .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
+                } else {
+                    Button { dictation.cancel() } label: { Image(systemName: "xmark").frame(width: barButton, height: barButton) }
+                        .buttonStyle(.glass).buttonBorderShape(.circle)
+                        .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
                 }
-                .accessibilityLabel("Send dictation")
-                .accessibilityValue("Silence countdown \(Int(dictation.countdown.progress * 100)) percent")
-                .accessibilityIdentifier("watch.dictation.send")
-                .disabled(dictation.phase == .transcribing)
+                Spacer(minLength: 4)
+                if scrollState == .moreBelow && dictation.phase.showsComposer {
+                    // In the bar's free centre slot, so it never covers text or buttons.
+                    Button(action: scrollToBottom) { Image(systemName: "arrow.down").font(.body.bold()).frame(width: barButton, height: barButton) }
+                        .buttonStyle(.glass).buttonBorderShape(.circle)
+                        .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
+                } else {
+                    WatchAvatarView(bot: bot, name: route.title, size: barButton + 8)
+                        .accessibilityIdentifier("watch.chat.avatar")
+                }
+                Spacer(minLength: 4)
+                if dictation.phase.showsComposer {
+                    Button {
+                        dictation.start { text in
+                            store.send(text, in: route.conversation)
+                            scrollRequest += 1
+                        }
+                    } label: { Image(systemName: "mic.fill").frame(width: barButton, height: barButton) }
+                        .buttonStyle(.glass).buttonBorderShape(.circle).disabled(inputDisabled)
+                        .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
+                } else {
+                    Button { dictation.finish() } label: {
+                        Image(systemName: "arrow.up").font(.body.bold()).frame(width: barButton, height: barButton)
+                    }
+                    .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(WatchPalette.strong)
+                    .overlay {
+                        Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
+                            .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .rotationEffect(.degrees(-90)).padding(-3)
+                    }
+                    .accessibilityLabel("Send dictation")
+                    .accessibilityValue("Silence countdown \(Int(dictation.countdown.progress * 100)) percent")
+                    .accessibilityIdentifier("watch.dictation.send")
+                    .disabled(dictation.phase == .transcribing)
+                }
             }
         }
-        .buttonStyle(.plain)
-        .background {
-            HStack {
-                Circle().fill(Color(white: 0.18)).frame(width: 44, height: 44)
-                Spacer()
-                Circle().fill(Color(white: 0.18)).frame(width: 44, height: 44)
-            }
-        }
-        .disabled(dictation.phase.showsComposer && store.state(in: route.conversation) != .idle)
     }
+    private var inputDisabled: Bool { store.state(in: route.conversation) != .idle }
 }

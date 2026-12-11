@@ -16,10 +16,12 @@ import WatchKit
 
     init(source: any WatchConversationSource = DemoWatchConversationSource()) { self.source = source }
 
+    var environmentName: String { source.environmentName }
     var bots: [WatchBot] {
         _ = revision
         return source.bots.sorted { $0.activity == $1.activity ? $0.id < $1.id : $0.activity > $1.activity }
     }
+    func bot(_ id: String) -> WatchBot? { _ = revision; return source.bots.first { $0.id == id } }
     func messages(in conversation: String) -> [WatchMessage] {
         _ = revision
         return source.messages(in: conversation)

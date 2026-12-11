@@ -5,11 +5,11 @@ This is the **phase-one offline demo**, not an authentication/transport state ma
 Code key:
 
 - **States**: `HermesKit/Watch/WatchState.swift` — `WatchAppState`, `WatchChatState`, `WatchChatPresentation`, `WatchScrollState`.
-- **UI**: `WatchApp/HermesWatchApp.swift` — `WatchRootView`, `WatchRoute`, `WatchChatView`, `WatchSignInView`.
+- **UI**: `WatchApp/HermesWatchApp.swift` — `WatchRootView`, `WatchRoute`, `WatchChatView`, `WatchSignInView`, `WatchBotTile`, `WatchAvatarView`. All buttons, bubbles, pills and the bottom bar use Liquid Glass (`.buttonStyle(.glass)` / `.glassProminent`, `.glassEffect`, `GlassEffectContainer`).
 - **Chat**: `WatchApp/WatchStore.swift` — `WatchStore`.
 - **Dictation**: `WatchApp/WatchDictationController.swift` — `WatchDictation`, `WatchDictation.Phase`.
 - **Audio abstraction**: `HermesKit/Watch/WatchDictation.swift` — `WatchDictationEngine`, `DemoWatchDictationEngine`, `WatchSilenceCountdown`.
-- **Fixtures**: `HermesKit/Watch/WatchConversation.swift` — `DemoWatchConversationSource`.
+- **Fixtures**: `HermesKit/Watch/WatchConversation.swift` — `DemoWatchConversationSource` (environment name "Demo", bots with bundled `WatchAvatar.asset` images), `WatchMessageFormatter.displayMarkdown` (hides unclosed markers while streaming).
 - **Launcher**: `WatchComplication/HermesWatchComplication.swift` — `HermesWatchComplication`, `OpenHQProvider`.
 
 Screenshot names refer to the local acceptance evidence, not resources committed to this public repository. All content is invented. A screenshot proves the visible state, not the physical microphone, haptics, a network request or real sign-in.
@@ -20,27 +20,26 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | --- | --- | --- | --- |
 | Application | `WatchAppState.bots` | `bots.png` | Sign-in preview, navigation, or relaunch; not terminal |
 | Application | `.signedOut` | `signin.png` | Done / system close returns to the **demo**, not a successful sign-in; real account transfer is deliberately absent |
-| Navigation | `WatchRoute.bots` | `bots.png` | Tap a bot; represented by `path.isEmpty`, projected by `WatchRootView.navigationState` |
-| Navigation | `.chat(conversation:title:)` | `chat-reading.png`, `chat-table.png`, `chat-code.png`, `media-thread-link.png` | Back, thread, New Chat, launcher URL |
-| Navigation | `.thread(conversation:title:)` | `thread.png`, `thread-reply.png` | Back, New Chat, launcher URL |
-| Chat | `WatchChatState.idle` | `chat-reading.png`, `dictation-sent.png` | Send → working; no background timeout |
+| Navigation | `WatchRoute.bots` | `bots.png`, `bots-scrolled.png` | Tap a bot; represented by `path.isEmpty`, projected by `WatchRootView.navigationState` |
+| Navigation | `.chat(bot:conversation:title:)` | `chat-reading.png`, `chat-bottom.png`, `chat-table.png`, `chat-code.png`, `media-thread-link.png`, `new-chat.png` | Back, thread, New Chat (toolbar), launcher URL |
+| Navigation | `.thread(bot:conversation:title:)` | `thread.png`, `thread-reply.png` | Back, New Chat (toolbar), launcher URL |
+| Chat | `WatchChatState.idle` | `chat-reading.png`, `dict-sent.png` | Send → working; no background timeout |
 | Chat | `.working` | `working.png` | First delta → streaming; task error/cancellation → idle |
 | Chat | `.streaming` | `streaming.png` | End → idle; error/cancellation → idle |
-| Chat | `.awaitingApproval` | `approval.png`, `approval-run.png`, `approval-actions.png` | One of the approval actions → idle; no demo expiry |
+| Chat | `.awaitingApproval` | `approval.png`, `approval-run.png`, `approval-more-visible.png`, `approval-reject-visible.png`, `approval-resolved.png` | One of the approval actions → idle; no demo expiry |
 | Dictation | `WatchDictation.Phase.idle` | `chat-reading.png` | Mic starts capture; initialization-only baseline |
-| Dictation | `.listening` | `dictation-inline.png` | Silence, manual Send, Cancel or Back |
-| Dictation | `.countingDown` | `dictation-countdown.png` | More speech resets; two seconds of silence auto-sends; Send / Cancel / Back |
-| Dictation | `.transcribing` | `transcribing.png` | Success → sent; Cancel / Back / error → cancelled |
-| Dictation | `.cancelled` | `dictation-cancelled.png` | **Quiescent end of this take**, not absorbing: Mic starts another take; no message is added |
-| Dictation | `.sent` | `dictation-sent.png` | **Quiescent end of this take**, not absorbing: after chat settles Mic starts another take |
-| Presentation | `WatchChatPresentation.none` | `chat-reading.png` | Write, Chat menu, approval More, media / table / code control |
-| Presentation | `.write` | `write.png` | Done, Cancel, system close |
-| Presentation | `.chatMenu` | `chat-menu.png` | New Chat, Simulate reply, Cancel, system dismissal |
+| Dictation | `.listening` | `dict-listening.png` | Silence, manual Send, Cancel or Back |
+| Dictation | `.countingDown` | `dict-countdown.png` | More speech resets; two seconds of silence auto-sends; Send / Cancel / Back |
+| Dictation | `.transcribing` | `dict-transcribing.png` | Success → sent; Cancel / Back / error → cancelled |
+| Dictation | `.cancelled` | `dict-cancelled.png` | **Quiescent end of this take**, not absorbing: Mic starts another take; no message is added |
+| Dictation | `.sent` | `dict-sent.png` | **Quiescent end of this take**, not absorbing: after chat settles Mic starts another take |
+| Presentation | `WatchChatPresentation.none` | `chat-reading.png` | Approval More, media / table / code control (Write and New Chat are not presentations: see below) |
 | Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel, system dismissal |
 | Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel, system dismissal |
 | Presentation | `.phoneHint` | `phone-hint.png` | OK / system dismissal; no transfer is performed |
-| Scroll | `WatchScrollState.atEnd` | `dictation-sent.png` | Scroll upward or content growth beyond the threshold |
-| Scroll | `.moreBelow` | `chat-reading.png` | Scroll / down-arrow to the end; arrow hidden while dictation has a bubble |
+| Scroll | `WatchScrollState.atEnd` | `chat-bottom.png` | Scroll upward or content growth beyond the threshold |
+| Scroll | `.moreBelow` | `chat-reading.png` | Scroll / down-arrow to the end; the arrow takes the bar's centre slot (in place of the bot avatar) and is hidden while dictation has a bubble |
+| System input | Outside the app's enums (OS-owned `TextFieldLink` input) | `write.png` | Done sends once; Cancel sends nothing |
 | Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network |
 
 There is **no absorbing application state**. The take outcomes `sent` and `cancelled` intentionally retain their identity while showing the normal composer, until another take starts or the chat view disappears. An inactive chat reply continues in the in-memory store after navigation; leaving a chat cancels only its active dictation take.
@@ -58,7 +57,7 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 | route `chat` → Thread line tap → `thread(threadID,title)` | UI — `WatchChatView.messageView(_:)`, root destination's `open` closure | Appends thread route; reuses renderer and its separate source conversation |
 | route `thread` → Back → previous `chat` | UI — `WatchRootView.body` NavigationStack binding | System pops path; `WatchChatView.onDisappear` cancels dictation |
 | route `chat` → Back → preceding route or `bots` | UI — `WatchRootView.body` NavigationStack binding | A New Chat can be stacked on another chat/thread; Back restores that predecessor |
-| route `chat` or `thread` → Chat menu / New Chat → new `chat` | UI — `WatchChatView.body` Chat confirmation dialog | New UUID-qualified **in-memory** conversation; same bot identity; no gateway session |
+| route `chat` or `thread` → New Chat (top-right toolbar button, `topBarTrailing`) → new `chat` | UI — `WatchChatView.body` `.toolbar` item `watch.newchat`, root `open` closure | New UUID-qualified **in-memory** conversation; same bot (`WatchRoute.bot`) so the same avatar; no gateway session. There is no chat menu and no avatar action any more |
 | app / route `*` → valid launcher URL → app `bots`, route `bots` | UI — `WatchRootView.body.onOpenURL` | Requires scheme `hermeshq-watch`, host `bots`; closes preview and empties path |
 | app / route `*` → unrelated URL → same | UI — `WatchRootView.body.onOpenURL` | Guard rejects it |
 | app / route `*` → process relaunch → `bots` / `bots` | UI — `HermesWatchApp`, `WatchRootView` initial state | Demo data resets; no persistence |
@@ -66,7 +65,7 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 | launch → DEBUG `chat` / `details` → `chat(atlas)` | UI — `WatchRootView.body.onAppear` | `details` also requests real message scrolling |
 | launch → DEBUG `thread` → `chat(atlas)` then `thread(weekend-thread)` | UI — `WatchRootView.body.onAppear` | Actual navigation destination, not a separate screenshot view |
 | launch → DEBUG `approval` → `chat(nova)` + awaiting approval | UI — `WatchRootView.body.onAppear`; Chat — `state(in:)` | Existing fixture request |
-| launch → DEBUG `working` → `chat(scout)` + working | UI — `WatchRootView.body.onAppear`; Chat — `startReply(to:in:)` | Finite simulated stream |
+| launch → DEBUG `working` / `streaming` → `chat(scout)` + working | UI — `WatchRootView.body.onAppear`; Chat — `startReply(to:in:)` | Finite simulated stream; this DEBUG seam is the only way to start a reply without sending text (the "Simulate reply" menu item is gone) |
 | initialized path → repeated DEBUG appearance → same | UI — `WatchRootView.body.onAppear` | Nonempty-path guard prevents repeated pushes |
 
 ## Complete transitions: chat and demo data
@@ -76,17 +75,17 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 | State → event → state | Code file and symbol | Effect / guard |
 | --- | --- | --- |
 | uninitialized conversation → source read → `idle` or `awaitingApproval` | Chat — `WatchStore.state(in:)` | Busy dictionary first, otherwise `WatchMessage.approval` projection |
-| `idle` → nonempty typed / transcribed / simulated send → `working` | Chat — `WatchStore.send(_:in:)`, `startReply(to:in:)` | Adds user message; source promotes activity; starts one task |
-| `idle` → direct demo reply request → `working` | Chat — `WatchStore.startReply(to:in:)` | DEBUG Working screen; no additional user message |
+| `idle` → nonempty typed / transcribed send → `working` | Chat — `WatchStore.send(_:in:)`, `startReply(to:in:)` | Adds user message; source promotes activity; starts one task |
+| `idle` → direct demo reply request → `working` | Chat — `WatchStore.startReply(to:in:)` | DEBUG-only seam; no UI control calls it; no additional user message |
 | `idle` → empty/whitespace send → `idle` | Chat — `WatchStore.send(_:in:)` | No message, task or haptic |
 | `working`, `streaming`, `awaitingApproval` → Send / start reply → same | Chat — `WatchStore.send(_:in:)`, `startReply(to:in:)` | Idle-only guard; no bypass of approval, no concurrent send in one chat |
 | `working` → three-second demo delay / first delta → `streaming` | Fixtures — `DemoWatchConversationSource.reply(to:in:)`; Chat — `WatchStore.startReply(to:in:)` | Source yields first cumulative snapshot; store uses one reply ID |
-| `streaming` → next word → `streaming` | Fixtures — `reply(to:in:)`; Chat — `startReply(to:in:)`; Fixtures — `appendReply(_:in:)` | Replaces the same reply ID, updates preview/revision; demo source owns the 90 ms word delay |
+| `streaming` → next word → `streaming` | Fixtures — `reply(to:in:)`; Chat — `startReply(to:in:)`; Fixtures — `appendReply(_:in:)` | Replaces the same reply ID, bumps the revision; the view renders it through `WatchMessageFormatter.displayMarkdown`, so an unclosed `**`, `*`, `_`, `~~` or backtick is hidden until its pair arrives (`streaming.png`); demo source owns the 90 ms word delay |
 | `streaming` → final word settled → `idle` | Chat — `WatchStore.startReply(to:in:)` | Releases task and requests WatchKit `.success` haptic |
 | `working` / `streaming` → task cancellation or thrown error → `idle` | Chat — `WatchStore.startReply(to:in:)` catch | Releases task; no success haptic; no network-error UI in this demo |
 | `awaitingApproval` → Run / Reject / Allow for This Chat / confirmed Always Allow → `idle` | Chat — `WatchStore.approve(_:in:)`; Fixtures — `approve(_:in:)` | Removes pending approval and replaces it with a local decision receipt; runs nothing |
 | `idle` after approval resolved → repeated approval choice → `idle` | Fixtures — `DemoWatchConversationSource.approve(_:in:)` | No pending row, so no change |
-| any chat state → appear → same chat state | Chat — `WatchStore.markRead(_:)`; Fixtures — `markRead(_:)` | Clears badge and promotes that bot in roster order |
+| any chat state → appear → same chat state | Chat — `WatchStore.markRead(_:)`; Fixtures — `markRead(_:)` | Clears badge and promotes that bot to the top of the roster |
 | any chat state → Back / navigate away → same chat state | Chat — store-owned task in `startReply(to:in:)` | Reply continues locally; dictation cancellation is separate |
 | main or thread content → send / delta in another conversation → same content | Fixtures — `send(_:in:)`, `appendReply(_:in:)` | Dictionary keys isolate main and thread messages; initial thread counts remain demo metadata |
 
@@ -97,14 +96,14 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 | State → event → state | Code file and symbol | Effect / guard |
 | --- | --- | --- |
 | not initialized → view/model init → `idle` | Dictation — `WatchDictation.phase` | No task or callback |
-| `idle` / `cancelled` / `sent` → Mic → `listening` | UI — `WatchChatView.composer`; Dictation — `start(send:)` | Invalidates previous generation via `cancel()`, resets reducer, stores callback, starts event stream |
+| `idle` / `cancelled` / `sent` → Mic → `listening` | UI — `WatchChatView.composer(scrollToBottom:)`; Dictation — `start(send:)` | Invalidates previous generation via `cancel()`, resets reducer, stores callback, starts event stream |
 | any active take → programmatic `start` → `cancelled` then `listening` | Dictation — `start(send:)`, `cancel()` | Synchronous cleanup outcome is transient; old completion cannot send |
 | `listening` → speech event → `listening` | Dictation — `start(send:)` event loop; Audio abstraction — `WatchSilenceCountdown.apply(_:)` | Updates level and resets silence to zero |
 | `listening` → silence event → `countingDown` | Dictation — `start(send:)` event loop | Starts the two-second ring |
 | `countingDown` → silence below two seconds → `countingDown` | Dictation — `start(send:)`; Audio abstraction — `WatchSilenceCountdown` | Accumulates nonnegative elapsed silence; progress clamped to 0...1 |
 | `countingDown` → renewed speech → `listening` | Dictation — `start(send:)` event loop | Resets ring completely |
 | `countingDown` → accumulated silence reaches two seconds → `transcribing` | Dictation — event loop → `finish()` | Cancels level stream; requests one async demo transcript |
-| `listening` / `countingDown` → up-arrow Send → `transcribing` | UI — `composer`; Dictation — `finish()` | Same path as auto-send |
+| `listening` / `countingDown` → up-arrow Send (prominent glass, ring = silence countdown) → `transcribing` | UI — `composer`; Dictation — `finish()` | Same path as auto-send. The bubble shows only the waveform; the "Sending after silence…" and "Demo · no audio" captions are gone |
 | `transcribing` → transcript succeeds → `sent` | Dictation — `finish()` task | Clears callback/task before invoking callback once; UI sends fixture text into the same conversation |
 | `listening` / `countingDown` / `transcribing` → X → `cancelled` | UI — `composer`; Dictation — `cancel()` | Cancels task, increments generation, discards callback, removes bubble; sends nothing |
 | any phase → chat disappears / Back → `cancelled` | UI — `WatchChatView.body.onDisappear`; Dictation — `cancel()` | Cleanup also applies to an idle/sent model being discarded |
@@ -120,27 +119,24 @@ The presentation enum prevents independent booleans from showing competing sheet
 
 | State → event → state | Code file and symbol | Effect / guard |
 | --- | --- | --- |
-| presentation `none` → Write → `write` | UI — `WatchChatView.composer`, computed `writing` | System TextField sheet |
-| `write` → edit text → `write` | UI — TextField binding in `WatchChatView.body` | Draft only, no send |
-| `write` → Done with nonempty draft → `none` | UI — `sendDraft()` | Calls store Send, clears draft and requests bottom scroll |
-| `write` → Done with empty draft → `write` | UI — Done disabled predicate | No send |
-| `write` → Cancel / system close → `none` | UI — `writing`, `presenting(_:)` | Keeps typed draft; sends nothing |
-| `none` → bot initial → `chatMenu` | UI — `composer`, computed `chatActions` | Native watch confirmation dialog (SwiftUI Menu is unavailable on watchOS) |
-| `chatMenu` → New Chat → `none` + new chat route | UI — Chat dialog in `WatchChatView.body`, root `open` closure | Native dialog dismisses after action |
-| `chatMenu` → Simulate reply → `none` + working if idle | UI — Chat dialog; Chat — `send(_:in:)` | Same guarded send path |
+| presentation `none` → keyboard button → OS text input (no app state) | UI — `WatchChatView.composer(scrollToBottom:)`, `TextFieldLink` | The system input opens at once; the app has no intermediate Write screen, draft or presentation case |
+| OS text input → Done with text → presentation `none` + chat `working` | UI — `TextFieldLink` `onSubmit`; Chat — `store.send(_:in:)` | Sends once and requests bottom scroll; whitespace-only text is dropped by the store |
+| OS text input → Cancel / dismissal → presentation `none` | UI — `TextFieldLink` (no callback) | Sends nothing |
+| `none` → avatar tap → `none` | UI — `composer`, `WatchAvatarView` | The bar's avatar is a bot marker only, not a button |
 | `none` → approval More… → `approvalOptions` | UI — `messageView(_:)`, computed `moreApproval` | No decision yet |
 | `approvalOptions` → Allow for This Chat → `none` + chat idle | UI — More dialog; Chat — `approve(_:in:)` | Demo decision only |
 | `approvalOptions` → Always Allow… → `none` then `alwaysAllowConfirmation` | UI — More dialog Task, computed `confirmAlways` | 500 ms presentation handoff, no permission yet |
 | `alwaysAllowConfirmation` → Always Allow → `none` + chat idle | UI — Always Allow dialog; Chat — `approve(_:in:)` | Confirmed local receipt only |
 | `none` → table / code / image tap → `phoneHint` | UI — `messageView(_:)`, computed `phoneHint` | Explains manual iPhone opening; no handoff implementation |
 | `phoneHint` → OK → `none` | UI — alert, `presenting(_:)` | Dismiss only |
-| any presentation → Cancel / native dismissal → `none` | UI — `presenting(_:)` and explicit Write Cancel | Outgoing dismissal cannot clear a different current presentation |
+| any presentation → Cancel / native dismissal → `none` | UI — `presenting(_:)` | Outgoing dismissal cannot clear a different current presentation |
 | presentation `none` → normal transcript scroll / reply delta → `none` | UI — `WatchChatView.body` | No modal side effect |
 | scroll uninitialized → view init → `atEnd` | UI — `scrollState` | Re-evaluated by actual geometry on first layout |
-| `atEnd` → scroll up / content grows beyond 70 pt remaining → `moreBelow` | UI — `onScrollGeometryChange` | Shows arrow only when normal composer is visible |
-| `moreBelow` → geometry within 70 pt of end → `atEnd` | UI — `onScrollGeometryChange` | Hides arrow |
-| `moreBelow` → down-arrow → `atEnd` once scroll settles | UI — floating down-arrow action, geometry callback | `ScrollViewReader.scrollTo("bottom")`; end marker includes composer clearance |
-| either scroll state → typed / transcribed Send → geometry-derived state | UI — `sendDraft()`, dictation callback, `scrollRequest.onChange` | Requests end scroll after 150 ms |
+| `atEnd` → scroll up / content grows beyond the bar clearance (66 pt) remaining → `moreBelow` | UI — `onScrollGeometryChange` | Swaps the bar's avatar for the down-arrow, only when the normal composer is visible |
+| `moreBelow` → geometry within the clearance of the end → `atEnd` | UI — `onScrollGeometryChange` | Avatar returns |
+| `moreBelow` → down-arrow → `atEnd` once scroll settles | UI — down-arrow in `composer(scrollToBottom:)`, geometry callback | `ScrollViewReader.scrollTo("bottom")`; the end marker keeps the last message fully above the bar (`chat-bottom.png`); the arrow sits in the bar, so it never covers text or buttons |
+| chat `working` / `streaming` → reply grows → geometry-derived state | UI — `onChange` of the last message text, `.defaultScrollAnchor(.bottom, for: .sizeChanges)` | Follows the reply to the end while it is being written |
+| either scroll state → typed / transcribed Send → geometry-derived state | UI — `TextFieldLink` `onSubmit`, dictation callback, `scrollRequest.onChange` | Requests end scroll after 150 ms |
 | either scroll state → active dictation phase change → geometry-derived state | UI — `dictation.phase.onChange` | Keeps full waveform/countdown/transcribing bubble above composer |
 | either scroll state → DEBUG details / working → geometry-derived state | UI — `WatchChatView.body.onAppear` | Real message or end marker scroll after 500 ms |
 
@@ -148,7 +144,7 @@ The presentation enum prevents independent booleans from showing competing sheet
 
 - `WatchMessageBlock.text` and `.onPhone` are pure formatter outputs, not asynchronous application states. `WatchMessageFormatter.blocks(_:)` folds fenced code and tables; prose remains text. `chat-table.png`, `chat-code.png` show the folded outputs. `WatchAttachment.image` / `.file` similarly describe content, not a media-loading lifecycle; images are bundled.
 - Widget `OpenHQProvider` has one static timeline entry and `.never` refresh. Placeholder, gallery snapshot and face rendering are WidgetKit-owned presentations, not an app connection state. The circular complication and a real tap were exercised; the app opened its bots list. A direct simulator `openurl` attempt was rejected by the watch simulator's LaunchServices, so the real complication tap, not that unsupported shortcut, is the launcher evidence.
-- System keyboard/dictation choices **inside the system TextField** and clock-face editing are OS-owned states. They are not falsely modeled as app-controlled states. The app's microphone never opens system dictation.
+- System keyboard/dictation choices **inside the system `TextFieldLink` input** and clock-face editing are OS-owned states. They are not falsely modeled as app-controlled states. The app's microphone never opens system dictation.
 - No real signed-in account state, loading roster, reconnect, request expiry, server rejection, media loading failure, audio recording permission or production transcription error screen exists in phase one. These require explicit new states and transitions in phase two, rather than pretending demo success proves them.
 - The current `sent` callback is admitted only in an idle chat. The UI disables normal input while working/streaming or awaiting approval. No queue, stop button or remote approval race is claimed.
 - Pending approval has no automatic exit in the demo; all user choice exits remain available. A production source must supply expiry and cross-client resolution events.

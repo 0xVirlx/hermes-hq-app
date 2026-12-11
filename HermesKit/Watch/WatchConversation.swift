@@ -4,9 +4,18 @@ import Foundation
 nonisolated struct WatchBot: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
-    var preview: String
+    /// Demo: a bundled image. Phase two: the bot's own avatar from the server. `nil` falls back to the initial.
+    var avatar: WatchAvatar? = nil
     var unread: Int
     var activity: Int
+    var initial: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased() }
+}
+
+nonisolated enum WatchAvatar: Hashable, Sendable {
+    /// An image in the watch app's asset catalog (demo data).
+    case asset(String)
+    /// A server-provided avatar; the UI loads it and shows the initial until it arrives.
+    case remote(URL)
 }
 
 nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
@@ -31,6 +40,69 @@ nonisolated enum WatchMessageBlock: Equatable, Sendable {
 
 /// Keep prose intact; never attempt to squeeze code or a table onto a watch.
 nonisolated enum WatchMessageFormatter {
+    /// Inline Markdown with unfinished markers removed, so a streaming reply never shows a raw `**` or `` ` ``
+    /// before its closing marker arrives. Finished pairs are kept untouched. Code spans are left as they are.
+    static func displayMarkdown(_ text: String) -> String {
+        let chars = Array(text)
+        struct Marker { var token: String; var start: Int; var length: Int }
+        var open: [Marker] = []
+        var drop = Set<Int>()
+        var inCode: Marker?
+        var index = 0
+        func alnum(_ i: Int) -> Bool { chars.indices.contains(i) && (chars[i].isLetter || chars[i].isNumber) }
+        func lineStart(_ i: Int) -> Bool {
+            var j = i - 1
+            while j >= 0, chars[j] == " " || chars[j] == "\t" { j -= 1 }
+            return j < 0 || chars[j] == "\n"
+        }
+        while index < chars.count {
+            let char = chars[index]
+            if char == "\\" { index += 2; continue }
+            if char == "`" {
+                var end = index
+                while end < chars.count, chars[end] == "`" { end += 1 }
+                let marker = Marker(token: String(chars[index..<end]), start: index, length: end - index)
+                if let code = inCode { if code.token == marker.token { inCode = nil } }
+                else { inCode = marker }
+                index = end
+                continue
+            }
+            if inCode != nil || !"*_~".contains(char) { index += 1; continue }
+            var end = index
+            while end < chars.count, chars[end] == char { end += 1 }
+            let run = end - index
+            // A list bullet, or an underscore inside a word, is not emphasis.
+            if (char == "*" && run == 1 && lineStart(index) && end < chars.count && chars[end] == " ")
+                || (char == "_" && alnum(index - 1) && alnum(end)) {
+                index = end
+                continue
+            }
+            var position = index
+            var remaining = run
+            while remaining > 0 {
+                let length = char == "~" ? (remaining >= 2 ? 2 : 0) : (remaining >= 2 ? 2 : 1)
+                if length == 0 { break }
+                let token = String(repeating: char, count: length)
+                let canClose = position > 0 && !chars[position - 1].isWhitespace
+                let canOpen = end >= chars.count || !chars[end].isWhitespace
+                if canClose, let at = open.lastIndex(where: { $0.token == token }) {
+                    // Anything opened inside the pair that never closed is dropped.
+                    for inner in open[(at + 1)...] { drop.formUnion(inner.start..<(inner.start + inner.length)) }
+                    open.removeSubrange(at...)
+                } else if canOpen {
+                    open.append(Marker(token: token, start: position, length: length))
+                }
+                position += length
+                remaining -= length
+            }
+            index = end
+        }
+        for marker in open { drop.formUnion(marker.start..<(marker.start + marker.length)) }
+        if let code = inCode { drop.formUnion(code.start..<(code.start + code.length)) }
+        guard !drop.isEmpty else { return text }
+        return String(chars.enumerated().compactMap { drop.contains($0.offset) ? nil : $0.element })
+    }
+
     static func blocks(_ markdown: String) -> [WatchMessageBlock] {
         let lines = markdown.components(separatedBy: .newlines)
         var result: [WatchMessageBlock] = []
@@ -75,6 +147,8 @@ nonisolated enum WatchMessageFormatter {
 
 /// Phase two supplies an account-scoped implementation. No credentials or transport in this projection.
 @MainActor protocol WatchConversationSource {
+    /// The account or gateway the roster belongs to, shown beside the clock. The demo is "Demo".
+    var environmentName: String { get }
     var bots: [WatchBot] { get }
     func messages(in conversation: String) -> [WatchMessage]
     func send(_ text: String, in conversation: String)
@@ -86,10 +160,11 @@ nonisolated enum WatchMessageFormatter {
 }
 
 @MainActor final class DemoWatchConversationSource: WatchConversationSource {
+    let environmentName = "Demo"
     private(set) var bots: [WatchBot] = [
-        .init(id: "atlas", name: "Atlas", preview: "Your weekend plan is ready.", unread: 2, activity: 3),
-        .init(id: "nova", name: "Nova", preview: "Can I run this command?", unread: 1, activity: 2),
-        .init(id: "scout", name: "Scout", preview: "The trail notes are ready.", unread: 0, activity: 1)
+        .init(id: "atlas", name: "Atlas", avatar: .asset("AvatarAtlas"), unread: 2, activity: 3),
+        .init(id: "nova", name: "Nova", avatar: .asset("AvatarNova"), unread: 1, activity: 2),
+        .init(id: "scout", name: "Scout", avatar: .asset("AvatarScout"), unread: 0, activity: 1)
     ]
     private var conversations: [String: [WatchMessage]] = [
         "atlas": [
@@ -135,7 +210,6 @@ nonisolated enum WatchMessageFormatter {
     func send(_ text: String, in conversation: String) {
         conversations[conversation, default: []].append(.init(id: UUID().uuidString, isUser: true, text: text))
         if let index = bots.firstIndex(where: { $0.id == conversation }) {
-            bots[index].preview = text
             bots[index].activity = (bots.map(\.activity).max() ?? 0) + 1
         }
     }
@@ -164,7 +238,6 @@ nonisolated enum WatchMessageFormatter {
         } else {
             conversations[conversation, default: []].append(message)
         }
-        if let index = bots.firstIndex(where: { $0.id == conversation }) { bots[index].preview = message.text }
     }
     func approve(_ choice: String, in conversation: String) {
         guard let index = conversations[conversation]?.firstIndex(where: \.approval) else { return }
