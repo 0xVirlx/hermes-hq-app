@@ -119,9 +119,13 @@ private struct WatchRootView: View {
                         .accessibilityIdentifier("watch.signin")
                 }
             }
-            // The environment (account or gateway) takes the system title slot beside the clock.
-            .navigationTitle(store.environmentName)
-            .navigationBarTitleDisplayMode(.inline)
+            // The environment (account or gateway) sits on the clock's row, on the left.
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Text(store.environmentName).font(.footnote).foregroundStyle(Color.white.opacity(0.6))
+                        .accessibilityIdentifier("watch.environment")
+                }
+            }
             .navigationDestination(for: WatchRoute.self) { route in
                 WatchChatView(store: store, route: route) { path.append($0) }
             }
@@ -177,18 +181,10 @@ private struct WatchChatView: View {
         get { presentation == .phoneHint }
         nonmutating set { presentation = newValue ? .phoneHint : .none }
     }
-    private var confirmAlways: Bool {
-        get { presentation == .alwaysAllowConfirmation }
-        nonmutating set { presentation = newValue ? .alwaysAllowConfirmation : .none }
-    }
-    private var moreApproval: Bool {
-        get { presentation == .approvalOptions }
-        nonmutating set { presentation = newValue ? .approvalOptions : .none }
-    }
     private func presenting(_ value: WatchChatPresentation) -> Binding<Bool> {
         Binding(get: { presentation == value }, set: { showing in
             if showing { presentation = value }
-            else if presentation == value { presentation = .none }
+            else { presentation = presentation.dismissing(value) }
         })
     }
     @State private var dictation = WatchDictation()
@@ -258,6 +254,8 @@ private struct WatchChatView: View {
                 Task { try? await Task.sleep(for: .milliseconds(150)); reader.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
+            // The card becomes a taller receipt: keep it clear of the bottom bar.
+            .onChange(of: store.pendingApproval(in: route.conversation) == nil) { scrollRequest += 1 }
             .onChange(of: store.messages(in: route.conversation).last?.text) {
                 // Follow a reply while it is being written.
                 if store.working.contains(route.conversation) { scrollRequest += 1 }
@@ -296,23 +294,91 @@ private struct WatchChatView: View {
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
         } message: { Text("Open this chat in Hermes HQ on your iPhone. This demo does not transfer content.") }
+        .sheet(isPresented: Binding(
+            get: { presentation.isApprovalSheet && store.pendingApproval(in: route.conversation) != nil },
+            set: { if !$0 && presentation.isApprovalSheet { presentation = .none } }
+        )) {
+            if let message = store.pendingApproval(in: route.conversation) { approvalSheet(message) }
+        }
+    }
+
+    /// A compact request: tapping it opens the approval sheet. It carries no decision buttons.
+    private func approvalCard(_ message: WatchMessage) -> some View {
+        Button { presentation = .approvalSheet } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill").font(.body).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Approval needed").font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(message.commandSummary).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .contentShape(RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 18))
+        .accessibilityLabel("Approval needed")
+        .accessibilityHint("Opens the request")
+        .accessibilityIdentifier("watch.approval.card")
+    }
+
+    /// Full-screen request: the whole command, then the decisions. No chat bar here, so nothing is covered.
+    private func approvalSheet(_ message: WatchMessage) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Approval needed", systemImage: "exclamationmark.shield.fill")
+                        .font(.headline).foregroundStyle(.orange)
+                    Text(message.text).font(.footnote)
+                    Text(message.command ?? "").font(.caption.monospaced())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
+                    Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
+                    Button { decide(.runOnce) } label: { Text(WatchApprovalChoice.runOnce.buttonTitle).frame(maxWidth: .infinity) }
+                        .buttonStyle(.glassProminent).tint(WatchPalette.strong)
+                        .accessibilityIdentifier("watch.approval.run")
+                    Button(role: .destructive) { decide(.reject) } label: { Text(WatchApprovalChoice.reject.buttonTitle).frame(maxWidth: .infinity) }
+                        .buttonStyle(.glass).tint(.red)
+                        .accessibilityIdentifier("watch.approval.reject")
+                    Button { presentation = .approvalOptions } label: { Text("More…").frame(maxWidth: .infinity) }
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("watch.approval.more")
+                }
+                .buttonBorderShape(.capsule)
+                .padding(.horizontal, 4).padding(.bottom, 6)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+        }
         .confirmationDialog("More…", isPresented: presenting(.approvalOptions), titleVisibility: .visible) {
-            Button("Allow for This Chat") { store.approve("Allowed for This Chat", in: route.conversation) }
+            Button(WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
             Button("Always Allow…") {
                 Task {
                     try? await Task.sleep(for: .milliseconds(500))
-                    confirmAlways = true
+                    if presentation.isApprovalSheet { presentation = .alwaysAllowConfirmation }
                 }
             }
             Button("Cancel", role: .cancel) { }
         }
         .confirmationDialog("Always Allow This Command?", isPresented: presenting(.alwaysAllowConfirmation), titleVisibility: .visible) {
-            Button("Always Allow", role: .destructive) { store.approve("Always Allowed", in: route.conversation) }
+            Button(WatchApprovalChoice.alwaysAllow.buttonTitle, role: .destructive) { decide(.alwaysAllow) }
             Button("Cancel", role: .cancel) { }
         } message: { Text("Demo only. No permission is saved and nothing is run.") }
     }
 
-    private func messageView(_ message: WatchMessage) -> some View {
+    private func decide(_ choice: WatchApprovalChoice) {
+        presentation = .none
+        store.approve(choice, in: route.conversation)
+    }
+
+    @ViewBuilder private func messageView(_ message: WatchMessage) -> some View {
+        if message.approval { approvalCard(message).padding(.trailing, 0) } else { bubble(message) }
+    }
+
+    private func bubble(_ message: WatchMessage) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if message.isUser {
                 Text("You").font(.caption2.bold()).foregroundStyle(.secondary)
@@ -357,22 +423,12 @@ private struct WatchChatView: View {
                 .buttonStyle(.glass).buttonBorderShape(.capsule)
                 .accessibilityIdentifier("watch.thread")
             }
-            if message.approval {
-                Text("printf 'Demo ready\\n'").font(.caption.monospaced()).fixedSize(horizontal: false, vertical: true)
-                Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
-                Button { store.approve("Run Once", in: route.conversation) } label: { Text("Run").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent).tint(WatchPalette.strong)
-                Button { moreApproval = true } label: { Text("More…").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glass)
-                Button(role: .destructive) { store.approve("Rejected", in: route.conversation) } label: { Text("Reject").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glass).tint(.red)
-            }
         }
         .buttonBorderShape(.capsule)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .glassEffect(message.isUser ? .regular.tint(WatchPalette.strong.opacity(0.8)) : .regular, in: RoundedRectangle(cornerRadius: 18))
-        .padding(message.isUser ? .leading : .trailing, message.approval ? 0 : 14)
+        .padding(message.isUser ? .leading : .trailing, 14)
     }
 
     /// Keyboard (opens the system text input at once), the bot's avatar, and the microphone, as one glass group.

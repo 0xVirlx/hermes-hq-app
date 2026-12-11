@@ -4,7 +4,7 @@ This is the **phase-one offline demo**, not an authentication/transport state ma
 
 Code key:
 
-- **States**: `HermesKit/Watch/WatchState.swift` — `WatchAppState`, `WatchChatState`, `WatchChatPresentation`, `WatchScrollState`.
+- **States**: `HermesKit/Watch/WatchState.swift` — `WatchAppState`, `WatchChatState`, `WatchChatPresentation` (with `isApprovalSheet`, `dismissing(_:)`), `WatchScrollState`, `WatchApprovalChoice`.
 - **UI**: `WatchApp/HermesWatchApp.swift` — `WatchRootView`, `WatchRoute`, `WatchChatView`, `WatchSignInView`, `WatchBotTile`, `WatchAvatarView`. All buttons, bubbles, pills and the bottom bar use Liquid Glass (`.buttonStyle(.glass)` / `.glassProminent`, `.glassEffect`, `GlassEffectContainer`).
 - **Chat**: `WatchApp/WatchStore.swift` — `WatchStore`.
 - **Dictation**: `WatchApp/WatchDictationController.swift` — `WatchDictation`, `WatchDictation.Phase`.
@@ -18,7 +18,7 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 
 | Region | Enum state | Screenshot | Exit / terminal status |
 | --- | --- | --- | --- |
-| Application | `WatchAppState.bots` | `bots.png` | Sign-in preview, navigation, or relaunch; not terminal |
+| Application | `WatchAppState.bots` | `bots.png` (environment name "Demo" top-left, in the clock's row) | Sign-in preview, navigation, or relaunch; not terminal |
 | Application | `.signedOut` | `signin.png` | Done / system close returns to the **demo**, not a successful sign-in; real account transfer is deliberately absent |
 | Navigation | `WatchRoute.bots` | `bots.png`, `bots-scrolled.png` | Tap a bot; represented by `path.isEmpty`, projected by `WatchRootView.navigationState` |
 | Navigation | `.chat(bot:conversation:title:)` | `chat-reading.png`, `chat-bottom.png`, `chat-table.png`, `chat-code.png`, `media-thread-link.png`, `new-chat.png` | Back, thread, New Chat (toolbar), launcher URL |
@@ -26,16 +26,17 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Chat | `WatchChatState.idle` | `chat-reading.png`, `dict-sent.png` | Send → working; no background timeout |
 | Chat | `.working` | `working.png` | First delta → streaming; task error/cancellation → idle |
 | Chat | `.streaming` | `streaming.png` | End → idle; error/cancellation → idle |
-| Chat | `.awaitingApproval` | `approval.png`, `approval-run.png`, `approval-more-visible.png`, `approval-reject-visible.png`, `approval-resolved.png` | One of the approval actions → idle; no demo expiry |
+| Chat | `.awaitingApproval` | `approval-card.png`, `approval-dismissed.png` | The chat shows only the compact approval card. A decision made in the sheet → idle (`approval-resolved.png`); closing the sheet leaves this state; no demo expiry |
 | Dictation | `WatchDictation.Phase.idle` | `chat-reading.png` | Mic starts capture; initialization-only baseline |
 | Dictation | `.listening` | `dict-listening.png` | Silence, manual Send, Cancel or Back |
 | Dictation | `.countingDown` | `dict-countdown.png` | More speech resets; two seconds of silence auto-sends; Send / Cancel / Back |
 | Dictation | `.transcribing` | `dict-transcribing.png` | Success → sent; Cancel / Back / error → cancelled |
 | Dictation | `.cancelled` | `dict-cancelled.png` | **Quiescent end of this take**, not absorbing: Mic starts another take; no message is added |
 | Dictation | `.sent` | `dict-sent.png` | **Quiescent end of this take**, not absorbing: after chat settles Mic starts another take |
-| Presentation | `WatchChatPresentation.none` | `chat-reading.png` | Approval More, media / table / code control (Write and New Chat are not presentations: see below) |
-| Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel, system dismissal |
-| Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel, system dismissal |
+| Presentation | `WatchChatPresentation.none` | `chat-reading.png`, `approval-card.png` | Approval card, media / table / code control (Write and New Chat are not presentations: see below) |
+| Presentation | `.approvalSheet` | `approval-sheet.png` (top), `approval-sheet-buttons.png` (scrolled to Run / Reject / More…) | Run, Reject, More…, close (X) / system dismissal. Full-screen system `.sheet` without the chat bar |
+| Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet, which stays up |
+| Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet |
 | Presentation | `.phoneHint` | `phone-hint.png` | OK / system dismissal; no transfer is performed |
 | Scroll | `WatchScrollState.atEnd` | `chat-bottom.png` | Scroll upward or content growth beyond the threshold |
 | Scroll | `.moreBelow` | `chat-reading.png` | Scroll / down-arrow to the end; the arrow takes the bar's centre slot (in place of the bot avatar) and is hidden while dictation has a bubble |
@@ -83,7 +84,7 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 | `streaming` → next word → `streaming` | Fixtures — `reply(to:in:)`; Chat — `startReply(to:in:)`; Fixtures — `appendReply(_:in:)` | Replaces the same reply ID, bumps the revision; the view renders it through `WatchMessageFormatter.displayMarkdown`, so an unclosed `**`, `*`, `_`, `~~` or backtick is hidden until its pair arrives (`streaming.png`); demo source owns the 90 ms word delay |
 | `streaming` → final word settled → `idle` | Chat — `WatchStore.startReply(to:in:)` | Releases task and requests WatchKit `.success` haptic |
 | `working` / `streaming` → task cancellation or thrown error → `idle` | Chat — `WatchStore.startReply(to:in:)` catch | Releases task; no success haptic; no network-error UI in this demo |
-| `awaitingApproval` → Run / Reject / Allow for This Chat / confirmed Always Allow → `idle` | Chat — `WatchStore.approve(_:in:)`; Fixtures — `approve(_:in:)` | Removes pending approval and replaces it with a local decision receipt; runs nothing |
+| `awaitingApproval` → Run / Reject / Allow for This Chat / confirmed Always Allow (all in the sheet) → `idle` | Chat — `WatchStore.approve(_:in:)`; Fixtures — `approve(_:in:)` | Removes pending approval and replaces it with a local decision receipt; runs nothing |
 | `idle` after approval resolved → repeated approval choice → `idle` | Fixtures — `DemoWatchConversationSource.approve(_:in:)` | No pending row, so no change |
 | any chat state → appear → same chat state | Chat — `WatchStore.markRead(_:)`; Fixtures — `markRead(_:)` | Clears badge and promotes that bot to the top of the roster |
 | any chat state → Back / navigate away → same chat state | Chat — store-owned task in `startReply(to:in:)` | Reply continues locally; dictation cancellation is separate |
@@ -123,13 +124,18 @@ The presentation enum prevents independent booleans from showing competing sheet
 | OS text input → Done with text → presentation `none` + chat `working` | UI — `TextFieldLink` `onSubmit`; Chat — `store.send(_:in:)` | Sends once and requests bottom scroll; whitespace-only text is dropped by the store |
 | OS text input → Cancel / dismissal → presentation `none` | UI — `TextFieldLink` (no callback) | Sends nothing |
 | `none` → avatar tap → `none` | UI — `composer`, `WatchAvatarView` | The bar's avatar is a bot marker only, not a button |
-| `none` → approval More… → `approvalOptions` | UI — `messageView(_:)`, computed `moreApproval` | No decision yet |
-| `approvalOptions` → Allow for This Chat → `none` + chat idle | UI — More dialog; Chat — `approve(_:in:)` | Demo decision only |
-| `approvalOptions` → Always Allow… → `none` then `alwaysAllowConfirmation` | UI — More dialog Task, computed `confirmAlways` | 500 ms presentation handoff, no permission yet |
-| `alwaysAllowConfirmation` → Always Allow → `none` + chat idle | UI — Always Allow dialog; Chat — `approve(_:in:)` | Confirmed local receipt only |
+| `none` → tap approval card → `approvalSheet` | UI — `WatchChatView.approvalCard(_:)` (`watch.approval.card`) | Only while a request is pending; the card has no decision buttons |
+| `approvalSheet` → Run / Reject → `none` + chat idle | UI — `approvalSheet(_:)`, `decide(_:)`; Chat — `approve(_:in:)` | Sheet closes, the card is replaced by a receipt line, the chat scrolls clear of the bar. Demo decision only |
+| `approvalSheet` → close (X) / swipe-away → `none`, chat stays `awaitingApproval` | UI — sheet binding in `WatchChatView.body`; `WatchChatPresentation.dismissing(_:)` | No decision; the card remains (`approval-dismissed.png`) |
+| `approvalSheet` → More… → `approvalOptions` | UI — `approvalSheet(_:)` | No decision yet; the sheet stays visible because `isApprovalSheet` covers the dialogs |
+| `approvalOptions` → Allow for This Chat → `none` + chat idle | UI — More dialog; `decide(_:)` | Demo decision only |
+| `approvalOptions` → Always Allow… → `alwaysAllowConfirmation` | UI — More dialog Task | 500 ms handoff between dialogs, no permission yet; skipped if the sheet was closed meanwhile |
+| `approvalOptions` / `alwaysAllowConfirmation` → Cancel / dismissal → `approvalSheet` | UI — `presenting(_:)`, `WatchChatPresentation.dismissing(_:)` | Back to the sheet with the request still pending |
+| `alwaysAllowConfirmation` → Always Allow → `none` + chat idle | UI — Always Allow dialog; `decide(_:)` | Confirmed local receipt only |
+| pending request disappears while the sheet is open → `none` | UI — sheet binding requires `pendingApproval(in:)` | A production source's remote resolution would close the sheet the same way |
 | `none` → table / code / image tap → `phoneHint` | UI — `messageView(_:)`, computed `phoneHint` | Explains manual iPhone opening; no handoff implementation |
 | `phoneHint` → OK → `none` | UI — alert, `presenting(_:)` | Dismiss only |
-| any presentation → Cancel / native dismissal → `none` | UI — `presenting(_:)` | Outgoing dismissal cannot clear a different current presentation |
+| `phoneHint` → system dismissal → `none` | UI — `presenting(_:)` | Outgoing dismissal cannot clear a different current presentation (`dismissing(_:)` ignores it) |
 | presentation `none` → normal transcript scroll / reply delta → `none` | UI — `WatchChatView.body` | No modal side effect |
 | scroll uninitialized → view init → `atEnd` | UI — `scrollState` | Re-evaluated by actual geometry on first layout |
 | `atEnd` → scroll up / content grows beyond the bar clearance (66 pt) remaining → `moreBelow` | UI — `onScrollGeometryChange` | Swaps the bar's avatar for the down-arrow, only when the normal composer is visible |

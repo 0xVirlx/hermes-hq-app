@@ -26,6 +26,14 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var threadID: String? = nil
     var replies: Int = 0
     var approval: Bool = false
+    /// The full command a pending approval asks to run.
+    var command: String? = nil
+
+    /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
+    var commandSummary: String {
+        let first = (command ?? "").split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return first.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 }
 
 nonisolated enum WatchAttachment: Hashable, Sendable {
@@ -197,7 +205,7 @@ nonisolated enum WatchMessageFormatter {
             The full table and code are easier to read on your iPhone.
             """)
         ],
-        "nova": [.init(id: "approval", isUser: false, text: "Run this command?", approval: true)],
+        "nova": [.init(id: "approval", isUser: false, text: "Run this command?", approval: true, command: "cd /tmp/demo && printf 'Demo ready\\n' && ls -la ./build | head -20 && echo 'All done'")],
         "scout": [.init(id: "scout-note", isUser: false, text: "**Trail notes**\n\nTake the shorter loop for a gentle afternoon. The viewpoint is a good place for a break.")],
         "weekend-thread": [
             .init(id: "thread-1", isUser: true, text: "What should I pack?"),

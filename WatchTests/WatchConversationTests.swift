@@ -39,6 +39,35 @@ import Testing
         #expect(source.messages(in: "nova").first?.approval == false)
         #expect(source.messages(in: "nova").first?.text == "Demo decision: Rejected. Nothing was run.")
     }
+    @Test @MainActor func approvalCardShowsOnlyFirstLineOfTheCommand() {
+        let message = WatchMessage(id: "a", isUser: false, text: "?", approval: true, command: "ls   -la\n  rm -rf ./x")
+        #expect(message.commandSummary == "ls -la")
+        #expect(WatchMessage(id: "b", isUser: false, text: "").commandSummary == "")
+        let nova = DemoWatchConversationSource().messages(in: "nova").first
+        #expect(nova?.command?.contains("ls -la") == true)
+    }
+    @Test func approvalSheetKeepsItsDialogsAndFallsBackToTheSheet() {
+        typealias P = WatchChatPresentation
+        #expect(P.approvalSheet.isApprovalSheet && P.approvalOptions.isApprovalSheet && P.alwaysAllowConfirmation.isApprovalSheet)
+        #expect(!P.none.isApprovalSheet && !P.phoneHint.isApprovalSheet)
+        // Closing a dialog without a choice returns to the sheet; closing the sheet leaves the request pending.
+        #expect(P.approvalOptions.dismissing(.approvalOptions) == .approvalSheet)
+        #expect(P.alwaysAllowConfirmation.dismissing(.alwaysAllowConfirmation) == .approvalSheet)
+        #expect(P.approvalSheet.dismissing(.approvalSheet) == .none)
+        // A late dismissal of something no longer shown changes nothing.
+        #expect(P.approvalSheet.dismissing(.approvalOptions) == .approvalSheet)
+        #expect(P.none.dismissing(.alwaysAllowConfirmation) == .none)
+    }
+    @Test @MainActor func approvalChoicesUsePhoneWordingAndLeaveAReceipt() {
+        #expect(WatchApprovalChoice.runOnce.buttonTitle == "Run")
+        #expect(WatchApprovalChoice.reject.buttonTitle == "Reject")
+        #expect(WatchApprovalChoice.allowForChat.buttonTitle == "Allow for This Chat")
+        let store = WatchStore()
+        #expect(store.pendingApproval(in: "nova") != nil)
+        store.approve(.allowForChat, in: "nova")
+        #expect(store.pendingApproval(in: "nova") == nil)
+        #expect(store.messages(in: "nova").first?.text == "Demo decision: Allowed for This Chat. Nothing was run.")
+    }
     @Test func silenceCountdownAndSpeechReset() {
         var countdown = WatchSilenceCountdown()
         countdown.apply(.silence(1))

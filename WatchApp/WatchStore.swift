@@ -31,6 +31,9 @@ import WatchKit
         source.approve(choice, in: conversation)
         revision += 1
     }
+    func approve(_ choice: WatchApprovalChoice, in conversation: String) { approve(choice.receiptName, in: conversation) }
+    /// The request still waiting for a decision in this chat.
+    func pendingApproval(in conversation: String) -> WatchMessage? { messages(in: conversation).first(where: \.approval) }
     func send(_ text: String, in conversation: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, state(in: conversation) == .idle else { return }
