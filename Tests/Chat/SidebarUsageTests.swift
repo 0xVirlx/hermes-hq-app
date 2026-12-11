@@ -615,4 +615,58 @@ import Testing
         await engine.waitForIdle()
         #expect(engine.rows.rows.map(\.title) == ["Nous"])
     }
+
+    // MARK: [provider-off] switched-off providers (#1164)
+
+    private var plans: [UsageBlock] {
+        [block("openai-codex", gauges: [gauge("Session", 0.5)]),
+         block("anthropic", gauges: [gauge("Session", 0.6)])]
+    }
+
+    private func off(_ providers: String...) -> ProviderPrefs {
+        var prefs = ProviderPrefs()
+        prefs.setOff(true, providers: providers)
+        return prefs
+    }
+
+    @Test func aProviderSwitchedOffHasNoRowAndComesBackWhenOn() {
+        var prefs = off("openai-codex")
+        #expect(SidebarUsage.shown(plans, prefs: prefs).map(\.provider) == ["anthropic"])
+        #expect(SidebarUsage.rows(SidebarUsage.shown(plans, prefs: prefs)).rows.map(\.id) == ["anthropic"])
+        prefs.setOff(false, provider: "openai-codex")
+        #expect(SidebarUsage.rows(SidebarUsage.shown(plans, prefs: prefs)).rows.map(\.id) == ["openai-codex", "anthropic"])
+        #expect(SidebarUsage.shown(plans, prefs: ProviderPrefs()) == plans)
+    }
+
+    @Test func everyProviderOffLeavesNothingToDraw() {
+        let none = SidebarUsage.shown(plans, prefs: off("openai-codex", "anthropic"))
+        #expect(none.isEmpty)
+        #expect(SidebarUsage.rows(none).rows.isEmpty && SidebarUsage.rows(none).more == 0)
+    }
+
+    @Test func theMatchIgnoresCase() {
+        let mixed = [block("x", provider: "OpenAI-Codex", gauges: [gauge("Session", 0.5)])]
+        #expect(SidebarUsage.shown(mixed, prefs: off("openai-codex")).isEmpty)
+        #expect(SidebarUsage.shown(plans, prefs: off("ANTHROPIC")).map(\.provider) == ["openai-codex"])
+    }
+
+    @Test func aPoolGoesWithItsProvider() {
+        let pool = [block("anthropic.1", provider: "anthropic", account: "Account 1", gauges: [gauge("Session", 0.2)]),
+                    block("anthropic.2", provider: "anthropic", account: "Account 2", gauges: [gauge("Session", 0.8)]),
+                    block("openai-codex", gauges: [gauge("Session", 0.5)])]
+        #expect(SidebarUsage.rows(SidebarUsage.shown(pool, prefs: ProviderPrefs())).rows.first?.accountCount == 2)
+        let shown = SidebarUsage.shown(pool, prefs: off("anthropic"))
+        #expect(shown.map(\.id) == ["openai-codex"])
+    }
+
+    @Test func aBlockWithNoProviderIsMatchedByItsId() {
+        let blocks = [UsageBlock(id: "openai-codex.2", provider: "", title: "Codex", account: nil, current: false, gauges: [gauge("Session", 0.5)], notes: [])]
+        #expect(SidebarUsage.shown(blocks, prefs: off("openai-codex")).isEmpty)
+        #expect(SidebarUsage.shown(blocks, prefs: off("anthropic")).count == 1)
+    }
+
+    @Test func theProviderListsOtherNameForTheSameProviderCount() {
+        #expect(SidebarUsage.shown(plans, prefs: off("codex")).map(\.provider) == ["anthropic"])
+        #expect(SidebarUsage.shown(plans, prefs: off("claude")).map(\.provider) == ["openai-codex"])
+    }
 }
