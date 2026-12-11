@@ -1,0 +1,109 @@
+import Testing
+@testable import HermesWatch
+
+@Suite("Watch demo and formatting") struct WatchConversationTests {
+    @Test func preservesProseAndInlineMarkdown() {
+        #expect(WatchMessageFormatter.blocks("**Hello**\n\nA long paragraph.") == [.text("**Hello**\n\nA long paragraph.")])
+    }
+    @Test func collapsesFencedCodeAndKeepsFollowingProse() {
+        #expect(WatchMessageFormatter.blocks("Before\n```swift\nlet value = 1\n```\nAfter") == [.text("Before"), .onPhone("Code"), .text("After")])
+    }
+    @Test func collapsesUnfinishedStreamingFence() {
+        #expect(WatchMessageFormatter.blocks("~~~\nhidden code") == [.onPhone("Code")])
+    }
+    @Test func collapsesTablesWithoutLosingProse() {
+        #expect(WatchMessageFormatter.blocks("Intro\n| A | B |\n| :--- | ---: |\n| 1 | 2 |\n\nEnd") == [.text("Intro"), .onPhone("Table"), .text("End")])
+    }
+    @Test func pipesInProseAreNotTables() {
+        #expect(WatchMessageFormatter.blocks("Use A | B\nnot a divider") == [.text("Use A | B\nnot a divider")])
+    }
+    @Test @MainActor func mainChatsAndThreadsAreSeparate() {
+        let source = DemoWatchConversationSource()
+        let before = source.messages(in: "atlas")
+        source.send("A demo note", in: "weekend-thread")
+        #expect(source.messages(in: "atlas") == before)
+        #expect(source.messages(in: "weekend-thread").last?.text == "A demo note")
+    }
+    @Test @MainActor func sendPromotesActivityAndReadClearsBadge() {
+        let source = DemoWatchConversationSource()
+        source.send("Demo", in: "scout")
+        #expect(source.bots.max(by: { $0.activity < $1.activity })?.id == "scout")
+        source.markRead("atlas")
+        #expect(source.bots.first(where: { $0.id == "atlas" })?.unread == 0)
+    }
+    @Test @MainActor func approvalResolvesOnceLocally() {
+        let source = DemoWatchConversationSource()
+        source.approve("Rejected", in: "nova")
+        source.approve("Run Once", in: "nova")
+        #expect(source.messages(in: "nova").first?.approval == false)
+        #expect(source.messages(in: "nova").first?.text == "Demo decision: Rejected. Nothing was run.")
+    }
+    @Test func silenceCountdownAndSpeechReset() {
+        var countdown = WatchSilenceCountdown()
+        countdown.apply(.silence(1))
+        #expect(countdown.progress == 0.5)
+        #expect(!countdown.shouldSend)
+        countdown.apply(.speech(0.7))
+        #expect(countdown.progress == 0)
+        countdown.apply(.silence(2))
+        #expect(countdown.shouldSend)
+        #expect(countdown.progress == 1)
+    }
+    @Test func negativeSilenceDoesNotRewind() {
+        var countdown = WatchSilenceCountdown()
+        countdown.apply(.silence(-1))
+        #expect(countdown.progress == 0)
+    }
+    @Test @MainActor func cancelDictationNeverSends() async throws {
+        let dictation = WatchDictation()
+        var sends = 0
+        dictation.start { _ in sends += 1 }
+        dictation.finish()
+        dictation.cancel()
+        try await Task.sleep(for: .milliseconds(1700))
+        #expect(sends == 0)
+        #expect(dictation.phase == .cancelled)
+    }
+    @Test @MainActor func manualDictationSendIsExactlyOnce() async throws {
+        let dictation = WatchDictation()
+        var sends: [String] = []
+        dictation.start { sends.append($0) }
+        dictation.finish()
+        dictation.finish()
+        try await Task.sleep(for: .milliseconds(1800))
+        #expect(sends == ["Add a picnic stop to the plan."])
+        #expect(dictation.phase == .sent)
+    }
+    @Test @MainActor func chatStateLifecycle() async throws {
+        let store = WatchStore()
+        #expect(store.state(in: "scout") == .idle)
+        store.send("Demo request", in: "scout")
+        #expect(store.state(in: "scout") == .working)
+        try await Task.sleep(for: .milliseconds(3300))
+        #expect(store.state(in: "scout") == .streaming)
+        try await Task.sleep(for: .seconds(6))
+        #expect(store.state(in: "scout") == .idle)
+    }
+    @Test @MainActor func pendingApprovalBlocksSendingUntilResolved() {
+        let store = WatchStore()
+        #expect(store.state(in: "nova") == .awaitingApproval)
+        let count = store.messages(in: "nova").count
+        store.send("Do not bypass approval", in: "nova")
+        #expect(store.messages(in: "nova").count == count)
+        store.approve("Rejected", in: "nova")
+        #expect(store.state(in: "nova") == .idle)
+    }
+    @Test @MainActor func dictationTerminalStatesRestoreComposer() {
+        #expect(WatchDictation.Phase.cancelled.showsComposer)
+        #expect(WatchDictation.Phase.sent.showsComposer)
+        #expect(WatchDictation.Phase.countingDown.isCapturing)
+        #expect(WatchDictation.Phase.transcribing.hasBubble)
+    }
+    @Test @MainActor func streamingUpdatesOneReply() {
+        let source = DemoWatchConversationSource()
+        source.appendReply(.init(id: "reply", isUser: false, text: "One"), in: "empty-demo")
+        source.appendReply(.init(id: "reply", isUser: false, text: "One two"), in: "empty-demo")
+        #expect(source.messages(in: "empty-demo").count == 1)
+        #expect(source.messages(in: "empty-demo").first?.text == "One two")
+    }
+}
