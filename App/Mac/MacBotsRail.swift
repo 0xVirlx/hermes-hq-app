@@ -385,7 +385,7 @@ final class MacRailHead: UIControl {
             // A bot that waits for you says so, ahead of "Working…": its turn is held on your answer, and the row showed
             // nothing of it (a tester, 2026-11-15: "a bot waiting for an action approval sometimes has no attention dot").
             case .bot(let bot):
-                nextStatus = bot.needsInput?.statusText ?? (bot.isWorking ? (bot.step.flatMap { $0.isEmpty ? nil : $0 } ?? "Working…") : nil)
+                nextStatus = bot.needsInput?.statusText ?? (bot.isWorking ? (bot.step.flatMap { $0.isEmpty ? nil : $0 } ?? "Working…") : (bot.helpersRunning ? (bot.step.map(LiveSteps.line) ?? RosterRules.helpersWords) : nil))
             case .room(let room): nextStatus = room.running ? "Working…" : nil
             }
             let working = nextStatus != nil
