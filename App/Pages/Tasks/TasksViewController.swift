@@ -274,6 +274,11 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
     /// where it stands, the details, who has it) and the bot picker is in words. With a task open beside it the list
     /// is the column it was. iPhone and iPad never see this.
     private(set) var isTable = false
+    #if targetEnvironment(macCatalyst)
+    private var macPanel = MacTasksPanelState()
+    private var pendingOverviewOffset: CGPoint?
+    var usesMacTasksPanel: Bool { tasksWindow == nil && (tabBarController as? MainTabController)?.split != nil }
+    #endif
 
     private var listContainer: UIView {
         guard let collectionView else { return view }
@@ -284,7 +289,7 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
         guard DeviceWord.isMac, isViewLoaded, collectionView != nil else { return }
         let uiScale = MacGlyph.uiScale   // [mac-idiom] the widths are window points at 100 %
         let width = TasksNavigationLayout.fittedSidebarWidth(sidebar.wantedWidth, paneWidth: view.bounds.width, scale: uiScale)
-        let next = TasksNavigationLayout.shouldShowMacSidebar(
+        let standardSidebar = TasksNavigationLayout.shouldShowMacSidebar(
             isMac: DeviceWord.isMac,
             paneWidth: view.bounds.width,
             sidebarWidth: width,
@@ -293,6 +298,12 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
             hasList: store.hasList,
             needsAddOn: store.needsAddOn
         )
+        #if targetEnvironment(macCatalyst)
+        sidebar.allowsCollapse = !usesMacTasksPanel
+        let next = usesMacTasksPanel || standardSidebar
+        #else
+        let next = standardSidebar
+        #endif
         let changed = next != showsSidebar
         showsSidebar = next
         let scale = max(view.window?.screen.scale ?? traitCollection.displayScale, 1)
@@ -342,16 +353,24 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
     }
 
     private func fitWide() {
+        #if targetEnvironment(macCatalyst)
+        let wide = usesMacTasksPanel ? (tabBarController as? MainTabController)?.split?.detailIsEmpty != false
+            : TasksNavigationLayout.shouldUseMacTable(isMac: DeviceWord.isMac, contentWidth: listContainer.bounds.width, scale: MacGlyph.uiScale)
+        #else
         let wide = TasksNavigationLayout.shouldUseMacTable(isMac: DeviceWord.isMac, contentWidth: listContainer.bounds.width,
                                                            scale: MacGlyph.uiScale)
+        #endif
         guard wide != isTable else { return }
         isTable = wide
         scopeItem.compact = !wide
         reload(animated: false)
+        #if targetEnvironment(macCatalyst)
+        updateMacLeadingBar()
+        #endif
     }
 
     #if targetEnvironment(macCatalyst)
-    var canToggleMacSidebar: Bool { isViewLoaded && sidebarHasRoom }
+    var canToggleMacSidebar: Bool { !usesMacTasksPanel && isViewLoaded && sidebarHasRoom }
     var macSidebarShown: Bool { showsSidebar }
 
     func toggleMacSidebar() {
@@ -375,7 +394,7 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
         macSidebarToggleItem.accessibilityLabel = showsSidebar ? "Hide Tasks Sidebar" : "Show Tasks Sidebar"
         var items: [UIBarButtonItem] = []
         if wideEnough { items.append(macSidebarToggleItem) }
-        if !showsSidebar { items.append(macViewPickerItem) }
+        if !showsSidebar || (usesMacTasksPanel && !isTable) { items.append(macViewPickerItem) }
         if navigationItem.leftBarButtonItems ?? [] != items { navigationItem.leftBarButtonItems = items }
     }
 
@@ -1255,7 +1274,13 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
             }
         }
         if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+        #if targetEnvironment(macCatalyst)
+        dataSource.apply(snapshot, animatingDifferences: animated && !HQMotion.reduced) { [weak self] in
+            self?.restoreMacOverviewOffset()
+        }
+        #else
         dataSource.apply(snapshot, animatingDifferences: animated && !HQMotion.reduced)
+        #endif
         if paneKeepsSelection { markOnShow(onShowTask, keepsSelection: true) }   // [mac] #41
         notePaneListEmpty(!snapshot.itemIdentifiers.contains { taskID(of: $0) != nil })   // [mac] #57
         refreshHeaders()
@@ -1334,6 +1359,9 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
             navigationController?.pushViewController(child, animated: self.view.window != nil)
             return
         }
+        #if targetEnvironment(macCatalyst)
+        if usesMacTasksPanel { macPanel.contextChanged(); pendingOverviewOffset = nil }
+        #endif
         guard view != current else {
             // The active view again: back to the top (and Upcoming to every day again).
             if pickedDay != nil || weekOffset != 0 { pickedDay = nil; weekOffset = 0; if isViewLoaded { reload(animated: false) } }
@@ -1350,6 +1378,9 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
         if view == .suggested { readIdeas() }
         reload(animated: false)
         collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
+        #if targetEnvironment(macCatalyst)
+        if usesMacTasksPanel, !MacTasksPanelState.keepsPanel(macPanel.content, visibleTaskIDs: groups.flatMap { $0.1 }) { goBackInPlace() }
+        #endif
     }
 
     /// Builds the three cleanly separated groups for both the iPhone Grouped Overview and the Mac Sidebar:
@@ -2065,6 +2096,9 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
             return
         }
         if let presented = presentedViewController { presented.dismiss(animated: false) }
+        #if targetEnvironment(macCatalyst)
+        if usesMacTasksPanel { rememberMacOverview(.task(id)) }
+        #endif
         reveal(id)
         #if targetEnvironment(macCatalyst)
         if let tasksWin = tasksWindow {
@@ -2083,7 +2117,8 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
             TodoSheet.model(of: page)?.onMarkedDone = { [weak self] task in self?.offerUndoDone(task) }
             TodoSheet.model(of: page)?.onAssigned = { [weak self] words in self?.openTask(id, asking: words) }   // [tasks-first]
             if atReply { (page as? ChatViewController)?.opensAtReply(); TodoSheet.model(of: page)?.tuck(.alert) }   // the reply's top, the task as its bar
-            if isTable { MacDash.closes(page) }   // [mac-tools] the table takes the window back
+            if usesMacTasksPanel { prepareMacPanel(page) }
+            else if isTable { MacDash.closes(page) }
             openDetail(page, animated: question == nil)
             markOnShow(id, keepsSelection: true)   // [mac] #41
             if let question, let task = store.task(id) { TodoSheet.model(of: page)?.openChat(task, question: question) }
@@ -3192,6 +3227,65 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
 }
 
 #if targetEnvironment(macCatalyst)
+extension TasksViewController: InPlaceBack {
+    var canGoBackInPlace: Bool {
+        usesMacTasksPanel && (tabBarController as? MainTabController)?.split?.detailIsEmpty == false
+    }
+
+    func goBackInPlace() {
+        guard canGoBackInPlace else { return }
+        (tabBarController as? MainTabController)?.split?.closeDetail(animated: false)
+    }
+
+    func rememberMacOverview(_ content: MacTasksPanelState.Content) {
+        guard usesMacTasksPanel, isViewLoaded else { return }
+        macPanel.open(content, from: .init(view: current.key, offset: collectionView.contentOffset))
+    }
+
+    func prepareMacPanel(_ page: UIViewController) {
+        guard usesMacTasksPanel else { return }
+        if let id = TodoSheet.model(of: page)?.taskID { rememberMacOverview(.task(id)) }
+        else if macPanel.isWide { rememberMacOverview(.other) }
+        let close: () -> Void = { [weak self] in self?.goBackInPlace() }
+        let item = UIBarButtonItem(image: UIImage(systemName: "xmark"), primaryAction: UIAction { _ in close() })
+        item.accessibilityIdentifier = "tasks.panel.close"
+        item.accessibilityLabel = TodoSheet.model(of: page) == nil ? "Close Chat" : "Close Task"
+        page.navigationItem.leftBarButtonItem = item
+        TodoSheet.model(of: page)?.close = close
+    }
+
+    func macPanelClosed() {
+        if let saved = macPanel.close(), saved.view == current.key { pendingOverviewOffset = saved.offset }
+        markOnShow(nil, keepsSelection: false)
+        viewIfLoaded?.setNeedsLayout()
+    }
+
+    #if DEBUG
+    func debugSetPanelOverview(query: String, offset: CGFloat) {
+        self.query = query
+        if UserDefaults.standard.bool(forKey: "TasksPanelStress") { priorityFilter = 1; tagFilter = "Demo" }
+        reload(animated: false)
+        collectionView.layoutIfNeeded()
+        collectionView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+    }
+    var debugPanelState: [String: Any] {
+        ["view": current.key, "sidebar": showsSidebar, "table": isTable,
+         "query": query, "scope": scope.effective(bots: bots), "rows": walkOrder,
+         "priority": priorityFilter ?? -1, "tag": tagFilter ?? "", "sort": store.settings.sort,
+         "offsetY": collectionView?.contentOffset.y ?? 0, "width": view.bounds.width,
+         "listWidth": listContainer.bounds.width, "selectedTask": onShowTask ?? "",
+         "sidebarPicked": sidebar.model.picked.key]
+    }
+    #endif
+
+    private func restoreMacOverviewOffset() {
+        guard isTable, let offset = pendingOverviewOffset else { return }
+        pendingOverviewOffset = nil
+        collectionView.layoutIfNeeded()
+        collectionView.setContentOffset(offset, animated: false)
+    }
+}
+
 extension TasksViewController: PaneListEmptiness {}   // [mac] #57
 #endif
 

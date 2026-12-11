@@ -633,6 +633,18 @@ extension MoreViewController: KeySearchable {}
         return !top.isModalInPresentation || top.presentationController?.delegate != nil
     }
 
+    #if targetEnvironment(macCatalyst)
+    /// A Tasks panel is a destination, not a new list context. Escape closes it without clearing Tasks search.
+    /// Alerts, sheets and chat's transient controls keep their existing cancellation ladder.
+    static func closesTasksPanel(_ root: MainTabController) -> Bool {
+        guard let split = root.split, split.macTasksPage?.canGoBackInPlace == true else { return false }
+        if split.inspector.viewIfLoaded?.hqFirstResponder != nil { return false }
+        let state = escapeState(root)
+        return !state.presented && !state.alert && !state.find && !state.recording
+            && !state.drawer && !state.modelPanel && !state.question && !state.composerExpanded && !state.fieldFocused
+    }
+    #endif
+
     static func escapeState(_ root: MainTabController) -> EscapeAction.State {
         var state = EscapeAction.State()
         let top = presented(root)
@@ -1179,6 +1191,13 @@ extension AppDelegate {
                 return
             }
             // An alert or a menu on top: the system's own Escape closes it, so this command must not take the key.
+            #if targetEnvironment(macCatalyst)
+            if KeyCommands.closesTasksPanel(root) {
+                command.title = "Close Tasks Panel"
+                command.attributes = []
+                return
+            }
+            #endif
             let escapeState = KeyCommands.escapeState(root)
             let action = EscapeAction.decide(escapeState)
             enabled = action != .nothing && action != .system
@@ -2082,6 +2101,12 @@ extension AppDelegate {
             task.model.dictation.cancel(why: "cancelled")
             return
         }
+        #if targetEnvironment(macCatalyst)
+        if KeyCommands.closesTasksPanel(root) {
+            root.split?.macTasksPage?.goBackInPlace()
+            return
+        }
+        #endif
         // Each press takes one step of the ladder (the commands do not repeat while held), so Escape, Escape closes
         // Find and then stops the reply however quickly they come.
         let action = EscapeAction.decide(KeyCommands.escapeState(root))

@@ -981,6 +981,7 @@ final class TasksSidebarHost {
     private var drawnWidth: CGFloat = TasksNavigationLayout.defaultSidebarWidth
 
     /// The width wanted, in points at 100 % UI Scale.
+    var allowsCollapse = true
     private(set) var wantedWidth: CGFloat
     var hiddenByUser: Bool {
         didSet { if hiddenByUser != oldValue { UserDefaults.standard.set(hiddenByUser, forKey: Self.hiddenKey) } }
@@ -1029,7 +1030,7 @@ final class TasksSidebarHost {
     private func dragged(by delta: CGFloat, ended: Bool) {
         let scale = max(MacGlyph.uiScale, 0.1)
         let proposed = dragStart + delta
-        if ended, TasksNavigationLayout.dragCollapsesSidebar(proposed: proposed, overshoot: MacPaneDivider.collapseOvershoot, scale: scale) {
+        if allowsCollapse, ended, TasksNavigationLayout.dragCollapsesSidebar(proposed: proposed, overshoot: MacPaneDivider.collapseOvershoot, scale: scale) {
             // Let go well past the minimum: the sidebar folds away, and comes back at the width the drag started from.
             wantedWidth = TasksNavigationLayout.clampedSidebarWidth(dragStart / scale)
             hiddenByUser = true
