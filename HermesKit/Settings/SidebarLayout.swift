@@ -113,6 +113,16 @@ nonisolated enum SidebarLayout {
         return out
     }
 
+    /// Both sidebar widths consume this same projection. Folding changes only row presentation, never membership,
+    /// order or separators. Unavailable places are skipped; unpersisted available places retain their source order.
+    /// Tools are a separate group in both widths, not synthetic places in this list.
+    static func visibleEntries(_ entries: [SidebarEntry], available: [TabChoice]) -> [SidebarEntry] {
+        let availableSet = Set(available)
+        let ordered = entries.filter { entry in entry.place.map(availableSet.contains) ?? true }
+        let saved = Set(ordered.compactMap(\.place))
+        return ordered + available.filter { !saved.contains($0) }.map(SidebarEntry.place)
+    }
+
     static func split(_ entries: [SidebarEntry]) -> (tabs: [TabChoice], anchors: [String]) {
         var tabs: [TabChoice] = []
         var anchors: [String] = []

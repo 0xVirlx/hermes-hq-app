@@ -28,6 +28,51 @@ import Testing
         #expect(TabOrder.tabs(in: defaults) == [.main(.sessions), .main(.jobs), .page("tasks"), .page("files")])
     }
 
+    @Test func bothWidthsPreserveUserOrderAndEverySeparator() {
+        let bots = SidebarEntry.place(.main(.bots))
+        let tiles = SidebarEntry.place(.page("pinned"))
+        // Deliberately not the slim rail's former hard-coded Chats, Bots order. Include separators at both ends.
+        let saved: [SidebarEntry] = [.separator(0), tiles, bots, .separator(1), sessions, tasks, .separator(2)]
+        let available: [TabChoice] = [.main(.sessions), .main(.bots), .page("tasks"), .page("pinned")]
+        // There is no width argument: expanded rows and slim tiles consume this exact model.
+        let rendered = SidebarLayout.visibleEntries(saved, available: available)
+        #expect(rendered == saved)
+        #expect(rendered.compactMap(\.place) == [.page("pinned"), .main(.bots), .main(.sessions), .page("tasks")])
+        #expect(rendered.filter(\.isSeparator).count == 3)
+        #expect(!rendered.contains(.place(.page("capabilities"))))
+        // Capabilities is still a valid user-chosen page, never an implicit rail-only destination.
+        let withCapabilities = saved + [.place(.page("capabilities"))]
+        #expect(SidebarLayout.visibleEntries(withCapabilities, available: available + [.page("capabilities")]) == withCapabilities)
+    }
+
+    @Test func removingEverySeparatorDoesNotRestoreTheMessagingHairline() {
+        let saved: [SidebarEntry] = [.place(.main(.bots)), sessions, tasks]
+        let available = saved.compactMap(\.place)
+        #expect(SidebarLayout.visibleEntries(saved, available: available) == saved)
+        #expect(!SidebarLayout.visibleEntries(saved, available: available).contains(where: { $0.isSeparator }))
+    }
+
+    @Test func unavailablePlacesAndToolsDoNotBecomeExtraRailDestinations() {
+        let saved: [SidebarEntry] = [files, sessions, .separator(0), tasks]
+        // Files is unavailable on this gateway; Tools are supplied to the same group renderer in both widths.
+        let rendered = SidebarLayout.visibleEntries(saved, available: [.page("tasks"), .main(.sessions)])
+        #expect(rendered == [sessions, .separator(0), tasks])
+        #expect(SidebarLayout.visibleEntries([sessions], available: [.main(.sessions), .page("tasks")]) == [sessions, tasks])
+    }
+
+    @Test func migratedDividerIsTheSameEditableEntryInBothWidths() {
+        let defaults = defaults()
+        TabOrder.set([.main(.bots), .main(.sessions), .page("tasks")], in: defaults)
+        SidebarLayout.migrateIfNeeded(in: defaults, botsHaveRow: true)
+        let entries = SidebarLayout.entries(in: defaults)
+        #expect(SidebarLayout.visibleEntries(entries, available: TabOrder.tabs(in: defaults)) ==
+                [.place(.main(.bots)), sessions, .separator(0), tasks])
+        SidebarLayout.set(SidebarLayout.removing(.separator(0), from: entries), in: defaults)
+        SidebarLayout.migrateIfNeeded(in: defaults, botsHaveRow: true)
+        #expect(!SidebarLayout.visibleEntries(SidebarLayout.entries(in: defaults),
+                                              available: TabOrder.tabs(in: defaults)).contains(where: { $0.isSeparator }))
+    }
+
     @Test func aSeparatorCanLeadTheList() {
         let (tabs, anchors) = SidebarLayout.split([.separator(0), sessions, jobs])
         #expect(anchors == [""])

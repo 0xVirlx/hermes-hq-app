@@ -1025,24 +1025,12 @@ final class MacSidebar: UIView {
         // pages added later (the 2026-11-22 divider read as a second list, "Places", with rules of its own).
         // [sidebar-separators] With the separators the user put between them.
         var unplaced = placeRows
-        // The folded rail keeps upstream's Chats/Bots pair and its chrome hairline. This is not the retired
-        // main-place/page divider: the open sidebar and its editable separators still follow the saved order.
-        if folded && !showsBots {
-            var messaging: [Row] = []
-            for tag in [HQTab.sessions.rawValue, HQTab.bots.rawValue] {
-                if let index = unplaced.firstIndex(where: { $0.item.tag == tag }) {
-                    messaging.append(unplaced.remove(at: index))
-                }
-            }
-            for row in messaging { addPlaceRow(row, folded: folded, into: nav) }
-            if !messaging.isEmpty && !unplaced.isEmpty {
-                let line = MacRailLine(wide: false)
-                line.accessibilityIdentifier = "mac-sidebar.messaging-line"
-                nav.addArrangedSubview(line)
-            }
-        }
+        // The slim rail uses the very same entries as the open list. Its former pinned Chats/Bots pair and fixed
+        // messaging hairline must not override a user's order or reappear after they remove every separator.
+        let layout = SidebarLayout.visibleEntries(SidebarLayout.entries(for: tabs.services.account?.id),
+                                                  available: placeRows.compactMap { TabChoice(tag: $0.item.tag) })
         separators = []
-        for entry in SidebarLayout.entries(for: tabs.services.account?.id) {
+        for entry in layout {
             if entry.isSeparator {
                 let separator = SeparatorRow(entry: entry, folded: folded)
                 separator.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -1130,7 +1118,7 @@ final class MacSidebar: UIView {
         guard !toolRows.isEmpty else { return }
         if folded {
             // A row of its own (marked while a tool is on show), with a menu button over it that lists the tools.
-            let item = UITabBarItem(title: "All Tools", image: UIImage(systemName: "square.grid.2x2"), tag: -1)
+            let item = UITabBarItem(title: "Tools", image: UIImage(systemName: "square.grid.2x2"), tag: -1)
             // Named as the places above it are, in the rail that shows names.
             let named = Self.railNamed
             let row = Row(item: item, shortcut: nil, folded: true, named: named)
@@ -1142,8 +1130,8 @@ final class MacSidebar: UIView {
             row.toolTip = nil
             let button = UIButton(type: .custom).hqPad()
             button.accessibilityIdentifier = "mac-sidebar.tools-menu"
-            button.accessibilityLabel = "All Tools"
-            button.toolTip = "All Tools"
+            button.accessibilityLabel = "Tools"
+            button.toolTip = "Tools"
             button.showsMenuAsPrimaryAction = true
             MacHover.drawsOwnHover(button)   // [Mac AAA 2026-11-16] the row under it draws the hover (as every rail row)
             button.menu = UIMenu(title: "Tools", children: [UIDeferredMenuElement.uncached { done in
