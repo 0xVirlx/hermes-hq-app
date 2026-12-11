@@ -192,6 +192,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// What the transcript shows while it has no rows: a skeleton while the open runs (spec 06 §4.2), the reason and
     /// Retry when it failed (spec 03 §4.7), or the bot's intro for an empty chat.
     private let placeholder = ChatPlaceholderView()
+    /// Whether the empty chat's inline Name Chat field is open (used by Escape handling in `KeyCommands`).
+    var isNamingChat: Bool { !placeholder.isHidden && placeholder.isNamingChat }
+    func cancelNamingChat() { placeholder.cancelNamingChat() }
     /// [tasks] A page's own content above the first message (`setLead`): the table's footer, at the top of an inverted
     /// table, holding the lead upright.
     private let leadBox = UIView()
@@ -1138,7 +1141,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         placeholder.onName = { [weak self] in
             guard let self else { return }
             AppLog.trace("chatui", "intro Name Chat tapped \(self.logTag)")
-            self.menus?.promptRename()
+        }
+        placeholder.onCommitName = { [weak self] typed in
+            guard let self else { return }
+            AppLog.trace("chatui", "intro Name Chat saved \(self.logTag)")
+            self.menus?.renameChat(to: typed)
         }
         view.addSubview(placeholder)
 
