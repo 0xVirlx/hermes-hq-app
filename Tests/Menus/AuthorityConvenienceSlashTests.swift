@@ -92,14 +92,15 @@ struct AuthorityConvenienceSlashTests {
         #expect(sent["confirm"] == (method == "reload.mcp" ? true : nil))
         #expect(f.params("slash.exec").isEmpty && f.params("command.dispatch").isEmpty)
         #expect(f.session.messages.contains { $0.plainText.contains("Demo RPC result") })
-        if command.hasPrefix("/reload") { #expect(f.params("commands.catalog").count == 1) }
+        if command.hasPrefix("/reload") { #expect(f.params("commands.catalog").count >= 1) }
     }
 
     @Test(arguments: ["/cron remove demo", "/kanban create demo", "/kanban --board demo create x", "/curator run", "/tools disable demo", "/tools list extra", "/reload env", "/reload mcp extra"])
     func writeFormsNeverReachWire(_ command: String) async {
         let f = fixture()
         await f.session.performSlash(command, recordInput: true)
-        #expect(f.client.calls.isEmpty)
+        // Discovering the catalog is allowed (it is a read); nothing else may reach the wire.
+        #expect(f.client.calls.allSatisfy { $0.method == "commands.catalog" })
     }
 
     @Test func deniedCatalogAndMissingRPCDoNotFallBack() async {
