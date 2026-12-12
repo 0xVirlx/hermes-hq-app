@@ -243,8 +243,9 @@ private struct WatchChatView: View {
     @State private var olderPage = OlderPageHold()
     private var bot: WatchBot? { store.bot(route.bot) }
 
-    /// The bot's face in the bottom bar's centre, and the down arrow that takes its place (the same size).
-    private let face: CGFloat = 42
+    /// The bot's face in the bottom bar's centre, and the down arrow that takes its place: as small as the corner
+    /// buttons beside them.
+    private var face: CGFloat { WatchCornerIcon.side }
     /// How far from the end still counts as "at the end" (the bar's own room is the scroll view's safe area).
     private let endSlack: CGFloat = 24
 
@@ -288,7 +289,7 @@ private struct WatchChatView: View {
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.horizontal, 6).padding(.bottom, 14)   // the face stands taller than the bar's own room
+                .padding(.horizontal, 6)
             }
             .scrollPosition($position)
             .alert(dictation.failure?.title ?? "", isPresented: Binding(
@@ -662,7 +663,8 @@ private final class OlderPageHold {
 private struct WatchCornerIcon: View {
     let symbol: String
     var prominent = false
-    private var size: CGFloat { WKInterfaceDevice.current().screenBounds.width < 180 ? 30 : 34 }
+    static var side: CGFloat { WKInterfaceDevice.current().screenBounds.width < 180 ? 30 : 34 }
+    private var size: CGFloat { Self.side }
 
     var body: some View {
         Image(systemName: symbol)
