@@ -93,6 +93,24 @@ public sealed class LinkChipView : HyperlinkButton
         PointerEntered += (_, _) => _card.Background = Res<Brush>("SubtleFillColorTertiaryBrush");
         PointerExited += (_, _) => _card.Background = Res<Brush>("SubtleFillColorSecondaryBrush");
         Click += (_, _) => ChatLinks.Open(_url);
+        ContextRequested += (_, e) =>
+        {
+            if (e.Handled || LinkTargets.Target(_url).Kind != LinkTargetKind.Page) return;
+            for (DependencyObject? owner = this; owner != null; owner = VisualTreeHelper.GetParent(owner))
+            {
+                if (owner is not Pages.ChatPage { PreviewLink: { } open } chat || chat != Pages.ChatPage.Current) continue;
+                var menu = new MenuFlyout();
+                var here = new MenuFlyoutItem { Text = "Open in HQ Browser" };
+                here.Click += (_, _) => { if (_onScreen && chat.PreviewLink == open) open(_url); };
+                var outside = new MenuFlyoutItem { Text = "Open in Default Browser" };
+                outside.Click += (_, _) => ChatLinks.Open(_url);
+                menu.Items.Add(here);
+                menu.Items.Add(outside);
+                menu.ShowAt(this);
+                e.Handled = true;
+                return;
+            }
+        };
 
         // Before any read: where it goes, in words (host and path; "…" for a query it leaves out).
         Show(LinkPreviews.Shared.Known(_raw));

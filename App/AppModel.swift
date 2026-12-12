@@ -713,6 +713,7 @@ final class AppModel: AppServices {
             LogUploader.shared.forget(account: leaving.id)
             GatewayLaunchPrefs.forget(accountId: leaving.id)
             CloudDesktopWeb.purgeDataStore(for: leaving.baseURL)
+            PreviewWorkspace.purge(account: leaving.id)
             SoulDraftStore.standard.removeAll(account: leaving.id)   // [13-12] unsaved SOUL.md text, beside the page caches
             KeychainToolRuleVault(account: leaving.id).removeAll()   // [13-13] half-saved connectors' copies (may hold headers)
             PhoneCallController.signOut(accountID: leaving.id)       // samplehost key, call transcripts, and active pollers
@@ -789,7 +790,8 @@ final class AppModel: AppServices {
             // [preview-tab] The collaborative In-App Browser beside a chat: opens via toolbar / ⌥⌘B / `desktop_preview`,
             // answers `preview.read`, and executes `preview.act` (`drive_preview` / `annotate_preview` / `vault`).
             let previewTabs = PreviewTabCenter(client: client, accountId: account.id)
-            previewTabs.isLocalGateway = account.baseURL.host.map(PreviewTarget.isLoopback) ?? false
+            previewTabs.sshPort = DeviceWord.isMac ? signIn.store.stored(account)?.ssh?.localPort : nil
+            previewTabs.isLocalGateway = previewTabs.sshPort == nil && (account.baseURL.host.map(PreviewTarget.isLoopback) ?? false)
             previewTabs.openWatchBrowser = { [weak self] screen in
                 guard let self else { return }
                 self.openBrowser(self.browserScope(for: screen.session), from: screen)
@@ -874,11 +876,15 @@ final class AppModel: AppServices {
             self?.sessionStore?.refreshPending()
             self?.botStore?.refreshDrafts()           // [botslist] the Bots row's "Not Delivered:" line follows too
         }
-        sessions.onDeleted = { profile, storedId in
+        sessions.onDeleted = { [weak previewTabs] profile, storedId in
+            previewTabs?.forget(profile: profile, chat: storedId)
             LostSends.shared.clear(accountId: accountId, profile: profile, chatId: storedId)
             TranscriptCache.shared.removeEverywhere(account: accountId, storedId: storedId)      // [load-cache] its saved tail too
         }
-        bots.onDeleted = { name in TranscriptCache.shared.removeProfile(account: accountId, profile: name) }
+        bots.onDeleted = { [weak previewTabs] name in
+            previewTabs?.forget(profile: name)
+            TranscriptCache.shared.removeProfile(account: accountId, profile: name)
+        }
         #if DEBUG
         sessions.onProbeStats = { DebugHooks.recordText($0.text, as: "probe.txt") }
         if DebugHooks.resetSessionsView {          // UI tests: Filter and Sort from its defaults, no lost send or draft kept

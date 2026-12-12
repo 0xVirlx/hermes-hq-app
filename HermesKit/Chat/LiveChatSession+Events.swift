@@ -586,7 +586,7 @@ extension LiveChatSession {
         let input = args.isEmpty ? nil : ToolArgs.inputText(args)
         let argsText = input?.prefix ?? existingArgsText
         var detail = ToolPresentation.detail(args: args, argsText: argsText, result: result, isError: isError,
-                                             inlineDiff: inlineDiff, payloadRef: nil)
+                                             inlineDiff: inlineDiff, payloadRef: nil, toolName: name, summary: p["summary"]?.string)
         if name == "image_generate" {                                   // [attachments] the settled card (spec §7.7)
             detail.generatedImage = GeneratedImageInfo.from(args: args, result: result, running: false)
         }
@@ -624,6 +624,11 @@ extension LiveChatSession {
         let target = owner ?? ensureLiveMessage()
         updateMessage(target) { m in
             if let i = m.parts.firstIndex(where: { if case .tool(let c) = $0 { return c.id == call.id } else { return false } }) {
+                // The warning can arrive before completion. A flagged result must never become a preview link.
+                if case .tool(let earlier) = m.parts[i], let risk = earlier.outputRisk {
+                    call.outputRisk = risk
+                    detail.previewSuggestions = []
+                }
                 m.parts[i] = .tool(call)
             } else {
                 m.parts.append(.tool(call))

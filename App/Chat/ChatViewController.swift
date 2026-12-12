@@ -99,6 +99,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     var onToggleInAppBrowser: (() -> Void)? { didSet { updateMoreButton() } }
     /// [preview-tab] Whether this chat's collaborative In-App Browser is currently visible (for toolbar active tint).
     var isInAppBrowserOpen: (() -> Bool)?
+    /// [preview-links] Installed only for chats that have a viewer. A link is opened exclusively by the user.
+    var onOpenPreviewSuggestion: ((String) -> Void)? {
+        didSet { if isViewLoaded { updatePreviewSuggestions() } }
+    }
+    private var previewBar: PreviewSuggestionBar?
+    private let previewDismissals = PreviewSuggestionDismissals()
+    private var previewScope: String?
+    private var previewFolder: String?
+    private var previewCandidates: [PreviewSuggestion] = []
+    var onNewBrowserTab: (() -> Void)?
+    var onWatchAgentBrowser: (() -> Void)?
 
     func refreshInAppBrowserButton() {
         #if targetEnvironment(macCatalyst)
@@ -1611,6 +1622,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         voice.install()
         installDrawer()   // [composer-drawers]
         applyState()
+        updatePreviewSuggestions()
         tableView.reloadData()
         if lead != nil { installLead() }   // [tasks]
         attach()
@@ -3998,6 +4010,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let span = MainTrail.begin(pendingReset ? "chat.flush.reset" : "chat.flush")   // [diagnostics] build 292
         defer { MainTrail.end(span) }
         let reset = pendingReset
+        if reset || !pendingTouched.isEmpty { updatePreviewSuggestions() }
         if pendingActivityChange {
             pendingActivityChange = false
             activity.sessionChanged()
@@ -4156,6 +4169,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         updateQueueCard()
         updateProgressCard()             // [openclaw-look] Task progress (an OpenClaw gateway's chats)
         updateComposerNotices()          // [transcript] the chat's problem card, "Couldn’t Send"
+        if onOpenPreviewSuggestion != nil, previewFolder != (session as? ChatSessionMoreActions)?.workingDirectory {
+            updatePreviewSuggestions()
+        }
         firstWords?.changed()            // [first-run] the first run's last beat follows the chat it is in
         // [transcript] §4.2: the link came back: a failed read of earlier messages tries once by itself.
         var linkReady = false
@@ -6284,6 +6300,44 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     // MARK: [transcript] The cards above the composer (docs/spec/3x-transcript.md §6.2, §6.3)
+
+    private func updatePreviewSuggestions() {
+        guard onOpenPreviewSuggestion != nil, !isOpenClawChat, let source = session as? ChatToolDetails else {
+            previewCandidates = []
+            if previewBar != nil { showPreviewSuggestions([]) }
+            return
+        }
+        let owner = details?.layoutScope ?? scope
+        previewFolder = (session as? ChatSessionMoreActions)?.workingDirectory
+        let items = PreviewSuggestion.recent(in: session.messages, folder: previewFolder, detail: source.toolDetail)
+        guard items != previewCandidates || previewScope != owner else { return }
+        previewCandidates = items
+        previewScope = owner
+        if !items.isEmpty || previewBar != nil { showPreviewSuggestions(previewDismissals.visible(items, in: owner)) }
+    }
+
+    private func showPreviewSuggestions(_ items: [PreviewSuggestion]) {
+        guard !items.isEmpty else {
+            guard let bar = previewBar else { return }
+            bar.removeFromSuperview()
+            previewBar = nil
+            layoutComposerNotices()
+            return
+        }
+        let bar = previewBar ?? PreviewSuggestionBar()
+        bar.onOpen = { [weak self] target in self?.onOpenPreviewSuggestion?(target) }
+        bar.onDismiss = { [weak self] item in
+            guard let self, let owner = self.previewScope else { return }
+            self.previewDismissals.dismiss(item, in: owner)
+            self.showPreviewSuggestions(self.previewDismissals.visible(self.previewCandidates, in: owner))
+        }
+        bar.show(items)
+        if previewBar == nil {
+            previewBar = bar
+            composerNotices.addArrangedSubview(bar)
+        }
+        layoutComposerNotices()
+    }
 
     private func installComposerNotices() {
         composerNotices.axis = .vertical

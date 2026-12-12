@@ -1478,6 +1478,15 @@ extension ChatViewController {
             return UIMenu(title: path, children: [open] + (pin.map { [$0] } ?? []) + [copy])
         }
         var children: [UIMenuElement] = [open]
+        #if targetEnvironment(macCatalyst)
+        if let preview = onOpenPreviewSuggestion, PreviewAddress.restorable(url) {
+            let action = UIAction(title: "Open in HQ Browser", image: UIImage(systemName: "globe")) { _ in
+                preview(url.absoluteString)
+            }
+            action.accessibilityIdentifier = "link.open-preview"
+            children.append(action)
+        }
+        #endif
         if case .page(let page) = LinkTargets.target(url) {
             let safari = UIAction(title: LinkOpener.outsideTitle, image: UIImage(systemName: "safari")) { _ in LinkOpener.openOutside(page) }   // [links-browser]
             safari.accessibilityIdentifier = "link.safari-open"

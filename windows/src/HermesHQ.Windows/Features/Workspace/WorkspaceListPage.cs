@@ -63,6 +63,8 @@ public abstract class WorkspaceListPage : Page
     };
     private readonly ContentControl _body = new() { IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ColumnDefinition _paneColumn = new() { Width = new GridLength(0) };
+    private readonly ColumnDefinition _tableColumn = new() { Width = new GridLength(1, GridUnitType.Star), MinWidth = 260 };
+    private readonly Grid _table = new();
     private readonly ContentControl _pane = new() { IsTabStop = false, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private bool _suppressBotChange;
 
@@ -85,11 +87,19 @@ public abstract class WorkspaceListPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        await OpenPanelAsync();
+    }
+
+    private bool _closed;
+    internal async Task OpenPanelAsync()
+    {
+        _closed = false;
         _ui = DispatcherQueue.GetForCurrentThread();
         if (AppState.Client is not { } client) { Show(new ListingContent.State(new("Not Signed In", ""), "exclamationmark.triangle", false, false)); return; }
         IReadOnlyList<Bot> bots;
         try { bots = client.Bots ?? await client.BotsAsync(); }
         catch (Exception x) { AppLog.Error("workspace", x); bots = []; }
+        if (_closed || !ReferenceEquals(client, AppState.Client)) return;
         var choices = bots.Where(b => !b.Hidden).ToList();
         _visit = new WorkspaceVisit(new SessionWorkspaceRest(client.Session), FilePreferences.Shared, client.AccountId, _kind, choices,
             () => ChatFolders.Current(client.AccountId));
@@ -101,6 +111,12 @@ public abstract class WorkspaceListPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        ClosePanel();
+    }
+
+    internal void ClosePanel()
+    {
+        _closed = true;
         _load?.Cancel();
         _opening?.Cancel();
     }
@@ -140,12 +156,13 @@ public abstract class WorkspaceListPage : Page
 
         // The table and the pane beside it.
         var split = new Grid();
-        split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 260 });
+        split.ColumnDefinitions.Add(_tableColumn);
         split.ColumnDefinitions.Add(_paneColumn);
         Grid.SetRow(split, 1);
         _root.Children.Add(split);
 
-        var table = new Grid();
+        var table = _table;
+        split.SizeChanged += (_, _) => FitPane();
         table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         table.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -178,7 +195,8 @@ public abstract class WorkspaceListPage : Page
     {
         if (IsReview)
             return [new() { Width = new GridLength(26) }, new() { Width = new GridLength(1, GridUnitType.Star) },
-                new() { Width = new GridLength(130) }, new() { Width = new GridLength(120) }];
+                new() { Width = new GridLength(.8, GridUnitType.Star), MaxWidth = 130 },
+                new() { Width = new GridLength(.7, GridUnitType.Star), MaxWidth = 120 }];
         return [new() { Width = new GridLength(26) }, new() { Width = new GridLength(1, GridUnitType.Star) }, new() { Width = new GridLength(170) }];
     }
 
@@ -705,11 +723,21 @@ public abstract class WorkspaceListPage : Page
 
     // MARK: The pane beside the table
 
+    // The inspector may have room for just one view. The file viewer's Close button returns to the list.
+    private void FitPane()
+    {
+        var single = _pane.Content != null && ActualWidth < 660;
+        _table.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
+        _tableColumn.MinWidth = single ? 0 : 260;
+        _tableColumn.Width = single ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        _paneColumn.Width = _pane.Content == null ? new GridLength(0) : new GridLength(1.2, GridUnitType.Star);
+    }
+
     private void ShowPane(string path, FrameworkElement page)
     {
         _markedPath = path;
         _pane.Content = page;
-        _paneColumn.Width = new GridLength(1.2, GridUnitType.Star);
+        FitPane();
         RestoreMark();
     }
 
@@ -717,7 +745,7 @@ public abstract class WorkspaceListPage : Page
     {
         _markedPath = null;
         _pane.Content = null;
-        _paneColumn.Width = new GridLength(0);
+        FitPane();
         _list.SelectedItem = null;
     }
 

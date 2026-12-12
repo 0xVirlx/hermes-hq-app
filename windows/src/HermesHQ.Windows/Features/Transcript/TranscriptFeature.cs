@@ -65,6 +65,7 @@ public static class TranscriptFeature
         ctx.Shelf.Children.Add(shelf.View);
         HermesHQ.Features.Bots.ChatRowsWorking.Watch(ctx);   // [WIN-EXTERNAL-SURFACES] Working… on the Bots/Sessions rows
         ctx.Inspector.Content = inspector.View;
+        ctx.Closed += inspector.Dispose;
         // [WIN-THINKING-STEP] The thinking row names the running step; a click shows the turn's steps.
         var thinking = ThinkingRowView.Attach(ctx, () =>
         {

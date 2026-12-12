@@ -153,7 +153,8 @@ final class BrowserViewerController: UIViewController, BrowserStageHost, UITextF
         #if targetEnvironment(macCatalyst)
         // [browser-dock] Dock Watch Browser directly beside the chat in MacInspector (auto-collapsing the Sessions/Bots
         // list for breathing room), with Pop Out to a standalone ViewerWindow whenever wanted.
-        if let inspector = MacInspector.beside(presenter) {
+        // Keep the shared web tabs available while the person watches a separate bot session.
+        if let inspector = MacInspector.beside(presenter), !(inspector.shownBrowser is PreviewTabController) {
             viewer.isDocked = true
             let chat = presenter as? ChatViewController
             viewer.onDockedClose = { [weak inspector, weak chat] in
