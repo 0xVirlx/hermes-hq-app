@@ -396,10 +396,6 @@ private struct WatchChatView: View {
             ScrollView {
                 // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("\(route.isThread ? "Thread" : "Main chat") · \(store.environmentName)")
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .accessibilityLabel("\(route.title), \(route.isThread ? "thread" : "main chat"), \(store.environmentName)")
-                        .accessibilityAddTraits(.isHeader)
                     historyRow
                     ForEach(store.messages(in: route.conversation)) { message in
                         messageView(message)
@@ -482,12 +478,6 @@ private struct WatchChatView: View {
                 let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
                 return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
             } action: { _, state in scrollState = state }
-            // Text passing under the bar fades out instead of showing through its buttons; only as tall as the bar.
-            .overlay(alignment: .bottom) {
-                LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 56).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
-                    .opacity(chrome.barsVisible ? 1 : 0)
-            }
             // The down-arrow: small, alone at the bottom edge, only while the bar is out (never together with it).
             .overlay(alignment: .bottom) {
                 if chrome.arrowVisible {

@@ -197,7 +197,7 @@ The presentation enum prevents independent booleans from showing competing sheet
 
 | State → event → state | Code | Effect / guard |
 | --- | --- | --- |
-| `shown` → the person scrolls up ≥ 8 pt → `hiding` | `scrolledUp()` | Bottom bar slides down, Back (and the gradient-free top) slides up. Only the person's movement counts: not `.animating` scrolls, an older page arriving, content growth, the chat being placed, a rubber-band bounce past the end |
+| `shown` → the person scrolls up ≥ 8 pt → `hiding` | `scrolledUp()` | Bottom bar slides down, Back slides up. Only the person's movement counts: not `.animating` scrolls, an older page arriving, content growth, the chat being placed, a rubber-band bounce past the end |
 | `hiding` → 0.32 s → `hidden`, or `shown` if the end is under it | `settled(atBottom:)` | The arrow may not come before this: bar and arrow are never visible together |
 | `hidden` → scroll down ≥ 8 pt (not at the end) / tap on text or empty space → `arrow` | `scrolledDown()`, `tapped()` | A small glass arrow rises from the bottom edge, alone. A tap on a button, card or thread link goes to that control, not here |
 | `arrow` → tap again / scroll up → `hidden` | `tapped()`, `scrolledUp()` | The arrow slides down |
