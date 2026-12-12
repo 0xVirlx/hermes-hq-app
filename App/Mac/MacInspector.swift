@@ -927,6 +927,8 @@ private final class DynamicInspectorTabsView: UIView {
     private let stack = UIStackView()
     private let addButton = UIButton(type: .system).hqPad()
     private let popOutButton = UIButton(type: .system).hqPad()
+    private lazy var scrollToAdd = scroll.trailingAnchor.constraint(equalTo: addButton.leadingAnchor, constant: -dp(2))
+    private lazy var scrollToPopOut = scroll.trailingAnchor.constraint(equalTo: popOutButton.leadingAnchor, constant: -dp(2))
     private var tabButtons: [DynamicInspectorTabButton] = []
     private var separators: [UIView] = []
     private var descriptors: [MacInspector.DynamicTabDescriptor] = []
@@ -938,6 +940,14 @@ private final class DynamicInspectorTabsView: UIView {
 
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
+        scroll.bounces = false
+        scroll.bouncesVertically = false
+        scroll.bouncesHorizontally = false
+        scroll.alwaysBounceVertical = false
+        scroll.alwaysBounceHorizontal = false
+        scroll.isDirectionalLockEnabled = true
+        scroll.isScrollEnabled = false
+        scroll.delegate = self
         scroll.backgroundColor = .clear
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.topEdgeEffect.isHidden = true
@@ -981,7 +991,7 @@ private final class DynamicInspectorTabsView: UIView {
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            scroll.trailingAnchor.constraint(equalTo: popOutButton.leadingAnchor, constant: -dp(2)),
+            scrollToAdd,
 
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
@@ -1008,9 +1018,21 @@ private final class DynamicInspectorTabsView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        syncScrollability()
+    }
+
     func update(descriptors: [MacInspector.DynamicTabDescriptor], addMenu: UIMenu, showPopOut: Bool) {
         addButton.menu = addMenu
         popOutButton.isHidden = !showPopOut
+        if showPopOut {
+            scrollToAdd.isActive = false
+            scrollToPopOut.isActive = true
+        } else {
+            scrollToPopOut.isActive = false
+            scrollToAdd.isActive = true
+        }
         self.descriptors = descriptors
 
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -1036,6 +1058,38 @@ private final class DynamicInspectorTabsView: UIView {
         }
         recolor()
         updateSeparatorVisibility()
+        setNeedsLayout()
+        DispatchQueue.main.async { [weak self] in
+            self?.syncScrollability()
+            self?.revealActiveTab()
+        }
+    }
+
+    private func syncScrollability() {
+        scroll.layoutIfNeeded()
+        let maxX = max(0, scroll.contentSize.width - scroll.bounds.width)
+        scroll.isScrollEnabled = maxX > 1
+        let clampedX = min(max(0, scroll.contentOffset.x), maxX)
+        if abs(scroll.contentOffset.x - clampedX) > 0.5 || scroll.contentOffset.y != 0 {
+            scroll.contentOffset = CGPoint(x: clampedX, y: 0)
+        }
+    }
+
+    private func revealActiveTab() {
+        guard scroll.isScrollEnabled, let active = tabButtons.first(where: { $0.descriptor.isActive }) else { return }
+        scroll.layoutIfNeeded()
+        let frame = active.convert(active.bounds, to: scroll)
+        let maxX = max(0, scroll.contentSize.width - scroll.bounds.width)
+        var targetX = scroll.contentOffset.x
+        if frame.minX < targetX {
+            targetX = frame.minX
+        } else if frame.maxX > targetX + scroll.bounds.width {
+            targetX = frame.maxX - scroll.bounds.width
+        }
+        targetX = min(max(0, targetX), maxX)
+        if abs(targetX - scroll.contentOffset.x) > 0.5 {
+            scroll.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
+        }
     }
 
     func recolor() {
@@ -1052,6 +1106,16 @@ private final class DynamicInspectorTabsView: UIView {
             let right = (idx + 1) < tabButtons.count ? tabButtons[idx + 1] : nil
             let hide = (left?.isSelectedOrHovered == true) || (right?.isSelectedOrHovered == true)
             sep.alpha = hide ? 0 : 1
+        }
+    }
+}
+
+extension DynamicInspectorTabsView: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        let maxX = max(0, scrollView.contentSize.width - scrollView.bounds.width)
+        let clampedX = min(max(0, scrollView.contentOffset.x), maxX)
+        if scrollView.contentOffset.y != 0 || scrollView.contentOffset.x < 0 || scrollView.contentOffset.x > maxX {
+            scrollView.contentOffset = CGPoint(x: clampedX, y: 0)
         }
     }
 }

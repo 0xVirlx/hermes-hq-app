@@ -15,11 +15,12 @@ Mac window, scaled to Mac size. No separate code base; every iPhone and iPad cha
 - The window has no title text or toolbar row; the menu bar keeps the app's own commands (File › New Chat, View › tabs,
   Next / Previous Chat, Refresh, Settings… ⌘,) and drops the system's document, Format, toolbar and sidebar items;
   Help is "Hermes HQ Support", the website's support page (`App/Mac/MacWindow.swift`).
-- A double-click on the bars along the window's top zooms it, or minimises or does nothing, as System Settings ›
-  Desktop & Dock says (owner 2026-11-22). AppKit's title bar only answers the thin strip above the app's bars; the
-  band under it (a pane's bar, or a bar's height of a pane with none) goes through `MacTitleBarClick`, which skips
-  anything that takes a click of its own (buttons, search, the title's menu) and anything that scrolls. Main, Settings
-  and file windows (`App/Mac/MacTitleBarClick.swift`).
+- A double-click on the window's top chrome (`MacWorkspaceBar`, `MacSidebarHeader`, the top strip) or on a pane's top
+  navigation bar fills, zooms, minimises, or does nothing, as System Settings › Desktop & Dock says (owner 2026-11-22).
+  `MacTitleBarClick` owns the top chrome uniformly (suppressing AppKit's blind `NSTitledFrame` double-click recognizer
+  so buttons and workspace tabs never accidentally zoom the window, while preserving AppKit's top-edge vertical snap),
+  skips anything interactive or scrolling below the top chrome lip, and runs on the main, Tasks, and file windows
+  (`App/Mac/MacTitleBarClick.swift`).
 - The Mac draws no fade under a clear bar, so a page that leaves its bar to the system (Settings, Bot Profiles,
   Status & Maintenance…) gets a solid bar in its page's colour (`MacWindow.pageBar`, from `PushedPageTitles`' didShow); chats
   keep their clear bar, and the Desktop Look has its own. More's open-page mark is a lighter grey than the Mac's own
@@ -377,11 +378,7 @@ search field always showing was turned down: "behind a click".)
   iPhone (`SessionsViewController.goHome`).
 - **Rows** (`SessionRowView.macTight`, `ProjectCard.rowPad`): in the iOS look at Standard density a one-line chat row
   and a project's row are 36 pt (about 32 on the screen; they were 44 and 39). Compact and the Desktop Look keep theirs.
-- **A list's margin** (`ListGutter.side`, owner 2026-11-22: "less padding to left and right"): 14 pt on the Mac (20
-  on the iPhone and iPad), one number for Sessions (the row under the bar, the captions, every chat row, the projects
-  and a project's page), the Bots list and its groups, Jobs, Tasks and the Desktop Look's gutter
-  (`DesktopRows.gutter`), so each list has one left edge and one right edge and the lists agree with each other. A
-  selection's box stands 8 pt in, 6 clear of the words.
+- **List margins.** In the Mac idiom, `MacCanvas` aligns titles, list content and reading panes at 20 pt. Selections start at 10 pt, tool pages at 16 pt. Use the active idiom’s tokens, including the conversion for older Catalyst windows. See the [interface guide](spec/design.md).
 - **A project's row on the Projects side** (`ProjectCardHeader.quiet`, owner 2026-11-22: "very visually messy"): the
   folder without its box, on the list's edge where "Projects" starts, in a column its glyph's width (`quietColumn`);
   no caret after the name (a click anywhere opens the page), and the ⋯ in the time's place only under the pointer (a

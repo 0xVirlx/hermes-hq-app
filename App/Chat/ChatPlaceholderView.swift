@@ -237,7 +237,7 @@ final class ChatPlaceholderView: UIView, UITextFieldDelegate {
         NSLayoutConstraint.activate([
             editorWidth,
             nameEditor.heightAnchor.constraint(equalToConstant: dp(44)),
-            nameField.leadingAnchor.constraint(equalTo: nameEditor.leadingAnchor, constant: dp(15)),
+            nameField.leadingAnchor.constraint(equalTo: nameEditor.leadingAnchor, constant: dp(16)),
             nameField.centerYAnchor.constraint(equalTo: nameEditor.centerYAnchor),
             nameField.trailingAnchor.constraint(equalTo: nameSaveButton.leadingAnchor, constant: -dp(6)),
             nameSaveButton.widthAnchor.constraint(equalToConstant: dp(30)),
@@ -247,7 +247,7 @@ final class ChatPlaceholderView: UIView, UITextFieldDelegate {
             nameCancelButton.widthAnchor.constraint(equalToConstant: dp(30)),
             nameCancelButton.heightAnchor.constraint(equalToConstant: dp(30)),
             nameCancelButton.centerYAnchor.constraint(equalTo: nameEditor.centerYAnchor),
-            nameCancelButton.trailingAnchor.constraint(equalTo: nameEditor.trailingAnchor, constant: -dp(7)),
+            nameCancelButton.trailingAnchor.constraint(equalTo: nameEditor.trailingAnchor, constant: -dp(8)),
         ])
 
         for view in [head, titleLabel, roleLabel, bodyLabel, capsules, nameButton, nameEditor, retryButton] as [UIView] {
@@ -297,7 +297,7 @@ final class ChatPlaceholderView: UIView, UITextFieldDelegate {
         nameEditor.backgroundColor = editorDesktop ? ChatPalette.editor : ChatPalette.elevated
         nameEditor.layer.cornerRadius = editorDesktop ? DesktopRows.radius + 3 : dp(22)
         nameEditor.layer.borderWidth = 1.5
-        nameEditor.layer.borderColor = ChatPalette.tint.withAlphaComponent(0.65).resolvedColor(with: traitCollection).cgColor
+        nameEditor.layer.borderColor = ChatPalette.tint.withAlphaComponent(0.68).resolvedColor(with: traitCollection).cgColor
 
         var cancel = UIButton.Configuration.plain()
         cancel.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))

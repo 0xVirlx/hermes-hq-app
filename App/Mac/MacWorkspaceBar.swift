@@ -9,13 +9,14 @@ final class MacWorkspaceBar: UIView {
 
     enum Destination: Hashable {
         case place(tag: Int)
-        case bot(id: String)
-        case session(profile: String, id: String)
+        case bot(id: String, accountId: String? = nil)
+        case session(profile: String, id: String, accountId: String? = nil)
     }
 
     struct TabItem: Equatable {
         var id: String
         var title: String
+        var gatewayTag: String? = nil
         var iconName: String?
         var customIcon: UIImage?
         var destination: Destination
@@ -23,8 +24,12 @@ final class MacWorkspaceBar: UIView {
         var isUnread: Bool = false
         var closable: Bool = true
         var isActive: Bool = false
-        var isPreview: Bool = false
         var isPinned: Bool = false
+
+        var toolTipText: String {
+            guard let gatewayTag, !gatewayTag.isEmpty, !title.contains(gatewayTag) else { return title }
+            return "\(title) · \(gatewayTag)"
+        }
     }
 
     private weak var split: RootSplitController?
@@ -61,10 +66,13 @@ final class MacWorkspaceBar: UIView {
     private var lastOverflowHiddenCount: Int = -1
     private var tabSeparators: [(view: UIView, leftIndex: Int, rightIndex: Int)] = []
     private var groupDividerView: UIView?
-    private var previewTabId: String?
 
-    /// Calm working-set cap for unpinned kept tabs (pinned, active, working, unread, and the 1 Preview slot are never auto-evicted).
-    private static let maxUnpinnedTabs = 6
+    /// Width-aware working-set cap for unpinned tabs (6 on compact/laptop windows, up to 10 on wide monitors).
+    /// Evaluated ONLY when opening/promoting a new tab (or once on initial load), NEVER when resizing the window.
+    private static let minUnpinnedTabCap = 6
+    private static let maxUnpinnedTabCap = 10
+    private var lastAvailableScrollWidth: CGFloat = 0
+    private var needsInitialPrune = false
     private var pinnedTabIds: Set<String> = []
     private var tabUseOrder: [String: Int] = [:]
     private var useClock: Int = 0
@@ -82,6 +90,8 @@ final class MacWorkspaceBar: UIView {
     private var closingTabId: String?
 
     private var themeToken: NSObjectProtocol?
+    private var allGatewaysToken: NSObjectProtocol?
+    private var poolToken: UUID?
 
     // Drag-to-reorder state
     private struct DragState {
@@ -193,6 +203,14 @@ final class MacWorkspaceBar: UIView {
         themeToken = NotificationCenter.default.addObserver(forName: Theme.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.recolor() }
         }
+        allGatewaysToken = NotificationCenter.default.addObserver(forName: AllGatewaysMode.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadForModeChange() }
+        }
+        if let appModel = tabs.services as? AppModel {
+            poolToken = appModel.gatewayPool.observe { [weak self] in
+                self?.sync()
+            }
+        }
 
         // [mac-crisp] Buttons and tabs follow the window buttons' middle once the NSWindow is found.
         NotificationCenter.default.addObserver(self, selector: #selector(chromeWindowAttached), name: MacGlassShell.didAttachWindow, object: nil)
@@ -209,22 +227,10 @@ final class MacWorkspaceBar: UIView {
         autoScrollLink?.invalidate()
         autoScrollLink = nil
         if let themeToken { NotificationCenter.default.removeObserver(themeToken) }
-    }
-
-    /// Promotes the active italic Preview tab to a permanent kept tab (called on message send, double-click, drag, or Keep Tab).
-    func promoteActivePreviewTab() {
-        guard let dest = currentDestination(), let id = tabId(for: dest), previewTabId == id else { return }
-        promotePreviewTab(id: id)
-    }
-
-    private func promotePreviewTab(id: String) {
-        guard previewTabId == id else { return }
-        previewTabId = nil
-        touchTab(id)
-        if let tabs { _ = pruneIdleTabsIfNeeded(lookup: buildTabLookup(tabs: tabs)) }
-        persistTabs()
-        rebuildTabStrip()
-        recolor()
+        if let allGatewaysToken { NotificationCenter.default.removeObserver(allGatewaysToken) }
+        if let poolToken, let appModel = tabs?.services as? AppModel {
+            appModel.gatewayPool.stopObserving(poolToken)
+        }
     }
 
     private func pinnedStorageKey(for gatewayId: String?) -> String {
@@ -252,7 +258,6 @@ final class MacWorkspaceBar: UIView {
             pinnedTabIds.remove(id)
         } else {
             pinnedTabIds.insert(id)
-            if previewTabId == id { previewTabId = nil }
         }
         touchTab(id)
         persistPinnedTabs()
@@ -265,18 +270,29 @@ final class MacWorkspaceBar: UIView {
         tabUseOrder[id] = useClock
     }
 
-    /// Keeps the bar a calm working set of at most `maxUnpinnedTabs` unpinned tabs (including the 1 italic Preview
-    /// slot). Active, preview, pinned, and currently working tabs are never auto-evicted; read idle tabs are evicted
-    /// before unread idle tabs (oldest-used first).
+    private func currentUnpinnedTabCap() -> Int {
+        let chrome = MacSidebar.chrome
+        let availableW = lastAvailableScrollWidth
+        guard availableW > 0 else { return Self.maxUnpinnedTabCap }
+        let dragReserve: CGFloat = availableW > dp(720) ? min(dp(120), (availableW * 0.10).rounded()) : 0
+        let usableW = max(0, availableW - dragReserve)
+        let slotW = (210 * chrome).rounded()
+        let fitted = Int(floor(usableW / max(1, slotW)))
+        return min(Self.maxUnpinnedTabCap, max(Self.minUnpinnedTabCap, fitted))
+    }
+
+    /// Keeps the bar a calm working set of at most `cap` unpinned tabs by retiring the oldest least-recently-used
+    /// unpinned tabs first. Active, pinned, and currently working tabs are never auto-evicted. Never called on resize.
     @discardableResult
-    private func pruneIdleTabsIfNeeded(lookup: TabLookup) -> Bool {
+    private func pruneIdleTabsIfNeeded(lookup: TabLookup, cap overrideCap: Int? = nil) -> Bool {
+        let cap = overrideCap ?? currentUnpinnedTabCap()
         let activeId = currentDestination().flatMap(tabId(for:))
         let unpinned = tabList.tabs.filter { !pinnedTabIds.contains($0.tabId) }
-        guard unpinned.count > Self.maxUnpinnedTabs else { return false }
+        guard unpinned.count > cap else { return false }
 
-        let excess = unpinned.count - Self.maxUnpinnedTabs
+        let excess = unpinned.count - cap
         let evictable = unpinned.filter { rec in
-            if rec.tabId == activeId || rec.tabId == previewTabId { return false }
+            if rec.tabId == activeId { return false }
             switch rec.kind {
             case .session:
                 if let s = lookup.sessionsById[rec.id], s.isRunning || s.status == .working { return false }
@@ -286,16 +302,8 @@ final class MacWorkspaceBar: UIView {
             return true
         }
         guard !evictable.isEmpty else { return false }
-        let isUnread: (WorkspaceTabRecord) -> Bool = { rec in
-            switch rec.kind {
-            case .session: return lookup.sessionsById[rec.id]?.unread == true
-            case .bot: return lookup.botsById[rec.id]?.unread == true
-            }
-        }
         let orderedForEviction = evictable.sorted { a, b in
-            let au = isUnread(a), bu = isUnread(b)
-            if au != bu { return !au } // evict read idle tabs before unread idle tabs
-            return (tabUseOrder[a.tabId] ?? 0) < (tabUseOrder[b.tabId] ?? 0)
+            (tabUseOrder[a.tabId] ?? 0) < (tabUseOrder[b.tabId] ?? 0)
         }
         var changed = false
         for rec in orderedForEviction.prefix(excess) {
@@ -327,7 +335,6 @@ final class MacWorkspaceBar: UIView {
             }()
             if busy { continue }
             if tabList.close(tabId: rec.tabId, activeTabId: nil).removed {
-                if previewTabId == rec.tabId { previewTabId = nil }
                 tabUseOrder.removeValue(forKey: rec.tabId)
                 changed = true
             }
@@ -348,9 +355,8 @@ final class MacWorkspaceBar: UIView {
             let items = bots.map { rec -> UIAction in
                 let dest = destination(for: rec)
                 let bot = tabs.services.bots.first { $0.id == rec.id }
-                let isPrev = rec.tabId == previewTabId
                 let isPinned = pinnedTabIds.contains(rec.tabId)
-                let title = (bot?.name ?? rec.title) + (isPrev ? " (Preview)" : "")
+                let title = bot?.name ?? rec.title
                 let sym = (bot?.isWorking == true) ? "circle.dotted" : (isPinned ? "pin.fill" : (bot?.unread == true ? "circle.fill" : "cpu"))
                 return UIAction(title: title, image: UIImage(systemName: sym), state: current == dest ? .on : .off) { [weak self] _ in
                     self?.activate(dest)
@@ -362,9 +368,8 @@ final class MacWorkspaceBar: UIView {
             let items = sessions.map { rec -> UIAction in
                 let dest = destination(for: rec)
                 let s = tabs.services.sessions.first { $0.id == rec.id }
-                let isPrev = rec.tabId == previewTabId
                 let isPinned = pinnedTabIds.contains(rec.tabId)
-                let title = (s.map(SessionRowView.title) ?? rec.title) + (isPrev ? " (Preview)" : "")
+                let title = s.map(SessionRowView.title) ?? rec.title
                 let sym = (s?.isRunning == true || s?.status == .working) ? "circle.dotted" : (isPinned ? "pin.fill" : (s?.unread == true ? "circle.fill" : "bubble.left"))
                 return UIAction(title: title, image: UIImage(systemName: sym), state: current == dest ? .on : .off) { [weak self] _ in
                     self?.activate(dest)
@@ -442,16 +447,37 @@ final class MacWorkspaceBar: UIView {
         let baseOverflowW: CGFloat = hasTabs ? max(dp(26), overflowButton.intrinsicContentSize.width) : 0
         let actionsW = btnSize + (hasTabs ? baseOverflowW + dp(2) : 0) + dp(8)
         let maxScrollW = max(0, rightLimit - x - actionsW)
+        if maxScrollW > 0 { lastAvailableScrollWidth = maxScrollW }
 
-        // Adaptive tab compression: short bot names stay compact (>= 84 pt) while long titles never squish below 120 pt.
+        // Adaptive breathing room: let tabs expand naturally up to 256 pt so full session titles stay legible while
+        // short bot names stay compact; if crowded, shrink only the longest tabs down to a 128 pt floor before scrolling.
         if !tabViews.isEmpty, maxScrollW > 0 {
-            let defaultMax = (158 * chrome).rounded()
-            let minReadableMax = (120 * chrome).rounded()
+            let defaultMax = (256 * chrome).rounded()
+            let minReadableMax = (128 * chrome).rounded()
             let sepOverhead = CGFloat(tabSeparators.count) * (HQShape.pixel(traitCollection.displayScale) + dp(4))
                 + (groupDividerView != nil ? dp(14) + dp(4) : 0)
-            let budget = max(0, maxScrollW - sepOverhead - dp(4))
-            let adaptiveMax = min(defaultMax, max(minReadableMax, floor(budget / CGFloat(tabViews.count))))
-            for btn in tabViews { btn.setMaxWidth(adaptiveMax) }
+            let dragReserve: CGFloat = maxScrollW > dp(720) ? min(dp(120), (maxScrollW * 0.10).rounded()) : 0
+            let budget = max(0, maxScrollW - sepOverhead - dragReserve - dp(4))
+
+            for btn in tabViews { btn.setMaxWidth(defaultMax) }
+            let naturals = tabViews.map { $0.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width }
+            let totalNatural = naturals.reduce(0, +)
+            if totalNatural > budget {
+                // Water-fill: short tabs keep their natural width; longer tabs share the remaining budget evenly.
+                var remainingBudget = budget
+                var flexibleIndices = Array(tabViews.indices)
+                while !flexibleIndices.isEmpty {
+                    let share = max(minReadableMax, floor(remainingBudget / CGFloat(flexibleIndices.count)))
+                    let settled = flexibleIndices.filter { naturals[$0] <= share }
+                    if settled.isEmpty {
+                        for idx in flexibleIndices { tabViews[idx].setMaxWidth(share) }
+                        break
+                    }
+                    for idx in settled { remainingBudget -= naturals[idx] }
+                    let settledSet = Set(settled)
+                    flexibleIndices.removeAll { settledSet.contains($0) }
+                }
+            }
         }
 
         let naturalW = strip.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
@@ -627,16 +653,42 @@ final class MacWorkspaceBar: UIView {
     }
 
     private var currentGatewayId: String? { tabs?.services.account?.id }
+    private var appModel: AppModel? { tabs?.services as? AppModel }
+    private var isUnifiedWorkspaceTabs: Bool { appModel?.isAllGatewaysActive == true }
+
+    private func gatewayTitle(for accountId: String?) -> String? {
+        guard let accountId, !accountId.isEmpty, let appModel else { return nil }
+        if let row = appModel.settingsHub.accounts.first(where: { $0.id == accountId }) {
+            return row.title
+        }
+        if let acc = appModel.signIn.store.accounts.first(where: { $0.id == accountId }) {
+            return GatewayNaming.title(url: acc.baseURL, label: acc.label)
+        }
+        return nil
+    }
+
+    /// Called when the user toggles All Gateways Together on or off.
+    private func reloadForModeChange() {
+        cancelDragIfNeeded()
+        loadedGatewayId = nil
+        closingTabId = nil
+        tabList = WorkspaceTabList()
+        sync()
+    }
 
     /// Called when the user switches gateways (`RootSplitController.tabsRebuilt()`).
     func reloadForGateway() {
         cancelDragIfNeeded()
+        closingTabId = nil
+        if isUnifiedWorkspaceTabs {
+            // [all-gateways] Keep the shared cross-gateway tab strip & back/forward history intact.
+            sync()
+            return
+        }
         history.removeAll()
         historyIndex = -1
         loadedGatewayId = nil
         seededForDemo = false
-        closingTabId = nil
-        previewTabId = nil
         pinnedTabIds = []
         tabUseOrder = [:]
         tabList = WorkspaceTabList()
@@ -657,7 +709,12 @@ final class MacWorkspaceBar: UIView {
         seedDemoTabsIfNeeded()
         let lookup = buildTabLookup(tabs: tabs)
         recordCurrentDestinationIfNeeded(lookup: lookup)
-        if pruneIdleTabsIfNeeded(lookup: lookup) { persistTabs() }
+        if needsInitialPrune {
+            needsInitialPrune = false
+            if pruneIdleTabsIfNeeded(lookup: lookup, cap: currentUnpinnedTabCap()) {
+                persistTabs()
+            }
+        }
         let rebuilt = rebuildTabStrip(lookup: lookup)
         let activeId = shownItems.first(where: \.isActive)?.id
         if activeId != lastActiveTabId {
@@ -671,18 +728,26 @@ final class MacWorkspaceBar: UIView {
     private struct TabLookup {
         let sessionsById: [String: SessionSummary]
         let botsById: [String: Bot]
+        let botsByScopedKey: [ScopedBotKey: Bot]
         let hasBotTabs: Bool
     }
 
     private func buildTabLookup(tabs: MainTabController) -> TabLookup {
         let openTabs = tabList.tabs
-        guard !openTabs.isEmpty else { return TabLookup(sessionsById: [:], botsById: [:], hasBotTabs: false) }
+        guard !openTabs.isEmpty else {
+            return TabLookup(sessionsById: [:], botsById: [:], botsByScopedKey: [:], hasBotTabs: false)
+        }
         var needSessionIds: Set<String> = []
         var needBotIds: Set<String> = []
+        var needSecondaryAccountIds: Set<String> = []
         for t in openTabs {
             switch t.kind {
             case .session: needSessionIds.insert(t.id)
-            case .bot: needBotIds.insert(t.id)
+            case .bot:
+                needBotIds.insert(t.id)
+                if let accountId = t.accountId, accountId != currentGatewayId {
+                    needSecondaryAccountIds.insert(accountId)
+                }
             }
         }
         var sessionsById: [String: SessionSummary] = [:]
@@ -694,22 +759,42 @@ final class MacWorkspaceBar: UIView {
             }
         }
         var botsById: [String: Bot] = [:]
+        var botsByScopedKey: [ScopedBotKey: Bot] = [:]
         if !needBotIds.isEmpty {
             botsById.reserveCapacity(needBotIds.count)
-            for b in tabs.services.bots where needBotIds.contains(b.id) && botsById[b.id] == nil {
-                botsById[b.id] = b
-                if botsById.count == needBotIds.count { break }
+            let primaryId = currentGatewayId
+            for b in tabs.services.bots where needBotIds.contains(b.id) {
+                if botsById[b.id] == nil { botsById[b.id] = b }
+                if let primaryId {
+                    botsByScopedKey[ScopedBotKey(accountId: primaryId, profile: b.id)] = b
+                }
+            }
+            if let appModel, !needSecondaryAccountIds.isEmpty {
+                for accountId in needSecondaryAccountIds {
+                    guard let ctx = appModel.gatewayPool.context(for: accountId) else { continue }
+                    for b in ctx.bots where needBotIds.contains(b.id) {
+                        botsByScopedKey[ScopedBotKey(accountId: accountId, profile: b.id)] = b
+                    }
+                }
             }
         }
-        return TabLookup(sessionsById: sessionsById, botsById: botsById, hasBotTabs: !needBotIds.isEmpty)
+        return TabLookup(sessionsById: sessionsById, botsById: botsById, botsByScopedKey: botsByScopedKey, hasBotTabs: !needBotIds.isEmpty)
     }
 
     private func loadPersistedTabsIfNeeded() {
-        let key = WorkspaceTabList.storageKey(for: currentGatewayId)
+        let unified = isUnifiedWorkspaceTabs
+        let key = unified ? WorkspaceTabList.unifiedStorageKey : WorkspaceTabList.storageKey(for: currentGatewayId)
         guard loadedGatewayId != key else { return }
         loadedGatewayId = key
         if isDemoMode {
             tabList = WorkspaceTabList()
+        } else if unified {
+            var loaded = WorkspaceTabList.loadUnified()
+            if let appModel {
+                let validIds = Set(AllGatewaysMode.eligibleAccounts(appModel.signIn.store.accounts).map(\.id))
+                if loaded.prune(keepingAccounts: validIds) { loaded.saveUnified() }
+            }
+            tabList = loaded
         } else {
             tabList = WorkspaceTabList.load(gatewayId: currentGatewayId)
             _ = normalizeTabOrder()
@@ -717,11 +802,16 @@ final class MacWorkspaceBar: UIView {
         loadPinnedTabs()
         tabUseOrder = [:]
         for rec in tabList.tabs { touchTab(rec.tabId) }
+        needsInitialPrune = !isDemoMode && tabList.tabs.count > Self.minUnpinnedTabCap
     }
 
     private func persistTabs() {
         guard !isDemoMode else { return }
-        tabList.save(gatewayId: currentGatewayId)
+        if isUnifiedWorkspaceTabs {
+            tabList.saveUnified()
+        } else {
+            tabList.save(gatewayId: currentGatewayId)
+        }
     }
 
     private func syncListToggle() {
@@ -763,45 +853,48 @@ final class MacWorkspaceBar: UIView {
 
     private func destination(for record: WorkspaceTabRecord) -> Destination {
         switch record.kind {
-        case .session: .session(profile: record.profile, id: record.id)
-        case .bot: .bot(id: record.id)
+        case .session: .session(profile: record.profile, id: record.id, accountId: record.accountId)
+        case .bot: .bot(id: record.id, accountId: record.accountId)
         }
     }
 
     private func tabId(for dest: Destination) -> String? {
         switch dest {
-        case .session(let profile, let id): "session:\(profile):\(id)"
-        case .bot(let id): "bot:\(id)"
+        case .session(let profile, let id, let accountId):
+            WorkspaceTabRecord(kind: .session, profile: profile, id: id, title: "", accountId: accountId).tabId
+        case .bot(let id, let accountId):
+            WorkspaceTabRecord(kind: .bot, profile: id, id: id, title: "", accountId: accountId).tabId
         case .place: nil
         }
     }
 
     private func currentDestination() -> Destination? {
         guard let split, let tabs else { return nil }
+        let scopedAccountId = isUnifiedWorkspaceTabs ? currentGatewayId : nil
         if !split.detailIsEmpty, let first = split.detail.viewControllers.first {
             if let chat = first as? ChatViewController {
                 if chat.isUntouchedStartPage { return nil }   // [start-page] no tab until it is a chat (its first message)
                 if let live = chat.session as? LiveChatSession {
-                    if live.menus.isBotChat { return .bot(id: live.profile) }
+                    if live.menus.isBotChat { return .bot(id: live.profile, accountId: scopedAccountId) }
                     if let sid = live.storedSessionId ?? live.resolvedStoredId, !sid.isEmpty {
-                        return .session(profile: live.profile, id: sid)
+                        return .session(profile: live.profile, id: sid, accountId: scopedAccountId)
                     }
-                    return .bot(id: live.profile)
+                    return .bot(id: live.profile, accountId: scopedAccountId)
                 }
                 let title = chat.session.title
                 if let s = tabs.services.sessions.first(where: { SessionRowView.title($0) == title || $0.title == title }) {
-                    return .session(profile: s.profile, id: s.id)
+                    return .session(profile: s.profile, id: s.id, accountId: scopedAccountId)
                 }
                 if let b = tabs.services.bots.first(where: { $0.name == title }) {
-                    return .bot(id: b.id)
+                    return .bot(id: b.id, accountId: scopedAccountId)
                 }
             }
             if let title = first.title, !title.isEmpty {
                 if let s = tabs.services.sessions.first(where: { SessionRowView.title($0) == title || $0.title == title }) {
-                    return .session(profile: s.profile, id: s.id)
+                    return .session(profile: s.profile, id: s.id, accountId: scopedAccountId)
                 }
                 if let b = tabs.services.bots.first(where: { $0.name == title }) {
-                    return .bot(id: b.id)
+                    return .bot(id: b.id, accountId: scopedAccountId)
                 }
             }
         }
@@ -823,33 +916,24 @@ final class MacWorkspaceBar: UIView {
             closingTabId = nil
             var candidate: WorkspaceTabRecord?
             switch dest {
-            case .session(let profile, let id):
+            case .session(let profile, let id, let accountId):
                 let summary = tabs.services.sessions.first { $0.id == id }
                 let chatTitle = (split?.detail.viewControllers.first as? ChatViewController)?.navigationItem.title
                 let title = summary.map(SessionRowView.title) ?? chatTitle ?? "Chat"
-                candidate = WorkspaceTabRecord(kind: .session, profile: profile, id: id, title: title)
-            case .bot(let id):
+                candidate = WorkspaceTabRecord(kind: .session, profile: profile, id: id, title: title, accountId: accountId)
+            case .bot(let id, let accountId):
                 if let bot = tabs.services.bots.first(where: { $0.id == id }) {
-                    candidate = WorkspaceTabRecord(kind: .bot, profile: id, id: id, title: bot.name)
+                    candidate = WorkspaceTabRecord(kind: .bot, profile: id, id: id, title: bot.name, accountId: accountId)
                 }
             case .place:
                 break
             }
             if let record = candidate {
                 let alreadyOpen = tabList.tabs.contains { $0.tabId == record.tabId }
-                if !alreadyOpen {
-                    if let oldPreview = previewTabId, oldPreview != record.tabId {
-                        _ = tabList.close(tabId: oldPreview, activeTabId: nil)
-                        tabUseOrder.removeValue(forKey: oldPreview)
-                    }
-                    previewTabId = record.tabId
-                    if tabList.open(record) { changed = true }
-                } else {
-                    if tabList.open(record) { changed = true }
-                }
+                if tabList.open(record) { changed = true }
                 touchTab(record.tabId)
+                if !alreadyOpen, pruneIdleTabsIfNeeded(lookup: lookup) { changed = true }
             }
-            if pruneIdleTabsIfNeeded(lookup: lookup) { changed = true }
             if normalizeTabOrder() { changed = true }
         }
 
@@ -857,12 +941,18 @@ final class MacWorkspaceBar: UIView {
         let openTabs = tabList.tabs
         if !openTabs.isEmpty {
             for record in openTabs {
+                let isPrimaryRecord = record.accountId == nil || record.accountId == currentGatewayId
                 switch record.kind {
                 case .session:
-                    if let s = lookup.sessionsById[record.id],
+                    if isPrimaryRecord, let s = lookup.sessionsById[record.id],
                        tabList.updateTitle(tabId: record.tabId, title: SessionRowView.title(s)) { changed = true }
                 case .bot:
-                    if let b = lookup.botsById[record.id],
+                    let resolvedBot: Bot? = if let accountId = record.accountId {
+                        lookup.botsByScopedKey[ScopedBotKey(accountId: accountId, profile: record.id)]
+                    } else {
+                        lookup.botsById[record.id]
+                    }
+                    if let b = resolvedBot,
                        tabList.updateTitle(tabId: record.tabId, title: b.name) { changed = true }
                 }
             }
@@ -892,6 +982,8 @@ final class MacWorkspaceBar: UIView {
         let current = inSettings ? nil : currentDestination()
         let sessionsById = lookup.sessionsById
         let botsById = lookup.botsById
+        let botsByScopedKey = lookup.botsByScopedKey
+        let unified = isUnifiedWorkspaceTabs
         let botIcon: UIImage? = TabIcons.bot(pointSize: (13.5 * MacSidebar.chrome).rounded(), line: 0.08)
 
         // Ordered Global Workspace Bar: Pinned Bots on the left | crisp group divider | Open Sessions + 1 italic Preview slot.
@@ -899,12 +991,26 @@ final class MacWorkspaceBar: UIView {
         let sessions = tabList.tabs.filter { $0.kind == .session }
         let openTabs = bots + sessions
         let groupSplitAfterIndex: Int? = (!bots.isEmpty && !sessions.isEmpty) ? (bots.count - 1) : nil
-
         var displayItems: [TabItem] = []
         displayItems.reserveCapacity(openTabs.count)
 
+        // Resolve base titles first so we only append a gateway tag when two tabs from different gateways collide.
+        struct ResolvedTab {
+            let record: WorkspaceTabRecord
+            let dest: Destination
+            let baseTitle: String
+            let gatewayTitle: String?
+            let iconName: String?
+            let customIcon: UIImage?
+            let working: Bool
+            let unread: Bool
+        }
+        var resolved: [ResolvedTab] = []
+        resolved.reserveCapacity(openTabs.count)
+
         for record in openTabs {
             let dest = destination(for: record)
+            let isPrimaryRecord = record.accountId == nil || record.accountId == currentGatewayId
             var title = record.title
             var working = false
             var unread = false
@@ -912,14 +1018,19 @@ final class MacWorkspaceBar: UIView {
             var customIcon: UIImage?
             switch record.kind {
             case .session:
-                if let s = sessionsById[record.id] ?? tabs.services.sessions.first(where: { $0.id == record.id }) {
+                if isPrimaryRecord, let s = sessionsById[record.id] ?? tabs.services.sessions.first(where: { $0.id == record.id }) {
                     title = SessionRowView.title(s)
                     working = s.isRunning || s.status == .working
                     unread = s.unread
                 }
                 iconName = working ? nil : "bubble.left"
             case .bot:
-                if let b = botsById[record.id] ?? tabs.services.bots.first(where: { $0.id == record.id }) {
+                let bot: Bot? = if let accountId = record.accountId {
+                    botsByScopedKey[ScopedBotKey(accountId: accountId, profile: record.id)]
+                } else {
+                    botsById[record.id] ?? tabs.services.bots.first(where: { $0.id == record.id })
+                }
+                if let b = bot {
                     title = b.name
                     working = b.isWorking
                     unread = b.unread
@@ -927,18 +1038,49 @@ final class MacWorkspaceBar: UIView {
                 iconName = nil
                 customIcon = botIcon
             }
-            displayItems.append(TabItem(
-                id: record.tabId,
-                title: title,
+            resolved.append(ResolvedTab(
+                record: record,
+                dest: dest,
+                baseTitle: title,
+                gatewayTitle: unified ? gatewayTitle(for: record.accountId) : nil,
                 iconName: iconName,
                 customIcon: customIcon,
-                destination: dest,
-                isWorking: working,
-                isUnread: unread,
+                working: working,
+                unread: unread
+            ))
+        }
+
+        var collidingTitles: Set<String> = []
+        if unified {
+            var gatewaysByTitle: [String: Set<String>] = [:]
+            for r in resolved {
+                let key = r.baseTitle.lowercased()
+                if let accountId = r.record.accountId {
+                    gatewaysByTitle[key, default: []].insert(accountId)
+                }
+            }
+            collidingTitles = Set(gatewaysByTitle.compactMap { $0.value.count > 1 ? $0.key : nil })
+        }
+
+        for r in resolved {
+            let displayTitle: String
+            if collidingTitles.contains(r.baseTitle.lowercased()), let gw = r.gatewayTitle, !gw.isEmpty {
+                displayTitle = "\(r.baseTitle) · \(gw)"
+            } else {
+                displayTitle = r.baseTitle
+            }
+            displayItems.append(TabItem(
+                id: r.record.tabId,
+                title: displayTitle,
+                gatewayTag: r.gatewayTitle,
+                iconName: r.iconName,
+                customIcon: r.customIcon,
+                destination: r.dest,
+                isWorking: r.working,
+                isUnread: r.unread,
                 closable: true,
-                isActive: current == dest,
-                isPreview: record.tabId == previewTabId,
-                isPinned: pinnedTabIds.contains(record.tabId)
+                isActive: current == r.dest,
+                isPinned: pinnedTabIds.contains(r.record.tabId)
             ))
         }
 
@@ -968,7 +1110,6 @@ final class MacWorkspaceBar: UIView {
             let btn = WorkspaceTabButton(item: item)
             btn.onSelect = { [weak self] in self?.activate(item.destination) }
             btn.onClose = item.closable ? { [weak self] in self?.closeTab(id: item.id) } : nil
-            btn.onPromotePreview = { [weak self] in self?.promotePreviewTab(id: item.id) }
             btn.onHoverChanged = { [weak self] in self?.updateStripSeparators() }
             btn.onMoveLeft = item.closable ? { [weak self] in self?.moveTab(id: item.id, by: -1) } : nil
             btn.onMoveRight = item.closable ? { [weak self] in self?.moveTab(id: item.id, by: 1) } : nil
@@ -1038,11 +1179,6 @@ final class MacWorkspaceBar: UIView {
         let hasRightInGroup = canMove(tabIndex: idx, by: 1, in: tabList.tabs)
         let hasAnyToRight = idx + 1 < tabList.tabs.count
         var items: [UIMenuElement] = []
-        if id == previewTabId {
-            items.append(UIAction(title: "Keep Tab", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
-                self?.promotePreviewTab(id: id)
-            })
-        }
         let isPinned = pinnedTabIds.contains(id)
         items.append(UIAction(
             title: isPinned ? "Unpin Tab" : "Pin Tab",
@@ -1088,15 +1224,30 @@ final class MacWorkspaceBar: UIView {
     }
 
     private func activate(_ destination: Destination) {
-        guard let split, let tabs else { return }
+        guard let split else { return }
         if split.isShowingMacSettings { split.closeMacSettings(animated: false) }
+        let targetAccountId: String? = switch destination {
+        case .place: nil
+        case .bot(_, let accountId), .session(_, _, let accountId): accountId
+        }
+        if let targetAccountId, !targetAccountId.isEmpty, targetAccountId != currentGatewayId, let appModel {
+            appModel.focusGatewayForUnifiedOpen(accountId: targetAccountId, from: split) { [weak self] in
+                self?.activateFocused(destination)
+            }
+            return
+        }
+        activateFocused(destination)
+    }
+
+    private func activateFocused(_ destination: Destination) {
+        guard let split, let tabs else { return }
         switch destination {
         case .place(let tag):
             if let controller = tabs.placedTab(tagged: tag) {
                 split.switchPlace(to: controller) { tabs.pick(controller) }
                 if !split.detailIsEmpty { split.closeDetail(animated: true) }
             }
-        case .bot(let id):
+        case .bot(let id, _):
             // [tab-steady] The bot's own chat opens in the right pane beside whatever the left shows, as a chat's
             // tab does: the Bots list's open put Bots on show behind the sidebar's back (the Sessions list went, and
             // Sessions stayed marked beside the bot).
@@ -1106,9 +1257,10 @@ final class MacWorkspaceBar: UIView {
             } else {
                 tabs.botsViewController.open(id)
             }
-        case .session(let profile, let id):
+        case .session(let profile, let id, let accountId):
+            let recordId = WorkspaceTabRecord(kind: .session, profile: profile, id: id, title: "", accountId: accountId).tabId
             let session = tabs.services.sessions.first(where: { $0.id == id }) ?? {
-                let savedTitle = tabList.tabs.first(where: { $0.tabId == "session:\(profile):\(id)" })?.title ?? "Chat"
+                let savedTitle = tabList.tabs.first(where: { $0.tabId == recordId })?.title ?? "Chat"
                 return SessionSummary(id: id, profile: profile, title: savedTitle, preview: nil, lastActive: nil,
                                       source: "desktop", unread: false, isRunning: false)
             }()
@@ -1166,7 +1318,6 @@ final class MacWorkspaceBar: UIView {
         let activeId = currentDestination().flatMap(tabId(for:))
         let result = tabList.close(tabId: id, activeTabId: activeId)
         guard result.removed else { return }
-        if previewTabId == id { previewTabId = nil }
         if pinnedTabIds.remove(id) != nil { persistPinnedTabs() }
         tabUseOrder.removeValue(forKey: id)
         persistTabs()
@@ -1187,7 +1338,6 @@ final class MacWorkspaceBar: UIView {
         let activeId = currentDestination().flatMap(tabId(for:))
         let beforeIds = Set(tabList.tabs.map(\.tabId))
         guard tabList.closeOthers(keeping: id) else { return }
-        if let p = previewTabId, p != id { previewTabId = nil }
         let keptPinned = pinnedTabIds.intersection([id])
         if keptPinned != pinnedTabIds { pinnedTabIds = keptPinned; persistPinnedTabs() }
         persistTabs()
@@ -1208,7 +1358,6 @@ final class MacWorkspaceBar: UIView {
         let activeId = currentDestination().flatMap(tabId(for:))
         let beforeIds = Set(tabList.tabs.map(\.tabId))
         guard tabList.closeToRight(of: id) else { return }
-        if let p = previewTabId, !tabList.tabs.contains(where: { $0.tabId == p }) { previewTabId = nil }
         let remainingIds = Set(tabList.tabs.map(\.tabId))
         let nextPinned = pinnedTabIds.intersection(remainingIds)
         if nextPinned != pinnedTabIds { pinnedTabIds = nextPinned; persistPinnedTabs() }
@@ -1230,7 +1379,6 @@ final class MacWorkspaceBar: UIView {
         let activeId = currentDestination().flatMap(tabId(for:))
         let beforeIds = Set(tabList.tabs.map(\.tabId))
         guard tabList.closeAll() else { return }
-        previewTabId = nil
         if !pinnedTabIds.isEmpty { pinnedTabIds.removeAll(); persistPinnedTabs() }
         tabUseOrder.removeAll()
         persistTabs()
@@ -1429,9 +1577,6 @@ final class MacWorkspaceBar: UIView {
         let didChange = commit && state.order != state.originalOrder
         let finalOrder = didChange ? state.order : state.originalOrder
         if didChange {
-            if state.draggedId == previewTabId {
-                previewTabId = nil
-            }
             let reordered = tabList.reorder(tabIds: finalOrder)
             let normalized = normalizeTabOrder()
             if reordered || normalized {
@@ -1522,7 +1667,6 @@ final class MacWorkspaceBar: UIView {
         guard let idx = tabList.tabs.firstIndex(where: { $0.tabId == id }),
               canMove(tabIndex: idx, by: offset, in: tabList.tabs),
               tabList.move(tabId: id, by: offset) else { return }
-        if previewTabId == id { previewTabId = nil }
         _ = normalizeTabOrder()
         persistTabs()
         let movedTitle = tabList.tabs.first(where: { $0.tabId == id })?.title
@@ -1787,7 +1931,6 @@ private final class WorkspaceTabButton: UIControl {
     private(set) var item: MacWorkspaceBar.TabItem
     var onSelect: (() -> Void)?
     var onClose: (() -> Void)?
-    var onPromotePreview: (() -> Void)?
     var onHoverChanged: (() -> Void)?
     var onMoveLeft: (() -> Void)?
     var onMoveRight: (() -> Void)?
@@ -1797,7 +1940,7 @@ private final class WorkspaceTabButton: UIControl {
         didSet {
             guard isDragging != oldValue else { return }
             layer.zPosition = isDragging ? 10 : 0
-            toolTip = isDragging ? nil : item.title
+            toolTip = isDragging ? nil : item.toolTipText
             recolor()
         }
     }
@@ -1817,8 +1960,8 @@ private final class WorkspaceTabButton: UIControl {
         super.init(frame: .zero)
         isAccessibilityElement = true
         accessibilityTraits = item.isActive ? [.button, .selected] : .button
-        accessibilityLabel = item.title
-        toolTip = item.isPreview ? "\(item.title) (Preview — double-click to keep)" : item.title
+        accessibilityLabel = item.toolTipText
+        toolTip = item.toolTipText
         clipsToBounds = false
         MacTitleBarClick.markInteractive(self)
         MacHover.drawsOwnHover(self)
@@ -1888,10 +2031,10 @@ private final class WorkspaceTabButton: UIControl {
         MacTitleBarClick.markInteractive(closeButton)
         addSubview(closeButton)
 
-        let leadPad: CGFloat = dp(10)
-        let trailPad: CGFloat = dp(11)
-        let maxW: CGFloat = (158 * chrome).rounded()
-        let minW: CGFloat = (84 * chrome).rounded()
+        let leadPad: CGFloat = dp(12)
+        let trailPad: CGFloat = dp(14)
+        let maxW: CGFloat = (256 * chrome).rounded()
+        let minW: CGFloat = (92 * chrome).rounded()
         let tabH: CGFloat = min(MacGlassShell.topBarHeight - dp(8), (34 * chrome).rounded())
         let closeSide: CGFloat = dp(22)
         let maxWC = widthAnchor.constraint(lessThanOrEqualToConstant: maxW)
@@ -1916,16 +2059,13 @@ private final class WorkspaceTabButton: UIControl {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -trailPad),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             // Leading icon <-> ✕ hover swap (OpenBot zero-reflow pattern).
-            closeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: dp(8)),
+            closeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: dp(10)),
             closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeButton.widthAnchor.constraint(equalToConstant: closeSide),
             closeButton.heightAnchor.constraint(equalToConstant: closeSide),
         ])
 
         addAction(UIAction { [weak self] _ in self?.onSelect?() }, for: .touchUpInside)
-        let dblTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
-        dblTap.numberOfTapsRequired = 2
-        addGestureRecognizer(dblTap)
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
         isContextMenuInteractionEnabled = item.closable
         recolor()
@@ -1982,12 +2122,10 @@ private final class WorkspaceTabButton: UIControl {
     func update(_ next: MacWorkspaceBar.TabItem) {
         let old = item
         item = next
-        if old.title != next.title || old.isPreview != next.isPreview {
+        if old.title != next.title || old.gatewayTag != next.gatewayTag {
             titleLabel.text = next.title
-            accessibilityLabel = next.title
-            if !isDragging {
-                toolTip = next.isPreview ? "\(next.title) (Preview — double-click to keep)" : next.title
-            }
+            accessibilityLabel = next.toolTipText
+            if !isDragging { toolTip = next.toolTipText }
             closeButton.accessibilityLabel = "Close \(next.title)"
         }
         if old.isActive != next.isActive {
@@ -2022,10 +2160,6 @@ private final class WorkspaceTabButton: UIControl {
         recolor()
     }
 
-    @objc private func handleDoubleTap() {
-        if item.isPreview { onPromotePreview?() }
-    }
-
     @objc private func hover(_ g: UIHoverGestureRecognizer) {
         let next = g.state == .began || g.state == .changed
         guard next != hovered else { return }
@@ -2038,12 +2172,7 @@ private final class WorkspaceTabButton: UIControl {
         let dark = traitCollection.userInterfaceStyle == .dark
         let active = item.isActive
         let elevated = active || isDragging
-        let baseFont = MacSidebar.font(15.5, weight: elevated ? .medium : .regular)
-        if item.isPreview, let italicDesc = baseFont.fontDescriptor.withSymbolicTraits(.traitItalic) {
-            titleLabel.font = UIFont(descriptor: italicDesc, size: baseFont.pointSize)
-        } else {
-            titleLabel.font = baseFont
-        }
+        titleLabel.font = MacSidebar.font(15.5, weight: elevated ? .medium : .regular)
         closeButton.configuration?.image = UIImage(systemName: "xmark", withConfiguration: MacGlyph.close())
         titleLabel.textColor = elevated ? HQPalette.label : HQPalette.label.withAlphaComponent(dark ? 0.68 : 0.62)
         iconView.tintColor = elevated ? HQPalette.label : HQPalette.label.withAlphaComponent(dark ? 0.60 : 0.52)

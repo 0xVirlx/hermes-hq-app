@@ -301,7 +301,7 @@ enum TextPrompt {
         fieldContainer.layer.cornerRadius = desktop ? DesktopRows.radius + 2 : 8
         let focused = field.isFirstResponder
         fieldContainer.layer.borderWidth = focused ? 1.5 : 1
-        fieldContainer.layer.borderColor = (focused ? ChatPalette.tint.withAlphaComponent(0.65) : ChatPalette.separator)
+        fieldContainer.layer.borderColor = (focused ? ChatPalette.tint.withAlphaComponent(0.68) : ChatPalette.separator)
             .resolvedColor(with: traitCollection).cgColor
 
         func style(_ button: UIButton, title: String, kind: MacPushKind) {
