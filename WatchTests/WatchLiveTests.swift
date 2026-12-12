@@ -119,11 +119,11 @@ private func pageData(_ rows: [[String: Any]], session: String = "20260101_09000
             row(11, "assistant", ""),
             row(12, "tool", "{\"ok\":true}"),
             row(13, "assistant", [["type": "text", "text": "Here is"], ["type": "image_url", "image_url": "x"], ["type": "text", "text": "a plan."]]),
-            row(14, "user", "[System: the stream timed out]"),
+            row(14, "user", "[Background process proc_1 heartbeat #2 still running]"),
             row(15, "system", "You are helpful.")
         ]))
         #expect(page.messages.map(\.id) == ["row-10", "row-13"])
-        #expect(page.messages[1].text == "Here is\na plan.")
+        #expect(page.messages[1].text == "Here isa plan.")   // the iPhone joins text parts without a break
         #expect(page.messages[0].isUser && !page.messages[1].isUser)
         #expect(page.rows == 6)
         #expect(page.rowIDs.max() == 15)

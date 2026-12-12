@@ -149,6 +149,8 @@ import Foundation
             history.takeLatest(WatchHistoryPage(messages: [], rows: 0, session: nil))   // no Bot Chat yet: empty
         }
         changed()
+        // A newest page of tool steps and silent runs holds few bubbles: read further back until the screen has some.
+        if history.wantsMore { loadOlder(in: conversation) }
     }
 
     func loadOlder(in conversation: String) {
@@ -156,13 +158,23 @@ import Foundation
               let session = roster(conversation)?.session else { return }
         loadingOlder = true
         changed()
-        let offset = history.rowsRead
         Task {
             defer { if self.openConversation == conversation { self.loadingOlder = false; self.changed() } }
-            guard let data = try? await self.get("/api/sessions/\(Self.pathPart(session))/messages",
-                                                 query: WatchWire.messagesQuery(profile: conversation, offset: offset)),
-                  let page = try? WatchWire.page(data), self.openConversation == conversation else { return }
-            self.history.takeOlder(page)
+            // One older page, and more while it added too few bubbles to be worth the scroll (the offset counts stored
+            // rows, so hidden ones move it but show nothing).
+            var gained = 0
+            var pages = 0
+            while self.openConversation == conversation, self.history.canLoadOlder, pages < WatchHistory.fillPages,
+                  gained < WatchHistory.minVisible {
+                guard let data = try? await self.get("/api/sessions/\(Self.pathPart(session))/messages",
+                                                     query: WatchWire.messagesQuery(profile: conversation, offset: self.history.rowsRead)),
+                      let page = try? WatchWire.page(data), self.openConversation == conversation else { return }
+                let before = self.history.messages.count
+                self.history.takeOlder(page)
+                gained += max(0, self.history.messages.count - before)
+                pages += 1
+                self.changed()
+            }
         }
     }
 

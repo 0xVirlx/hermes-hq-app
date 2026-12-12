@@ -54,19 +54,31 @@ nonisolated enum WatchWire {
               let rows = object["messages"] as? [[String: Any]] else { throw WatchFailure.unreadable }
         let pagination = object["pagination"] as? [String: Any]
         let returned = (pagination?["returned"] as? Int) ?? rows.count
-        let messages = rows.compactMap(message)
-        return WatchHistoryPage(messages: messages, rows: returned, session: object["session_id"] as? String,
+        return WatchHistoryPage(messages: messages(rows), rows: returned, session: object["session_id"] as? String,
                                 rowIDs: rows.compactMap(rowID))
     }
 
-    /// A stored row as the watch shows it: the person's and the bot's words. Tool calls, tool results, system rows and an
-    /// assistant row with no words (a step that only called a tool) are left out.
-    static func message(_ row: [String: Any]) -> WatchMessage? {
-        guard let role = row["role"] as? String, role == "user" || role == "assistant" else { return nil }
-        let text = self.text(row["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let id = rowID(row) else { return nil }
-        if role == "user", row["display_kind"] == nil, text.hasPrefix("[System:") { return nil }
-        return WatchMessage(id: "row-\(id)", isUser: role == "user", text: text)
+    /// The bubbles of a page of stored rows (oldest first): what the iPhone's chat draws for the same rows, by
+    /// `VisibleText` (the iPhone's own rules, shared with it). The bot's words and the person's; tool rows, tool calls,
+    /// notes, cards, silent replies and the scaffolding Hermes writes around a message are left out.
+    static func messages(_ rows: [[String: Any]]) -> [WatchMessage] {
+        let lines = VisibleText.lines(rows.map { VisibleText.Row(role: $0["role"] as? String ?? "", kind: $0["display_kind"] as? String,
+                                                                 text: rowText($0)) })
+        return zip(rows, lines).compactMap { row, line in
+            guard let line, let id = rowID(row) else { return nil }
+            return WatchMessage(id: "row-\(id)", isUser: line.mine, text: line.text)
+        }
+    }
+
+    /// The row's own words, as the iPhone's fold picks them: `display_content`, else the first of `content`, `text`,
+    /// `context`, `name` that has any.
+    static func rowText(_ row: [String: Any]) -> String {
+        if let shown = row["display_content"], !(shown is NSNull) { return text(shown) }
+        for key in ["content", "text", "context", "name"] {
+            let words = text(row[key])
+            if !words.isEmpty { return words }
+        }
+        return ""
     }
 
     static func rowID(_ row: [String: Any]) -> Int? {
@@ -76,14 +88,14 @@ nonisolated enum WatchWire {
         return nil
     }
 
-    /// `content` is a string, or a list of parts of which the text parts count.
+    /// `content` is a string, or a list of parts of which the text parts count (joined as the iPhone joins them).
     static func text(_ content: Any?) -> String {
         if let text = content as? String { return text }
         guard let parts = content as? [[String: Any]] else { return "" }
         return parts.compactMap { part in
             guard (part["type"] as? String ?? "text") == "text" else { return nil }
             return part["text"] as? String
-        }.joined(separator: "\n")
+        }.joined()
     }
 
     /// Is a turn running in this chat? nil when the answer doesn't say (no plugin, another shape).
@@ -129,6 +141,16 @@ nonisolated struct WatchHistory: Equatable, Sendable {
     static func row(_ id: String) -> Int? { id.hasPrefix("row-") ? Int(id.dropFirst(4)) : nil }
 
     var canLoadOlder: Bool { loaded && !reachedStart && !capped }
+
+    /// Fewer bubbles than this on screen with more history behind them: the next older page is read too. Rows the chat
+    /// doesn't draw (tool steps, notes, silent replies) count toward the offset but show nothing, so a page can hold
+    /// only a few bubbles, or none.
+    static let minVisible = 10
+    /// At most this many older pages are read in a row to fill the screen.
+    static let fillPages = 6
+
+    /// The chat on screen holds too few bubbles and the gateway has older rows: read another page.
+    var wantsMore: Bool { canLoadOlder && messages.count < Self.minVisible }
 
     /// The newest page (first open, or a refresh while open). New rows since the last read move the older pages' offset.
     mutating func takeLatest(_ page: WatchHistoryPage, limit: Int = WatchWire.pageSize) {
