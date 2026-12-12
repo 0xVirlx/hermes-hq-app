@@ -18,10 +18,17 @@ import WatchKit
     /// The source for a gateway the iPhone handed over (tests put a stub gateway behind it).
     private let live: (WatchAccount) -> any WatchConversationSource
 
+    /// Which dictation the chat's microphone uses (the iPhone's setting, or the pick in the watch's Settings).
+    private(set) var dictationChoice: WatchDictationChoice
+    private let defaults: UserDefaults
+
     init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots,
+         defaults: UserDefaults = .standard,
          live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) }) {
         self.source = source
         self.appState = appState
+        self.defaults = defaults
+        self.dictationChoice = WatchDictationChoice.load(defaults)
         self.live = live
         watch(source)
     }
@@ -32,7 +39,14 @@ import WatchKit
         #if DEBUG
         if let screen = WatchDemoScreen(arguments: arguments) {
             let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:)) ?? DemoWatchConversationSource()
-            return WatchStore(source: demo, appState: screen.appState)
+            // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
+            // `-WatchDictation device` stands for an iPhone that dictates on the device.
+            let defaults = UserDefaults(suiteName: "WatchDemo") ?? .standard
+            defaults.removePersistentDomain(forName: "WatchDemo")
+            var choice = WatchDictationChoice()
+            choice.phoneSent(WatchDemoScreen.dictation(arguments) ?? .hermes)
+            choice.save(defaults)
+            return WatchStore(source: demo, appState: screen.appState, defaults: defaults)
         }
         #endif
         let link = WatchLink.shared
@@ -53,7 +67,19 @@ import WatchKit
     }
 
     /// The iPhone's gateways changed (or the watch started with the last ones it sent): its current gateway is used.
+    var dictation: WatchDictationSource { dictationChoice.effective }
+
+    /// Picked in the watch's Settings: wins until the iPhone's setting changes.
+    func chooseDictation(_ value: WatchDictationSource) {
+        dictationChoice.choose(value)
+        dictationChoice.save(defaults)
+    }
+
     func take(_ handoff: WatchHandoff?) {
+        if let handoff {
+            dictationChoice.phoneSent(handoff.dictation)
+            dictationChoice.save(defaults)
+        }
         guard let handoff, let account = handoff.active else {
             replace(NoGatewayWatchConversationSource(), state: .noGateway)
             return

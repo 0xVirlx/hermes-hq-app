@@ -20,6 +20,7 @@ private enum WatchPalette {
 
 private enum WatchRoute: Hashable {
     case bots
+    case settings
     case chat(bot: String, conversation: String, title: String)
     case thread(bot: String, conversation: String, title: String)
 
@@ -27,13 +28,13 @@ private enum WatchRoute: Hashable {
         self = isThread ? .thread(bot: bot, conversation: conversation, title: title) : .chat(bot: bot, conversation: conversation, title: title)
     }
     var bot: String {
-        switch self { case .bots: ""; case .chat(let bot, _, _), .thread(let bot, _, _): bot }
+        switch self { case .bots, .settings: ""; case .chat(let bot, _, _), .thread(let bot, _, _): bot }
     }
     var conversation: String {
-        switch self { case .bots: ""; case .chat(_, let id, _), .thread(_, let id, _): id }
+        switch self { case .bots, .settings: ""; case .chat(_, let id, _), .thread(_, let id, _): id }
     }
     var title: String {
-        switch self { case .bots: ""; case .chat(_, _, let title), .thread(_, _, let title): title }
+        switch self { case .bots, .settings: ""; case .chat(_, _, let title), .thread(_, _, let title): title }
     }
     var isThread: Bool { if case .thread = self { true } else { false } }
 }
@@ -133,9 +134,20 @@ private struct WatchRootView: View {
                         .offset(y: -10)
                         .accessibilityIdentifier("watch.environment")
                 }
+                // Settings: a small glass button in the bottom-trailing corner.
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Spacer()
+                    Button { path.append(.settings) } label: { WatchCornerIcon(symbol: "gearshape.fill") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
+                }
             }
             .navigationDestination(for: WatchRoute.self) { route in
-                WatchChatView(store: store, route: route) { path.append($0) }
+                if route == .settings {
+                    WatchSettingsView(store: store)
+                } else {
+                    WatchChatView(store: store, route: route) { path.append($0) }
+                }
             }
             #if DEBUG
             .onAppear {
@@ -147,6 +159,7 @@ private struct WatchRootView: View {
                     path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
                     store.startReply(to: "A short plan", in: "scout")
                 case .chat, .details, .history, .historyCap: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
+                case .settings: path = [.settings]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale: break
                 }
             }
@@ -608,17 +621,9 @@ private struct WatchChatView: View {
         }
     }
 
-    /// A corner button of the bottom bar, as big as the system's toolbar buttons (Back): 34 pt, 30 pt on the
-    /// narrowest watches. Glass, white symbol; the send button is tinted.
     private func corner(_ symbol: String, prominent: Bool = false) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: cornerSize * 0.46, weight: prominent ? .bold : .medium))
-            .foregroundStyle(.white)
-            .frame(width: cornerSize, height: cornerSize)
-            .glassEffect(prominent ? .regular.tint(WatchPalette.strong).interactive() : .regular.interactive(), in: Circle())
-            .contentShape(Circle().inset(by: -6))
+        WatchCornerIcon(symbol: symbol, prominent: prominent)
     }
-    private var cornerSize: CGFloat { WKInterfaceDevice.current().screenBounds.width < 180 ? 30 : 34 }
     private var inputDisabled: Bool { store.state(in: route.conversation) != .idle }
 }
 
@@ -631,4 +636,44 @@ private struct WatchScrollSpot: Equatable {
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
 private final class OlderPageHold {
     var waiting = false
+}
+
+/// A corner button of a bottom bar, as big as the system's toolbar buttons (Back): 34 pt, 30 pt on the narrowest
+/// watches. Glass, white symbol; the dictation send button is tinted.
+private struct WatchCornerIcon: View {
+    let symbol: String
+    var prominent = false
+    private var size: CGFloat { WKInterfaceDevice.current().screenBounds.width < 180 ? 30 : 34 }
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: prominent ? .bold : .medium))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .glassEffect(prominent ? .regular.tint(WatchPalette.strong).interactive() : .regular.interactive(), in: Circle())
+            .contentShape(Circle().inset(by: -6))
+    }
+}
+
+/// The watch's own settings. One for now: who turns speech into words.
+private struct WatchSettingsView: View {
+    let store: WatchStore
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Dictation", selection: Binding(get: { store.dictation }, set: { store.chooseDictation($0) })) {
+                    ForEach(WatchDictationSource.allCases, id: \.self) { source in
+                        Text(source.title).tag(source)
+                    }
+                }
+                .pickerStyle(.navigationLink)
+                .accessibilityIdentifier("watch.settings.dictation")
+            } footer: {
+                Text(store.dictationChoice.origin)
+                    .accessibilityIdentifier("watch.settings.origin")
+            }
+        }
+        .navigationTitle("Settings")
+    }
 }

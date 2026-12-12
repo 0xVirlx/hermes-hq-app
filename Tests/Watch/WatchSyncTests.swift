@@ -65,6 +65,18 @@ struct WatchSyncTests {
         #expect(WatchSync.handoff(saved: SavedAccounts(), roster: nil).current == nil)
     }
 
+    @Test func theDictationSettingIsPickedAsTheIPhonePicksItsWords() throws {
+        // Words from this device only with Live Words on and Words From this device; otherwise Hermes transcribes.
+        #expect(WatchDictationSource.phone(liveWordsOn: true, wordsFromDevice: true) == .device)
+        #expect(WatchDictationSource.phone(liveWordsOn: true, wordsFromDevice: false) == .hermes)
+        #expect(WatchDictationSource.phone(liveWordsOn: false, wordsFromDevice: true) == .hermes)
+        #expect(WatchDictationSource.phone(liveWordsOn: false, wordsFromDevice: false) == .hermes)
+        let handoff = WatchSync.handoff(saved: SavedAccounts(), roster: nil, dictation: .hermes)
+        #expect(handoff.dictation == .hermes)
+        #expect(String(decoding: try handoff.encoded(), as: UTF8.self).contains("\"dictation\":\"hermes\""))
+        #expect(WatchHandoff.decode(try handoff.encoded())?.dictation == .hermes)
+    }
+
     @Test func theHandoffReadsBackOnTheWatchSide() throws {
         let saved = SavedAccounts(current: nil, accounts: [StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])])
         let handoff = WatchSync.handoff(saved: saved, roster: nil)

@@ -13,7 +13,11 @@ WatchConnectivity's application context, only while a paired watch has the app (
   it is reached through the iPhone's SSH tunnel;
 - which gateway is current (the watch uses the same one; there is no switcher on the watch);
 - the current gateway's bots in Bots list order, without hidden bots: profile, name, the stored id of its Bot Chat,
-  the unread dot.
+  the unread dot;
+- the iPhone's dictation setting (`dictation`: `hermes` or `device`), worked out the way the iPhone's own dictation
+  picks who hears the words (`DictationController.canListenLocally`): `device` only with Settings › Voice › Live Words
+  on and Words From set to this device, otherwise `hermes` (Words From Hermes, or Live Words off, when the recording
+  goes to Hermes). Sent again when it changes (`UserDefaults.didChangeNotification`, compared with the last value).
 
 The Nous refresh token never leaves the iPhone. The Portal rotates it on every use and treats a replayed one as theft,
 so a watch that renewed it would sign the iPhone out. When the access token runs out, the watch shows "Sign-in expired
@@ -73,3 +77,11 @@ DEBUG builds accept `-WatchHandoff <base64 WatchHandoff JSON>`, which stands in 
 fixture gateway (`windows/ci/fixtures/performance-fixture-gateway.py`, synthetic data, a password it writes to its
 credentials file), log in once, put the cookie in a handoff for `http://127.0.0.1:<port>`, and launch the watch app
 with it. The demo (`-WatchDemoScreen`) and the unit tests (`WatchLiveTests`, `WatchSyncTests`) use made-up data only.
+
+## Dictation setting on the watch
+
+The watch's Settings (a small glass gear in the bots list's bottom-trailing corner) has one row, Dictation: Hermes or
+Apple Watch. It starts with the iPhone's value. A pick on the watch wins until the iPhone's setting changes again: the
+same value arriving with every handoff is not a change, a different one takes over (`WatchDictationChoice`, kept in
+the watch's defaults with which side won; the footer says "From your iPhone…" or "Chosen on this watch…"). With
+nothing from the iPhone the watch uses Apple Watch, the iPhone's own default.

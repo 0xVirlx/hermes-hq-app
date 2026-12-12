@@ -14,6 +14,8 @@ nonisolated struct WatchHandoff: Codable, Hashable, Sendable {
     /// `WatchAccount.id` of the gateway the iPhone is using now; the watch uses the same one.
     var current: String?
     var accounts: [WatchAccount]
+    /// The iPhone's dictation setting (`WatchDictationSource.phone`); nil from a build that didn't send it.
+    var dictation: WatchDictationSource? = nil
 
     var active: WatchAccount? { accounts.first { $0.id == current } ?? accounts.first }
 

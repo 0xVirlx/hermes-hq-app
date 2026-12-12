@@ -45,6 +45,9 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet, which stays up |
 | Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet |
 | Presentation | `.phoneHint` | `phone-hint.png` | OK / system dismissal; no transfer is performed |
+| Navigation | `.settings` | `settings-49.png`, `settings-40.png`, `settings-picker-49.png`, `settings-chosen-49.png` | Back to `bots`. One row: Dictation (system `Picker`, `.navigationLink` style: Hermes / Apple Watch) and a footer saying where the value came from |
+| Dictation setting | `WatchDictationChoice.winner == .phone` | `settings-49.png` | The iPhone's value (`WatchHandoff.dictation`), Apple Watch when none came yet |
+| Dictation setting | `.watch` | `settings-chosen-49.png` | Picked on the watch; kept until the iPhone's value changes |
 | Scroll | `WatchScrollState.atEnd` | `chat-49.png`, `chat-40.png`, `chat-entry-49.png` | Scroll upward or content growth beyond the threshold. Every chat opens here |
 | History | `WatchHistoryStatus.loading` | — (live only; a spinner above the messages) | The newest page arrives → `more` / `complete`; the chat is placed at its end |
 | History | `.more` | `history-older-before.png` | The person scrolls to the top → `loadingOlder` |
@@ -169,6 +172,9 @@ The presentation enum prevents independent booleans from showing competing sheet
 | history `more` → the person scrolls within 60 pt of the top → `loadingOlder` | UI — `onScrollGeometryChange` → `nearTopChanged(_:)`, guard `settled`; Store — `loadOlder(in:)`; Live/Demo — `loadOlder(in:)` | Never on the first layout (`settled` is set after the chat was placed at its end) |
 | `loadingOlder` → page arrives → `more` / `complete` / `capped`, scroll position kept | Live/Demo — `WatchHistory.takeOlder`; UI — `holdOlderPage(_:_:)` | Each height change above moves the offset by the same amount (`ScrollPosition.scrollTo(y:)`), so the messages on screen don't move (`history-older-sheet.png`) |
 | `capped` → scroll to the top → `capped` | UI — `nearTopChanged` guard | Self-loop; the note stays, nothing is read |
+| `bots` → gear (bottom-trailing) → route `settings` | UI — `WatchRootView.botsList` toolbar `.bottomBar`, `WatchSettingsView` | DEBUG `settings` opens it at launch |
+| dictation `phone` → pick in Settings → `watch` | Store — `WatchStore.chooseDictation(_:)`; `WatchDictationChoice.choose(_:)` | Saved in the watch's defaults (`watch.dictation.choice`) |
+| dictation `watch` → handoff with a different iPhone value → `phone` | Store — `WatchStore.take(_:)` → `WatchDictationChoice.phoneSent(_:)` | The same value again is a self-loop; the first value ever from the iPhone doesn't undo an earlier pick on the watch |
 | route `chat` → Back / another chat → messages let go | Store — `close(_:)`; Live/Demo — `close(_:)` | Only the chat on screen is in memory; coming back reads the newest 30 again |
 | either scroll state → typed / transcribed Send → geometry-derived state | UI — `TextFieldLink` `onSubmit`, dictation callback, `scrollRequest.onChange` | Requests end scroll after 150 ms |
 | either scroll state → active dictation phase change → geometry-derived state | UI — `dictation.phase.onChange` | Keeps full waveform/countdown/transcribing bubble above composer |

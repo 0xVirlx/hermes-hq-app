@@ -6,6 +6,9 @@
 // paired watch has the app. The Nous refresh token never leaves the phone: it is single-use, so the watch gets only the
 // access token and the phone sends a new one after it renews. Nothing secret is logged.
 //
+// The handoff also carries the iPhone's dictation setting (`WatchDictationSource.phone`, from Settings › Voice: Live
+// Words and Words From), sent again when it changes.
+//
 // It also sends a message for the watch (`WatchRelayMessage`): a watch app can't open the gateway's WebSocket (TN3135)
 // and the gateway takes prompts no other way, so the phone sends it as the Ask Bot shortcut does.
 
@@ -21,6 +24,8 @@ import WatchConnectivity
     private var sentFaces: [String: String] = [:]
     private var pending: Task<Void, Never>?
     private var observer: NSObjectProtocol?
+    private var defaultsObserver: NSObjectProtocol?
+    private var lastDictation: WatchDictationSource?
     private var started = false
 
     func start() {
@@ -32,6 +37,23 @@ import WatchConnectivity
         observer = NotificationCenter.default.addObserver(forName: AccountVault.didChange, object: nil, queue: nil) { _ in
             Task { @MainActor in WatchSync.shared.schedule() }
         }
+        // Settings › Voice writes Live Words and Words From to the defaults; only a change of the result is sent.
+        lastDictation = Self.dictation
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
+            Task { @MainActor in WatchSync.shared.dictationMaybeChanged() }
+        }
+    }
+
+    /// The iPhone's dictation setting as the watch uses it.
+    static var dictation: WatchDictationSource {
+        WatchDictationSource.phone(liveWordsOn: LiveWords.isOn, wordsFromDevice: LiveWords.source == .device)
+    }
+
+    private func dictationMaybeChanged() {
+        let now = Self.dictation
+        guard now != lastDictation else { return }
+        lastDictation = now
+        schedule()
     }
 
     /// The Bots list changed for the current gateway (`StoredAccount.key`).
@@ -64,7 +86,7 @@ import WatchConnectivity
 
     private func send() {
         guard watchReady else { return }
-        let handoff = Self.handoff(saved: try? AccountVault.app.load(), roster: roster)
+        let handoff = Self.handoff(saved: try? AccountVault.app.load(), roster: roster, dictation: Self.dictation)
         guard let data = try? handoff.encoded() else { return }
         if data != lastSent {
             do {
@@ -104,8 +126,9 @@ import WatchConnectivity
     }
 
     /// What the watch gets: Hermes gateways only (an OpenClaw gateway speaks another protocol), the current one's bots.
-    nonisolated static func handoff(saved: SavedAccounts?, roster: WatchSyncRoster?) -> WatchHandoff {
-        guard let saved else { return WatchHandoff(current: nil, accounts: []) }
+    nonisolated static func handoff(saved: SavedAccounts?, roster: WatchSyncRoster?,
+                                    dictation: WatchDictationSource? = nil) -> WatchHandoff {
+        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation) }
         let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
             guard (stored.engine ?? .hermes) == .hermes else { return nil }
             let key = stored.key
@@ -120,7 +143,7 @@ import WatchConnectivity
                 bots: roster?.account == key ? roster?.rows ?? [] : [])
         }
         let current = accounts.contains { $0.id == saved.current } ? saved.current : nil
-        return WatchHandoff(current: current, accounts: accounts)
+        return WatchHandoff(current: current, accounts: accounts, dictation: dictation)
     }
 }
 

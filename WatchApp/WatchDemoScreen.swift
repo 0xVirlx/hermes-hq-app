@@ -19,6 +19,8 @@ enum WatchDemoScreen: String, CaseIterable {
     case history
     /// The same chat read up to the 200-message cap, shown from the top (the note that older ones are on the iPhone).
     case historyCap
+    /// The watch's Settings (Dictation), opened from the bots list.
+    case settings
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var longHistory: Int? { self == .history || self == .historyCap ? 250 : nil }
@@ -26,6 +28,12 @@ enum WatchDemoScreen: String, CaseIterable {
     init?(arguments: [String]) {
         guard let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1) else { return nil }
         self.init(rawValue: arguments[flag + 1])
+    }
+
+    /// DEBUG `-WatchDictation hermes|device`: the dictation setting the demo's "iPhone" sent.
+    static func dictation(_ arguments: [String]) -> WatchDictationSource? {
+        guard let flag = arguments.firstIndex(of: "-WatchDictation"), arguments.indices.contains(flag + 1) else { return nil }
+        return WatchDictationSource(rawValue: arguments[flag + 1])
     }
 
     /// The made-up address each unreachable screen pretends to have dialled; it goes through the real heuristic.
@@ -42,7 +50,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .empty: .noGateway
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
-        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap: .bots
+        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap, .settings: .bots
         }
     }
 }
