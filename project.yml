@@ -318,7 +318,9 @@ targets:
     platform: watchOS
     deploymentTarget: "26.0"
     # Foundation-only wire rules shared with the iPhone's Share extension: Hermes's own refusals, Cloudflare Access.
-    sources: [WatchApp, HermesKit/Watch, ShareKit/GatewayRefusal.swift, ShareKit/CloudflareAccess.swift]
+    # And the iPhone's own rules for which stored rows are bubbles (VisibleText), so the chat reads the same on both.
+    sources: [WatchApp, HermesKit/Watch, ShareKit/GatewayRefusal.swift, ShareKit/CloudflareAccess.swift,
+              HermesKit/Chat/VisibleText.swift, HermesKit/Chat/TRx.swift, HermesKit/Chat/Transcript/ReasoningTags.swift]
     dependencies:
       - target: HermesWatchComplication
     settings:
