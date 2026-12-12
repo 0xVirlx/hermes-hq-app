@@ -75,11 +75,11 @@ struct ProactivityDisclosureFooter: View {
     }
 }
 
-/// [proactivity-080] A switch and, while it is on, its time, on one row (Midday Check-In, Night-Before Heads-Up).
+/// A switch and its optional time. Preserve separate controls when the row must wrap.
 struct ProactivitySwitchTimeRow: View {
     var title: String
     var symbol: String
-    var subtitle: String? = nil
+    var hint: String? = nil
     var isOn: Bool
     var time: String
     var timeTint: Color? = nil
@@ -88,18 +88,29 @@ struct ProactivitySwitchTimeRow: View {
     var setTime: (String) -> Void
 
     var body: some View {
-        HStack(spacing: dp(10)) {
-            SettingsRowLabel(title: title, systemImage: symbol, subtitle: subtitle)
-                .layoutPriority(1)
-            Spacer(minLength: 8)
-            if isOn { timePicker }
+        HStack(spacing: dp(8)) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: dp(8)) {
+                    SettingsRowLabel(title: title, systemImage: symbol).fixedSize()
+                    Spacer(minLength: 0)
+                    if isOn { timePicker }
+                }
+                VStack(alignment: .leading, spacing: dp(4)) {
+                    SettingsRowLabel(title: title, systemImage: symbol)
+                    if isOn { timePicker }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Toggle(title, isOn: Binding(get: { isOn }, set: { next in
                 Haptics.play(.selection)
                 setOn(next)
             }))
             .labelsHidden()
+            .fixedSize()
+            .accessibilityHint(hint ?? "")
             .accessibilityIdentifier(id)
         }
+        .help(hint ?? "")
         .hqMacFormRowHeight()
     }
 
@@ -137,43 +148,25 @@ struct ProactivitySwitchTimeRow: View {
     }
 }
 
-/// A Settings navigation row with an icon tile, title, optional plain-English subtitle, live trailing summary value,
-/// and disclosure chevron (hidden on Mac, matching `NavRow`).
+/// A navigation row with a live summary, an accessibility hint and a Mac tooltip.
 struct ProactivityNavRow: View {
     var title: String
     var systemImage: String? = nil
-    var subtitle: String? = nil
+    var hint: String? = nil
     var value: String? = nil
     var valueTint: Color? = nil
     var action: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: action) {
-            let stacked = typeSize >= .xxxLarge && value != nil
-            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: dp(4))) : AnyLayout(HStackLayout(spacing: dp(8)))
-            layout {
-                SettingsRowLabel(title: title, systemImage: systemImage, subtitle: subtitle)
-                    .layoutPriority(1)
-                if !stacked { Spacer(minLength: 8) }
-                HStack(spacing: dp(4)) {
-                    if let value {
-                        Text(value)
-                            .font(Font.hq(.subheadline))
-                            .foregroundStyle(valueTint ?? Color.hqLabel2)
-                            .multilineTextAlignment(.trailing)
-                            .lineLimit(stacked ? 2 : 1)
-                            .fixedSize(horizontal: !stacked, vertical: false)
-                    }
-                    SettingsChevron()
-                }
-            }
-            .contentShape(Rectangle())
+            SettingsDisclosureFace(title: title, systemImage: systemImage, value: value, valueColor: valueTint)
         }
         .buttonStyle(.plain)
         .hqMacFormRowHeight()
         .hqMacRowHover()
         .accessibilityElement(children: .combine)
+        .accessibilityHint(hint ?? "")
+        .help(hint ?? "")
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -182,7 +175,7 @@ struct ProactivityNavRow: View {
 struct ProactivityChoiceRow<Value: Hashable>: View {
     var label: String
     var symbol: String
-    var subtitle: String? = nil
+    var hint: String? = nil
     var id: String
     var selection: Value
     var options: [Value]
@@ -196,28 +189,31 @@ struct ProactivityChoiceRow<Value: Hashable>: View {
             set(next)
         })
         if DeviceWord.isMac {
-            HStack(alignment: .firstTextBaseline, spacing: dp(12)) {
-                SettingsRowLabel(title: label, systemImage: symbol, subtitle: subtitle)
-                Spacer(minLength: 16)
+            HStack(spacing: dp(12)) {
+                SettingsRowLabel(title: label, systemImage: symbol)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 12)
                 MacPopUp(label: label, selection: binding, options: options, title: title)
                     .accessibilityIdentifier(id)
                     .hqMacSettingsControl()
             }
+            .hqMacFormRowHeight()
+            .accessibilityHint(hint ?? "")
+            .help(hint ?? "")
         } else {
-            SettingsMenuRowFace(
-                label: SettingsRowLabel(title: label, systemImage: symbol, subtitle: subtitle),
-                value: title(selection)
-            )
+            SettingsMenuRowFace(title: label, systemImage: symbol, value: title(selection))
             .overlay {
                 Menu {
                     Picker(label, selection: binding) {
                         ForEach(options, id: \.self) { Text(title($0)).tag($0) }
                     }
                 } label: {
-                    Color.clear.contentShape(Rectangle())
+                    Color.clear.frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel(label)
                 .accessibilityValue(title(selection))
+                .accessibilityHint(hint ?? "")
                 .accessibilityIdentifier(id)
             }
         }
@@ -313,6 +309,7 @@ struct ProactivityMorningPage: View {
         List { Group {
             if let status = model.status {
                 Section {
+                    let morningHelp = "One short summary in \(model.botName)’s chat each morning."
                     Toggle(isOn: Binding(
                         get: { status.morningCheckin },
                         set: { next in
@@ -322,16 +319,20 @@ struct ProactivityMorningPage: View {
                     )) {
                         SettingsRowLabel(
                             title: "Morning Check-In",
-                            systemImage: ProactivityBeta.symbol,
-                            subtitle: "One short summary in \(model.botName)’s chat each morning."
+                            systemImage: ProactivityBeta.symbol
                         )
                     }
+                    .accessibilityHint(morningHelp)
+                    .help(morningHelp)
                     .accessibilityIdentifier("proactivity.morning-checkin")
+                } footer: {
+                    HQSectionFooter { Text("One short summary in \(model.botName)’s chat each morning.") }
                 }
 
                 if status.morningCheckin {
                     // [proactivity-080] Only while it posts (not with Speak Up off or only on the Proactivity page).
                     let clash = ProactivityBeta.quietClashes(status).morning
+                    let quietMorningHelp = "Send a one-line all-clear when nothing needs you."
                     Section {
                         ProactivityChoiceRow(
                             label: "Time",
@@ -353,10 +354,11 @@ struct ProactivityMorningPage: View {
                         )) {
                             SettingsRowLabel(
                                 title: "Say So on a Quiet Morning",
-                                systemImage: "checkmark.circle",
-                                subtitle: "Send a one-line all-clear when nothing needs you."
+                                systemImage: "checkmark.circle"
                             )
                         }
+                        .accessibilityHint(quietMorningHelp)
+                        .help(quietMorningHelp)
                         .accessibilityIdentifier("proactivity.morning-all-clear")
                     } header: {
                         HQSectionLabel { Text("Timing") }
@@ -373,7 +375,7 @@ struct ProactivityMorningPage: View {
                                         .foregroundStyle(Color.hqOrange)
                                     }
                                 }
-                                HQSectionFooter { Text("\(ProactivityBeta.clockZoneNote(status)) Its days are the main page’s Active Days.") }
+                                HQSectionFooter { Text("\(ProactivityBeta.clockZoneNote(status)) Its days are the main page’s Active Days. Say So on a Quiet Morning sends a one-line all-clear when nothing needs you.") }
                             }
                         }
                     }
@@ -469,6 +471,7 @@ struct ProactivitySourcesPage: View {
         List { Group {
             if let status = model.status {
                 Section {
+                    let chatsHelp = "Private chats with \(model.botName). Never group chats, scheduled jobs, or helper agents."
                     Toggle(isOn: Binding(
                         get: { status.scanRecentChats },
                         set: { next in
@@ -478,12 +481,14 @@ struct ProactivitySourcesPage: View {
                     )) {
                         SettingsRowLabel(
                             title: "Your 1:1 Chats",
-                            systemImage: "bubble.left.and.bubble.right",
-                            subtitle: "Private chats with \(model.botName). Never group chats, scheduled jobs, or helper agents."
+                            systemImage: "bubble.left.and.bubble.right"
                         )
                     }
+                    .accessibilityHint(chatsHelp)
+                    .help(chatsHelp)
                     .accessibilityIdentifier("proactivity.source-chats")
 
+                    let appsHelp = "Calendar, email, docs, and chat apps connected to \(model.botName). Needed for Daytime Heads-Ups."
                     Toggle(isOn: Binding(
                         get: { status.scoutToolsEnabled },
                         set: { next in
@@ -493,13 +498,15 @@ struct ProactivitySourcesPage: View {
                     )) {
                         SettingsRowLabel(
                             title: "Connected Apps",
-                            systemImage: "square.grid.2x2",
-                            subtitle: "Calendar, email, docs, and chat apps connected to \(model.botName). Needed for Daytime Heads-Ups."
+                            systemImage: "square.grid.2x2"
                         )
                     }
+                    .accessibilityHint(appsHelp)
+                    .help(appsHelp)
                     .accessibilityIdentifier("proactivity.source-apps")
 
                     if model.isMainBot {
+                        let botsHelp = "Summarizes unanswered updates from your other bots so you hear everything in one place."
                         Toggle(isOn: Binding(
                             get: { status.watchAllBots },
                             set: { next in
@@ -509,21 +516,46 @@ struct ProactivitySourcesPage: View {
                         )) {
                             SettingsRowLabel(
                                 title: "Your Other Bots",
-                                systemImage: "person.crop.rectangle.stack",
-                                subtitle: "Summarizes unanswered updates from your other bots so you hear everything in one place."
+                                systemImage: "person.crop.rectangle.stack"
                             )
                         }
+                        .accessibilityHint(botsHelp)
+                        .help(botsHelp)
                         .accessibilityIdentifier("proactivity.source-bots")
+                    }
+
+                    if ProactivityBeta.supports(status, since: ProactivityBeta.gbrainVersion) {
+                        let gbrainHelp = ProactivityBeta.gbrainSourceSubtitle(available: status.gbrainAvailable)
+                        Toggle(isOn: Binding(
+                            get: { status.gbrainEnabled },
+                            set: { next in
+                                Haptics.play(.selection)
+                                model.set("gbrain_enabled", .bool(next), at: .sources) { $0.gbrainEnabled = next }
+                            }
+                        )) {
+                            SettingsRowLabel(
+                                title: ProactivityBeta.gbrainSourceTitle,
+                                systemImage: "brain"
+                            )
+                        }
+                        .accessibilityHint(gbrainHelp)
+                        .help(gbrainHelp)
+                        .accessibilityIdentifier("proactivity.source-gbrain")
                     }
                 } header: {
                     HQSectionLabel { Text("Sources") }
                 } footer: {
                     ProactivitySectionFooter(model: model, place: .sources) {
-                        HQSectionFooter {
-                            Label {
-                                Text(ProactivityBeta.disclosure)
-                            } icon: {
-                                Image(systemName: "checkmark.shield").foregroundStyle(Color.hqGreen)
+                        VStack(alignment: .leading, spacing: dp(6)) {
+                            if ProactivityBeta.supports(status, since: ProactivityBeta.gbrainVersion), !status.gbrainAvailable {
+                                HQSectionFooter { Text(ProactivityBeta.gbrainSourceSubtitle(available: false)) }
+                            }
+                            HQSectionFooter {
+                                Label {
+                                    Text(ProactivityBeta.disclosure)
+                                } icon: {
+                                    Image(systemName: "checkmark.shield").foregroundStyle(Color.hqGreen)
+                                }
                             }
                         }
                     }
@@ -582,6 +614,7 @@ struct ProactivityDeliveryPage: View {
                 }
 
                 if status.findsGoTo == "chat" {
+                    let lookupHelp = "Before messaging about something urgent, does a quick read-only lookup first."
                     Section {
                         Toggle(isOn: Binding(
                             get: { status.chatLookup },
@@ -592,15 +625,18 @@ struct ProactivityDeliveryPage: View {
                         )) {
                             SettingsRowLabel(
                                 title: "Look Into It First",
-                                systemImage: "doc.text.magnifyingglass",
-                                subtitle: "Before messaging about something urgent, does a quick read-only lookup first."
+                                systemImage: "doc.text.magnifyingglass"
                             )
                         }
+                        .accessibilityHint(lookupHelp)
+                        .help(lookupHelp)
                         .accessibilityIdentifier("proactivity.chat-lookup")
                     } header: {
                         HQSectionLabel { Text("Before Messaging") }
                     } footer: {
-                        ProactivitySectionFooter(model: model, place: .delivery) { EmptyView() }
+                        ProactivitySectionFooter(model: model, place: .delivery) {
+                            HQSectionFooter { Text(lookupHelp) }
+                        }
                     }
                 }
             }
@@ -788,8 +824,9 @@ struct ProactivityAdvancedPage: View {
         List { Group {
             if let status = model.status {
                 Section {
+                    let overdueHelp = status.isObserveOnly ? "Turn on Speak Up first." : "Marks overdue items time-sensitive and brings them up first."
                     toggle(ProactivityBeta.overdueFirstTitle, symbol: "exclamationmark.circle",
-                           subtitle: status.isObserveOnly ? "Turn on Speak Up first." : "Marks overdue items time-sensitive and brings them up first.",
+                           hint: overdueHelp,
                            isOn: status.overdueFirst, id: "proactivity.overdue-first") { next in
                         model.setOverdueFirst(next)
                     }
@@ -798,50 +835,58 @@ struct ProactivityAdvancedPage: View {
                     HQSectionLabel { Text("Check-Ins") }
                 } footer: {
                     // Saves and errors from every row on this page show here, at the top, where they are seen.
-                    ProactivitySectionFooter(model: model, place: .advanced) { EmptyView() }
+                    ProactivitySectionFooter(model: model, place: .advanced) {
+                        HQSectionFooter {
+                            Text(status.isObserveOnly ? "Turn on Speak Up first." : "Marks overdue items time-sensitive and brings them up first.")
+                        }
+                    }
                 }
 
                 Section {
                     toggle("Go One Step Further in Chats", symbol: "sparkles",
-                           subtitle: "Does the one obvious read-only check in its reply instead of only suggesting it.",
+                           hint: "Does the one obvious read-only check in its reply instead of only suggesting it.",
                            isOn: status.inTurnEnabled, id: "proactivity.in-turn") { next in
                         model.set("in_turn_enabled", .bool(next), at: .advanced) { $0.inTurnEnabled = next }
                     }
                     stepper("Open Items per Message", symbol: "list.number",
-                            subtitle: "The most it brings into one ordinary reply",
+                            hint: "The most it brings into one ordinary reply",
                             value: status.maxContextLoops, range: 0...8, key: "max_context_loops") { status, next in
                         status.maxContextLoops = next
                     }
                     toggle("Notice Repeated Requests", symbol: "repeat",
-                           subtitle: "Suggests turning something you ask for again and again into a skill or a scheduled job.",
+                           hint: "Suggests turning something you ask for again and again into a skill or a scheduled job.",
                            isOn: status.patternDetection, id: "proactivity.pattern-detection") { next in
                         model.set("pattern_detection_enabled", .bool(next), at: .advanced) { $0.patternDetection = next }
                     }
                 } header: {
                     HQSectionLabel { Text("In Chats") }
+                } footer: {
+                    HQSectionFooter {
+                        Text("Controls read-only follow-ups, how many open items enter an ordinary reply, and repeated-request suggestions.")
+                    }
                 }
 
                 Section {
                     toggle("Hourly Chat Check", symbol: "clock.arrow.circlepath",
-                           subtitle: "Reads new messages each hour to keep open items current. It never posts.",
+                           hint: "Reads new messages each hour to keep open items current. It never posts.",
                            isOn: status.idleSweepEnabled, id: "proactivity.idle-sweep") { next in
                         model.set("idle_sweep_enabled", .bool(next), at: .advanced) { $0.idleSweepEnabled = next }
                     }
                     toggle("Let the Hourly Check Use a Small Model", symbol: "cpu",
-                           subtitle: "Off: fixed rules only, at no model cost.",
+                           hint: "Off: fixed rules only, at no model cost.",
                            isOn: status.allowLLMInSweep, id: "proactivity.sweep-model") { next in
                         model.set("allow_llm_in_sweep", .bool(next), at: .advanced) { $0.allowLLMInSweep = next }
                     }
                     .disabled(!status.idleSweepEnabled)
                     toggle("Read Your Recent 1:1 Chats", symbol: "bubble.left.and.bubble.right",
-                           subtitle: "Private chats with \(model.botName). Never group chats, scheduled jobs or helper agents.",
+                           hint: "Private chats with \(model.botName). Never group chats, scheduled jobs or helper agents.",
                            isOn: status.scanRecentChats, id: "proactivity.scan-chats") { next in
                         model.set("scan_recent_chats", .bool(next), at: .advanced) { $0.scanRecentChats = next }
                     }
                     ProactivityChoiceRow(
                         label: "Initial Chat Lookback",
                         symbol: "clock",
-                        subtitle: "How far back the first scan reads",
+                        hint: "How far back the first scan reads",
                         id: "proactivity.lookback",
                         selection: status.scanLookbackHours,
                         options: ProactivityBeta.lookbackChoices(including: status.scanLookbackHours),
@@ -850,22 +895,31 @@ struct ProactivityAdvancedPage: View {
                         model.set("scan_lookback_hours", .number(Double(next)), at: .advanced) { $0.scanLookbackHours = next }
                     }
                     stepper("Days Before a Stale Nudge", symbol: "hourglass",
-                            subtitle: "How long something you’re waiting on sits quiet before a check-in mentions it",
+                            hint: "How long something you’re waiting on sits quiet before a check-in mentions it",
                             value: status.staleWaitingDays, range: 1...30, key: "stale_waiting_days") { status, next in
                         status.staleWaitingDays = next
                     }
                 } header: {
                     HQSectionLabel { Text("Hourly Chat Check") }
+                } footer: {
+                    HQSectionFooter {
+                        Text("Reads new 1:1 chats with \(model.botName) each hour to keep open items current without posting. With the small model off, it uses fixed rules only.")
+                    }
                 }
 
                 Section {
+                    let cliHelp = "Lets check-ins run a few read-only command-line tools. Never a shell, never a write."
                     toggle(ProactivityBeta.readMailCalendarTitle, symbol: "terminal",
-                           subtitle: "Lets check-ins run a few read-only command-line tools. Never a shell, never a write.",
+                           hint: cliHelp,
                            isOn: status.cliReadEnabled, id: "proactivity.cli-read") { next in
                         model.set("cli_read_enabled", .bool(next), at: .advanced) { $0.cliReadEnabled = next }
                     }
                 } header: {
                     HQSectionLabel { Text("Reading") }
+                } footer: {
+                    HQSectionFooter {
+                        Text("Lets check-ins run a few read-only command-line tools. Never a shell, never a write.")
+                    }
                 }
 
                 teammateSection(status)
@@ -909,30 +963,34 @@ struct ProactivityAdvancedPage: View {
         }
     }
 
-    private func toggle(_ title: String, symbol: String, subtitle: String, isOn: Bool, id: String,
+    private func toggle(_ title: String, symbol: String, hint: String, isOn: Bool, id: String,
                         set: @escaping (Bool) -> Void) -> some View {
         Toggle(isOn: Binding(get: { isOn }, set: { next in
             Haptics.play(.selection)
             set(next)
         })) {
-            SettingsRowLabel(title: title, systemImage: symbol, subtitle: subtitle)
+            SettingsRowLabel(title: title, systemImage: symbol)
         }
+        .accessibilityHint(hint)
+        .help(hint)
         .accessibilityIdentifier(id)
     }
 
-    private func stepper(_ title: String, symbol: String, subtitle: String, value: Int, range: ClosedRange<Int>, key: String,
+    private func stepper(_ title: String, symbol: String, hint: String, value: Int, range: ClosedRange<Int>, key: String,
                          apply: @escaping (inout ProactivityBeta.Status, Int) -> Void) -> some View {
         Stepper(value: Binding(get: { value }, set: { next in
             Haptics.play(.selection)
             model.set(key, .number(Double(next)), at: .advanced, debounceMs: 400) { apply(&$0, next) }
         }), in: range) {
             HStack(spacing: dp(10)) {
-                SettingsRowLabel(title: title, systemImage: symbol, subtitle: subtitle)
+                SettingsRowLabel(title: title, systemImage: symbol)
                 Spacer(minLength: 8)
                 Text("\(value)").foregroundStyle(Color.hqLabel2).monospacedDigit()
             }
         }
-        .hqRowPadding(4)
+        .hqMacFormRowHeight()
+        .accessibilityHint(hint)
+        .help(hint)
         .accessibilityIdentifier("proactivity.\(key)")
     }
 }

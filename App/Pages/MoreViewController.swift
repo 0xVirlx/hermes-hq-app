@@ -153,7 +153,9 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         // [capabilities] a row with a status is a value cell: the value sits before the chevron, red for an issue,
         // and wraps under the title at accessibility sizes (the system's own stacked layout).
         var content = status == nil ? UIListContentConfiguration.cell().hqScaled() : UIListContentConfiguration.valueCell().hqScaled()
+        let isAX = UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
         content.text = row.title
+        content.textProperties.numberOfLines = isAX ? 0 : 1
         // [ui-sizing 2026-11-09] × UI Scale on the iPhone too, as the Mac's: the rows grew and the tiles stayed 29 pt.
         let side = HQFont.scaled(29)
         content.image = Self.tile(row, side: side)
@@ -187,7 +189,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         if let status {
             content.secondaryText = status.text
             content.secondaryTextProperties.color = status.isIssue ? .systemRed : HQPalette.label2
-            content.secondaryTextProperties.numberOfLines = 0
+            content.secondaryTextProperties.numberOfLines = isAX ? 0 : 1
             // [mac-audit] Owner 2026-11-02 (#21): the value at the row's own size; in the Desktop Look the rows are
             // callout and "Update Hermes" stood larger than the name beside it.
             if Theme.isDesktop { content.secondaryTextProperties.font = content.textProperties.font }
@@ -229,6 +231,15 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         })
         reload()
         searchUI = MoreSearchUI(host: self, sections: sections)   // [morepages] §18
+        #if !targetEnvironment(macCatalyst)
+        // Open the same editor as Settings › Appearance › Tabs, with Back leading directly to More.
+        let editTabs = UIBarButtonItem(title: "Edit Tabs", primaryAction: UIAction { [weak self] _ in
+            guard let self, let services = (self.tabBarController as? MainTabController)?.services ?? MorePages.context?.services else { return }
+            SettingsNavigator.openRoot("tab-order", router: SettingsRouter(services: services, navigation: self.navigationController))
+        })
+        editTabs.accessibilityIdentifier = "more.edit-tabs"
+        navigationItem.rightBarButtonItems = (navigationItem.rightBarButtonItems ?? []) + [editTabs]
+        #endif
         #if targetEnvironment(macCatalyst)
         // [mac] Stress test 2026-10-28 round 6: in the iOS look the list's bar is opaque with no hairline in any state
         // (#57), so at laptop width the gateway card slid under it and looked cut off. A hairline shows under the bar

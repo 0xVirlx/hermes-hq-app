@@ -14,8 +14,10 @@ nonisolated enum HQShape {
     /// matching phone-ui-desktop.css:59-66 at 4 pt: inline 2, control/tile 3, card/bubble/field/capsule/group 4, sheet 8).
     /// [portal] With no `base` given, the redesigned desktop app's own corner for the role where they are drawn
     /// (`ThemeState.portalOwnShape`: Portal with Appearance › Corners left alone). A `base` given is always the scale.
+    /// The desktop's corners are lengths measured on its screen (a 6 px code card, a 15 px settings card), so they
+    /// are drawn as screen points (`ChatMetrics.portalPoints`): through `dp` the Mac drew each at 77 %.
     static func desktopRadius(_ role: Role, base: CGFloat? = nil) -> CGFloat {
-        if base == nil, ThemeTable.portalOwnShape { return dp(portalRadius(role)) }
+        if base == nil, ThemeTable.portalOwnShape { return ChatMetrics.portalPoints(portalRadius(role)) }
         let r = max(0, base ?? CGFloat(ThemeTable.desktopRadius))
         // [mac-idiom] In design points: the corners were tuned on the iPad idiom's 77 %.
         switch role {
@@ -53,11 +55,9 @@ nonisolated enum HQShape {
         ThemeTable.desktopLook ? min(standard, desktopRadius(role)) : standard
     }
 
-    /// Sand concentric nested radius (`outer - inset`, clamped to `minimum`): keeps inner cards, rows, and pills
-    /// sharing the exact same corner center point as their parent container.
-    static func concentric(outer: CGFloat, inset: CGFloat, minimum: CGFloat = 6) -> CGFloat {
-        guard outer > 0 else { return 0 }
-        return max(minimum, (outer - inset).rounded())
+    /// Matched inset corners share their center until the inset reaches the parent's radius.
+    static func concentric(outer: CGFloat, inset: CGFloat) -> CGFloat {
+        max(0, outer - max(0, inset))
     }
 
     /// List and sheet gutter: 20 pt in the Desktop Look (phone-ui-desktop.css:349-351).
@@ -236,11 +236,15 @@ nonisolated enum HQShape {
 
 /// Sand translucent semantic tint recipe: soft 10-12% color wash + 20-24% translucent hairline rim + calibrated ink.
 nonisolated enum HQSemanticTint {
+    nonisolated static func fillOpacity(dark: Bool, high: Bool) -> Double {
+        high ? (dark ? 0.20 : 0.16) : (dark ? 0.13 : 0.10)
+    }
+
     static func fill(_ tone: UIColor) -> UIColor {
         UIColor { @Sendable traits in
             let dark = traits.userInterfaceStyle == .dark
             let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
-            let alpha: CGFloat = high ? (dark ? 0.20 : 0.16) : (dark ? 0.13 : 0.10)
+            let alpha = CGFloat(fillOpacity(dark: dark, high: high))
             return tone.resolvedColor(with: traits).withAlphaComponent(alpha)
         }
     }

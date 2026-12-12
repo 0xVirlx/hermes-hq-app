@@ -1,6 +1,6 @@
 // desktoplook2: grouped lists in the Desktop Look (phone-ui-desktop.css:139-155): a group of rows is a flat 4 pt
-// outlined box on the page ([portal] 15 pt in Portal, the desktop's settings card: `DesktopRows.groupRadius`), not a
-// filled iOS card. One mechanism for the app's own UIKit lists and SwiftUI's List /
+// outlined box on the page ([portal] 15 pt in Portal, the desktop's settings card: `DesktopRows.groupRadius`, and its
+// fill with no line round it: `HQPalette.groupStroke`), not a filled iOS card. One mechanism for the app's own UIKit lists and SwiftUI's List /
 // Form (whose sections cannot be reshaped from outside): the rows draw no card (clear background, the press as the
 // desktop's inset box) and one stroke per section is laid over the list, following its items' frames as it scrolls.
 // Public API only (layout attributes, cell background configurations, KVO on the scroll view). Nothing here is
@@ -18,6 +18,12 @@ import UIKit
     private var lastStrokeBoxes: [CGRect] = []
     private var lastStrokeContentSize: CGSize = .zero
     private var lastStrokeColor: CGColor?
+    private var lastRadius: CGFloat?
+
+    // More and Settings use UIKit lists. On the OpenClaw side their outlines and
+    // pressed rows follow the same card corners and neutral hairline as OCPage.
+    private static var openClaw: Bool { !DeviceWord.isMac && Theme.shared.state.side == .openClaw }
+    static var cardRadius: CGFloat { openClaw ? OCLook.radius(.card) : DesktopRows.groupRadius }
     /// SwiftUI's cells: their rows are drawn by SwiftUI, only their background is ours to clear.
     private let foreign: Bool
     /// Which sections are boxed (a page mixing a chip strip with grouped rows boxes only the rows).
@@ -109,13 +115,16 @@ import UIKit
             strokeBoxes.append(box)
         }
         let contentSize = list.contentSize
-        let color = ChatPalette.strokeSecondary.resolvedColor(with: list.traitCollection).cgColor
-        if strokeBoxes != lastStrokeBoxes || contentSize != lastStrokeContentSize {
+        let radius = Self.cardRadius
+        let ink = Self.openClaw ? HQPalette.label.withAlphaComponent(HQAlpha.border) : HQPalette.groupStroke
+        let color = ink.resolvedColor(with: list.traitCollection).cgColor
+        if strokeBoxes != lastStrokeBoxes || contentSize != lastStrokeContentSize || radius != lastRadius {
+            lastRadius = radius
             lastStrokeBoxes = strokeBoxes
             lastStrokeContentSize = contentSize
             let path = UIBezierPath()
             for box in strokeBoxes {
-                path.append(UIBezierPath(roundedRect: box, cornerRadius: DesktopRows.groupRadius))
+                path.append(UIBezierPath(roundedRect: box, cornerRadius: radius))
             }
             stroke.frame = CGRect(origin: .zero, size: contentSize)
             stroke.path = path.cgPath
@@ -220,7 +229,7 @@ import UIKit
     static func fit(_ cell: UIView, bare: Bool) {
         let corners: [UIRectCorner] = [.topLeft, .topRight, .bottomLeft, .bottomRight]
         let now = corners.map { cell.effectiveRadius(corner: $0) }
-        let target = DesktopRows.groupRadius
+        let target = DesktopListOutliner.cardRadius
         let want: [CGFloat]
         if bare {
             want = [0, 0, 0, 0]
@@ -488,7 +497,7 @@ struct DesktopBareRowMarker: UIViewRepresentable {
             strokeBoxes.append(box.insetBy(dx: 0.5, dy: 0.5))
         }
         let contentSize = table.contentSize
-        let color = ChatPalette.strokeSecondary.resolvedColor(with: table.traitCollection).cgColor
+        let color = HQPalette.groupStroke.resolvedColor(with: table.traitCollection).cgColor   // [portal] as the list's
         if strokeBoxes != lastStrokeBoxes || contentSize != lastStrokeContentSize {
             lastStrokeBoxes = strokeBoxes
             lastStrokeContentSize = contentSize

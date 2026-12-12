@@ -99,13 +99,11 @@ struct HQButtonStyle: ButtonStyle {
     /// A fill or ink of the screen's own (a call's green Call, red End Call); nil: the role's.
     var fill: Color? = nil
     var ink: Color? = nil
-    /// A 44 pt touch target around a small or regular pill (a row's trailing action on the iPhone).
-    var touchTarget = false
 
     init(_ role: HQButtonRole, size: HQButtonSize = .regular, look: HQButtonLook? = nil, glass: Bool = false,
-         onCard: Bool = false, fullWidth: Bool = false, fill: Color? = nil, ink: Color? = nil, touchTarget: Bool = false) {
+         onCard: Bool = false, fullWidth: Bool = false, fill: Color? = nil, ink: Color? = nil) {
         self.role = role; self.size = size; self.look = look; self.glass = glass; self.onCard = onCard
-        self.fullWidth = fullWidth; self.fill = fill; self.ink = ink; self.touchTarget = touchTarget
+        self.fullWidth = fullWidth; self.fill = fill; self.ink = ink
     }
 
     func makeBody(configuration: Configuration) -> some View {
@@ -124,11 +122,23 @@ private struct HQButtonBody<Label: View>: View {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.font) private var font
     @Environment(\.hqGlassSheet) private var onGlassSheet
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var role: HQButtonRole { destructiveRole && style.role != .primary ? .destructive : style.role }
 
     var body: some View {
         let _ = Theme.touch()
+        if DeviceWord.isMac {
+            drawing
+        } else {
+            // Allocate the target in layout, outside the painted shape. Adjacent targets never overlap.
+            drawing
+                .frame(minWidth: HQButtonMetrics.touchHeight, minHeight: HQButtonMetrics.touchHeight)
+                .contentShape(Rectangle())
+        }
+    }
+
+    @ViewBuilder private var drawing: some View {
         switch style.look ?? .current(glass: style.glass) {
         case .mac: mac
         case .desktop: desktop
@@ -141,7 +151,7 @@ private struct HQButtonBody<Label: View>: View {
     private var nativeFill: AnyShapeStyle {
         if let fill = style.fill { return AnyShapeStyle(fill) }
         switch role {
-        case .primary: return AnyShapeStyle(Color.hqTint)
+        case .primary: return AnyShapeStyle(Color.hqTintFill)
         case .plain: return AnyShapeStyle(Color.clear)
         case .secondary, .icon, .destructive:
             if style.size == .large {
@@ -156,9 +166,9 @@ private struct HQButtonBody<Label: View>: View {
     private var nativeInk: Color {
         if let ink = style.ink { return ink }
         switch role {
-        case .primary: return .hqOnTint
+        case .primary: return .hqOnTintFill
         case .destructive: return .hqRed
-        case .icon: return style.fill == nil ? .hqLabel : .hqOnTint
+        case .icon: return style.fill == nil ? .hqLabel : .hqOnTintFill
         case .secondary where style.glass: return .hqLabel
         case .secondary, .plain: return .hqTintText
         }
@@ -170,7 +180,7 @@ private struct HQButtonBody<Label: View>: View {
             .font(large ? style.size.font : (font ?? style.size.font))
             .foregroundStyle(nativeInk)
             .multilineTextAlignment(.center)
-            .lineLimit(large ? nil : 1)
+            .lineLimit(large || typeSize.isAccessibilitySize || style.fullWidth ? nil : 1)
         if role == .icon {
             words
                 .frame(minWidth: style.size.height, minHeight: style.size.height)
@@ -190,8 +200,7 @@ private struct HQButtonBody<Label: View>: View {
                     }
                 }
                 .opacity(pressed ? HQButtonMetrics.pressedAlpha : enabled ? 1 : HQButtonMetrics.disabledAlpha)
-                .frame(minHeight: style.touchTarget ? HQButtonMetrics.touchHeight : nil)
-                .contentShape(style.touchTarget ? AnyShape(Rectangle()) : AnyShape(Capsule()))
+                .contentShape(Capsule())
         }
     }
 
@@ -199,15 +208,18 @@ private struct HQButtonBody<Label: View>: View {
 
     /// The desktop's buttons (phone-ui-desktop.css:352-354): the accent square-cornered, the others a 1 pt outline
     /// with no fill at rest and the active-row fill pressed. No glass.
+    /// [portal] In Portal the outlined ones are the desktop's secondary button: the control fill inside its own line on
+    /// a 3 pt corner (portal-controls.css:11-13, :38-46).
     @ViewBuilder private var desktop: some View {
-        let shape = RoundedRectangle(cornerRadius: DesktopRows.radius)
+        let shape = RoundedRectangle(cornerRadius: DesktopRows.controlRadius)
+        let portal = PortalChrome.drawsControls(ThemeTable.current.state)
         let small = style.size == .small
-        let ink: Color = style.ink ?? (role == .primary ? .hqOnTint : role == .destructive ? .hqRed : role == .plain ? .hqTintText : .hqLabel)
-        let rest: Color = style.fill ?? (role == .primary ? Color.hqTint : .clear)
+        let ink: Color = style.ink ?? (role == .primary ? .hqOnTintFill : role == .destructive ? .hqRed : role == .plain ? .hqTintText : .hqLabel)
+        let rest: Color = style.fill ?? (role == .primary ? Color.hqTintFill : .clear)
         label
             .font(small ? style.size.font : font)
             .foregroundStyle(ink)
-            .lineLimit(small ? 1 : nil)
+            .lineLimit(small && !typeSize.isAccessibilitySize && !style.fullWidth ? 1 : nil)
             .padding(.horizontal, role == .primary && !small ? dp(14) : dp(12))
             .padding(.vertical, small ? dp(6) : dp(8))
             .frame(maxWidth: style.fullWidth ? .infinity : nil, minHeight: small ? style.size.height : nil)
@@ -216,9 +228,15 @@ private struct HQButtonBody<Label: View>: View {
                     shape.fill(rest.opacity(pressed ? 0.80 : 1))
                 } else if pressed {
                     shape.fill(Color(uiColor: HQPalette.cellPressed))
+                } else if portal, role != .plain {
+                    shape.fill(Color(uiColor: HQPalette.fill3))
                 }
             }
-            .overlay { if role != .primary && role != .plain && style.fill == nil { shape.strokeBorder(Color.hqStroke, lineWidth: HQShape.hairline) } }
+            .overlay {
+                if role != .primary && role != .plain && style.fill == nil {
+                    shape.strokeBorder(portal ? Color(uiColor: HQPalette.controlStroke) : Color.hqStroke, lineWidth: HQShape.hairline)
+                }
+            }
             .opacity(enabled ? 1 : HQButtonMetrics.disabledAlpha)
             .contentShape(shape)
     }
@@ -232,16 +250,16 @@ private struct HQButtonBody<Label: View>: View {
         let small = style.size == .small
         let prominent = role == .primary
         let bare = role == .plain
-        let ink: Color = style.ink ?? (prominent ? .hqOnTint : role == .destructive ? .hqRed : bare ? .hqTintText : .hqLabel)
+        let ink: Color = style.ink ?? (prominent ? .hqOnTintFill : role == .destructive ? .hqRed : bare ? .hqTintText : .hqLabel)
         label
             .font(small ? style.size.font : Font.hq(.body))
             .foregroundStyle(ink)
             .multilineTextAlignment(.center)
-            .lineLimit(small ? 1 : nil)
+            .lineLimit(small && !typeSize.isAccessibilitySize && !style.fullWidth ? 1 : nil)
             .padding(.horizontal, MacPush.insets.leading)
             .padding(.vertical, small ? dp(6) : MacPush.insets.top)
             .frame(maxWidth: style.fullWidth ? .infinity : nil)
-            .background { if !bare { shape.fill(style.fill ?? (prominent ? Color.hqTint : MacPush.fillColor)) } }
+            .background { if !bare { shape.fill(style.fill ?? (prominent ? Color.hqTintFill : MacPush.fillColor)) } }
             .overlay { if !prominent && !bare && style.fill == nil { shape.strokeBorder(MacPush.strokeColor, lineWidth: HQShape.hairline) } }
             .overlay { if pressed { shape.fill(Color.hqLabel.opacity(0.10)) } }
             .opacity(enabled ? 1 : HQButtonMetrics.disabledAlpha)
@@ -363,20 +381,22 @@ extension UIButton.Configuration {
         switch role {
         case .primary:
             config = .filled()
-            config.baseBackgroundColor = HQPalette.tint
-            config.baseForegroundColor = HQPalette.onTint
+            config.baseBackgroundColor = HQPalette.tintFill
+            config.baseForegroundColor = HQPalette.onTintFill
         case .plain:
             config = .plain()
             config.baseForegroundColor = HQPalette.tintText
         case .secondary, .icon, .destructive:
             config = .plain()
             config.baseForegroundColor = role == .destructive ? HQPalette.red : HQPalette.label
-            config.background.strokeColor = ChatPalette.strokeSecondary
+            // [portal] The desktop's secondary button (`HQButtonBody.desktop`).
+            let portal = PortalChrome.drawsControls(ThemeTable.current.state)
+            config.background.strokeColor = portal ? HQPalette.controlStroke : ChatPalette.strokeSecondary
             config.background.strokeWidth = 1
-            config.background.backgroundColor = .clear
+            config.background.backgroundColor = portal ? HQPalette.fill3 : .clear
         }
         config.cornerStyle = .fixed
-        config.background.cornerRadius = DesktopRows.radius
+        config.background.cornerRadius = DesktopRows.controlRadius
         if size == .small { config.hqWords(size.uiFont) }
         return config
     }
@@ -387,8 +407,8 @@ extension UIButton.Configuration {
             if Theme.solidChrome {
                 // [paper-solid] Paper: a solid capsule in the theme's ink, not glass.
                 var config: UIButton.Configuration = role == .primary ? .filled() : .gray()
-                if role == .primary { config.baseBackgroundColor = HQPalette.tint }
-                config.baseForegroundColor = role == .primary ? HQPalette.onTint : role == .destructive ? HQPalette.red : HQPalette.label
+                if role == .primary { config.baseBackgroundColor = HQPalette.tintFill }
+                config.baseForegroundColor = role == .primary ? HQPalette.onTintFill : role == .destructive ? HQPalette.red : HQPalette.label
                 config.cornerStyle = .capsule
                 return config
             }
@@ -402,8 +422,8 @@ extension UIButton.Configuration {
             // never glass on the glass; the one prominent verb the accent.
             var config = UIButton.Configuration.filled()
             if role == .primary {
-                config.baseBackgroundColor = HQPalette.tint
-                config.baseForegroundColor = HQPalette.onTint
+                config.baseBackgroundColor = HQPalette.tintFill
+                config.baseForegroundColor = HQPalette.onTintFill
             } else {
                 config.baseBackgroundColor = HQPalette.sheetActionFill(destructive: role == .destructive, onCard: onCard)
                 // Rule 5: on the glass the capsule has the cards' thin edge (nothing on a card or an opaque page).

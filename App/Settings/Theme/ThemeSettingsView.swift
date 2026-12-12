@@ -50,11 +50,10 @@ struct ThemeSettingsView: View {
     @State var installer: DesktopThemeInstallerModel
     @State var openClawThemeSync: OpenClawThemeSyncViewModel = OpenClawThemeSyncViewModel(services: nil)
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var systemContrast
     private var theme: Theme { Theme.shared }
 
-    static let contrastNote = "Sets your messages, boxes, lines and secondary text further apart from the page, in your theme’s own colors. For themes that look flat."
+    static let contrastNote = "High Contrast deepens borders, boxes, and secondary text."
     /// [density] Both looks on the iPhone and iPad too (it was the Desktop Look's only, the iOS look staying at 100 %).
     static var scaleNote: String { DeviceWord.isMac ? macScaleNote : "Makes text, faces and rows larger or smaller, in both looks, on top of the text size set in \(DeviceWord.settingsApp). \(DeviceWord.onlyHere)" }
     /// Concise note for Appearance › Text Size (device scope lives once in Appearance's bottom footer).
@@ -76,11 +75,10 @@ struct ThemeSettingsView: View {
     }
     /// [mac] The Mac has no text size setting for this app, so UI Scale is its text size, in both looks.
     static let macScaleNote = "Makes text, faces and rows larger or smaller, in both looks. View › Make Text Bigger (⌘+) and Make Text Smaller (⌘−) change it too. Set on this Mac only."
-    // UX study #70: plain words for "Desktop palettes only. The selected mode is applied on top."
-    static let gridNote = "Themes include the Hermes desktop app's themes and app-only options. Light or Dark (set in Appearance) applies on top."
-    /// [openclaw-themes] The grid on OpenClaw's side holds OpenClaw's own themes only.
-    static let openClawGridNote = "Themes are OpenClaw’s own, from its Control UI. Light or Dark (set in Appearance) applies on top."
-    static func gridNote(_ side: ThemeSide) -> String { side == .openClaw ? openClawGridNote : gridNote }
+    static func gridNote(_ side: ThemeSide) -> String {
+        let source = side == .hermes ? "Hermes desktop and HQ themes" : "OpenClaw Control UI themes"
+        return "Choose from \(source). Set Light or Dark in Appearance for themes that support both. HQ remembers a separate theme for each service."
+    }
 
     var body: some View {
         page(theme.state)
@@ -101,10 +99,14 @@ struct ThemeSettingsView: View {
                     VStack(alignment: .leading, spacing: dp(24)) {
                         VStack(alignment: .leading, spacing: dp(8)) {
                             grid(state)
-                            gridFooter(state).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+                            gridFooter(state).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                         }
                         // [openclaw-themes] Hermes HQ's themes for the Hermes desktop app: Hermes's side only.
-                        if state.side == .hermes { DesktopGroup(footer: nil) { DesktopThemeRows(model: installer) } }
+                        if state.side == .hermes {
+                            DesktopGroup(footer: nil) { DesktopThemeRows(model: installer) }
+                        } else {
+                            OpenClawThemeSyncSection(model: openClawThemeSync)
+                        }
                     }
                     // [mac] Stress test 2026-10-28 round 6: the Mac form's readable width and inset (`hqMacForm`), as on
                     // every other Settings page; the grid spanned the whole pane.
@@ -133,7 +135,7 @@ struct ThemeSettingsView: View {
                         } header: { HQSectionLabel {
                             Text("Hermes Desktop App")
                         } }
-                    } else if state.side == .openClaw {
+                    } else {
                         OpenClawThemeSyncSection(model: openClawThemeSync)
                     }
                 }.hqMacSettingsRowInsets() }
@@ -146,7 +148,10 @@ struct ThemeSettingsView: View {
         // (iOS's cards on the grouped page, which follows the skin like every other Settings page).
         .background(state.desktopLook ? Color.hqPage : Color.clear)
         // [compact] The body font is the look's page only: on the List it also made iOS's footers and headers body-sized.
-        .onAppear { installer.refresh() }
+        .onChange(of: state.side, initial: true) { _, side in
+            if side == .hermes { installer.refresh() }
+        }
+        .task(id: openClawThemeSync.connectionID) { await openClawThemeSync.observe() }
     }
 
     /// Appearance › Look's note on Corners. [portal] As Portal the default is not one radius everywhere: it keeps the
@@ -155,8 +160,7 @@ struct ThemeSettingsView: View {
         let look = state.side.lookName   // [openclaw-themes]
         let standard = ThemeState.defaultDesktopRadius
         guard state.isPortalDesktop else { return "Corners sets the border radius across \(look) (\(standard) pt is the default)." }
-        return "Corners sets the border radius across \(look). At \(standard) pt, the default, each part keeps the Hermes desktop app’s own corner; "
-            + "any other value rounds everything in step with it."
+        return "Corners adjusts roundness (\(standard) pt uses the Hermes desktop app’s defaults)."
     }
 
     static func desktopChatsNote(_ state: ThemeState) -> String {
@@ -195,7 +199,7 @@ struct ThemeSettingsView: View {
     }
 
     private func grid(_ state: ThemeState) -> some View {
-        SkinGrid(selected: state.skinID, dark: scheme == .dark, oneColumn: typeSize.isAccessibilitySize, side: state.side) { id in
+        SkinGrid(state: state, oneColumn: typeSize.isAccessibilitySize) { id in
             Haptics.play(.selection)
             theme.pick(skin: id)
         }
@@ -547,7 +551,7 @@ private struct BubbleCornersRow: View {
                     if !editing { finish() }
                 }
                 // The theme's accent, as UI Scale's segments: the Mac drew the track grey otherwise, in an active window.
-                .tint(Color.hqTint)
+                .tint(Color.hqTintFill)   // [portal] a slider's track is a fill
                 .accessibilityValue("\(points) points")
                 .accessibilityIdentifier("theme.bubbleCorners")
 
@@ -835,8 +839,8 @@ private struct DesktopCornersPreview: View {
                     Image(systemName: "plus").font(.system(size: dp(15), weight: .semibold)).foregroundStyle(Color.hqLabel)   // a11y-font-ok: a small picture of the bar, its glyphs drawn at the bar's own sizes
                         .frame(width: dp(36), height: dp(36)).hqComposerGlass(in: Circle())
                     Spacer()
-                    Image(systemName: "waveform").font(.system(size: dp(15), weight: .semibold)).foregroundStyle(Color.hqOnTint)   // a11y-font-ok: as above
-                        .frame(width: dp(36), height: dp(36)).hqComposerGlass(tint: Color.hqTint.opacity(0.68), in: Circle())
+                    Image(systemName: "waveform").font(.system(size: dp(15), weight: .semibold)).foregroundStyle(Color.hqOnTintFill)   // a11y-font-ok: as above
+                        .frame(width: dp(36), height: dp(36)).hqComposerGlass(tint: Color.hqTintFill.opacity(0.68), in: Circle())
                 }
                 .padding(dp(8))
             }
@@ -887,7 +891,7 @@ struct DesktopLabel: View {
 
 /// One group of the Desktop Look: rows on the page inside an outlined box (`DesktopRows.groupRadius`: 4 pt, [portal]
 /// the desktop's 15 pt settings card in Portal), its note under it.
-private struct DesktopGroup<Content: View>: View {
+struct DesktopGroup<Content: View>: View {
     var footer: String?
     @ViewBuilder var content: Content
 
@@ -899,10 +903,11 @@ private struct DesktopGroup<Content: View>: View {
                 .padding(.horizontal, DeviceWord.isMac ? MacInset.side : 14)
                 .padding(.vertical, dp(12))
                 .frame(maxWidth: .infinity, minHeight: DeviceWord.isMac ? MacForm.settingsRowHeight : nil, alignment: .leading)
-                .background(Color.hqPage, in: RoundedRectangle(cornerRadius: DesktopRows.groupRadius))
-                .overlay(RoundedRectangle(cornerRadius: DesktopRows.groupRadius).strokeBorder(Color.hqStroke, lineWidth: HQShape.hairline))
+                // [portal] A Portal card is its fill with no line round it, so it takes the card's fill, not the page's.
+                .background(ThemeTable.portalDesktop ? Color.hqGroupedCard : Color.hqPage, in: RoundedRectangle(cornerRadius: DesktopRows.groupRadius))
+                .overlay(RoundedRectangle(cornerRadius: DesktopRows.groupRadius).strokeBorder(Color.hqGroupStroke, lineWidth: HQShape.hairline))
             if let footer {
-                Text(footer).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+                Text(footer).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, DeviceWord.isMac ? MacInset.side : 0)
             }
@@ -913,53 +918,46 @@ private struct DesktopGroup<Content: View>: View {
 // MARK: - Skin grid
 
 struct SkinGrid: View {
-    var selected: String
-    var dark: Bool
+    var state: ThemeState
     var oneColumn: Bool
-    /// [openclaw-themes] The current side's themes only.
-    var side: ThemeSide = Theme.shared.state.side
     var pick: (String) -> Void
-
-    private var adaptive: [Skin] { side.skins.filter { !$0.hasOneLook } }
-    private var darkOnly: [Skin] { side.skins.filter { $0.hasOneLook } }
+    @Environment(\.fontResolutionContext) private var context
 
     var body: some View {
-        // Not a LazyVGrid: Mac download 479 died "stuck in a recursive layout loop" (self-sizing rows not returning the
-        // same size twice) in this page's List a moment after a theme change. A lazy grid sizes by the cards it has made
-        // so far; in a List row that height can differ from pass to pass. A dozen cards gain nothing from laziness.
-        let count = oneColumn ? 1 : 2
+        let offered = SkinCatalog.offered(in: state)
+        let adaptive = offered.filter { !$0.hasOneLook }
+        let single = offered.filter(\.hasOneLook)
+        // Keep the same columns for both groups. Reserve room for each name, even when selected,
+        // and enough width for a useful line of detail when UI Scale or Dynamic Type is large.
+        let font = Font.hq(.headline).resolve(in: context).ctFont as UIFont
+        let longest = offered.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let minimum = max(dp(146), font.pointSize * 8.5, ceil(longest + font.pointSize * 1.2) + dp(30))
         VStack(alignment: .leading, spacing: dp(20)) {
-            group(title: "Adaptive (Light & Dark)", skins: adaptive, count: count)
-            if !darkOnly.isEmpty {
-                group(title: "Dark Only", skins: darkOnly, count: count)
+            group(title: "Light & Dark", skins: adaptive, minimum: minimum)
+            if !single.isEmpty {
+                group(title: "Dark Only", skins: single, minimum: minimum)
             }
         }
-        // [page-tabs] Its own height whatever the row offers. The List offers the row's height back, and a Grid given a
-        // height shrinks its last row to fit (980 pt wanted, 963 then 961 given back, Cyberpunk's taller card spilling
-        // out), so the row came out 20 pt taller than the grid and the grid sat 10 pt down in it, under the tabs.
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func group(title: String, skins: [Skin], count: Int) -> some View {
+    private func group(title: String, skins: [Skin], minimum: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: dp(10)) {
-            Text(title.uppercased())
-                .font(Font.hq(.caption, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(Color.hqLabel2)
-                .padding(.horizontal, dp(4))
-                .accessibilityAddTraits(.isHeader)
-            Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 12) {
-                ForEach(Array(stride(from: 0, to: skins.count, by: count)), id: \.self) { start in
-                    GridRow(alignment: .top) {
-                        ForEach(start..<start + count, id: \.self) { index in
-                            if index < skins.count {
-                                let skin = skins[index]
-                                SkinCard(skin: skin, dark: dark, isSelected: skin.id == selected) { pick(skin.id) }
-                            } else {
-                                Color.clear.frame(height: 0)   // an odd last row keeps its card one column wide
-                            }
-                        }
-                    }
+            Group {
+                if DesktopLayout.wordedLabels {
+                    Text(title).hqDesktopLabel(true)   // [portal] the section's name as typed, as every other page's
+                } else {
+                    Text(title.uppercased())
+                        .font(Font.hq(.caption, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(Color.hqLabel2)
+                }
+            }
+            .padding(.horizontal, dp(4))
+            .accessibilityAddTraits(.isHeader)
+            ThemeCardLayout(minimumWidth: minimum, maxColumns: oneColumn ? 1 : 3, spacing: dp(12)) {
+                ForEach(skins) { skin in
+                    SkinCard(skin: skin, state: state) { pick(skin.id) }
                 }
             }
         }
@@ -968,12 +966,13 @@ struct SkinGrid: View {
 
 private struct SkinCard: View {
     var skin: Skin
-    var dark: Bool
-    var isSelected: Bool
+    var state: ThemeState
     var action: () -> Void
 
+    private var isSelected: Bool { state.skinID == skin.id }
+
     /// [portal] What the card says under the name: the skin's own line, as it draws in the look that is on.
-    private var summary: String { skin.description(in: Theme.shared.state) }
+    private var summary: String { skin.description(in: state) }
     private var spokenLabel: String { [skin.label, skin.onlyModeTag, summary].compactMap { $0 }.joined(separator: ", ") }
 
     private var name: some View { Text(skin.label).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel) }
@@ -985,30 +984,14 @@ private struct SkinCard: View {
     }
 
     var body: some View {
-        let desktop = Theme.shared.state.desktopLook
-        let radius: CGFloat = desktop ? HQShape.radius(18, .card) : 18
-        // The card previews the skin as it would draw now (the look, the contrast option and the mode on screen).
-        var preview = Theme.shared.state
+        let desktop = state.desktopLook
+        let radius = HQShape.radius(dp(18), .card)
+        var preview = state
         preview.skinID = skin.id
-        let resolved = ThemeResolver.resolve(preview)
-        let tokens = resolved.tokens(dark: dark)
-        let previewRadius: CGFloat = desktop ? HQShape.radius(10, .control) : 10
         return Button(action: action) {
             VStack(alignment: .leading, spacing: dp(8)) {
-                Group {
-                    // Split Light|Dark preview for adaptive skins and bold accent bar on every device (ported from Mac).
-                    if skin.onlyModeTag == nil {
-                        HStack(spacing: 0) {
-                            SkinPreview(tokens: resolved.tokens(dark: false), radius: 0, accentBar: true)
-                            SkinPreview(tokens: resolved.tokens(dark: true), radius: 0, accentBar: true)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: previewRadius, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: previewRadius, style: .continuous).strokeBorder(Color.hqStroke, lineWidth: HQShape.hairline))
-                    } else {
-                        SkinPreview(tokens: tokens, radius: previewRadius, accentBar: true)
-                    }
-                }
-                .frame(height: desktop ? dp(64) : dp(56))
+                ThemeCardPreview(state: preview, split: true, radius: HQShape.radius(dp(10), .control))
+                    .frame(height: dp(60))
                 HStack(alignment: .firstTextBaseline, spacing: dp(6)) {
                     // [page-tabs] The name whole: beside its tag while both fit, else the tag under it ("Cyberp…" in
                     // the iOS look, "Cyberpun / k" in the Desktop Look).
@@ -1024,19 +1007,25 @@ private struct SkinCard: View {
                     }
                     Spacer(minLength: 0)
                     if isSelected {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.hqTintText)
-                            .accessibilityHidden(true)
+                        // [portal] Use `hqOnTint` over `hqSelectionRing` (dark ink on #8585FF in dark, white on #0000F2 in light).
+                        if state.isPortalDesktop {
+                            Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                                .foregroundStyle(Color.hqOnTint, Color.hqSelectionRing)
+                                .accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.hqTintText)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
-                Text(summary).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
-                    .lineLimit(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Text(summary).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
+                    .lineLimit(nil).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             }
             .padding(dp(12))
-            // [compact] iOS look 124 pt (was 150): no empty band under the shorter descriptions.
-            .frame(maxWidth: .infinity, minHeight: desktop ? dp(150) : dp(124), alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(desktop ? Color.hqPage : Color(uiColor: HQPalette.card)))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(isSelected ? Color.hqTintText : Color.hqStroke, lineWidth: isSelected ? 2 : HQShape.hairline))
+                .strokeBorder(isSelected ? Color.hqSelectionRing : Color.hqStroke, lineWidth: isSelected ? HQShape.line(2) : HQShape.hairline))
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1075,45 +1064,6 @@ private struct SkinModeTag: View {
         .padding(.horizontal, dp(8))
         .padding(.vertical, dp(2))
         .background(Capsule().fill(Color.hqFill3))
-    }
-}
-
-/// The skin's page with a strip of its card colour, an accent dot and two text bars in its label colours.
-private struct SkinPreview: View {
-    var tokens: ThemeTokens
-    var radius: CGFloat
-    /// [mac] Stress test 2026-10-28 #88, round 2: a filled accent bar instead of a 12 pt dot, and bars that shrink to
-    /// fit half a card (the light and dark halves).
-    var accentBar = false
-
-    private func colour(_ value: RGBA) -> Color { Color(uiColor: value.uiColor) }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            colour(tokens.page)
-            VStack(alignment: .leading, spacing: dp(6)) {
-                HStack(spacing: dp(6)) {
-                    if accentBar {
-                        RoundedRectangle(cornerRadius: dp(4)).fill(colour(tokens.tint)).frame(minWidth: dp(14), maxWidth: dp(30), minHeight: dp(12), maxHeight: dp(12))
-                        Capsule().fill(colour(tokens.label)).frame(minWidth: dp(10), maxWidth: dp(54), minHeight: dp(6), maxHeight: dp(6))
-                    } else {
-                    Circle().fill(colour(tokens.tint)).frame(width: dp(12), height: dp(12))
-                    Capsule().fill(colour(tokens.label)).frame(width: dp(54), height: dp(6))
-                    }
-                    Spacer(minLength: 0)
-                    RoundedRectangle(cornerRadius: dp(4)).fill(colour(tokens.meBubble))
-                        .frame(minWidth: accentBar ? dp(12) : dp(34), maxWidth: dp(34), minHeight: dp(12), maxHeight: dp(12))
-                        .overlay(RoundedRectangle(cornerRadius: dp(4)).strokeBorder(colour(tokens.meBorder), lineWidth: HQShape.hairline))
-                }
-                Capsule().fill(colour(tokens.label2)).frame(minWidth: accentBar ? dp(20) : dp(84), maxWidth: dp(84), minHeight: dp(5), maxHeight: dp(5))
-                RoundedRectangle(cornerRadius: dp(4)).fill(colour(tokens.groupedCard.over(tokens.page)))
-                    .frame(height: dp(14))
-            }
-            .padding(dp(10))
-        }
-        .clipShape(RoundedRectangle(cornerRadius: radius))
-        .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(colour(tokens.separator), lineWidth: HQShape.hairline))
-        .accessibilityHidden(true)
     }
 }
 
@@ -1165,7 +1115,7 @@ final class DesktopThemeInstallerModel {
     }
 
     func add(_ row: GatewayAccountRow) {
-        guard phase(row) != .adding else { return }          // a second tap while it runs does nothing
+        guard !row.account.isOpenClaw, row.hasSession, phase(row) != .adding else { return }
         guard let content = DesktopThemeInstall.bundledText() else { fileReady = false; return }
         guard let call = call(for: row) else {
             phases[row.id] = .failed(401)
@@ -1238,7 +1188,7 @@ struct DesktopThemeRows: View {
                     if targets.count == 1 { addButton(targets[0]) }
                 }
                 Text(DesktopThemeInstall.description(targets: targets))
-                    .font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+                    .font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                     .accessibilityIdentifier("theme.desktop.description")
                 if targets.count == 1 { note(targets[0]) }
             }
@@ -1269,7 +1219,7 @@ struct DesktopThemeRows: View {
                         .textSelection(.enabled)
                 } else {
                     Text(model.copied ? DesktopThemeInstall.copiedNote : DesktopThemeInstall.elsewhereNote)
-                        .font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+                        .font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                         .accessibilityIdentifier("theme.desktop.elsewhere")
                 }
                 Button { model.copyLink() } label: {
@@ -1305,7 +1255,7 @@ struct DesktopThemeRows: View {
     @ViewBuilder private func note(_ row: GatewayAccountRow) -> some View {
         switch model.phase(row) {
         case .added:
-            Text(DesktopThemeInstall.addedNote).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+            Text(DesktopThemeInstall.addedNote).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                 .accessibilityIdentifier("theme.desktop.note.\(row.id)")
         case .failed(let status):
             Text(DesktopThemeInstall.failureWords(status)).font(Font.hq(.footnote)).foregroundStyle(Color.hqRed)

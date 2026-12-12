@@ -27,6 +27,7 @@ nonisolated enum AddOnChanges {
         case PushPolicy.pluginName: "HQ Add-on"
         case "hermes-hq-browser": "Browser Add-on"
         case ProactivityBeta.pluginName: ProactivityBeta.pageLabel
+        case PluginCatalogEntry.gbrainPluginName: "GBrain (Beta)"
         default: DisplayName.title(plugin)
         }
     }
@@ -35,6 +36,7 @@ nonisolated enum AddOnChanges {
     static func commitAliases(for plugin: String) -> [String] {
         switch plugin {
         case ProactivityBeta.pluginName: [plugin, "Proactivity"]
+        case PluginCatalogEntry.gbrainPluginName: [plugin, "GBrain"]
         default: [plugin]
         }
     }
@@ -45,14 +47,37 @@ nonisolated enum AddOnChanges {
         case PushPolicy.pluginName: PushPolicy.wantedVersion
         case "hermes-hq-browser": BrowserAddOn.wantedVersion
         case ProactivityBeta.pluginName: builtInNotes[plugin]?.first?.version
+        case PluginCatalogEntry.gbrainPluginName: builtInNotes[plugin]?.first?.version
         default: nil
         }
     }
 
+    private static let validPluginPattern = #"^[A-Za-z0-9._-]+$"#
+    private static let validRepoPattern = #"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"#
+
     /// GitHub's commit list for one add-on's folder, newest first (no sign-in: 60 reads an hour per address is plenty
     /// for a sheet opened by hand).
     static func url(plugin: String, repo: String = "mrcharlesiv/hermes-hq-plugins") -> URL? {
-        URL(string: "https://api.github.com/repos/\(repo)/commits?path=\(plugin)&per_page=60")
+        guard plugin.range(of: validPluginPattern, options: .regularExpression) != nil,
+              plugin != ".", plugin != "..",
+              repo.range(of: validRepoPattern, options: .regularExpression) != nil else {
+            return nil
+        }
+        let repoParts = repo.split(separator: "/", maxSplits: 1)
+        guard repoParts.count == 2,
+              repoParts[0] != ".", repoParts[0] != "..",
+              repoParts[1] != ".", repoParts[1] != ".." else {
+            return nil
+        }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.github.com"
+        components.path = "/repos/\(repoParts[0])/\(repoParts[1])/commits"
+        components.queryItems = [
+            URLQueryItem(name: "path", value: plugin),
+            URLQueryItem(name: "per_page", value: "60"),
+        ]
+        return components.url
     }
 
     // MARK: - Version parsing & semver comparison (including pre-releases like 0.4.0-beta.2)
@@ -264,6 +289,8 @@ nonisolated enum AddOnChanges {
             return "Upgrades the Browser Add-on with the latest live browser watching, takeover, and Hermes compatibility fixes."
         case ProactivityBeta.pluginName:
             return "Upgrades Proactivity (Beta) with the latest improvements to open-loop tracking, suggestions, and chat hand-offs."
+        case PluginCatalogEntry.gbrainPluginName:
+            return "Upgrades GBrain (Beta) with the latest knowledge graph search, page reader, and memory recall improvements."
         default:
             if let desc = description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
                 return "Updates \(title) to the newest available version. \(desc)"
@@ -379,6 +406,9 @@ nonisolated enum AddOnChanges {
             Change(version: "0.2.0-beta.2", line: "Filters scheduled job sessions out of chat scans for cleaner tracking"),
             Change(version: "0.2.0-beta.1", line: "Adds the /proactivity command and read-only recent chat scanning"),
             Change(version: "0.1.0-beta.1", line: "Introduces opt-in Proactivity (Beta) with open-loop tracking, daily briefs, and its own page"),
+        ],
+        PluginCatalogEntry.gbrainPluginName: [
+            Change(version: "0.1.0-beta.1", line: "Adds the GBrain page in Hermes HQ with hybrid search, page reader, backlinks, fact recall, and bot tools"),
         ],
     ]
 }

@@ -60,6 +60,42 @@ enum MacGlassShell {
     private static var configuredKey: UInt8 = 0
     private static var nsWindowCacheKey: UInt8 = 0
     private static var trafficMetricsCacheKey: UInt8 = 0
+    private static var followingSystemAppearance = false
+
+    /// Maps UIKit's explicit window appearance override to an AppKit `NSAppearance` name.
+    /// Returns `nil` for `.unspecified` (System) so `NSWindow.appearance = nil` inherits macOS's
+    /// live system appearance and updates automatically whenever the Mac switches Light ↔ Dark.
+    nonisolated static func nsAppearanceName(for overrideStyle: UIUserInterfaceStyle) -> String? {
+        switch overrideStyle {
+        case .dark: "NSAppearanceNameDarkAqua"
+        case .light: "NSAppearanceNameAqua"
+        case .unspecified: nil
+        @unknown default: nil
+        }
+    }
+
+    private static func followSystemAppearance() {
+        guard !followingSystemAppearance else { return }
+        followingSystemAppearance = true
+        guard let center = (NSClassFromString("NSDistributedNotificationCenter") as? NSObject.Type)?
+            .value(forKey: "defaultCenter") as? NotificationCenter else { return }
+        center.addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                // macOS updates AppKit's effectiveAppearance asynchronously right after the distributed notice.
+                for delayMs in [0, 180] {
+                    if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
+                    for scene in UIApplication.shared.connectedScenes {
+                        guard let ws = scene as? UIWindowScene else { continue }
+                        for window in ws.windows {
+                            if window.rootViewController is RootSplitController { apply(to: window) }
+                            window.updateTraitsIfNeeded()
+                            UINavigationBar.hqSyncPinnedStyles(in: window)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     private final class TrafficMetricsCache {
         var windowSize: CGSize
@@ -85,13 +121,18 @@ enum MacGlassShell {
         // app's) among them, so the whole app sat under one flat sheet until the next launch. Only the app's own
         // windows are painted; the system's stay clear.
         guard window.windowLevel == .normal, !NSStringFromClass(type(of: window)).hasPrefix("UIText") else { return }
+        followSystemAppearance()
         let solid = !isTransparencyEnabled
-        let dark = window.traitCollection.userInterfaceStyle == .dark
+        let overrideStyle = window.overrideUserInterfaceStyle
+        let effectiveTraits = overrideStyle == .unspecified
+            ? window.traitCollection
+            : window.traitCollection.modifyingTraits { $0.userInterfaceStyle = overrideStyle }
+        let dark = effectiveTraits.userInterfaceStyle == .dark
 
         window.isOpaque = solid
-        window.backgroundColor = solid ? fallbackShellColor.resolvedColor(with: window.traitCollection) : .clear
+        window.backgroundColor = solid ? fallbackShellColor.resolvedColor(with: effectiveTraits) : .clear
         window.layer.isOpaque = solid
-        window.layer.backgroundColor = (solid ? fallbackShellColor.resolvedColor(with: window.traitCollection) : UIColor.clear).cgColor
+        window.layer.backgroundColor = (solid ? fallbackShellColor.resolvedColor(with: effectiveTraits) : UIColor.clear).cgColor
 
         guard let nsWindow = nsWindow(for: window) else {
             // The AppKit NSWindow attaches slightly after `willConnectTo`; retry shortly.
@@ -107,8 +148,9 @@ enum MacGlassShell {
     private static func applyIfWindowPresent(_ window: UIWindow, attempt: Int) {
         guard window.windowScene != nil else { return }
         if let nsWindow = nsWindow(for: window) {
-            configure(nsWindow: nsWindow, for: window, dark: window.traitCollection.userInterfaceStyle == .dark,
-                      solid: !isTransparencyEnabled)
+            let overrideStyle = window.overrideUserInterfaceStyle
+            let dark = (overrideStyle == .unspecified ? window.traitCollection.userInterfaceStyle : overrideStyle) == .dark
+            configure(nsWindow: nsWindow, for: window, dark: dark, solid: !isTransparencyEnabled)
             NotificationCenter.default.post(name: didAttachWindow, object: window)
         } else if attempt < 10 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak window] in
@@ -206,18 +248,21 @@ enum MacGlassShell {
 
     /// Pure achromatic translucent veil over behind-window vibrancy so the outer sidebar & top chrome stay anchored
     /// on Sand's `#0E0E0E` (dark) / `#F5F5F5` (light) step without muddying into wallpaper color casts.
-    /// [portal] Portal's veil is the desktop's window canvas. How much of it is kept is the app's own, not the
-    /// desktop's. The desktop thins its canvas by its Glass setting, a slider: `color-mix(canvas keep %, transparent)`
-    /// (app/redesign/tokens/color.css:498-500) with keep = 100 − intensity (apps/shared/src/translucency.ts:425-426),
-    /// which at the Mac's default intensity of 29 (translucency.ts:136-137) is 71 %, in light and dark alike. That 71 %
-    /// is where a person's setting starts, not a token of the look. The app's counterpart is its own setting, Window
-    /// Transparency (Settings › Appearance), a switch whose share is the 80 % (dark) and 92 % (light) this veil has
-    /// always had on the default skin, tuned over the app's own behind-window material. Portal keeps that share, so
-    /// the switch lets the same amount of the desktop through as it did before Portal.
+    /// [portal] Portal's veil is the desktop's window canvas, whole. The desktop thins its canvas to 71 % over its own
+    /// window material (app/redesign/tokens/color.css:498-500; apps/shared/src/translucency.ts:136-137, :425-426), and
+    /// what its running window then paints is the canvas itself: #0D0D1B in dark, #F2F2F2 in light (on-screen
+    /// captures, 2026-12-10). The app's behind-window material is lighter: at the 80 % this veil had, the frame and
+    /// the sidebar came out grey, #1D1D28, with no navy left (owner 2026-12-10: "does not look like the app"). So in
+    /// Portal the frame is the canvas at full strength, and Window Transparency shows only through the card
+    /// (`canvasSurfaceColor`, the stage's veil). Every other look keeps its share. Decided in one place,
+    /// `PortalChrome.solidFrame`, which is waiting on the owner.
     nonisolated static let glassVeilColor = UIColor { @Sendable traits in
         let dark = traits.userInterfaceStyle == .dark
         let set = ThemeTable.set(generation: traits[ThemeGenerationTrait.self])
-        if set.isPortalDesktop { return ThemeResolver.portalCanvas(dark: dark).uiColor.withAlphaComponent(dark ? 0.8 : 0.92) }
+        if set.isPortalDesktop {
+            let canvas = ThemeResolver.portalCanvas(dark: dark).uiColor
+            return PortalChrome.solidFrame(set.state) ? canvas : canvas.withAlphaComponent(PortalChrome.frameVeil(dark: dark))
+        }
         if set.isDefaultSkin {
             return dark ? UIColor(white: 14 / 255, alpha: 0.8)
                         : UIColor(white: 245 / 255, alpha: 0.92)
@@ -419,16 +464,20 @@ enum MacGlassShell {
             if nsWindow.responds(to: bgSel) { _ = nsWindow.perform(bgSel, with: clearColor) }
         }
 
-        // 2. Match AppKit NSAppearance to UIKit's active userInterfaceStyle so behind-window vibrancy follows Light/Dark overrides.
-        if let appearanceClass = NSClassFromString("NSAppearance") as? NSObject.Type {
-            let namedSel = NSSelectorFromString("appearanceNamed:")
-            if appearanceClass.responds(to: namedSel) {
-                let name = (dark ? "NSAppearanceNameDarkAqua" : "NSAppearanceNameAqua") as NSString
-                if let appearance = appearanceClass.perform(namedSel, with: name)?.takeUnretainedValue() as? NSObject {
-                    let setAppSel = NSSelectorFromString("setAppearance:")
-                    if nsWindow.responds(to: setAppSel) { _ = nsWindow.perform(setAppSel, with: appearance) }
+        // 2. Match AppKit NSAppearance to UIKit's explicit Light/Dark override, and clear it (`nil`) in System mode
+        // so `NSWindow` inherits macOS's live system appearance when the computer switches Light ↔ Dark.
+        let setAppSel = NSSelectorFromString("setAppearance:")
+        if nsWindow.responds(to: setAppSel) {
+            var appearance: NSObject?
+            if let name = nsAppearanceName(for: uiWindow.overrideUserInterfaceStyle),
+               let appearanceClass = NSClassFromString("NSAppearance") as? NSObject.Type {
+                let namedSel = NSSelectorFromString("appearanceNamed:")
+                if appearanceClass.responds(to: namedSel) {
+                    appearance = appearanceClass.perform(namedSel, with: name as NSString)?.takeUnretainedValue() as? NSObject
                 }
             }
+            typealias SetAppearanceFn = @convention(c) (NSObject, Selector, NSObject?) -> Void
+            unsafeBitCast(nsWindow.method(for: setAppSel), to: SetAppearanceFn.self)(nsWindow, setAppSel, appearance)
         }
 
         // 3. Install or update the behind-window NSVisualEffectView inside NSWindow.contentView.

@@ -13,6 +13,9 @@ extension ChatViewController {
     /// message's edit): they stay in the field, after what it held before. A queued message's edit is Cancel (§15.5:
     /// its row still holds its words).
     func endEditStrip(leaving: Bool = false) {
+        if let reply = composer.replyBanner {
+            reply.onCancel?()
+        }
         guard let active = composer.editBanner as? ComposerEditBanner,
               active.accessibilityIdentifier != ComposerEditBanner.busyThreadIdentifier else { return }
         if leaving, let leave = active.onLeave { leave(); return }
@@ -85,7 +88,12 @@ extension ChatViewController {
     }
 
     func deleteQueued(_ id: String) {
-        guard let queue = session as? ChatQueueing, let item = queue.queuedMessages.first(where: { $0.id == id }) else { return }
+        guard let queue = session as? ChatQueueing, queue.canDiscardQueued(id) else { return }
+        if queue.serverQueuedMessages.contains(where: { $0.id == id }) {
+            queue.discardQueued(id)
+            return
+        }
+        guard let item = queue.queuedMessages.first(where: { $0.id == id }) else { return }
         let discard = { [weak self, weak queue] in
             if queue?.queueEditingId == id { self?.cancelQueueEdit() }
             queue?.discardQueued(id)

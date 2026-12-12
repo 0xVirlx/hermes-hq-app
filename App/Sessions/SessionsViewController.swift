@@ -8,6 +8,13 @@ import SwiftUI
 import UIKit
 
 final class SessionsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating {
+    /// [portal] The row's words follow the chosen state (`RowSelectedTrait`). Read through the cell's traits: asking
+    /// `traitOverrides` for a trait it has no override for raises.
+    static func markChosen(_ cell: UICollectionViewCell, _ selected: Bool) {
+        let chosen = selected && ThemeTable.portalDesktop
+        if cell.traitCollection[RowSelectedTrait.self] != chosen { cell.traitOverrides[RowSelectedTrait.self] = chosen }
+    }
+
     private let services: any AppServices
     private let makeChat: (any ChatSessionModel) -> UIViewController
     var onDataChange: (() -> Void)?
@@ -255,6 +262,9 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
     private var macScopeItem: UIBarButtonItem?
     private var macScopeButton: UIButton?
     private var macStatusItems: [UIBarButtonItem] = []
+    /// Minimal `Chats | Projects` underline-tab switcher mounted in the Mac navigation bar off a project page.
+    private var macUnderlineTabsView: MacChatsProjectsTabsView?
+    private var macUnderlineTabsItem: UIBarButtonItem?
     /// [Mac full pass 2026-11-14] The Mac's "All Bots ⌄", in the bar where Jobs, Artifacts and Tasks have theirs (it
     /// stood in a row of its own under the bar, the one list that put it there).
     /// [ipad-polish] The bar's compose button while this list is the page on show: New Chat hangs off it in two panes.
@@ -277,6 +287,10 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
         self.services = services
         self.makeChat = makeChat
         super.init(nibName: nil, bundle: nil)
+        services.onSessionsChange = { [weak self] in
+            self?.onDataChange?()
+            self?.setNeedsReload()
+        }
         title = services.account?.isOpenClaw == true ? "Chats" : "Sessions"
         // Inline: the large title sits on the bar row beside its buttons (owner: the separate title row put the list too low).
         navigationItem.largeTitleDisplayMode = .inline
@@ -288,17 +302,18 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = HQPalette.panePage
+        view.backgroundColor = HQPalette.listPanel   // [portal] the desktop's panel on the Mac; `panePage` elsewhere
+        if DeviceWord.isMac { PortalGrainView.install(.panel, in: view) }
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: makeLayout())
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        collectionView.backgroundColor = HQPalette.panePage
+        collectionView.backgroundColor = HQPalette.listPanelRows
         collectionView.delegate = self
         collectionView.alwaysBounceVertical = true
         collectionView.accessibilityIdentifier = "sessions.list"
         // Owner 2026-11-21: room under the last row (the Done link sat right on the tab bar), scrolled to the end.
         collectionView.contentInset.bottom = Self.bottomRoom
         ListBarAppearance.apply(to: navigationItem)        // the same bar as the Bots tab
-        if let settings = services as? SettingsServices {   // settings stream: the gateway switcher (1x-settings §4.6)
+        if !DeviceWord.isMac, let settings = services as? SettingsServices {   // settings stream: the gateway switcher (1x-settings §4.6)
             titleSwitcher = GatewayTitleSwitcher(host: self, services: services, settings: settings,
                                                  baseTitle: services.account?.isOpenClaw == true ? "Chats" : "Sessions")
         }
@@ -336,7 +351,11 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             // only long-press turn drag off (`-HQDebugNoDrag YES`), as on Bots.
             collectionView.dragDelegate = self
             collectionView.dropDelegate = self
+            #if DEBUG
             collectionView.dragInteractionEnabled = !UserDefaults.standard.bool(forKey: "HQDebugNoDrag")
+            #else
+            collectionView.dragInteractionEnabled = true
+            #endif
         }
         view.addSubview(collectionView)
         #if !targetEnvironment(macCatalyst)
@@ -366,10 +385,6 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
         refresh.addAction(UIAction { [weak self] _ in self?.pulledToRefresh() }, for: .valueChanged)
         collectionView.hqInstallRefresh(refresh)
         configureDataSource()
-        services.onSessionsChange = { [weak self] in
-            self?.onDataChange?()
-            self?.setNeedsReload()
-        }
         // Midnight (and clock or zone changes): row times and groups move on. Posted on main; a block observer anyway.
         timeObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.significantTimeChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -728,6 +743,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             }
             #endif
             cell.configurationUpdateHandler = { cell, state in
+                Self.markChosen(cell, state.isSelected)
                 if card != nil {
                     let wasHovered = (cell.backgroundConfiguration?.customView as? ProjectCardSliceView)?.hovered == true
                     let bg = ProjectCard.background(
@@ -1985,7 +2001,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             sessions = groups.flatMap(\.sessions)
             // [openclaw-chats] The Mac's way into the sessions table: the list's last row (the iPhone's is in Filter).
             if isOpenClaw, DeviceWord.isMac, store.statusChip == nil, !sessions.isEmpty || groups.contains(where: \.collapsed),
-               OpenClawManageSessions.isAvailable {
+               organizer != nil {
                 groups.append(SessionGroup(id: Self.manageGroupId, title: "", sessions: []))
             }
         } else if isOpenClaw {
@@ -2484,6 +2500,15 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
     /// (profile twins, fix161 D18/D22), so the id alone would drop the second row.
     static func key(_ session: SessionSummary) -> String { session.profile + "\u{1F}" + session.id }
 
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard let store, !searching else { return }
+        let keys = (collectionView.indexPathsForVisibleItems + [indexPath]).compactMap { path -> String? in
+            guard let key = dataSource.itemIdentifier(for: path), let row = sessionsByID[key] else { return nil }
+            return SessionStore.writeKey(id: row.id, profile: row.profile)
+        }
+        store.prioritizeLatest(Set(keys))
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
         if id == Self.otherAppsKey {
@@ -2665,7 +2690,11 @@ extension SessionsViewController {
             searchTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
-                let result = await store.searchReporting(text, profiles: profiles)
+                let result = await store.searchReporting(text, profiles: profiles) { [weak self] hits in
+                    guard !Task.isCancelled, let self, self.query == text else { return }
+                    self.searchHits = hits
+                    self.reload(animated: false)
+                }
                 guard !Task.isCancelled, let self, self.query == text else { return }
                 self.searchHits = result.hits
                 self.searchFailed = result.failed
@@ -2781,7 +2810,7 @@ extension SessionsViewController {
             state.projects = []
             if state.prefs.groupBy == .project { state.prefs.groupBy = .date }
             // [openclaw-chats] The iPhone's way into the sessions table (the Mac has the list's last row).
-            state.manageSessions = !DeviceWord.isMac && OpenClawManageSessions.isAvailable
+            state.manageSessions = !DeviceWord.isMac && organizer != nil
         }
         return state
     }
@@ -3122,11 +3151,21 @@ extension SessionsViewController {
         oldList.isUserInteractionEnabled = false
         superview.insertSubview(oldList, aboveSubview: list)
 
+        let isPager = motion == .toProjects || motion == .toBots
+        let oldPills = headerModel.pills
+        var pendingPills: SessionPills?
+
         // Apply state + header height synchronously without a competing height animation so Row 1 (`[Chats | Projects]`)
-        // never shifts vertically, never doubles, and never clips behind the navigation bar.
+        // never shifts vertically, never doubles, and never clips behind the navigation bar. Keep the switch's active
+        // side at `oldPills` until after this non-animated layout pass (and any Row 2 snapshot) finishes so the blue
+        // selection pill animates smoothly across the toggle in sync with the pager slide instead of snapping.
         suppressHeaderAnimation = true
         UIView.performWithoutAnimation {
             change()
+            if isPager, headerModel.pills != oldPills {
+                pendingPills = headerModel.pills
+                headerModel.pills = oldPills
+            }
             headerHost?.view.setNeedsLayout()
             headerHost?.view.layoutIfNeeded()
             layoutHeader()
@@ -3142,7 +3181,6 @@ extension SessionsViewController {
         let newRailHeight = newRailFrame.height
         let width = list.bounds.width
         let path = motion.path(width: width)
-        let isPager = motion == .toProjects || motion == .toBots
 
         // Optional auxiliary header slices so Row 2 moves with its list in a pager switch and `oldRail` pushes cleanly
         // beneath an incoming Project Page instead of floating ghosted on top.
@@ -3251,6 +3289,11 @@ extension SessionsViewController {
             railCut?.layer.removeAllAnimations()
             railRevealCut?.layer.removeAllAnimations()
             finish()
+        }
+        // Commit the switch's new side outside `performWithoutAnimation` (and after any Row 2 snapshot) so SwiftUI
+        // slides the selection pill fluidly across `[Chats | Projects]` in sync with the list pager spring.
+        if let pendingPills {
+            headerModel.pills = pendingPills
         }
         // One spring moves every piece, so the page's edge, Row 2, and the cut beneath stay together to the pixel.
         UIView.animate(withDuration: motion.duration, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,   // motion-ok: guarded above (Reduce Motion: crossfade)
@@ -3372,6 +3415,8 @@ extension SessionsViewController {
         // [sessions-fresh] New and Working after All, with their counts under the bot chip.
         let counts = store.chipCounts
         if headerModel.statusChips != counts { headerModel.statusChips = counts; headerChanged = true }
+        let unreadCount = SessionList.unreadCount(services.sessions)
+        if headerModel.macUnreadCount != unreadCount { headerModel.macUnreadCount = unreadCount }
         let perBot = store.botChipCounts
         if headerModel.botCounts != perBot { headerModel.botCounts = perBot; headerChanged = true }
         if headerModel.status != store.statusChip { headerModel.status = store.statusChip; headerChanged = true }
@@ -3428,7 +3473,18 @@ extension SessionsViewController {
             updateMacBarScope(shown: false)
         }
         barCapsule?.composeItem?.accessibilityLabel = composeIn.map { "New Chat in \($0)" + (composeBot.map { " with \($0)" } ?? "") } ?? "New Chat"
+        if DeviceWord.isMac { syncMacUnderlineTabs(animated: viewIfLoaded?.window != nil) }
         if headerChanged { view.setNeedsLayout() }
+    }
+
+    private func syncMacUnderlineTabs(animated: Bool) {
+        let showProjects = !headerModel.archiveSwitch && (headerModel.showsSwitch || headerModel.pills == .projects)
+        macUnderlineTabsView?.update(
+            pills: headerModel.pills,
+            showProjects: showProjects,
+            unreadCount: headerModel.macUnreadCount,
+            animated: animated
+        )
     }
 
     /// The page's own title off a project page: "Chats" on an OpenClaw gateway (its tab's name), "Sessions" on Hermes.
@@ -3438,8 +3494,7 @@ extension SessionsViewController {
     private func syncProjectPageNavigationChrome() {
         let onPage = isProjectPage
         if DeviceWord.isMac {
-            let desiredTitle = onPage ? "" : rootTitle
-            if navigationItem.title != desiredTitle { navigationItem.title = desiredTitle }
+            if navigationItem.title != "" { navigationItem.title = "" }
             if onPage {
                 if navigationItem.leftBarButtonItem?.accessibilityIdentifier != "sessions.projectPage.back" {
                     let button = UIButton(type: .system).hqPad()
@@ -3456,8 +3511,19 @@ extension SessionsViewController {
                     item.accessibilityIdentifier = "sessions.projectPage.back"
                     navigationItem.leftBarButtonItem = item
                 }
-            } else if navigationItem.leftBarButtonItem?.accessibilityIdentifier == "sessions.projectPage.back" {
-                navigationItem.leftBarButtonItem = nil
+            } else {
+                if macUnderlineTabsItem == nil {
+                    let tabs = MacChatsProjectsTabsView()
+                    tabs.onSwitch = { [weak self] side in self?.headerModel.onSwitch(side) }
+                    macUnderlineTabsView = tabs
+                    let item = UIBarButtonItem(customView: tabs)
+                    item.accessibilityIdentifier = "sessions.mac.underline-tabs"
+                    macUnderlineTabsItem = item
+                }
+                syncMacUnderlineTabs(animated: false)
+                if navigationItem.leftBarButtonItem !== macUnderlineTabsItem {
+                    navigationItem.leftBarButtonItem = macUnderlineTabsItem
+                }
             }
             return
         }

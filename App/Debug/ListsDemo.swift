@@ -2,13 +2,27 @@
 // placeholder chat. Launch with -HQDemoLists (Bots/Sessions) or -HQDemoSignIn (sign-in screen).
 // Options: -HQDemoAddress <text> prefills the address; -HQDemoStill YES turns the scripted live updates off;
 // -HQDemoEmpty YES starts with no bots (skeleton, then the empty state); -HQDemoMatrixHeads YES drops every saved head, so
-// each bot wears the dot-matrix head its name picks (screenshots of the new default).
+// each bot wears the dot-matrix head its name picks (screenshots of the new default); -HQDemoComposerControls YES (with
+// -HQDemoRealChat) fills the message box with a live chat's controls; -HQDemoComposerDraft <text> leaves words in it.
 
 #if DEBUG
 import SwiftUI
 import UIKit
 
 enum ListsDemo {
+    private static func installComposerControls(on chat: ChatViewController) {
+        guard UserDefaults.standard.bool(forKey: "HQDemoComposerControls") else { return }
+        chat.loadViewIfNeeded()
+        chat.composer.leadingAccessories = [ComposerPlusButton()]
+        chat.composer.modelChipTitle = {
+            ModelChip.Title(name: UserDefaults.standard.string(forKey: "HQDebugModelChipName") ?? "Claude Opus",
+                            effort: ModelNames.effortLabel(UserDefaults.standard.string(forKey: "HQDebugModelChipEffort") ?? "medium"))
+        }
+        chat.composer.micAvailable = true
+        chat.composer.onDictate = {}
+        chat.composer.talkAvailable = true
+    }
+
     static func makeRoot() -> UIViewController {
         let services = FakeAppServices()
         services.onSignOut = { swapRoot(to: makeSignIn()) }
@@ -33,6 +47,13 @@ enum ListsDemo {
             head.configure(raw: model.head, profile: model.profile)
             chat.titleAccessoryView = head
             ChatMenus.install(on: chat, account: nil) {}
+            // [portal] `-HQDemoComposerControls YES`: the message box holds what a live chat's does (+, the model's
+            // name and effort, the mic, Talk in the circle), so a capture shows the whole card. Nothing is behind them.
+            installComposerControls(on: chat)
+            // [portal] `-HQDemoComposerDraft <text>`: words left unsent in the message box (captures of Send).
+            if let draft = UserDefaults.standard.string(forKey: "HQDemoComposerDraft") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { chat.composer.text = draft }
+            }
             ChatDemo.installThreads(on: chat)   // [threads] -HQDemoThreads: its threads open in the Mac's pane
             #if targetEnvironment(macCatalyst)
             // [chat-header-capsule] The header's Browser button, so Mac captures show the whole capsule.
@@ -89,6 +110,7 @@ enum ListsDemo {
             return chat
         }
         let root = MainTabController(services: services, makeChat: makeChat)
+        DesignCatalogDebugHook.presentIfAsked(over: root)
         // Screenshot controls (the simulator can't be tapped from scripts): -HQDemoTab 1, -HQDemoShowHidden YES,
         // -HQDemoSearch <text>, -HQDemoOpen <bot id>, -HQDemoAccount YES, -HQDemoScrollEnd YES,
         // -HQDemoScrollBy <points> (both lists), -HQDemoOfflineAfter <s> / -HQDemoReconnectingAfter <s> (the link drops).
@@ -147,6 +169,7 @@ enum ListsDemo {
                 chat.startPage = true
                 chat.startBotMenu = { UIMenu(children: services.bots.prefix(5).map { UIAction(title: $0.name) { _ in } }) }
                 ChatMenus.install(on: chat, account: nil) {}
+                installComposerControls(on: chat)
                 bots.navigationController?.pushViewController(chat, animated: false)
                 if let text = defaults.string(forKey: "HQDemoStartSend") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { session.send(text) }
@@ -164,6 +187,16 @@ enum ListsDemo {
                         list.scrollToItem(at: last, at: .bottom, animated: false)
                     }
                 }
+            }
+        }
+        // Exercise the real Undo clock and batching against inert writes on the demo list.
+        if defaults.bool(forKey: "HQDemoUndoCopy") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak root] in
+                guard let root else { return }
+                for _ in 0..<2 {
+                    DeferredDelete.run(in: root, hide: {}, restore: {}, commit: {}, failed: { _ in })
+                }
+                HQToast.copied(in: root)
             }
         }
         // [toast] `-HQDemoToast Copied` (a plain toast) or `-HQDemoToast "Chat Deleted"` with `-HQDemoToastUndo YES`: the

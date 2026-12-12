@@ -228,7 +228,8 @@ final class OpenClawChannelsModel {
     func load(probe: Bool = false) async {
         loading = true
         if probe { probing = true }
-        errorMessage = nil
+        // Start, stop and logout can return a negative outcome even when the RPC succeeds.
+        if busyId == nil { errorMessage = nil }
         defer {
             loading = false
             probing = false
@@ -244,7 +245,8 @@ final class OpenClawChannelsModel {
             )
             parseStatus(status)
         } catch {
-            errorMessage = OpenClawErrors.message(for: error)
+            let failure = OpenClawErrors.message(for: error)
+            errorMessage = errorMessage.map { "\($0) Couldn’t refresh channel status. \(failure)" } ?? failure
         }
         await refreshPairingOnly()
     }
@@ -1014,7 +1016,7 @@ struct OpenClawChannelsView: View {
     // MARK: Head and notices
 
     private var headLine: AttributedString {
-        var line = AttributedString("Channels and settings. ")
+        var line = AttributedString("Connect services and manage direct message access. ")
         var more = AttributedString("Learn more")
         more.link = URL(string: "https://docs.openclaw.ai/channels")
         line.append(more)
@@ -1024,10 +1026,12 @@ struct OpenClawChannelsView: View {
     private var head: some View {
         HStack(alignment: .top, spacing: dp(12)) {
             VStack(alignment: .leading, spacing: dp(4)) {
-                Text("Channels")
-                    .font(Font.hq(DeviceWord.isMac ? .title3 : .title2, weight: .semibold))
-                    .foregroundStyle(Color.hqLabel)
-                    .accessibilityAddTraits(.isHeader)
+                if DeviceWord.isMac {
+                    Text("Channels")
+                        .font(Font.hq(.title3, weight: .semibold))
+                        .foregroundStyle(Color.hqLabel)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 Text(headLine)
                     .font(Font.hq(.footnote))
                     .foregroundStyle(Color.hqLabel2)
@@ -1055,7 +1059,8 @@ struct OpenClawChannelsView: View {
     }
 
     private var partialLine: String {
-        (["Some channel checks did not finish before the UI budget."] + model.statusWarnings.prefix(3)).joined(separator: "\n")
+        let headline = model.partialSnapshot ? ["Some channel checks timed out. Probe again for the latest status."] : []
+        return (headline + model.statusWarnings.prefix(3)).joined(separator: "\n")
     }
 
     private var looseIssues: [OpenClawChannelsModel.StatusIssueRow] {
@@ -1116,10 +1121,11 @@ struct OpenClawChannelsView: View {
             if model.probing {
                 ProgressView().controlSize(.small)
             } else {
-                Image(systemName: "arrow.clockwise")
+                Text("Probe")
             }
         }
-        .buttonStyle(OpenClawChannelsRoundIconStyle())
+        .ocButton()
+        .accessibilityHint("Check the connection to each service")
         .disabled(model.loading)
         .accessibilityLabel("Probe channels")
         .accessibilityIdentifier("openclaw.channels.probe")
@@ -1132,6 +1138,8 @@ struct OpenClawChannelsView: View {
             }
             if firstLoad {
                 loadingCard
+            } else if model.channels.isEmpty && model.errorMessage != nil {
+                OCHint("Channel status is unavailable. Refresh to check again.")
             } else if model.connectedChannels.isEmpty {
                 OCCard {
                     Text("No channels connected yet. Pick one below to get started.")
@@ -1585,32 +1593,46 @@ private struct OpenClawPairingApproveSheet: View {
                     OCRow("Channel", value: request.channelLabel, monoValue: true)
                     OCRow("Account", value: request.accountLabel ?? request.accountId, monoValue: true)
                 }
-                OCRows {
-                    if request.notifySupported {
-                        OCToggleRow("Notify the requester after approval", isOn: $model.approveNotify)
-                    } else {
-                        OCRow("Notify the requester after approval",
-                              subtitle: "This channel does not support approval notifications.")
-                            .opacity(0.56)
-                    }
-                    if !model.commandOwnerConfigured {
-                        if model.isAdmin {
-                            OCToggleRow("Also make this sender the first command owner",
-                                        subtitle: "Command owners can run privileged commands and approve dangerous actions. This option is only available while no owner is configured.",
-                                        isOn: $model.approveBootstrapOwner)
+                let ownerHelp = model.isAdmin
+                    ? "Command owners can run privileged commands and approve dangerous actions. This option is only available while no owner is configured."
+                    : "No command owner is configured. This connection needs operator.admin to assign the first owner."
+                let notifyHelp = "This channel does not support approval notifications."
+                OCSection(hint: [
+                    request.notifySupported ? nil : notifyHelp,
+                    !model.commandOwnerConfigured ? ownerHelp : nil,
+                ].compactMap { $0 }.joined(separator: " ").nilIfEmpty) {
+                    OCRows {
+                        if request.notifySupported {
+                            OCToggleRow("Notify the requester after approval", isOn: $model.approveNotify)
                         } else {
-                            OCRow("Also make this sender the first command owner",
-                                  subtitle: "No command owner is configured. This connection needs operator.admin to assign the first owner.")
+                            OCRow("Notify the requester after approval", value: "Unavailable")
                                 .opacity(0.56)
+                                .accessibilityHint(notifyHelp)
+                                .help(notifyHelp)
+                        }
+                        if !model.commandOwnerConfigured {
+                            if model.isAdmin {
+                                OCToggleRow("Also make this sender the first command owner", isOn: $model.approveBootstrapOwner)
+                                    .accessibilityHint(ownerHelp)
+                                    .help(ownerHelp)
+                            } else {
+                                OCRow("Also make this sender the first command owner", value: "Admin only")
+                                    .opacity(0.56)
+                                    .accessibilityHint(ownerHelp)
+                                    .help(ownerHelp)
+                            }
                         }
                     }
                 }
             }
+            .disabled(model.busyId != nil)
+            .interactiveDismissDisabled(model.busyId != nil)
             .navigationTitle("Approve DM access")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.approvingPairing = nil }
+                        .disabled(model.busyId != nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Approve") { Task { await model.confirmApprovePairing() } }

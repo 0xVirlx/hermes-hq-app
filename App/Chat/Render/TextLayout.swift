@@ -202,7 +202,8 @@ nonisolated final class ChatLayoutManager: NSLayoutManager, @unchecked Sendable 
             var corners: UIRectCorner = []
             if part.location == run.location { corners.formUnion([.topLeft, .bottomLeft]) }
             if NSMaxRange(part) == NSMaxRange(run) { corners.formUnion([.topRight, .bottomRight]) }
-            let radius = min(6, box.height / 2)
+            // [portal] The desktop's 3 px corner at its code's size (`PortalTranscript.chipRadius`), not a capsule's.
+            let radius = ThemeTable.portalDesktop ? PortalTranscript.chipRadius(codeSize: font.pointSize) : min(6, box.height / 2)
             UIBezierPath(roundedRect: box, byRoundingCorners: corners, cornerRadii: CGSize(width: radius, height: radius)).fill()
         }
     }
@@ -287,66 +288,110 @@ nonisolated struct MarkdownKey: Hashable, Sendable {
     var highlight: Bool = false
 }
 
-/// Small thread-safe LRU-ish cache (clears the oldest half when full).
-/// [perf] An unfair lock (it lends the waiting main thread's priority to a utility-queue holder), and evicted values
-/// are freed after it is released: a trim drops thousands of layouts, and main shouldn't wait behind those frees.
+/// Access-ordered cache. A single key lookup finds the slot. Integer links let us update recency
+/// without hashing the neighboring keys or retaining an object chain. Removed slots are reused.
+/// Large caches evict incrementally. Bulk trims release values outside the critical section in bounded batches.
 nonisolated final class ChatCache<Key: Hashable, Value>: @unchecked Sendable {
-    private typealias Entry = (value: Value, stamp: UInt64)
+    private final class Entry {
+        let value: Value
+        let cost: Int
+        let key: Key
+        var older: Int?
+        var newer: Int?
+        init(key: Key, value: Value, cost: Int) { self.key = key; self.value = value; self.cost = cost }
+    }
     private let lock = OSAllocatedUnfairLock()
-    private var values: [Key: Entry] = [:]
-    private var clock: UInt64 = 0
+    private var values: [Key: Int] = [:]
+    private var slots: [Entry?] = []
+    private var free: [Int] = []
+    private var oldest: Int?
+    private var newest: Int?
+    private var total = 0
     let limit: Int
+    private let costLimit: Int
 
-    init(limit: Int) { self.limit = limit }
+    init(limit: Int, costLimit: Int = .max) {
+        self.limit = max(0, limit)
+        self.costLimit = max(0, costLimit)
+    }
+
+    private func unlink(_ item: Entry) {
+        if let older = item.older { slots[older]?.newer = item.newer } else { oldest = item.newer }
+        if let newer = item.newer { slots[newer]?.older = item.older } else { newest = item.older }
+    }
+
+    private func append(_ item: Entry, at index: Int) {
+        item.older = newest
+        item.newer = nil
+        if let newest { slots[newest]?.newer = index } else { oldest = index }
+        newest = index
+    }
+
+    private func drop(_ index: Int) -> Entry? {
+        guard let item = slots[index] else { return nil }
+        values[item.key] = nil
+        slots[index] = nil
+        free.append(index)
+        unlink(item)
+        total -= item.cost
+        return item
+    }
 
     func value(_ key: Key) -> Value? {
         lock.withLockUnchecked {
-            guard var entry = values[key] else { return nil }
-            clock += 1
-            entry.stamp = clock
-            values[key] = entry
-            return entry.value
+            guard let index = values[key], let item = slots[index] else { return nil }
+            if newest != index { unlink(item); append(item, at: index) }
+            return item.value
         }
     }
 
-    func set(_ key: Key, _ value: Value) {
-        let dropped: [Key: Entry] = lock.withLockUnchecked {
-            clock += 1
-            values[key] = (value, clock)
-            return values.count > limit ? trimLocked(to: limit / 2) : [:]
+    func set(_ key: Key, _ value: Value, cost: Int = 1) {
+        let item = Entry(key: key, value: value, cost: max(0, cost))
+        let dropped: [Entry] = lock.withLockUnchecked {
+            var removed: [Entry] = []
+            if let index = values[key], let previous = drop(index) { removed.append(previous) }
+            guard item.cost <= costLimit else { return removed }
+            let index = free.popLast() ?? slots.count
+            if index == slots.count { slots.append(item) } else { slots[index] = item }
+            values[key] = index
+            append(item, at: index)
+            total += item.cost
+            let target = limit < 512 && values.count > limit ? limit / 2 : limit
+            while values.count > target || total > costLimit, let oldest, let entry = drop(oldest) { removed.append(entry) }
+            return removed
         }
-        _ = dropped   // freed here, outside the lock
+        withExtendedLifetime(dropped) {}
     }
 
     func remove(_ key: Key) {
-        let dropped: Entry? = lock.withLockUnchecked { values.removeValue(forKey: key) }
-        _ = dropped
+        let dropped = lock.withLockUnchecked { values[key].flatMap { drop($0) } }
+        withExtendedLifetime(dropped) {}
     }
 
-    /// Keeps the `count` most recently used entries.
     func trim(to count: Int) {
-        let dropped = lock.withLockUnchecked { trimLocked(to: count) }
-        _ = dropped
-    }
-
-    /// Returns the storage that held the evicted entries, for the caller to free after unlocking.
-    private func trimLocked(to count: Int) -> [Key: Entry] {
-        guard values.count > count else { return [:] }
-        var old: [Key: Entry] = [:]
-        swap(&old, &values)
-        if count <= 0 { return old }
-        let cutoff = old.values.map(\.stamp).sorted()[old.count - count]
-        values = old.filter { $0.value.stamp >= cutoff }
-        return old
+        guard count > 0 else { removeAll(); return }
+        while true {
+            let dropped: [Entry] = lock.withLockUnchecked {
+                var removed: [Entry] = []
+                while values.count > count, removed.count < 64, let oldest, let entry = drop(oldest) { removed.append(entry) }
+                return removed
+            }
+            if dropped.count < 64 { return }
+        }
     }
 
     func removeAll() {
-        let dropped: [Key: Entry] = lock.withLockUnchecked {
-            var old: [Key: Entry] = [:]
-            swap(&old, &values)
+        let dropped = lock.withLockUnchecked {
+            let old = (values, slots, free)
+            values = [:]
+            slots = []
+            free = []
+            oldest = nil
+            newest = nil
+            total = 0
             return old
         }
-        _ = dropped
+        withExtendedLifetime(dropped) {}
     }
 
     var count: Int { lock.withLockUnchecked { values.count } }
@@ -368,6 +413,7 @@ nonisolated final class StreamSlots: @unchecked Sendable {
         var layout: RowLayout?
         var mdKey: MarkdownKey?
         var md: RenderedMarkdown?
+        var prose: MarkdownRenderer.ProsePrefix?
         var pooled: Set<TextKitPool.Key> = []
         var stamp: UInt64 = 0
     }
@@ -385,9 +431,17 @@ nonisolated final class StreamSlots: @unchecked Sendable {
         lock.withLockUnchecked { slots[id]?.mdKey == key ? slots[id]?.md : nil }
     }
 
-    func setMarkdown(_ id: ID, key: MarkdownKey, _ md: RenderedMarkdown) {
+    func prose(_ id: ID, key: MarkdownKey) -> MarkdownRenderer.ProsePrefix? {
+        lock.withLockUnchecked {
+            guard let slot = slots[id], let previous = slot.mdKey, previous.contentSizeCategory == key.contentSizeCategory,
+                  previous.partIndex == key.partIndex, previous.mine == key.mine, previous.markdown == key.markdown else { return nil }
+            return slot.prose
+        }
+    }
+
+    func setMarkdown(_ id: ID, key: MarkdownKey, _ md: RenderedMarkdown, prefix: MarkdownRenderer.ProsePrefix? = nil) {
         let dropped = lock.withLockUnchecked {
-            update(id) { $0.mdKey = key; $0.md = md }
+            update(id) { $0.mdKey = key; $0.md = md; $0.prose = prefix }
         }
         TextLayout.unpool(dropped)
     }
@@ -979,6 +1033,7 @@ nonisolated enum TextLayout {
             return hit
         }
         let r: RenderedMarkdown
+        let pass = slot.map { MarkdownRenderer.StreamPass(previous: streamSlots.prose($0, key: key)) }
         if let memo = b.memoTitle {
             r = memoBubble(title: memo, transcript: b.text, style: style)
         } else if b.markdown && b.mine {
@@ -988,12 +1043,12 @@ nonisolated enum TextLayout {
                                         linkChips: !b.mine && !b.streaming,   // [transcript] §3.7: chips under a settled reply's bare links
                                         filePaths: !b.mine,                    // a path the bot names opens in Files
                                         streaming: b.streaming,
-                                        pageCards: !b.mine, phoneProposals: !b.mine) // [page-cards] also while the reply arrives
+                                        pageCards: !b.mine, phoneProposals: !b.mine, streamPass: pass) // [page-cards] also while the reply arrives
         } else {
             r = RenderedMarkdown(blocks: [.text(MarkdownRenderer.plain(b.text, style: style, theme: b.mine ? .me : .bot))],
                                  plainText: b.text)
         }
-        if let slot { streamSlots.setMarkdown(slot, key: key, r) } else { markdown.set(key, r) }
+        if let slot { streamSlots.setMarkdown(slot, key: key, r, prefix: pass?.next) } else { markdown.set(key, r) }
         return r
     }
 
@@ -1056,6 +1111,10 @@ nonisolated enum TextLayout {
             if HQShape.plainReplies || ThemeTable.desktopLook || style.isAccessibilitySize { return replyWidth(width) }
             return min(floor(column * ChatMetrics.replyMaxFraction), ChatMetrics.replyMaxWidth)
         }
+        // [portal] On the Mac in Portal, the desktop's prompt: 60 % of the column, 380 pt at least (redesign.css:634).
+        if !style.isAccessibilitySize, ThemeTable.portalFillsColumn {
+            return (PortalTranscript.userMaxWidth(column: column * ChatMetrics.portalScreen) / ChatMetrics.portalScreen).rounded()
+        }
         return style.isAccessibilitySize ? column * 0.9 : min(column * ChatMetrics.userMaxFraction, ChatMetrics.userMaxWidth)
     }
 
@@ -1063,7 +1122,7 @@ nonisolated enum TextLayout {
     /// widest piece's width, the total height and the last line's trailing edge. Text that is right-to-left throughout
     /// (its lines all start in from the left, natural alignment) is hugged: the pieces move left by where its leftmost
     /// line starts (`shift`), so a short Arabic or Hebrew reply gets a bubble as wide as its words, not the column.
-    static func pieces(_ text: NSAttributedString, width: CGFloat?, keep: Bool)
+    static func pieces(_ text: NSAttributedString, width: CGFloat?, keep: Bool, visibleLimit: CGFloat? = nil)
         -> (pieces: [TextPiece], width: CGFloat, height: CGFloat, lastLineMaxX: CGFloat, lastBaseline: CGFloat, shift: CGFloat) {
         let parts = TextSplit.split(text, maxLength: pieceLength)
         var out: [TextPiece] = []
@@ -1071,6 +1130,7 @@ nonisolated enum TextLayout {
         var y: CGFloat = 0, w: CGFloat = 0, lastMaxX: CGFloat = 0, baseline: CGFloat = 0
         var shift = CGFloat.greatestFiniteMagnitude
         for (i, part) in parts.enumerated() {
+            if let visibleLimit, y > visibleLimit + 1 { break }
             if i > 0 { y += part.gapBefore }
             let tk = TextKitLayout(part.text, width: width)
             if keep { TextKitPool.offer(tk, width: width) }
@@ -1221,11 +1281,12 @@ nonisolated enum TextLayout {
             let isLast = i == blocks.count - 1
             switch block {
             case .text(let s):
-                let laid = pieces(s, width: maxText, keep: keep)
+                // Shape only the displayed pieces of a clamped message. Its block retains the complete text.
+                let clampH = style.bodyLineHeight * CGFloat(ChatMetrics.userClampLines) + 2
+                let limit = b.mine && !b.expanded && blocks.count == 1 ? clampH : nil
+                let laid = pieces(s, width: maxText, keep: keep, visibleLimit: limit)
                 var w = laid.width, h = laid.height
                 var visibleH = laid.height
-                // Your long message clamps at 10 lines (spec 06 §2.1); "Show More" and the time share a line under it.
-                let clampH = style.bodyLineHeight * CGFloat(ChatMetrics.userClampLines) + 2
                 if b.mine && !b.expanded && blocks.count == 1 && laid.height > clampH + 0.5 {
                     visibleH = clampH
                     h = clampH
@@ -1261,7 +1322,8 @@ nonisolated enum TextLayout {
                     fullWidth = true
                     y += h
                 } else {
-                    let indent: CGFloat = dp(12)
+                    // [portal] The desktop's 2 px rule and 12 px after it (`PortalTranscript.quoteLead`).
+                    let indent: CGFloat = ThemeTable.portalDesktop ? PortalTranscript.quoteLead(bodySize: style.body.pointSize) : dp(12)
                     let laid = pieces(s, width: blockMax - indent, keep: keep)
                     let w = laid.width + indent
                     placed.append(PlacedBlock(block: block, frame: CGRect(x: 0, y: y, width: w, height: laid.height),
@@ -1280,12 +1342,20 @@ nonisolated enum TextLayout {
                 // compact: it scrolls in that room and fades out short of the button (`updateEdgeFade`). It had moved
                 // to the labelled cards' layout (n20 revisit, 2026-10-31: the line met the button), under a strip that
                 // held only the button and read as a card missing its label (Mac polish #73).
-                let compact = label == nil && lines < 3
-                let strip = compact ? 0 : ChatMetrics.codeStrip
-                let trailing = compact ? ChatMetrics.codeCompactTrailing : ChatMetrics.codePadH
+                // [portal] The desktop's card is its code alone: "no border, no header, no language label"
+                // (code-card.tsx:5-10; shiki-highlighter.tsx:33-37). So no strip and no language in Portal, whatever
+                // the fence names; Copy stays, in the corner, and the code keeps clear of it at its trailing end as a
+                // compact card's does (the desktop's floats over the code).
+                let portal = ChatMetrics.portalBlocks
+                let compact = (portal || label == nil) && lines < 3
+                let strip = compact || portal ? 0 : ChatMetrics.codeStrip
+                // [portal] Copy's room only where it is always drawn over a short card (`codeKeepsCopyRoom`).
+                let copyRoom = portal ? PortalTranscript.codeKeepsCopyRoom(compact: compact) : compact
+                let trailing = copyRoom ? ChatMetrics.codeCompactTrailing : ChatMetrics.codePadH
                 let textWidth = blockMax - ChatMetrics.codePadH - trailing
                 let codeWidth: CGFloat? = ChatRenderOptions.codeBlocksWrap ? textWidth : nil
-                var laid = pieces(s, width: codeWidth, keep: keep)
+                let closed = !compact && !b.openCode.contains(i)
+                var laid = pieces(s, width: codeWidth, keep: keep, visibleLimit: closed ? ChatMetrics.codeClamp : nil)
                 let padV = ChatMetrics.codePadV
                 // Code wider than the card scrolls sideways; its bar runs under the last line, not on it (owner
                 // 2026-10-29). The Mac's scroller is taller than the 10 pt pad.
@@ -1295,13 +1365,15 @@ nonisolated enum TextLayout {
                 var open: Bool?
                 let content = padV + laid.height + below
                 if compact {
-                    h = max(content, ChatMetrics.codeCompactMinHeight)
+                    // [portal] As tall as its lines and the desktop's padding (measured 10 + 18.2 + 10 for one line).
+                    h = portal ? content : max(content, ChatMetrics.codeCompactMinHeight)
                     area = h
                     // Centred in the room over the bar's lane.
                     let top = ((h - laid.height - (below - padV)) / 2).rounded()
                     for p in laid.pieces.indices { laid.pieces[p].frame.origin.y += top }
                 } else {
                     // The code area clamps at 120 pt; open, at 40 % of the screen, scrolling inside (spec 06 §2.6).
+                    // [portal] The desktop clamps at the same height (`ChatMetrics.codeClamp`).
                     if content > ChatMetrics.codeClamp + 1 {
                         let isOpen = b.openCode.contains(i)
                         open = isOpen
@@ -1323,10 +1395,23 @@ nonisolated enum TextLayout {
                 // still can't (spec 03 §9.5), on a card whose footer (the Expand pill, which opens the Table page:
                 // docs/spec/3x-transcript.md §3.4, L309) never scrolls, so no control sits over the cells (owner 2026-10-29: the Expand glyph on the header row
                 // "meshed together with the text"). Every table has it, so it never comes and goes.
-                let laid = measuredTables[i] ?? tableGrid(table, style: style, keep: keep, minWidth: ChatMetrics.tableStripMinWidth, fit: maxTable)
+                // [portal] As wide as the words (the desktop's `w-full` table; measured 660 in the 660 pt column).
+                let fill: CGFloat? = ChatMetrics.portalBlocks ? maxText : nil
+                // The grid measured ahead has no fill (the words' width was not settled yet), so Portal lays it again,
+                // unless it is already as wide as the words (`PortalTranscript.reusesMeasured`).
+                let measured = measuredTables[i].flatMap { PortalTranscript.reusesMeasured(width: $0.grid.size.width, fill: fill) ? $0 : nil }
+                let laid = measured
+                    ?? tableGrid(table, style: style, keep: keep, minWidth: ChatMetrics.tableStripMinWidth, fit: maxTable, fill: fill)
                 let size = laid.grid.size
-                let footer = ChatMetrics.tableFooter(style)
                 let w = min(maxTable, size.width)
+                // [portal] The desktop's table ends at its last row (markdown-table.tsx:157-160). The footer and its
+                // Expand stay only where the table does not show whole here: it runs on sideways past the card, or
+                // a column was narrowed and its cells wrap.
+                let whole = size.width <= w + 0.5 && !laid.pieces.contains { $0.wrap != nil }
+                // Its Expand then stands in the head's corner (`PortalTranscript.tableExpand`, `BlockView`).
+                let lastTrailing = table.columnCount > 0 && table.alignment(table.columnCount - 1) == .right
+                let corner = fill != nil && PortalTranscript.tableExpand(whole: whole, lastColumnTrailing: lastTrailing) == .corner
+                let footer = corner ? 0 : ChatMetrics.tableFooter(style)
                 if w > maxText { maxBubble = max(maxBubble, w + 2 * padH) }
                 placed.append(PlacedBlock(block: block, frame: CGRect(x: 0, y: y, width: w, height: size.height + footer),
                                           textFrame: CGRect(x: 0, y: 0, width: w, height: size.height),
@@ -1369,6 +1454,17 @@ nonisolated enum TextLayout {
                                     contentWidth: w, contentHeight: h, layoutWidth: nil, pieces: [], codeOpen: nil)
                 p.pageContext = b.mediaContext
                 p.pageFolded = folded
+                p.pageBuilding = b.streaming
+                placed.append(p)
+                contentWidth = max(contentWidth, w)
+                y += h + 4
+            case .videoCard:
+                let w = VideoCardView.width(maxText: maxText)
+                let h = VideoCardView.height(maxText: maxText, style: style)
+                y += 6
+                var p = PlacedBlock(block: block, frame: CGRect(x: 0, y: y, width: w, height: h), textFrame: .zero,
+                                    contentWidth: w, contentHeight: h, layoutWidth: nil, pieces: [], codeOpen: nil)
+                p.pageContext = b.mediaContext
                 p.pageBuilding = b.streaming
                 placed.append(p)
                 contentWidth = max(contentWidth, w)
@@ -1505,8 +1601,10 @@ nonisolated enum TextLayout {
     /// wrapping (owner 2026-12-07, option B: a wide table showed its first column alone, the others a swipe away).
     /// No column goes under its longest word (at most `tableWrapWordShare` of the room) or `tableWrapMinColumn`; a
     /// table that can't fit even so keeps those widths and scrolls sideways as before.
+    /// [portal] `fill`: a narrower table's columns spread to it (`PortalTranscript.spread`); nil leaves it as wide as
+    /// its cells.
     static func tableGrid(_ table: MarkdownTable, style: ChatStyle, keep: Bool, minWidth: CGFloat = 0,
-                          fit: CGFloat = .infinity) -> (pieces: [TextPiece], grid: TableGrid) {
+                          fit: CGFloat = .infinity, fill: CGFloat? = nil) -> (pieces: [TextPiece], grid: TableGrid) {
         let columns = table.columnCount
         let all = [table.header] + table.rows
         let padH = ChatMetrics.tableCellPadH, padV = ChatMetrics.tableCellPadV
@@ -1569,6 +1667,7 @@ nonisolated enum TextLayout {
             }
             heights.append((h > 0 ? h : emptyHeight) + 2 * padV)
         }
+        if let fill { widths = PortalTranscript.spread(widths, padding: 2 * padH, fill: fill) }
         let total = widths.reduce(0) { $0 + $1 + 2 * padH }
         if total < minWidth, !widths.isEmpty { widths[widths.count - 1] += minWidth - total }
         var xs: [CGFloat] = [0]
@@ -1749,7 +1848,7 @@ nonisolated enum TextLayout {
                                            attributes: [.font: style.body, .foregroundColor: ChatPalette.label])
             case .mermaid(let d):
                 piece = NSAttributedString(string: d.source, attributes: [.font: style.code, .foregroundColor: ChatPalette.codeText])
-            case .spacer, .media, .linkChip, .pageCard, .phoneProposal: piece = nil
+            case .spacer, .media, .linkChip, .pageCard, .videoCard, .phoneProposal: piece = nil
             }
             guard let piece, piece.length > 0 else { continue }
             if out.length > 0 { out.append(gap) }
@@ -1933,10 +2032,11 @@ nonisolated enum TextKitPool {
         let id: ObjectIdentifier
         let width: CGFloat?
     }
-    static let cache = ChatCache<Key, TextKitLayout>(limit: 800)
+    /// Bound both the number of TextKit stacks and the amount of shaped text they can retain.
+    static let cache = ChatCache<Key, TextKitLayout>(limit: 800, costLimit: 600_000)
 
     static func offer(_ layout: TextKitLayout, width: CGFloat?) {
-        cache.set(Key(id: ObjectIdentifier(layout.text), width: width), layout)
+        cache.set(Key(id: ObjectIdentifier(layout.text), width: width), layout, cost: max(1, layout.text.length))
     }
 
     static func pooled(_ text: NSAttributedString, width: CGFloat?) -> TextKitLayout? {

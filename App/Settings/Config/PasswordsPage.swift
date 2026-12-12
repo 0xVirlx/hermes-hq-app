@@ -143,8 +143,15 @@ struct PasswordsPageView: View {
         .task { await model.load() }
         .task { await keys.load() }
         .task { onePassword = await OnePasswordAllowModel.status() }
-        .refreshable { await model.load(); await keys.load(); onePassword = await OnePasswordAllowModel.status() }
-        .onAppear { composio = ComposioKeychain().status() }
+        .refreshable {
+            await model.load()
+            await keys.load()
+            onePassword = await OnePasswordAllowModel.status()
+        }
+        .onAppear {
+            onePassword = OnePasswordAllowModel.known
+            composio = ComposioKeychain().status()
+        }
         .alert("Unlock \(unlocking?.name ?? "")", isPresented: Binding(get: { unlocking != nil }, set: { if !$0 { unlocking = nil; masterPassword = "" } })) {
             SecureField("Master Password", text: $masterPassword)
             Button("Cancel", role: .cancel) { masterPassword = "" }
