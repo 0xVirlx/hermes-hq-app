@@ -71,7 +71,8 @@ nonisolated extension BotSaidRules {
     // MARK: [botunread] Is anything new in the chat for you?
 
     /// A stored tail (any order) holds something for you newer than `since` (gateway seconds): a reply the chat draws
-    /// as the bot's bubble, a delivered routine report with readable owner-facing content, your own message from
+    /// as the bot's bubble, a delivered routine report with readable owner-facing content (not one the bot was woken by and answered
+    /// with `[SILENT]`), your own message from
     /// another device, a question or an error. Another bot's message, this bot's messages to it, a reply the chat folds
     /// into their talk and the work
     /// lines around them are not: a chat that only moved because two bots talked earns no unread dot (a tester,
@@ -110,6 +111,9 @@ nonisolated extension BotSaidRules {
             else if message.rowId != nil || page.meta[message.id]?.firstRowId != nil { carried = fresh.contains(message.id) }
             guard carried else { continue }
             for (r, row) in drawn.at(at).enumerated() where countsAsUnread(row, UpdateGroups.Member(message: at, row: r), in: drawn) {
+                // A scheduled job's report that woke the bot, which then said nothing (`[SILENT]`), told you nothing.
+                if case .backgroundResult = row.kind, let last = page.meta[message.id]?.lastRowId ?? message.rowId,
+                   answeredSilently(after: last, in: ordered) { continue }
                 return true
             }
         }
@@ -124,12 +128,38 @@ nonisolated extension BotSaidRules {
         return newsForYou(rows: rows, since: newest?.nextDown ?? 0, own: own, seats: seats, whole: true)
     }
 
+    /// The bot's turn right after the stored row `id` (up to the next message from outside the bot) has a reply and every
+    /// reply is silent: `[SILENT]`, `NO_REPLY`, the silent-run line or nothing at all. Work lines (tool calls and their
+    /// results) don't speak either way. False when no bot turn follows (a report delivered straight to you) or when any
+    /// reply is visible (that reply counts by itself).
+    private static func answeredSilently(after id: Int, in ordered: [JSONValue]) -> Bool {
+        guard let start = ordered.firstIndex(where: { HistoryPage.rowId($0) == id }) else { return false }
+        var silent = false
+        for row in ordered[(start + 1)...] {
+            switch row["role"]?.string {
+            case "user": return silent
+            case "assistant":
+                if case .array(let calls)? = row["tool_calls"], !calls.isEmpty { continue }
+                guard let content = row["content"], content != .null else { silent = true; continue }
+                guard case .string(let text) = content else { return false }
+                let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard words.isEmpty || Hydration.isSilentWords(words) || words == Hydration.silentRunText else { return false }
+                silent = true
+            default: continue
+            }
+        }
+        return silent
+    }
+
     /// One drawn row is something you'd open the chat for.
     static func countsAsUnread(_ row: ChatRow, _ member: UpdateGroups.Member, in rows: UpdateGroups.Rows) -> Bool {
         switch row.kind {
         case .bubble(let bubble):
             // The bot's reply, unless the chat folds it into a talk with another bot; yours and anyone else's count.
-            if UpdateGroups.isBotsReply(row) { return !rows.interim(member) && !bubble.text.isEmpty }
+            if UpdateGroups.isBotsReply(row) {
+                let words = bubble.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !rows.interim(member) && !words.isEmpty && !Hydration.isSilentWords(words) && words != Hydration.silentRunText
+            }
             return true
         case .backgroundResult(let result):
             // A clock line can hold a real message for the owner. Work/trigger notes and bot traffic cannot.
