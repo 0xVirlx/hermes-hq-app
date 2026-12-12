@@ -1,15 +1,15 @@
-// More search, the phone's command palette (docs/spec/3x-morepages.md §18): More's bar magnifier unfolds a search
-// field (`PageBarCapsule`); while something is typed the grouped rows give way to results in Go To, Bots, Sessions,
-// Settings and Actions (`MoreSearch`); emptying the field or Cancel brings More back. A result opens on More's own
-// stack and the query stays, so Back returns to the same results. Return opens the first result.
+// The magnifier in More's navigation bar opens the same folding search as Bots and Sessions.
+// Clearing search brings More back. Opening a result keeps the query so Back restores the results.
+// Return opens the first result.
 
 import UIKit
 
 @MainActor
-final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate, UICollectionViewDelegate {
+final class MoreSearchUI: NSObject, UISearchResultsUpdating, UICollectionViewDelegate {
     private weak var host: UIViewController?
     private let sections: () -> [MoreSection]
     private(set) var capsule: PageBarCapsule?
+    private weak var menu: UICollectionView?
     private var list: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
     private var groups: [MoreSearch.Group] = []
@@ -20,10 +20,11 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     private var queryTerms: [String] = []
     private static let showAll = "sessions/__show-all"
 
-    init(host: UIViewController, sections: @escaping () -> [MoreSection]) {
+    init(host: UIViewController, menu: UICollectionView, sections: @escaping () -> [MoreSection]) {
         self.host = host
         self.sections = sections
         super.init()
+        if MoreLauncher.phone { self.menu = menu }
         let capsule = PageBarCapsule.search(on: host, page: "more", placeholder: MoreSearch.fieldPlaceholder, updater: self)
         capsule.searchItem?.accessibilityLabel = MoreSearch.placeholder
         capsule.searchController?.searchBar.searchTextField.accessibilityLabel = MoreSearch.placeholder
@@ -37,6 +38,13 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
 
     /// The page shows again: a typed query unfolds the field with its results.
     func restore() { capsule?.restoreIfTyped() }
+
+    func openSearch() { capsule?.openSearch() }
+
+    func refreshIfNeeded() {
+        guard MoreLauncher.phone, !query.isEmpty else { return }
+        refresh()
+    }
 
     static func emphasized(_ words: String, terms: [String], font: UIFont, weight: UIFont.Weight) -> NSAttributedString {
         let result = NSMutableAttributedString(string: words, attributes: [.font: font])
@@ -200,8 +208,8 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
 
     func updateSearchResults(for searchController: UISearchController) {
         capsule?.updateSearchState()
-        let text = searchController.searchBar.text ?? ""
         returnKey(searchController.searchBar)
+        let text = searchController.searchBar.text ?? ""
         if text != query { allSessions = false }
         query = text
         refresh()
@@ -226,6 +234,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
             groups = []
             index = MoreSearch.Index()
             list.isHidden = true
+            menu?.isHidden = false
             list.backgroundView = nil
             return
         }
@@ -240,6 +249,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         snapshot.reconfigureItems(snapshot.itemIdentifiers)
         dataSource.apply(snapshot, animatingDifferences: false)
         list.isHidden = false
+        menu?.isHidden = true
         if groups.isEmpty {
             let miss = UIContentUnavailableView(configuration: PageStates.searchMiss(trimmed))
             miss.accessibilityIdentifier = "more.results.miss"

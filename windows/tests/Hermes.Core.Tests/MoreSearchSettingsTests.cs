@@ -86,6 +86,10 @@ public class MoreSearchSettingsTests
     [InlineData("Tile Model", "page:tile-model", "tile-model")]
     [InlineData("Check Automatically", "app:plugin-update-checks", "row:plugin-update-checks")]
     [InlineData("Check for Plugin Updates", "app:check-plugin-updates", "row:check-plugin-updates")]
+    [InlineData("auto send", "app:send-while-busy", "row:send-while-busy")]
+    [InlineData("background work", "app:send-while-busy", "row:send-while-busy")]
+    [InlineData("steer", "app:send-while-busy", "row:send-while-busy")]
+    [InlineData("queue", "app:send-while-busy", "row:send-while-busy")]
     [InlineData("text size", "app:ui-scale", "row:ui-scale")]
     [InlineData("smaller rows", "app:density", "row:density")]
     [InlineData("default project folder", "app:default-folder", "sessions")]
@@ -125,6 +129,10 @@ public class MoreSearchSettingsTests
         var group = Assert.Single(groups);
         Assert.Equal(MoreSearch.Kind.GoTo, group.Kind);
         Assert.Equal(new OpenQuickly.OpenPlace(id), OpenQuickly.Route(group.Kind, Assert.Single(group.Rows)));
+        var tools = new ToolLauncher([new(id, label)]);
+        tools.Filter(query);
+        Assert.Equal(id, Assert.Single(Assert.Single(tools.Groups).PlaceIds));
+        Assert.Equal(id, tools.OpenId);
     }
 
     [Fact]
