@@ -295,8 +295,9 @@ private struct WatchChatView: View {
             .onChange(of: dictation.phase) { _, phase in
                 if phase.hasBubble { scrollRequest += 1 }
             }
-            .onDisappear { dictation.cancel() }
+            .onDisappear { dictation.cancel(); store.close(route.conversation) }
             .onAppear {
+                store.open(route.conversation)
                 store.markRead(route.conversation)
                 #if DEBUG
                 if let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments),
@@ -404,7 +405,11 @@ private struct WatchChatView: View {
     }
 
     @ViewBuilder private func messageView(_ message: WatchMessage) -> some View {
-        if message.approval { approvalCard(message).padding(.trailing, 0) } else { bubble(message) }
+        if message.note {
+            Text(message.text).font(.caption2).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center)
+                .accessibilityIdentifier("watch.note")
+        } else if message.approval { approvalCard(message).padding(.trailing, 0) } else { bubble(message) }
     }
 
     private func bubble(_ message: WatchMessage) -> some View {

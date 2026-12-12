@@ -10,6 +10,8 @@ nonisolated enum WatchAppState: String, Sendable {
     case unreachable
     /// The chosen gateway didn't answer, and its address is on a tailnet: only the iPhone (with Tailscale) gets there.
     case unreachableTailscale
+    /// Hermes refused the session the iPhone handed over (or its Nous token ran out): the iPhone has to renew it.
+    case signInExpired
     case bots
 
     var isUnreachable: Bool { self == .unreachable || self == .unreachableTailscale }
@@ -27,6 +29,9 @@ nonisolated enum WatchAppState: String, Sendable {
         case .unreachable:
             WatchNotice(symbol: "wifi.exclamationmark", title: "Can't reach this gateway",
                         message: "Check your connection and try again.", action: .tryAgain)
+        case .signInExpired:
+            WatchNotice(symbol: "iphone", title: "Sign-in expired",
+                        message: "Open Hermes HQ on your iPhone to refresh.")
         case .bots: nil
         }
     }
@@ -71,6 +76,19 @@ nonisolated enum WatchNoticeAction: String, Sendable {
 nonisolated enum WatchChatState: String, Sendable {
     case idle, working, streaming, awaitingApproval
     var isBusy: Bool { self == .working || self == .streaming }
+}
+
+/// How much of a chat's history is in memory, for the top of the chat.
+nonisolated enum WatchHistoryStatus: String, Sendable {
+    /// The newest page is on its way.
+    case loading
+    /// Older messages are on the gateway: scrolling to the top asks for them.
+    case more
+    case loadingOlder
+    /// Everything is shown.
+    case complete
+    /// The cap is reached: older messages stay on the iPhone (`WatchHistory.cappedNote`).
+    case capped
 }
 
 nonisolated enum WatchScrollState: String, Sendable { case atEnd, moreBelow }

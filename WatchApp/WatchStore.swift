@@ -2,7 +2,7 @@ import Observation
 import WatchKit
 
 @MainActor @Observable final class WatchStore {
-    private let source: any WatchConversationSource
+    private var source: any WatchConversationSource
     private(set) var revision = 0
     /// The first screen: the bots list, or a notice in its place.
     private(set) var appState: WatchAppState
@@ -15,10 +15,15 @@ import WatchKit
         return source.messages(in: conversation).contains(where: \.approval) ? .awaitingApproval : .idle
     }
     private var replies: [String: Task<Void, Never>] = [:]
+    /// The source for a gateway the iPhone handed over (tests put a stub gateway behind it).
+    private let live: (WatchAccount) -> any WatchConversationSource
 
-    init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots) {
+    init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots,
+         live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) }) {
         self.source = source
         self.appState = appState
+        self.live = live
+        watch(source)
     }
 
     /// The store a launch starts with. The watch has no sign-in of its own: until the iPhone hands a gateway over,
@@ -29,7 +34,72 @@ import WatchKit
             return WatchStore(source: DemoWatchConversationSource(), appState: screen.appState)
         }
         #endif
-        return WatchStore(source: NoGatewayWatchConversationSource(), appState: .launch(gateways: []))
+        let link = WatchLink.shared
+        let store = WatchStore(source: NoGatewayWatchConversationSource(), appState: .launch(gateways: []))
+        #if DEBUG
+        // Tests and screenshots against a local fixture gateway: `-WatchHandoff <base64 WatchHandoff JSON>`.
+        if let index = arguments.firstIndex(of: "-WatchHandoff"), arguments.indices.contains(index + 1),
+           let data = Data(base64Encoded: arguments[index + 1]), let handoff = WatchHandoff.decode(data) {
+            store.take(handoff)
+            return store
+        }
+        #endif
+        link.onHandoff = { [weak store] in store?.take($0) }
+        link.onFace = { [weak store] in store?.facesChanged() }
+        store.take(link.vault.load())
+        link.start()
+        return store
+    }
+
+    /// The iPhone's gateways changed (or the watch started with the last ones it sent): its current gateway is used.
+    func take(_ handoff: WatchHandoff?) {
+        guard let handoff, let account = handoff.active else {
+            replace(NoGatewayWatchConversationSource(), state: .noGateway)
+            return
+        }
+        guard !account.overSSH else {
+            replace(NoGatewayWatchConversationSource(), state: .sshOnly)
+            return
+        }
+        guard account.hasSession else {
+            replace(NoGatewayWatchConversationSource(), state: .signInExpired)
+            return
+        }
+        replace(live(account), state: .bots)
+    }
+
+    private func replace(_ next: any WatchConversationSource, state: WatchAppState) {
+        replies.values.forEach { $0.cancel() }
+        replies = [:]
+        chatStates = [:]
+        source = next
+        appState = state
+        revision += 1
+        watch(next)
+    }
+
+    private func watch(_ source: any WatchConversationSource) {
+        source.start(changed: { [weak self, weak source] in
+            guard let self, let source, source === self.source else { return }
+            self.revision += 1
+        }, failed: { [weak self, weak source] failure in
+            guard let self, let source, source === self.source else { return }
+            self.failed(failure)
+        })
+    }
+
+    private func facesChanged() {
+        (source as? LiveWatchConversationSource)?.rebuildBots()
+        revision += 1
+    }
+
+    /// The gateway can't be used: no answer (the unreachable screens) or the session is over (refresh on iPhone).
+    func failed(_ failure: WatchFailure) {
+        switch failure {
+        case .signInExpired: appState = .signInExpired
+        case .unreachable: gatewayDidNotAnswer(host: (source as? LiveWatchConversationSource)?.account.host)
+        case .gateway, .unreadable: break
+        }
     }
 
     var environmentName: String { source.environmentName }
@@ -64,6 +134,11 @@ import WatchKit
         _ = revision
         return source.messages(in: conversation)
     }
+    func history(in conversation: String) -> WatchHistoryStatus { _ = revision; return source.history(in: conversation) }
+    /// The chat came on screen / left it. Only the chat on screen keeps its messages in memory.
+    func open(_ conversation: String) { source.open(conversation); revision += 1 }
+    func close(_ conversation: String) { source.close(conversation); revision += 1 }
+    func loadOlder(in conversation: String) { source.loadOlder(in: conversation) }
     func markRead(_ bot: String) { source.markRead(bot); revision += 1 }
     func approve(_ choice: String, in conversation: String) {
         source.approve(choice, in: conversation)
@@ -82,22 +157,25 @@ import WatchKit
     func startReply(to text: String, in conversation: String) {
         guard state(in: conversation) == .idle else { return }
         chatStates[conversation] = .working
+        let source = self.source
         replies[conversation] = Task { [weak self] in
             do {
                 guard let self else { return }
                 let id = UUID().uuidString
-                for try await partial in self.source.reply(to: text, in: conversation) {
+                for try await partial in source.reply(to: text, in: conversation) {
                     try Task.checkCancellation()
                     self.chatStates[conversation] = .streaming
-                    self.source.appendReply(.init(id: id, isUser: false, text: partial), in: conversation)
+                    source.appendReply(.init(id: id, isUser: false, text: partial), in: conversation)
                     self.revision += 1
                 }
                 self.chatStates[conversation] = .idle
                 self.replies[conversation] = nil
+                self.revision += 1
                 WKInterfaceDevice.current().play(.success)
             } catch {
                 self?.chatStates[conversation] = .idle
                 self?.replies[conversation] = nil
+                self?.revision += 1
             }
         }
     }

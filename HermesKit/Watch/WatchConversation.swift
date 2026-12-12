@@ -28,6 +28,8 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var approval: Bool = false
     /// The full command a pending approval asks to run.
     var command: String? = nil
+    /// A line from the watch itself, not the chat ("Not sent…"): small and grey, never sent anywhere.
+    var note = false
 
     /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
     var commandSummary: String {
@@ -154,7 +156,7 @@ nonisolated enum WatchMessageFormatter {
 }
 
 /// Phase two supplies an account-scoped implementation. No credentials or transport in this projection.
-@MainActor protocol WatchConversationSource {
+@MainActor protocol WatchConversationSource: AnyObject {
     /// The account or gateway the roster belongs to, shown beside the clock. The demo is "Demo".
     var environmentName: String { get }
     var bots: [WatchBot] { get }
@@ -167,6 +169,23 @@ nonisolated enum WatchMessageFormatter {
     func markRead(_ botID: String)
     /// Ask the gateway again after it didn't answer (Try Again). True when it answered.
     func reconnect() async -> Bool
+    /// Start reading: `changed` after anything new, `failed` when the gateway can't be used (no answer, sign-in over).
+    func start(changed: @escaping @MainActor () -> Void, failed: @escaping @MainActor (WatchFailure) -> Void)
+    /// A chat came on screen: its newest messages are read (live). Only one chat is kept in memory.
+    func open(_ conversation: String)
+    /// The chat left the screen: its messages are let go.
+    func close(_ conversation: String)
+    /// The person scrolled to the top: the next older page.
+    func loadOlder(in conversation: String)
+    func history(in conversation: String) -> WatchHistoryStatus
+}
+
+extension WatchConversationSource {
+    func start(changed: @escaping @MainActor () -> Void, failed: @escaping @MainActor (WatchFailure) -> Void) {}
+    func open(_ conversation: String) {}
+    func close(_ conversation: String) {}
+    func loadOlder(in conversation: String) {}
+    func history(in conversation: String) -> WatchHistoryStatus { .complete }
 }
 
 /// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.

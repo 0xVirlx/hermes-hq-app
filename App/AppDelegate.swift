@@ -39,6 +39,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         #endif
         AppVisibility.shared.install()                    // [battery] unified Mac occlusion / focus / sleep state
         CrashCapture.install()                         // Documents/Logs: the app log and crash records (DiagnosticLog.swift)
+        WatchSync.shared.start()                       // [watch] hands the saved gateways to a paired Apple Watch
         #if targetEnvironment(macCatalyst)
         // [perf] Defer Sparkle framework dlopen + SPUUpdater setup past the first frame.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MacUpdater.start() }

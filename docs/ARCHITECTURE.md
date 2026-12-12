@@ -458,7 +458,11 @@ merged here; their reports and the merge log are in `docs/m2-stream-reports.md`.
   iPad and Catalyst UI, not watchOS. `WatchComplication/` is a static WidgetKit launcher with no count or network.
 - `HermesKit/Watch/` is the Foundation-only watch projection, source protocol, fixtures, silence reducer and state
   enums, also compiled into the phone. `WatchConversationSource.reply(to:in:)` supplies asynchronous cumulative
-  reply text; only the demo source owns simulated timing. No networking or credential code is linked into the watch.
+  reply text; only the demo source owns simulated timing.
+- Phase two ([watch-live.md](watch-live.md)): the phone's `App/Watch/WatchSync.swift` hands the watch its saved
+  Hermes gateways (`WatchHandoff`, WatchConnectivity application context, no Nous refresh token) and the current
+  gateway's bots; `WatchApp/LiveWatchConversationSource.swift` reads chats over HTTP only (no WebSocket on watchOS,
+  TN3135) and sends through the phone (`WatchRelayMessage` → `AskBotIntent.send`).
 - `WatchStore` projects idle/working/streaming/approval states. `WatchDictation` owns explicit listening/countdown/
   transcribing/cancelled/sent states behind `WatchDictationEngine`; phase one simulates all audio and transcription.
 - `WatchTests/` runs logic and formatting tests on a watch simulator. Full scope and phase-two boundaries:
