@@ -182,6 +182,14 @@ nonisolated enum WatchMessageFormatter {
     func transcribe(_ audio: Data, mime: String, in conversation: String) async throws -> String
     /// Whether the bot's Speech to Text is on; nil when it isn't known.
     func speechToTextEnabled(in conversation: String) async -> Bool?
+    /// The models the bot menu offers: the favourites starred on the iPhone.
+    var favoriteModels: [WatchModelChoice] { get }
+    /// The bot's main chat: its model and thinking level as last read or set; nil before the first read.
+    func chatSettings(for bot: String) -> WatchChatSettings?
+    /// Read them again (the bot menu opened).
+    func loadChatSettings(for bot: String) async
+    /// Change them; answers what the chat has now. Throws `WatchSettingsFailure` (its words are shown).
+    func applyChatSettings(_ settings: WatchChatSettings, for bot: String) async throws -> WatchChatSettings
 }
 
 extension WatchConversationSource {
@@ -194,6 +202,12 @@ extension WatchConversationSource {
         throw WatchDictationFailure.unreachable
     }
     func speechToTextEnabled(in conversation: String) async -> Bool? { nil }
+    var favoriteModels: [WatchModelChoice] { [] }
+    func chatSettings(for bot: String) -> WatchChatSettings? { nil }
+    func loadChatSettings(for bot: String) async {}
+    func applyChatSettings(_ settings: WatchChatSettings, for bot: String) async throws -> WatchChatSettings {
+        throw WatchSettingsFailure.phoneAway
+    }
 }
 
 /// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.
@@ -392,5 +406,41 @@ extension WatchConversationSource {
     func reconnect() async -> Bool {
         try? await Task.sleep(for: reconnectDelay)
         return true
+    }
+
+    // MARK: Bot menu: made-up favourites "from the iPhone" and each bot's chat settings, in memory.
+
+    /// A model on the whole scale, one with fewer levels, one that can't turn thinking off, one that doesn't think.
+    static let demoModels: [WatchModelChoice] = [
+        .init(id: "claude-opus-5-5", name: "Opus 5.5", provider: "anthropic", providerName: "Anthropic"),
+        .init(id: "claude-sonnet-5", name: "Sonnet 5", provider: "anthropic", providerName: "Anthropic",
+              efforts: ["low", "medium", "high", "max"]),
+        .init(id: "gpt-5.4", name: "GPT 5.4", provider: "openai", providerName: "OpenAI",
+              efforts: ["minimal", "low", "medium", "high", "xhigh"], canTurnOff: false),
+        .init(id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", provider: "openrouter", providerName: "OpenRouter",
+              efforts: [])
+    ]
+    var favoriteModels: [WatchModelChoice] { Self.demoModels }
+    private var settings: [String: WatchChatSettings] = [
+        "atlas": .init(model: DemoWatchConversationSource.demoModels[0], level: "medium"),
+        "nova": .init(model: DemoWatchConversationSource.demoModels[2], level: "high"),
+        "scout": .init(model: DemoWatchConversationSource.demoModels[1], level: "low")
+    ]
+    /// How long the demo "iPhone" takes to change a chat's model or level.
+    var settingsDelay: Duration = .milliseconds(300)
+
+    func chatSettings(for bot: String) -> WatchChatSettings? { settings[bot] }
+
+    func applyChatSettings(_ next: WatchChatSettings, for bot: String) async throws -> WatchChatSettings {
+        try? await Task.sleep(for: settingsDelay)
+        settings[bot] = next
+        return next
+    }
+
+    /// DEBUG `-WatchThinking <level>`: the level a demo bot's chat starts at.
+    func setLevel(_ level: String, for bot: String) {
+        guard var current = settings[bot] else { return }
+        current.level = level
+        settings[bot] = current
     }
 }

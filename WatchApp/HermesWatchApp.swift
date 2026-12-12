@@ -495,7 +495,7 @@ private struct WatchRootView: View {
                 case .working, .streaming:
                     present(.init(bot: "scout", conversation: "scout", title: "Scout"))
                     store.startReply(to: "A short plan", in: "scout")
-                case .chat, .details, .history, .historyCap: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
+                case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale: break
                 }
@@ -598,6 +598,8 @@ private struct WatchChatView: View {
     /// Scroll direction bookkeeping: changes every frame, so not observed.
     @State private var tracker = ScrollTracker()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The bot menu, opened by a tap on the bot's face in the bar (`WatchBotMenuView`).
+    @State private var botMenu = false
     private var bot: WatchBot? { store.bot(route.bot) }
 
     /// The bot's face in the bottom bar's centre, and the down arrow that takes its place: as small as the corner
@@ -798,6 +800,9 @@ private struct WatchChatView: View {
         )) {
             if let message = store.pendingApproval(in: route.conversation) { approvalSheet(message) }
         }
+        .sheet(isPresented: $botMenu) {
+            WatchBotMenuView(store: store, bot: route.bot, name: route.title) { WatchAvatarView(bot: bot, name: route.title, size: 32) }
+        }
     }
 
     private static let chromeSpring = Animation.spring(duration: 0.3, bounce: 0)
@@ -877,6 +882,9 @@ private struct WatchChatView: View {
                 position.scrollTo(edge: .top)
             }
             return true
+        case .botMenu, .thinkingGauge:
+            botMenu = true
+            return false
         default:
             return false
         }
@@ -1043,12 +1051,13 @@ private struct WatchChatView: View {
                 .barPart(.keyboard, stage).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
-        WatchAvatarView(bot: bot, name: route.title, size: face)
+        Button { botMenu = true } label: { WatchAvatarView(bot: bot, name: route.title, size: face) }
+            .buttonStyle(.plain)
             .barPart(.face, stage)
             .opacity(stage.holdsFace ? 0 : barFade)
             .offset(y: barsOut && !reduceMotion ? 90 : 0)
             .allowsHitTesting(!barsOut)
-            .accessibilityIdentifier("watch.chat.avatar")
+            .accessibilityLabel("\(route.title) menu").accessibilityIdentifier("watch.chat.avatar")
         if dictation.phase.showsComposer && store.dictation == .device {
             // Apple Watch dictation: the system's text input, which offers the microphone.
             TextFieldLink(prompt: Text("Dictate")) {

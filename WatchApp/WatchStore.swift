@@ -39,6 +39,7 @@ import WatchKit
         #if DEBUG
         if let screen = WatchDemoScreen(arguments: arguments) {
             let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:)) ?? DemoWatchConversationSource()
+            if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.
             let defaults = UserDefaults(suiteName: "WatchDemo") ?? .standard
@@ -216,6 +217,30 @@ import WatchKit
                 self?.replies[conversation] = nil
                 self?.revision += 1
             }
+        }
+    }
+
+    // MARK: Bot menu (#1149)
+
+    /// The models the bot menu offers: the favourites starred on the iPhone.
+    var favoriteModels: [WatchModelChoice] { _ = revision; return source.favoriteModels }
+    /// The bot's main chat: its model and thinking level, nil until read.
+    func chatSettings(for bot: String) -> WatchChatSettings? { _ = revision; return source.chatSettings(for: bot) }
+    func loadChatSettings(for bot: String) async {
+        await source.loadChatSettings(for: bot)
+        revision += 1
+    }
+    /// Changes them; throws `WatchSettingsFailure` when the iPhone or the gateway didn't.
+    func applyChatSettings(_ settings: WatchChatSettings, for bot: String) async throws {
+        do {
+            _ = try await source.applyChatSettings(settings, for: bot)
+            revision += 1
+        } catch let failure as WatchSettingsFailure {
+            revision += 1
+            throw failure
+        } catch {
+            revision += 1
+            throw WatchSettingsFailure.phoneAway
         }
     }
 }

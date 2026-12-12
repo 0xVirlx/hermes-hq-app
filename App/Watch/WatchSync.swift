@@ -11,6 +11,11 @@
 //
 // It also sends a message for the watch (`WatchRelayMessage`): a watch app can't open the gateway's WebSocket (TN3135)
 // and the gateway takes prompts no other way, so the phone sends it as the Ask Bot shortcut does.
+//
+// The bot menu on the watch: the handoff carries the models starred here (`ModelPrefs.favorites`, named and with their
+// thinking levels from the cached catalog), sent again when the stars or the catalog change; and the phone reads or
+// changes a Bot Chat's model and thinking level for the watch (`WatchRelaySettings`) the way the chat's model menu
+// does, on its own socket (`ShareSender.chatSettings`).
 
 import Foundation
 import WatchConnectivity
@@ -25,6 +30,7 @@ import WatchConnectivity
     private var pending: Task<Void, Never>?
     private var observer: NSObjectProtocol?
     private var defaultsObserver: NSObjectProtocol?
+    private var modelObservers: [NSObjectProtocol] = []
     private var lastDictation: WatchDictationSource?
     private var started = false
 
@@ -41,6 +47,12 @@ import WatchConnectivity
         lastDictation = Self.dictation
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
             Task { @MainActor in WatchSync.shared.dictationMaybeChanged() }
+        }
+        // The bot menu's models: a star added or removed, or a catalog read that names them or their levels.
+        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                Task { @MainActor in WatchSync.shared.schedule() }
+            }
         }
     }
 
@@ -86,7 +98,9 @@ import WatchConnectivity
 
     private func send() {
         guard watchReady else { return }
-        let handoff = Self.handoff(saved: try? AccountVault.app.load(), roster: roster, dictation: Self.dictation)
+        let saved = try? AccountVault.app.load()
+        let models = saved?.accounts.first { $0.key == roster?.account }?.gatewayAccount.map { Self.favoriteModels(account: $0.id) }
+        let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models)
         guard let data = try? handoff.encoded() else { return }
         if data != lastSent {
             do {
@@ -125,9 +139,32 @@ import WatchConnectivity
         ShareRosterRows.imageKey(head: bot.head, profile: bot.id) + "|" + (ShareRosterWriter.photo(for: bot)?.fingerprint ?? "")
     }
 
-    /// What the watch gets: Hermes gateways only (an OpenClaw gateway speaks another protocol), the current one's bots.
+    /// The models starred for a gateway (`GatewayAccount.id`), named as the iPhone's menus name them and with the
+    /// thinking levels its cached catalog lists (none cached: the whole scale, as the chat's menu assumes).
+    static func favoriteModels(account: String) -> [WatchModelChoice] {
+        let keys = ModelPrefs(accountId: account).favorites
+        guard !keys.isEmpty else { return [] }
+        let rows = ModelCatalogCache.shared.rawProviders(account: account)
+        return keys.compactMap { key in
+            guard let split = key.range(of: "::") else { return nil }
+            let provider = String(key[..<split.lowerBound]), id = String(key[split.upperBound...])
+            guard !provider.isEmpty, !id.isEmpty else { return nil }
+            let row = rows.first { $0.matches(provider) }
+            return watchChoice(ModelOptions.describe(id: id, provider: provider, row: row), caps: row?.capabilities[id])
+        }
+    }
+
+    /// A starred model as the watch offers it, with its levels as the chat's menu reads them (`ModelMenuModel`).
+    nonisolated static func watchChoice(_ choice: ModelChoice, caps: ModelCapabilities?) -> WatchModelChoice {
+        WatchModelChoice(id: choice.id, name: choice.name, provider: choice.provider, providerName: choice.providerName,
+                         efforts: caps?.reasoning == false ? [] : caps?.supportedReasoningEfforts,
+                         canTurnOff: caps?.canDisableReasoning != false)
+    }
+
+    /// What the watch gets: Hermes gateways only (an OpenClaw gateway speaks another protocol), the current one's bots
+    /// and the models starred for it.
     nonisolated static func handoff(saved: SavedAccounts?, roster: WatchSyncRoster?,
-                                    dictation: WatchDictationSource? = nil) -> WatchHandoff {
+                                    dictation: WatchDictationSource? = nil, models: [WatchModelChoice]? = nil) -> WatchHandoff {
         guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation) }
         let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
             guard (stored.engine ?? .hermes) == .hermes else { return nil }
@@ -140,7 +177,8 @@ import WatchConnectivity
                 } : [],
                 bearer: stored.nous?.accessToken, bearerExpiresAt: stored.nous?.expiresAt,
                 access: stored.access, overSSH: stored.ssh != nil,
-                bots: roster?.account == key ? roster?.rows ?? [] : [])
+                bots: roster?.account == key ? roster?.rows ?? [] : [],
+                models: roster?.account == key ? models : nil)
         }
         let current = accounts.contains { $0.id == saved.current } ? saved.current : nil
         return WatchHandoff(current: current, accounts: accounts, dictation: dictation)
@@ -185,6 +223,7 @@ extension WatchSync: WCSessionDelegate {
     /// The watch asks to send a message to a bot's Bot Chat; the answer says whether it went.
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
+        if let settings = WatchRelaySettings(message) { return Self.relaySettings(settings, reply: UncheckedReply(replyHandler)) }
         guard let relay = WatchRelayMessage(message) else { replyHandler(WatchRelayMessage.reply(error: "Not sent.")); return }
         let reply = UncheckedReply(replyHandler)
         Task { @MainActor in
@@ -210,4 +249,39 @@ nonisolated private struct UncheckedReply: @unchecked Sendable {
 extension WatchRelayMessage {
     /// [1158] Where the message was written. `MessageOrigin` cleans the name and drops a generic one ("Apple Watch").
     var origin: MessageOrigin { MessageOrigin(kind: .watch, name: deviceName) }
+}
+
+extension WatchSync {
+    /// The watch's bot menu reads or changes a Bot Chat's model and thinking level: done here as the chat's model menu
+    /// does it (`ShareSender.chatSettings`), answered with what the chat has afterwards.
+    nonisolated fileprivate static func relaySettings(_ settings: WatchRelaySettings, reply: UncheckedReply) {
+        Task { @MainActor in
+            guard let roster = AskRoster.read(), let bot = roster.bots.first(where: { $0.profile == settings.profile }) else {
+                reply.call(WatchRelayMessage.reply(error: "Open Hermes HQ on your iPhone so \(settings.name) appears, then try again."))
+                return
+            }
+            do {
+                let state = try await ShareSender().chatSettings(bot: bot, model: settings.model, provider: settings.provider,
+                                                                 reasoning: settings.reasoning, roster: roster)
+                AppLog.note("watch", settings.reads ? "chat settings read" : "chat settings changed")
+                reply.call(WatchRelaySettings.reply(model: state.model, provider: state.provider, reasoning: state.reasoning))
+            } catch let failure as ShareFailure {
+                AppLog.note("watch", "chat settings not changed (\(failure.name))")
+                reply.call(WatchRelayMessage.reply(error: Self.words(failure)))
+            } catch {
+                reply.call(WatchRelayMessage.reply(error: "Not changed. Open Hermes HQ on your iPhone and try again."))
+            }
+        }
+    }
+
+    /// A share's failure as the watch says it: the gateway's own words, or the app's.
+    nonisolated static func words(_ failure: ShareFailure) -> String {
+        switch failure {
+        case .refused(let words) where !words.isEmpty: words
+        case .tailscaleOff: failure.message
+        case .noChat: "Open this bot in Hermes HQ on your iPhone once, then try again."
+        case .timedOut: "Your gateway took too long. Try again."
+        default: "Not changed. Open Hermes HQ on your iPhone and try again."
+        }
+    }
 }

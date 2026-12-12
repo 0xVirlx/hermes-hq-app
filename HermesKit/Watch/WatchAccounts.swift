@@ -52,6 +52,9 @@ nonisolated struct WatchAccount: Codable, Hashable, Sendable {
     var overSSH = false
     /// The current gateway's bots, in the iPhone's Bots list order; empty for the others.
     var bots: [WatchRosterBot] = []
+    /// The models starred on the iPhone for this gateway (`ModelPrefs.favorites`), with the levels each takes: the
+    /// bot menu offers only these. nil from an iPhone build that didn't send them.
+    var models: [WatchModelChoice]? = nil
 
     var host: String? { URL(string: url)?.host }
     var hasSession: Bool { !cookies.isEmpty || !(bearer ?? "").isEmpty }

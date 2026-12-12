@@ -24,6 +24,8 @@ import Foundation
     private var replying: Set<String> = []
     private var readBots: Set<String> = []
     private var refresher: Task<Void, Never>?
+    /// The bot menu: each Bot Chat's model and level as last read or changed, by profile.
+    private var chatSettingsRead: [String: WatchChatSettings] = [:]
 
     var pollInterval: Duration = .milliseconds(1500)
     var idleRefresh: Duration = .seconds(8)
@@ -264,6 +266,52 @@ import Foundation
     func speechToTextEnabled(in conversation: String) async -> Bool? {
         guard let data = try? await get(WatchSpeechWire.configPath, query: WatchSpeechWire.query(profile: conversation)) else { return nil }
         return WatchSpeechWire.speechToTextEnabled(config: data)
+    }
+
+    // MARK: Bot menu
+
+    /// The models starred on the iPhone for this gateway.
+    var favoriteModels: [WatchModelChoice] { account.models ?? [] }
+
+    func chatSettings(for bot: String) -> WatchChatSettings? { chatSettingsRead[bot] }
+
+    /// Read over HTTP: the chat's stored model and level (`GET /api/sessions/{id}`), the bot's own level when the
+    /// chat never set one (`GET /api/config`). Only when that fails is the iPhone asked (it opens the chat).
+    func loadChatSettings(for bot: String) async {
+        guard let roster = roster(bot) else { return }
+        var read: WatchChatSettings?
+        if let session = roster.session, !session.isEmpty,
+           let data = try? await get(WatchSettingsWire.sessionPath(session), query: WatchSpeechWire.query(profile: bot)),
+           let stored = WatchSettingsWire.session(data) {
+            var level = stored.level
+            if level == nil, let config = try? await get(WatchSettingsWire.configPath, query: WatchSpeechWire.query(profile: bot)) {
+                level = WatchSettingsWire.level(config: config)
+            }
+            read = WatchRelaySettingsState(model: stored.model, provider: stored.provider, reasoning: level ?? "")
+                .settings(favorites: favoriteModels)
+        } else if let state = try? await relay.settings(WatchRelaySettings(profile: bot, name: roster.name)) {
+            read = state.settings(favorites: favoriteModels)
+        }
+        guard let read else { return }
+        chatSettingsRead[bot] = read
+        changed()
+    }
+
+    /// Changed through the iPhone, as its chat's model menu changes them: the gateway takes a chat's model and level
+    /// only over its WebSocket (`config.set`, `session.mutate`), which a watch app can't open (TN3135).
+    func applyChatSettings(_ settings: WatchChatSettings, for bot: String) async throws -> WatchChatSettings {
+        guard let roster = roster(bot) else { throw WatchSettingsFailure.phoneAway }
+        let before = chatSettingsRead[bot]
+        let model = settings.model.flatMap { $0 == before?.model ? nil : $0 }
+        let level = settings.levels.isEmpty || settings.level == before?.level && model == nil ? nil : settings.level
+        guard model != nil || level != nil else { return before ?? settings }
+        let state = try await relay.settings(WatchRelaySettings(profile: bot, name: roster.name, model: model?.id,
+                                                                provider: model?.provider, reasoning: level))
+        var after = state.settings(favorites: favoriteModels)
+        if state.reasoning.isEmpty { after.level = settings.level }
+        chatSettingsRead[bot] = after
+        changed()
+        return after
     }
 
     func appendReply(_ message: WatchMessage, in conversation: String) {}   // the reply is read back from the gateway

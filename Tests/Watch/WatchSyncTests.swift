@@ -77,6 +77,41 @@ struct WatchSyncTests {
         #expect(WatchHandoff.decode(try handoff.encoded())?.dictation == .hermes)
     }
 
+    @Test func theStarredModelsGoWithTheCurrentGatewayAndTheirLevels() throws {
+        let password = StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])
+        let other = StoredAccount(url: "https://other.example.com", username: "me", cookies: [cookie])
+        let saved = SavedAccounts(current: password.key, accounts: [password, other])
+        let roster = WatchSyncRoster(account: password.key, bots: [bot("otto", "Otto", session: "20260101_090000_aa0001")])
+        let models = [
+            WatchSync.watchChoice(ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5", provider: "anthropic", providerName: "Anthropic"),
+                                  caps: nil),
+            WatchSync.watchChoice(ModelChoice(id: "gpt-5.4", name: "GPT 5.4", provider: "openai"),
+                                  caps: ModelCapabilities(reasoning: true, canDisableReasoning: false,
+                                                          reasoningEfforts: ["low", " medium ", "high"])),
+            WatchSync.watchChoice(ModelChoice(id: "flash-1", name: "Flash", provider: "openrouter"),
+                                  caps: ModelCapabilities(reasoning: false, canDisableReasoning: nil))
+        ]
+        #expect(models[0].efforts == nil)                     // no catalog: the whole scale, as the chat's menu assumes
+        #expect(models[0].canTurnOff)
+        #expect(models[1].efforts == ["low", "medium", "high"])
+        #expect(!models[1].canTurnOff)
+        #expect(models[2].efforts == [])                      // doesn't think
+        let handoff = WatchSync.handoff(saved: saved, roster: roster, models: models)
+        #expect(handoff.active?.models == models)
+        #expect(handoff.accounts[1].models == nil)            // only the current gateway's stars
+        let decoded = try #require(WatchHandoff.decode(try handoff.encoded()))
+        #expect(decoded.active?.models?.map(\.key) == ["anthropic::claude-opus-5-5", "openai::gpt-5.4", "openrouter::flash-1"])
+        #expect(WatchSync.handoff(saved: saved, roster: roster).active?.models == nil)
+    }
+
+    @Test func aRefusalIsSaidOnTheWatchInPlainWords() {
+        #expect(WatchSync.words(.refused("Your gateway said: unknown reasoning value: x")) == "Your gateway said: unknown reasoning value: x")
+        #expect(WatchSync.words(.noChat) == "Open this bot in Hermes HQ on your iPhone once, then try again.")
+        #expect(WatchSync.words(.signedOut) == "Not changed. Open Hermes HQ on your iPhone and try again.")
+        #expect(ShareChatSettings(info: ["model": "gpt-5.4", "provider": "openai", "reasoning_effort": "none"])
+                == ShareChatSettings(model: "gpt-5.4", provider: "openai", reasoning: "none"))
+    }
+
     @Test func theHandoffReadsBackOnTheWatchSide() throws {
         let saved = SavedAccounts(current: nil, accounts: [StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])])
         let handoff = WatchSync.handoff(saved: saved, roster: nil)

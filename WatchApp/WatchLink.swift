@@ -66,9 +66,37 @@ nonisolated enum WatchRelayError: Error, Equatable, Sendable {
 /// Sends a message through the paired iPhone (`WatchRelayMessage`).
 @MainActor protocol WatchRelay {
     func send(_ message: WatchRelayMessage) async throws
+    /// Asks the iPhone to read or change a chat's model and level; answers what the chat has.
+    func settings(_ message: WatchRelaySettings) async throws -> WatchRelaySettingsState
+}
+
+extension WatchRelay {
+    func settings(_ message: WatchRelaySettings) async throws -> WatchRelaySettingsState {
+        throw WatchSettingsFailure.phoneAway
+    }
 }
 
 @MainActor struct PhoneRelay: WatchRelay {
+    func settings(_ message: WatchRelaySettings) async throws -> WatchRelaySettingsState {
+        let session = WCSession.default
+        guard WCSession.isSupported(), session.activationState == .activated, session.isReachable else {
+            throw WatchSettingsFailure.phoneAway
+        }
+        let payload = message.dictionary
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<WatchRelaySettingsState, Error>) in
+            session.sendMessage(payload, replyHandler: { reply in
+                if let words = WatchRelayMessage.error(in: reply) {
+                    continuation.resume(throwing: WatchRelaySettings.failure(words: words))
+                } else if let state = WatchRelaySettings.state(in: reply) {
+                    continuation.resume(returning: state)
+                } else {
+                    // An iPhone build without the bot menu answers a plain "ok" (or nothing it knows).
+                    continuation.resume(throwing: WatchSettingsFailure.oldPhone)
+                }
+            }, errorHandler: { _ in continuation.resume(throwing: WatchSettingsFailure.phoneAway) })
+        }
+    }
+
     func send(_ message: WatchRelayMessage) async throws {
         let session = WCSession.default
         guard WCSession.isSupported(), session.activationState == .activated, session.isReachable else {
