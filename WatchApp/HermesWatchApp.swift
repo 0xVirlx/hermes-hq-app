@@ -39,6 +39,12 @@ private enum WatchRoute: Hashable {
     var isThread: Bool { if case .thread = self { true } else { false } }
 }
 
+/// The chat bar's place: a row at the bottom edge, buttons close to the face.
+private enum WatchBarMetrics {
+    static let gap: CGFloat = 8
+    static let bottomInset: CGFloat = 4
+}
+
 /// The screen, in points, for places that sit just outside it.
 private enum WatchScreen {
     static var bounds: CGRect { WKInterfaceDevice.current().screenBounds }
@@ -436,6 +442,9 @@ private struct WatchChatView: View {
                 .onTapGesture { chromeEvent { $0.tapped() } }
             }
             .scrollPosition($position)
+            // The last message ends above the bar, not under its buttons.
+            .contentMargins(.bottom, face + WatchBarMetrics.bottomInset + 10, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: .bottom)
             .alert(dictation.failure?.title ?? "", isPresented: Binding(
                 get: { dictation.failure != nil },
                 set: { if !$0 { dictation.dismissFailure() } }
@@ -488,7 +497,7 @@ private struct WatchChatView: View {
                             .contentShape(Circle().inset(by: -6))
                     }
                     .buttonStyle(.plain)
-                    .padding(.bottom, 2)
+                    .padding(.bottom, WatchBarMetrics.bottomInset)
                     .ignoresSafeArea(edges: .bottom)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                     .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
@@ -508,9 +517,6 @@ private struct WatchChatView: View {
                             .opacity(barsOut && reduceMotion ? 0 : 1)
                             .allowsHitTesting(!barsOut)
                     }
-                }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    composer
                 }
             }
             .onChange(of: chromeLocked) { _, locked in chromeEvent { $0.setLocked(locked) } }
@@ -554,6 +560,15 @@ private struct WatchChatView: View {
         })
         // No navigation title: a bot's name can be long and the bar keeps only Back. The name stays for VoiceOver
         // (the portrait in the bar and the header line below).
+        // The bar: keyboard, the bot's face and microphone in one row at the bottom edge, close together and centred,
+        // as low as the display's rounded corners allow. Our own overlay, because the system's bottom bar puts its
+        // items far out in the corners.
+        .overlay {
+            HStack(spacing: WatchBarMetrics.gap) { composer }
+                .padding(.bottom, WatchBarMetrics.bottomInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .ignoresSafeArea()
+        }
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
         } message: { Text("Open this chat in Hermes HQ on your iPhone. This demo does not transfer content.") }
@@ -808,14 +823,12 @@ private struct WatchChatView: View {
                 .offset(side(-1)).opacity(barFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
-        Spacer()
         WatchAvatarView(bot: bot, name: route.title, size: face)
             .opacity(stage.holdsFace ? 0 : barFade)
             .offset(y: barsOut && !reduceMotion ? 90 : 0)
             .allowsHitTesting(!barsOut)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing($0) }
             .accessibilityIdentifier("watch.chat.avatar")
-        Spacer()
         if dictation.phase.showsComposer && store.dictation == .device {
             // Apple Watch dictation: the system's text input, which offers the microphone.
             TextFieldLink(prompt: Text("Dictate")) {
@@ -856,7 +869,7 @@ private struct WatchChatView: View {
 
     /// Where a corner button waits while the chat is not placed: outside the screen on its own side (-1 left, 1 right).
     private func side(_ direction: CGFloat) -> CGSize {
-        CGSize(width: stage.placed ? 0 : direction * 120, height: barsOut && !reduceMotion ? 90 : 0)
+        CGSize(width: stage.placed ? 0 : direction * 150, height: barsOut && !reduceMotion ? 90 : 0)
     }
     private var barsOut: Bool { !chrome.barsVisible }
     /// With Reduce Motion the controls fade instead of sliding.
