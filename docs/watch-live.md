@@ -78,6 +78,28 @@ fixture gateway (`windows/ci/fixtures/performance-fixture-gateway.py`, synthetic
 credentials file), log in once, put the cookie in a handoff for `http://127.0.0.1:<port>`, and launch the watch app
 with it. The demo (`-WatchDemoScreen`) and the unit tests (`WatchLiveTests`, `WatchSyncTests`) use made-up data only.
 
+## Bot menu and thinking level
+
+A tap on the bot's portrait in the middle of the chat's bottom bar opens the bot menu (`WatchBotMenuView`): a small
+portrait, the name, a **Model** row and a **Thinking** row, in small type. The Model list holds only the models starred
+on the iPhone (`ModelPrefs.favorites`, sent as `WatchAccount.models`), plus the chat's own model when it isn't one of
+them. The Thinking row opens the full-screen gauge (`WatchThinkingGauge`): an arc of square controls from the lower
+left to the lower right. Only the first lit is Off; all of them lit is the model's top level; the path between the lit
+controls glows and carries a slow light. A finger on the arc or the Digital Crown moves it, each level plays a haptic,
+the level's name sits under the arc and the round check in the middle keeps it. Reduce Motion turns off the glow, the
+running light and the springs (a short fade remains).
+
+Which levels the gauge shows comes from the picked model: the gateway catalog's `reasoning_efforts` (Off first when the
+model `can_disable_reasoning`; unknown counts as yes). When the catalog doesn't list levels, the whole scale (Off,
+Minimal, Low, Medium, High, Extra High, Max, Ultra) is shown, as the iPhone's menu does. A model that doesn't think
+has no gauge ("Not on this model"). Changing the model keeps the level when the new model takes it, else the nearest.
+
+The watch doesn't write to the gateway itself: model and level go to the iPhone in a WatchConnectivity message
+(`WatchRelaySettings`), the iPhone changes the bot's chat the way its own model menu does (`ShareSender`) and answers
+with the state. When the iPhone is out of reach, the chat isn't known on the iPhone yet, or the gateway is slow, the
+menu says so in a sentence and nothing changes. DEBUG: `-WatchDemoScreen botMenu|thinkingGauge`, `-WatchThinking
+<level>`, `-WatchGaugeDemo` (the simulator can't turn the Crown, so the demo calls the same `select(_:)` the Crown does).
+
 ## Dictation setting on the watch
 
 The watch's Settings (a small glass gear in the bots list's bottom-trailing corner) has one row, Dictation: Hermes or

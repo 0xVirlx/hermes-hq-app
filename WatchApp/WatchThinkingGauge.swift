@@ -231,7 +231,27 @@ struct WatchThinkingGauge: View {
             focused = true
         }
         .accessibilityElement(children: .contain)
+        #if DEBUG
+        .task { await demoCrown() }
+        #endif
     }
+
+    #if DEBUG
+    /// DEBUG `-WatchGaugeDemo`: the simulator can't turn the Digital Crown, so this walks the gauge through `select(_:)`
+    /// (the very call the Crown makes) from Off to the top and back down, then keeps the level: for the recordings.
+    private func demoCrown() async {
+        guard ProcessInfo.processInfo.arguments.contains("-WatchGaugeDemo"), levels.count > 1 else { return }
+        let top = levels.count - 1
+        let walk = Array(0...top) + Array((0..<top).reversed()) + Array(0...(top / 2))
+        try? await Task.sleep(for: .seconds(2))
+        for next in walk {
+            select(next)
+            try? await Task.sleep(for: .seconds(0.8))
+        }
+        try? await Task.sleep(for: .seconds(0.8))
+        accept()
+    }
+    #endif
 
     private func arcLayer(side: CGFloat, radius: CGFloat) -> some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !flowing)) { timeline in
