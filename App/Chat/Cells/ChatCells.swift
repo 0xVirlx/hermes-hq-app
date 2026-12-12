@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 
 // Table cells for the chat. Every frame comes from the precomputed `RowLayout` (no Auto Layout inside cells), and each
@@ -12,6 +13,7 @@ import UIKit
     func chatCellToggleFiles(rowId: String)
     func chatCellOpenStep(rowId: String, index: Int)
     func chatCellOpen(url: URL)
+    func chatCellOpenVideo(url: URL?, ref: MediaRef, startTime: CMTime?)
     func chatCellOpenPhoneResult(_ result: PhoneResultCard, sentAt: Date?)
     func chatCellOpenModelFallback(_ detail: ModelFallbackRow.Detail)
     func chatCellRunFallbackCommand(_ command: String)
@@ -63,6 +65,7 @@ extension ChatCellDelegate {
     func chatCellShowLiveSteps() {}
     func chatCellOpenTable(_ table: MarkdownTable) {}
     func chatCellOpenMermaid(_ diagram: MermaidDiagram) {}
+    func chatCellOpenVideo(url: URL?, ref: MediaRef, startTime: CMTime?) {}
     func chatCellOpenPhoneResult(_ result: PhoneResultCard, sentAt: Date?) {}
     func chatCellOpenModelFallback(_ detail: ModelFallbackRow.Detail) {}
     func chatCellRunFallbackCommand(_ command: String) {}
@@ -360,7 +363,7 @@ final class BubbleShapeView: UIView {
     /// [bubble-card] Picked, a reply in the theme's own colour, and chats show a background (with none there is no
     /// picture for a card to soften: the bubble is solid).
     private var wantsCard: Bool {
-        allowsGlass && !plainReply && ThemeTable.bubbleStyle == .card && fill == ChatPalette.botBubble && Backdrop.chats.shows
+        allowsGlass && !plainReply && ThemeTable.bubbleStyle == .card && fill == ChatPalette.botBubble && Backdrop.chats.showsPicture
     }
 
     private var wantsGlass: Bool { allowsGlass && GlassBubbles.applies && !plainReply }
@@ -506,7 +509,7 @@ final class BubbleShapeView: UIView {
         let tint = GlassBubbles.tint(fill.resolvedColor(with: traitCollection), mine: mine, increaseContrast: contrast,
                                      replyTint: ownTint.map { CGFloat($0) },
                                      ink: (mine ? ChatPalette.meText : ChatPalette.label).resolvedColor(with: traitCollection),
-                                     page: HQPalette.page.resolvedColor(with: traitCollection), overPicture: Backdrop.chats.shows)
+                                     page: HQPalette.page.resolvedColor(with: traitCollection), overPicture: Backdrop.chats.showsPicture)
         if tint != glassTint || view.effect == nil {
             glassTint = tint
             let effect = UIGlassEffect(style: .regular)
@@ -657,9 +660,10 @@ final class BubbleShapeView: UIView {
         #if targetEnvironment(macCatalyst)
         // [mac-inside-glass] [type-mac-light] On Mac default/glass canvases, bot replies take a whisper-light fill with
         // no heavy box outline (Increase Contrast falls through below to keep its accessibility edge).
+        // [portal] Not in Portal, under Nous or Hermes Portal alike: a boxed reply there is its `botBubble` token.
         let macDefaultBot = isBot && !highContrast && !themeSet.state.highContrast && (
             (traitCollection[MacGlassCanvasTrait.self] && MacGlassShell.clearCanvas(traitCollection))
-            || themeSet.isDefaultSkin
+            || themeSet.usesDefaultNeutrals
         )
         if macDefaultBot {
             shapeLayer.fillColor = MacGlassShell.replyFrostColor.resolvedColor(with: traitCollection).cgColor
@@ -672,7 +676,8 @@ final class BubbleShapeView: UIView {
         #else
         // [type-mac-light] On iOS/iPad default skins at normal contrast, bot replies use the same whisper-light
         // borderless fill as Mac (Increase Contrast falls through below to keep its accessibility edge).
-        if isBot && !highContrast && !themeSet.state.highContrast && themeSet.isDefaultSkin {
+        // [portal] Not in Portal: a boxed reply there is its `botBubble` token.
+        if isBot && !highContrast && !themeSet.state.highContrast && themeSet.usesDefaultNeutrals {
             shapeLayer.fillColor = ChatPalette.whisperBotBubble.resolvedColor(with: traitCollection).cgColor
             shapeLayer.lineWidth = 0
             shapeLayer.strokeColor = nil
@@ -833,7 +838,7 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         bubble.addGestureRecognizer(tap)
         bubble.isAccessibilityElement = true
         #if !targetEnvironment(macCatalyst)
-        // Swipe to Reply (a bot's bubble): the Mac has Reply in the hold menu instead.
+        // Swipe to Reply: the Mac has Reply in the hold menu instead.
         replyPan.addTarget(self, action: #selector(replyPanned(_:)))
         replyGate.cell = self
         replyPan.delegate = replyGate
@@ -885,6 +890,7 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
                 v.onExpandTable = { [weak self] table in self?.delegate?.chatCellOpenTable(table) }   // [transcript] L309
                 v.onExpandMermaid = { [weak self] diagram in self?.delegate?.chatCellOpenMermaid(diagram) }
                 v.onOpenLink = { [weak self] url in self?.delegate?.chatCellOpen(url: url) }           // [transcript] link chip
+                v.onOpenVideo = { [weak self] url, ref, time in self?.delegate?.chatCellOpenVideo(url: url, ref: ref, startTime: time) }
             }
             bubble.insertSubview(v, belowSubview: timeLabel)
             blockViews.append(v)
@@ -1155,6 +1161,7 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         #endif
         for v in blockViews { v.setStreaming(false, key: "") }
         mediaView.prepareForReuse()                                                                // [attachments]
+        for v in blockViews { v.prepareForReuse() }
         timeLabel.alpha = 1
         #if targetEnvironment(macCatalyst)
         endSelection()
@@ -1355,7 +1362,8 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { textSelector?.clear(resign: false) }   // the keyboard went elsewhere (the composer, a list)
+        // The inline reply field must not lose its bar when it takes the keyboard from this cell.
+        if resigned, SelectionQuoteBar.current == nil { textSelector?.clear(resign: false) }
         return resigned
     }
     #endif
@@ -1365,25 +1373,27 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
     private let replyPan = UIPanGestureRecognizer()
     /// The pan's own delegate: the cell is already its table's gesture delegate, and UIKit's super doesn't answer these.
     private let replyGate = ReplySwipeGate()
-    /// The arrow at the author's screen edge that the row uncovers as it slides inward, made on first use. It sits in
+    /// The arrow at the screen edge that the row uncovers as it slides, made on first use. It sits in
     /// the cell (which stays put), not the sliding contentView, so it is always on screen.
     private var replyIcon: UIView?
+    /// Active swipe direction for the current pull (`+1` right, `-1` left).
+    private var replyDirection: CGFloat = 1
     /// Past the threshold: letting go begins the reply (the haptic marks each crossing).
     private var replyArmed = false
     private static let replyThreshold: CGFloat = 72
     private static let replyIconSide: CGFloat = MacIdiom.pt(34)
 
-    /// The row slid `dx` (≥ 0) inward, finger for finger. It shifts the contentView's bounds, not its transform:
-    /// the cell re-lays out its contentView's frame on every pass, which wipes out a translation in the transform.
+    /// The row slid `dx` (≥ 0) along `replyDirection`, finger for finger. It shifts the contentView's bounds, not its
+    /// transform: the cell re-lays out its contentView's frame on every pass, which wipes out a transform translation.
     private func setReplyOffset(_ dx: CGFloat) {
-        slideLeft = -dx * ReplySwipe.direction(mine: mine)
+        slideLeft = -dx * replyDirection
         guard let icon = replyIcon else { return }
-        // Grows and slides in from the edge as the pull nears the threshold, then pops and fills once armed.
+        // Grows and slides in from the uncovered edge as the pull nears the threshold, then pops and fills once armed.
         let progress = min(1, dx / Self.replyThreshold)
         let scale = replyArmed ? 1.12 : 0.5 + 0.5 * progress
         icon.alpha = progress
         icon.transform = CGAffineTransform(scaleX: scale, y: -scale)
-            .translatedBy(x: -ReplySwipe.direction(mine: mine) * (1 - progress) * 24, y: 0)
+            .translatedBy(x: -replyDirection * (1 - progress) * 24, y: 0)
     }
 
     private func setReplyArmedLook(_ armed: Bool) {
@@ -1405,8 +1415,9 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         }
     }
 
-    /// The arrow at the author's edge, level with the finger (made on first use), at rest before the pull.
-    private func placeReplyIcon(fingerY: CGFloat) {
+    /// The arrow at the uncovered edge, level with the finger (made on first use), at rest before the pull.
+    private func placeReplyIcon(fingerY: CGFloat, direction: CGFloat) {
+        replyDirection = direction
         let side = Self.replyIconSide
         let icon = replyIcon ?? {
             let made = ReplyArrowView(side: side)
@@ -1418,21 +1429,22 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
             return made
         }()
         setReplyArmedLook(false)
-        // At the leading edge, level with the finger but kept on the bubble (a tall reply may be mostly off
+        // At the uncovered edge, level with the finger but kept on the bubble (a tall reply may be mostly off
         // screen). The cell is flipped with its table, so the icon is flipped back (in setReplyOffset).
         icon.transform = .identity
         let frame = bubble.convert(bubble.bounds, to: self)
         let y = min(max(fingerY, frame.minY + side / 2), frame.maxY - side / 2)
-        let x = mine ? bounds.width - max(safeAreaInsets.right, 0) - 20 - side : max(safeAreaInsets.left, 0) + 20
+        let x = direction < 0 ? bounds.width - max(safeAreaInsets.right, 0) - 20 - side : max(safeAreaInsets.left, 0) + 20
         icon.frame = CGRect(x: x, y: y - side / 2, width: side, height: side)
         replyArmed = false
         setReplyOffset(0)
     }
 
     #if DEBUG
-    /// [glass-phone] Screenshots: the row held `pull` points inward as a finger would hold it (armed past 72 pt).
+    /// [glass-phone] Screenshots: the row held `pull` points along its reply swipe direction (armed past 72 pt).
     func debugHoldReplySwipe(pull: CGFloat) {
-        placeReplyIcon(fingerY: bubble.convert(CGPoint(x: 0, y: bubble.bounds.midY), to: self).y)
+        placeReplyIcon(fingerY: bubble.convert(CGPoint(x: 0, y: bubble.bounds.midY), to: self).y,
+                       direction: ReplySwipe.direction(mine: mine))
         replyArmed = pull >= Self.replyThreshold
         setReplyArmedLook(replyArmed)
         setReplyOffset(pull)
@@ -1443,10 +1455,13 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
     @objc private func replyPanned(_ gr: UIPanGestureRecognizer) {
         switch gr.state {
         case .began:
-            placeReplyIcon(fingerY: gr.location(in: self).y)
+            let dir = ReplySwipe.activeDirection(mine: mine, velocityX: gr.velocity(in: self).x)
+                ?? ReplySwipe.activeDirection(mine: mine, velocityX: gr.translation(in: self).x)
+                ?? ReplySwipe.direction(mine: mine)
+            placeReplyIcon(fingerY: gr.location(in: self).y, direction: dir)
         case .changed:
             // The whole row follows the thumb, all the way off the screen if it's pulled that far.
-            let pull = ReplySwipe.pull(mine: mine, translationX: gr.translation(in: self).x, width: bounds.width)
+            let pull = ReplySwipe.pull(direction: replyDirection, translationX: gr.translation(in: self).x, width: bounds.width)
             let armed = pull >= Self.replyThreshold
             if armed != replyArmed {
                 replyArmed = armed
@@ -1468,8 +1483,24 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         }
     }
 
-    /// Inward on the bubble only: blank transcript space keeps timestamp peek, vertical drags keep scrolling.
+    /// The enclosing navigation controller (so swipe-to-reply yields if an interactive Back pop is already active).
+    private var owningNavigationController: UINavigationController? {
+        var responder: UIResponder? = next
+        while let current = responder {
+            if let nav = current as? UINavigationController { return nav }
+            if let vc = current as? UIViewController, let nav = vc.navigationController { return nav }
+            responder = current.next
+        }
+        return nil
+    }
+
+    /// On the bubble only: blank transcript space keeps Back swipe and timestamp peek, vertical drags keep scrolling.
     fileprivate func replyShouldBegin() -> Bool {
+        if let nav = owningNavigationController {
+            let active: Set<UIGestureRecognizer.State> = [.began, .changed]
+            if let pop = nav.interactivePopGestureRecognizer, active.contains(pop.state) { return false }
+            if let contentPop = nav.interactiveContentPopGestureRecognizer, active.contains(contentPop.state) { return false }
+        }
         let location = replyPan.location(in: self)
         let translation = replyPan.translation(in: self)
         return claimsReplySwipe(at: CGPoint(x: location.x - translation.x, y: location.y - translation.y),
@@ -1481,17 +1512,42 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         ReplySwipe.canBegin(mine: mine, velocity: velocity,
                             insideBubble: bubble.bounds.contains(convert(point, to: bubble)),
                             canReply: delegate?.chatCellCanReply(rowId: rowId) == true,
-                            windowX: convert(point, to: window).x)
+                            windowX: convert(point, to: window).x,
+                            safeLeading: window?.safeAreaInsets.left ?? 0)
     }
 
-    /// A code block or table that scrolls sideways keeps its own drag.
+    /// A code block or table that scrolls sideways keeps its own drag; the narrow leading strip belongs to edge Back.
     fileprivate func replyShouldReceive(_ touch: UITouch) -> Bool {
+        #if !targetEnvironment(macCatalyst)
+        if let window, touch.location(in: window).x <= window.safeAreaInsets.left + ReplySwipe.leadingEdgeMargin {
+            return false
+        }
+        #endif
         guard bubble.bounds.contains(touch.location(in: bubble)) else { return false }
         var view = touch.view
         while let v = view, v !== contentView {
             if let scroll = v as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1 { return false }
+            if v is UISlider { return false }
             view = v.superview
         }
+        return true
+    }
+
+    /// Yields to screen-edge gestures (interactive edge Back and the right-edge chats drawer),
+    /// while letting eligible bubble swipes take precedence over full-width content Back swipe.
+    fileprivate func replyShouldRequireFailure(of other: UIGestureRecognizer) -> Bool {
+        if let nav = owningNavigationController {
+            if other === nav.interactiveContentPopGestureRecognizer { return false }
+            if other === nav.interactivePopGestureRecognizer { return true }
+        }
+        return other is UIScreenEdgePanGestureRecognizer
+    }
+
+    /// Takes precedence over full-width content Back swipe when a swipe starts on an eligible bubble.
+    fileprivate func replyShouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool {
+        guard let nav = owningNavigationController,
+              other === nav.interactiveContentPopGestureRecognizer,
+              other !== nav.interactivePopGestureRecognizer else { return false }
         return true
     }
 
@@ -1558,18 +1614,33 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
     }
 }
 
-/// Shared routing for reply and timestamp gestures: pull a bubble toward the centre to quote it.
+/// Shared routing for reply and timestamp gestures: swipe right on any message (or left on your own) to quote it.
 enum ReplySwipe {
-    static func direction(mine: Bool) -> CGFloat { mine ? -1 : 1 }
+    /// Leading strip reserved for iOS's interactive edge Back swipe before a bubble swipe can claim Reply.
+    static let leadingEdgeMargin: CGFloat = 20
 
-    static func pull(mine: Bool, translationX: CGFloat, width: CGFloat) -> CGFloat {
-        min(max(0, translationX * direction(mine: mine)), width)
+    static func direction(mine: Bool) -> CGFloat { 1 }
+
+    /// Active direction (`+1` right, `-1` left) for a drag with horizontal velocity `velocityX`, or `nil` if unsupported.
+    static func activeDirection(mine: Bool, velocityX: CGFloat) -> CGFloat? {
+        if velocityX > 0 { return 1 }
+        if mine && velocityX < 0 { return -1 }
+        return nil
     }
 
-    static func canBegin(mine: Bool, velocity: CGPoint, insideBubble: Bool, canReply: Bool, windowX: CGFloat) -> Bool {
-        // The left screen edge belongs to navigation's interactive Back gesture.
-        insideBubble && canReply && windowX > 24 && velocity.x * direction(mine: mine) > 0
-            && abs(velocity.x) > abs(velocity.y) * 1.5
+    static func pull(direction: CGFloat, translationX: CGFloat, width: CGFloat) -> CGFloat {
+        min(max(0, translationX * direction), width)
+    }
+
+    static func pull(mine: Bool, translationX: CGFloat, width: CGFloat) -> CGFloat {
+        pull(direction: direction(mine: mine), translationX: translationX, width: width)
+    }
+
+    static func canBegin(mine: Bool, velocity: CGPoint, insideBubble: Bool, canReply: Bool,
+                         windowX: CGFloat, safeLeading: CGFloat = 0) -> Bool {
+        guard insideBubble && canReply && windowX > safeLeading + leadingEdgeMargin,
+              activeDirection(mine: mine, velocityX: velocity.x) != nil else { return false }
+        return abs(velocity.x) > abs(velocity.y) * 1.5
     }
 
     static func canPeek(velocity: CGPoint, claimsReply: Bool) -> Bool {
@@ -1638,6 +1709,14 @@ private final class ReplySwipeGate: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gr: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         cell?.replyShouldReceive(touch) ?? false
+    }
+
+    func gestureRecognizer(_ gr: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+        cell?.replyShouldRequireFailure(of: other) ?? false
+    }
+
+    func gestureRecognizer(_ gr: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        cell?.replyShouldBeRequiredToFail(by: other) ?? false
     }
 }
 
@@ -2360,6 +2439,8 @@ final class ChatLineCell: ChatBaseCell {
     private let retry = RetryCapsule()
     /// [Mac AAA 2026-11-16] The tappable line's words as drawn, for the Mac's hover (its target is wider and taller).
     private let tapPlate = UIView()
+    /// [openclaw-chat] The reply arrow before "Replying to …", made on first use.
+    private var glyph: UIImageView?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -2422,9 +2503,14 @@ final class ChatLineCell: ChatBaseCell {
         text.frame = l.frame
         text.set(layout: l.text)
         text.alpha = 1
-        placeBacking(Self.wordsFrame(l).insetBy(dx: -dp(8), dy: -dp(3)), radius: 12)
+        // [openclaw-chat] "Replying to …" and the source line stand on the pill too, the arrow inside it.
+        var words = Self.wordsFrame(l)
+        if let frame = l.glyphFrame { words = words.union(frame) }
+        placeBacking(words.insetBy(dx: -dp(8), dy: -dp(3)), radius: 12)
         text.traitOverrides[PillInkTrait.self] = showsBacking   // [backdrop] its grey words in strong ink on the pill
+        configureGlyph(l.glyphFrame)
         accessibilityLabel = l.text.text.string
+        if case .contextLine(let line) = row.kind { accessibilityLabel = line.words }
         accessibilityCustomActions = linkActions(l.text.text)
         if let capsule = l.retryFrame, let target = l.retryTap {
             retry.isHidden = false
@@ -2454,6 +2540,27 @@ final class ChatLineCell: ChatBaseCell {
             accessibilityHint = nil
             accessibilityIdentifier = nil
         }
+    }
+
+    /// [openclaw-chat] The reply arrow at `frame`, in the line's own ink (strong on the pill); hidden without one.
+    private func configureGlyph(_ frame: CGRect?) {
+        guard let frame else {
+            glyph?.isHidden = true
+            return
+        }
+        let view = glyph ?? {
+            let made = UIImageView()
+            made.contentMode = .scaleAspectFit
+            made.isAccessibilityElement = false
+            contentView.addSubview(made)
+            glyph = made
+            return made
+        }()
+        view.isHidden = false
+        view.frame = frame
+        view.tintColor = showsBacking ? ChatPalette.label : ChatPalette.label2   // as `ChatPalette.lineInk` reads
+        view.image = UIImage(systemName: "arrowshape.turn.up.left",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: frame.height * 0.8, weight: .medium))
     }
 
     /// [backdrop] Where the line's words are drawn: its frame spans the chat, and TextKit places them in it (centred,
@@ -2574,7 +2681,7 @@ final class ChatErrorCell: ChatBaseCell, UIContextMenuInteractionDelegate {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        styleChatCard(card, radius: HQShape.radius(14, .card))
+        styleChatCard(card, radius: HQShape.radius(14, .surface))
         contentView.addSubview(card)
         glyph.fillColor = nil
         glyph.lineWidth = 1.8
@@ -2624,7 +2731,7 @@ final class ChatErrorCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         card.addInteraction(UIContextMenuInteraction(delegate: self))
         card.isAccessibilityElement = false
         registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self]) { (cell: ChatErrorCell, _) in
-            cell.styleChatCard(cell.card, radius: HQShape.radius(14, .card))
+            cell.styleChatCard(cell.card, radius: HQShape.radius(14, .surface))
             cell.glyph.strokeColor = ChatPalette.alertRed.resolvedColor(with: cell.traitCollection).cgColor
         }
     }
@@ -2635,7 +2742,7 @@ final class ChatErrorCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         super.configure(row, layout: layout)
         guard case .error(let e) = layout.content else { return }
         card.frame = e.cardFrame
-        styleChatCard(card, radius: HQShape.radius(14, .card))
+        styleChatCard(card, radius: HQShape.radius(14, .surface))
         CATransaction.begin(); CATransaction.setDisableActions(true)
         glyph.frame = e.glyphFrame
         glyph.strokeColor = ChatPalette.alertRed.resolvedColor(with: traitCollection).cgColor
@@ -3169,7 +3276,7 @@ final class ChatActionsCell: ChatBaseCell {
     @objc private func copyTapped() {
         UIPasteboard.general.string = copyText
         Haptics.play(.success)
-        HQToast.copied(over: self)   // [toast] the one "Copied" (the button's check stays as its own answer)
+        ChatTapCopy.acknowledge(over: self, localCheck: true)
         copyButton.hqBlurMorph { [weak self] in self?.setGlyph("checkmark") }
         copyButton.accessibilityLabel = "Copied"
         restore?.cancel()
@@ -3187,8 +3294,16 @@ enum ChatTapCopy {
     static func copy(_ text: String, from block: BlockView) {
         UIPasteboard.general.string = text
         Haptics.play(.success)
-        block.showCopied()
-        HQToast.copied(over: block)
+        acknowledge(over: block, localCheck: block.showCopied())
+    }
+
+    /// During Undo, keep feedback beside the copied content wherever it has a visible Copy button.
+    static func acknowledge(over view: UIView, localCheck: Bool) {
+        if localCheck, HQToast.recovery(in: view) != nil {
+            HQAnnounce.say("Copied")
+        } else {
+            HQToast.copied(over: view)
+        }
     }
 }
 

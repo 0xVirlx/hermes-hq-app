@@ -51,7 +51,8 @@ extension LiveChatSession {
     /// Off screen: once the queue is out (or parked by a refusal), the last reply ended and no /btw or /bg is still out,
     /// the chat stops listening and the app model lets it go. A parked remainder waits in the stash for the next open.
     func endAwayDrainIfDone() {
-        guard drainingAway, !observing, queuedMessages.isEmpty || isQueueParked, !turn.busy, !voiceHold,   // [talk] voiceHold
+        guard drainingAway, !observing, typedSteerCount == 0, submittingQueueId == nil,
+              queuedMessages.isEmpty || isQueueParked, !turn.busy, !voiceHold,   // [talk] voiceHold
               !threadHold, !sideTasksOut() else { return }   // [threads] threadHold
         AppLog.trace("chat", "off-screen drain done \(logIds): queued=\(queuedMessages.count) parked=\(isQueueParked); stops listening")
         drainingAway = false
@@ -77,6 +78,7 @@ extension LiveChatSession {
     /// chat opens), never lost (04 §2.4.1).
     func returnWordsToDraft(_ text: String) {
         guard !observing, !ChatText.trimmed(text).isEmpty else { return }
+        guard !CardWire.isAnswer(text) else { return }   // [cards] never a card's wire words: sent, they'd answer it again
         AppLog.trace("send", "refused send's words saved to \(logIds)'s draft (off screen)")
         AttachmentCenter.existing(account.id)?.returnToDraft(draftScope, profile: profile, text: text, attachments: [], setTextIfEmpty: true)
     }

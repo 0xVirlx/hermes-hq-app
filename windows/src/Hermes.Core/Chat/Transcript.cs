@@ -1,7 +1,11 @@
 using System.Text.Json.Nodes;
+using Hermes.Core.Asks;
 using Hermes.Core.Attachments;
+using Hermes.Core.Drafts;
 using Hermes.Core.Model;
 using Hermes.Core.Rpc;
+using Hermes.Core.Shopping;
+using Hermes.Core.Travel;
 
 namespace Hermes.Core.Chat;
 
@@ -9,7 +13,14 @@ namespace Hermes.Core.Chat;
 /// calls it from one place. Every change replaces the touched message with a new value (bumped Revision).
 public sealed class Transcript
 {
-    private readonly List<ChatMessage> _messages = [];
+    // All readers and structural mutations pass through this boundary. Consecutive deltas
+    // need only append to the live part, never copy a growing immutable string per token.
+    private readonly List<ChatMessage> _rows = [];
+    private List<ChatMessage> _messages { get { FlushDeltas(); return _rows; } }
+    private System.Text.StringBuilder? _pending;
+    private string? _pendingId;
+    private bool _reasoning;
+    private int _revisions;
     private string? _liveId;          // the bubble deltas go into
     private bool _sealed;             // message.interim sealed it; the next delta opens a new bubble
     private bool _stopped;            // after Stop: drop stream frames until the next send
@@ -19,6 +30,7 @@ public sealed class Transcript
     // [WIN-PROBLEM-CARD-REST] The send (its bubble's local id) still uploading and attaching its photos and files
     // (93f984bb1 LiveChatSession `turn.preparingSendId`): it has no turn on the gateway yet.
     private string? _preparingId;
+    public bool Preparing => _preparingId != null;
     // Stop's reply belongs to one prompt, not the latest assistant in a later turn. Keep it in memory until the
     // session closes; even an authoritative page can lag (or never contain the interrupted partial).
     private sealed class InterruptedTurn(ChatMessage anchor, List<ChatMessage> replies, long? precedingRow)
@@ -49,7 +61,7 @@ public sealed class Transcript
         // A lost send's restored bubble is not kept here: the chat puts it back where it was said after the page
         // (ChatSession.RestoreLostSends), not at the end.
         var tail = _messages.Where(m =>
-            (m.Id.StartsWith("local-") && (Busy || m.Error != null
+            (m.Id.StartsWith("local-") && (Busy || m.Error != null || _steers.ContainsKey(m.Id)
                     || m.Id.StartsWith(LocalRowPrefix, StringComparison.Ordinal)
                     || m.Id.StartsWith(ProviderWait.NoticeIdPrefix, StringComparison.Ordinal))
                 && !m.Id.StartsWith(LostPrefix, StringComparison.Ordinal)
@@ -66,7 +78,7 @@ public sealed class Transcript
             && PluginCardKey(card) is { Length: > 0 } k && storedCardKeys.Contains(k));
         static bool IsStoredUserOrRefused(ChatMessage m) =>
             m.Role == Role.User || (m.Role == Role.System && m.ContentRefusedNotice != null);
-        if (Busy && tail.FirstOrDefault(m => m.Role == Role.User) is { } localUser
+        if (Busy && tail.FirstOrDefault(m => m.Role == Role.User && m.Error == null && !_steers.ContainsKey(m.Id)) is { } localUser
             && page.LastOrDefault(IsStoredUserOrRefused) is { } storedUser
             && (localUser.RowId is { } userRow ? storedUser.RowId == userRow
                 : storedUser.Text == localUser.Text && !_interruptedTurns.Any(t => t.Anchor.Id == storedUser.Id
@@ -75,7 +87,7 @@ public sealed class Transcript
         // [WIN-INFLIGHT-GRAFT] The gateway's running or queued prompt, grafted in before it was stored: the page's own
         // row takes its place once the page holds it (the Mac's TranscriptMerge graft by words, 03 §4.5).
         var recentUsers = page.TakeLast(8).Where(IsStoredUserOrRefused).Select(m => SentTitles.Flat(m.Text)).ToHashSet();
-        tail.RemoveAll(m => (m.Id.StartsWith(InflightPrefix, StringComparison.Ordinal) || m.Id.StartsWith(QueuedPrefix, StringComparison.Ordinal))
+        tail.RemoveAll(m => m.Error == null && (m.Id.StartsWith(InflightPrefix, StringComparison.Ordinal) || m.Id.StartsWith(QueuedPrefix, StringComparison.Ordinal))
             && recentUsers.Contains(SentTitles.Flat(m.Text)));
         _endedAway.Clear();
         foreach (var turn in _interruptedTurns)
@@ -195,9 +207,10 @@ public sealed class Transcript
     public ChatMessage AddLocalUser(string text) => AddLocalUser(text, []);
 
     /// Your bubble with its photos and files first (attachments: the tray's, from this PC's own copies).
-    public ChatMessage AddLocalUser(string text, IReadOnlyList<ChatPart> attachments)
+    public ChatMessage AddLocalUser(string text, IReadOnlyList<ChatPart> attachments, string? queueId = null)
     {
-        var m = new ChatMessage($"local-user-{++_localSeq}", Role.User, [.. attachments, new TextPart(text)], DateTimeOffset.Now,
+        var id = queueId != null ? "local-user-" + queueId : $"local-user-{++_localSeq}";
+        var m = new ChatMessage(id, Role.User, [.. attachments, new TextPart(text)], DateTimeOffset.Now,
             IsPending: true);
         _messages.Add(m);
         _stopped = false;
@@ -294,6 +307,9 @@ public sealed class Transcript
 
     /// Session resume snapshot: a turn already running server-side.
     public void AdoptRunning(bool running) { if (running) { Busy = true; _stopped = false; } }
+
+    /// A resumed queue can start a new reply without a local send to lift the Stop.
+    internal void ResumeQueue() => _stopped = false;
 
     // ------------------------------------------------------------------ [WIN-INFLIGHT-GRAFT] the gateway's snapshot
 
@@ -616,22 +632,51 @@ public sealed class Transcript
         if (chunk.Length == 0) return;
         Busy = true;
         Status = null;
-        Update(Live(), m =>
-        {
-            var parts = m.Parts.ToList();
-            if (parts.Count > 0 && reasoning && parts[^1] is ReasoningPart r) parts[^1] = new ReasoningPart(r.Text + chunk);
-            else if (parts.Count > 0 && !reasoning && parts[^1] is TextPart t) parts[^1] = new TextPart(t.Text + chunk);
-            else parts.Add(reasoning ? new ReasoningPart(chunk) : new TextPart(chunk));
-            return m with { Parts = parts };
-        });
+        var id = Live();
+        if (_pendingId != id || _reasoning != reasoning) FlushDeltas();
+        _pendingId = id;
+        _reasoning = reasoning;
+        (_pending ??= new()).Append(chunk);
+        _revisions++;
     }
+
+    private void FlushDeltas()
+    {
+        if (_pending == null) return;
+        var i = _rows.FindLastIndex(m => m.Id == _pendingId);
+        if (i >= 0)
+        {
+            var m = _rows[i];
+            var parts = m.Parts.ToList();
+            var chunk = _pending.ToString();
+            if (parts.Count > 0 && _reasoning && parts[^1] is ReasoningPart r) parts[^1] = new ReasoningPart(r.Text + chunk);
+            else if (parts.Count > 0 && !_reasoning && parts[^1] is TextPart t) parts[^1] = new TextPart(t.Text + chunk);
+            else parts.Add(_reasoning ? new ReasoningPart(chunk) : new TextPart(chunk));
+            _rows[i] = m with { Parts = parts, Revision = m.Revision + _revisions };
+        }
+        _pending = null;
+        _pendingId = null;
+        _revisions = 0;
+    }
+
+    private static JsonNode? ToolArgsNode(JsonNode? p) => p.Get("args") ?? p.Get("arguments") ?? p.Get("input");
+
+    private static string? WholeCardArgsJson(string name, JsonNode? rawArgs) =>
+        HistoryFold.WholeCardArgsJson(name, rawArgs);
 
     private void ToolStart(JsonNode? p)
     {
         var id = p.Text("tool_id") ?? $"tool-{++_localSeq}";
-        var call = new ToolCall(id, p.Text("name") ?? "tool",
-            HistoryFold.ArgsText(p.Get("args")) ?? p.Text("args_text") ?? p.Text("preview") ?? p.Text("context"),
-            null, ToolState.Running, ArgsJson: HistoryFold.ArgsJson(p.Get("args")) ?? p.Text("args_text"));
+        var name = p.Text("name") ?? "tool";
+        var rawArgs = ToolArgsNode(p);
+        if (HistoryFold.UnwrapDeferredCall(name, rawArgs) is { } unwrapped)
+        {
+            name = unwrapped.Name;
+            rawArgs = unwrapped.Args;
+        }
+        var call = new ToolCall(id, name,
+            HistoryFold.ArgsText(rawArgs) ?? p.Text("args_text") ?? p.Text("preview") ?? p.Text("context"),
+            null, ToolState.Running, ArgsJson: WholeCardArgsJson(name, rawArgs) ?? p.Text("args_text"));
         Status = null;
         Update(Live(), m =>
         {
@@ -656,25 +701,41 @@ public sealed class Transcript
             var result = p.Get("result");
             var summary = p.Text("summary") ?? p.Text("result_text")
                 ?? HistoryFold.Summary(result is JsonValue ? J.AsString(result) : result?.ToJsonString());
+            var rawArgs = ToolArgsNode(p);
+            var effectiveName = call.Name;
+            if (effectiveName == "tool_call" && HistoryFold.UnwrapDeferredCall(effectiveName, rawArgs) is { } unwrapped)
+            {
+                effectiveName = unwrapped.Name;
+                rawArgs = unwrapped.Args;
+            }
+            var nextArgsJson = WholeCardArgsJson(effectiveName, rawArgs) ?? p.Text("args_text");
+            var argsJson = call.ArgsJson == null || (nextArgsJson != null && nextArgsJson.Length > call.ArgsJson.Length)
+                ? (nextArgsJson ?? call.ArgsJson)
+                : call.ArgsJson;
             var parts = m.Parts.ToList();
             parts[at] = new ToolPart(call with
             {
+                Name = effectiveName,
                 State = failed ? ToolState.Failed : ToolState.Done,
                 Summary = failed ? HistoryFold.Coerce(p.Get("error")) : summary,
                 DurationSeconds = p.Num("duration_s"),
-                ArgsText = call.ArgsText ?? HistoryFold.ArgsText(p.Get("args")),
-                ArgsJson = call.ArgsJson ?? HistoryFold.ArgsJson(p.Get("args")),
+                ArgsText = call.ArgsText ?? HistoryFold.ArgsText(rawArgs) ?? p.Text("args_text"),
+                ArgsJson = argsJson,
                 ResultText = HistoryFold.Bounded(failed ? HistoryFold.Coerce(p.Get("error"))
                     : result is JsonValue ? J.AsString(result) : result?.ToJsonString() ?? p.Text("result_text")),
             });
-            if (GeneratedImages.FromComplete(call.Id, call.Name, p, failed) is { } picture) parts[at] = picture;
+            if (GeneratedImages.FromComplete(call.Id, effectiveName, p, failed) is { } picture) parts[at] = picture;
             _messages[i] = m with { Parts = parts, Revision = m.Revision + 1 };
             return;
         }
     }
 
-    public void SetReactions(string id, IReadOnlyList<Hermes.Core.Transcripts.MessageReaction> reactions) =>
-        Update(id, m => m with { Reactions = reactions });
+    public void SetReactions(string id, IReadOnlyList<Hermes.Core.Transcripts.MessageReaction> reactions, long? reactionRow = null) =>
+        Update(id, m => m with
+        {
+            Reactions = reactions,
+            ReactionRow = reactionRow is { } row && row > 0 && row != m.RowId ? row : m.ReactionRow,
+        });
     // ------------------------------------------------------------------ [composer] steers and local rows
 
     /// Rows the composer adds that are never stored (slash output): kept across history reads.
@@ -694,7 +755,7 @@ public sealed class Transcript
             Update(sealedId, m => m with { IsStreaming = false });
             _sealed = true;
         }
-        var m = new ChatMessage($"local-user-steer-{++_localSeq}", Role.User, [new TextPart(shown)], DateTimeOffset.Now, IsPending: true);
+        var m = new ChatMessage($"local-user-steer-{Guid.NewGuid():N}", Role.User, [new TextPart(shown)], DateTimeOffset.Now, IsPending: true);
         _messages.Add(m);
         _steers[m.Id] = (sealedId, wasStreaming);
         return m.Id;
@@ -716,6 +777,13 @@ public sealed class Transcript
         var m = _messages[i];
         _messages.RemoveAt(i);
         _messages.Add(m with { IsPending = false, Revision = m.Revision + 1 });
+    }
+
+    /// Keep the correction available for Check without settling the original reply.
+    public void SteerUnconfirmed(string id)
+    {
+        Unseal(id);
+        Update(id, m => m with { IsPending = false, Error = ChatSession.UnconfirmedMark });
     }
 
     /// Not taken: the bubble goes, and the reply carries on in the bubble it was sealed out of.

@@ -111,11 +111,12 @@ nonisolated enum GatewayAddress {
     }
 
     /// `ws(s)://…/api/ws?profile=<p>&ticket=<t>` (spec 01 §10.1): wss iff the base is https; ticket last.
+    /// [ssh] A Hermes without a sign-in gate takes its token there instead (`LoopbackSession.socketItem`).
     static func socketURL(base: URL, profile: String, ticket: String) throws(GatewayFailure) -> URL {
         let http = try endpoint(base: base, path: "/api/ws")
         guard var parts = URLComponents(url: http, resolvingAgainstBaseURL: false) else { throw .invalidDestination }
         parts.scheme = base.scheme?.lowercased() == "https" ? "wss" : "ws"
-        parts.queryItems = [URLQueryItem(name: "profile", value: profile), URLQueryItem(name: "ticket", value: ticket)]
+        parts.queryItems = [URLQueryItem(name: "profile", value: profile), LoopbackSession.socketItem(ticket)]
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { throw .invalidDestination }
         return url
@@ -124,7 +125,7 @@ nonisolated enum GatewayAddress {
     // MARK: Transport policy (HermesTransportShared.swift)
 
     /// Plain http:// only on networks the user controls: loopback, RFC 1918, link-local, Tailscale (100.64/10,
-    /// fd7a:115c:a1e0::/48, *.ts.net), unique-local IPv6, .local, single-label and private-use names. A WireGuard or
+    /// fd7a:115c:a1e0::/48, *.ts.net), unique-local IPv6, localhost, .local, and private-use names. A WireGuard or
     /// other VPN's 10.x / 172.16–31.x / 192.168.x / fd… addresses are RFC 1918 or unique-local, so they are in.
     static func cleartextAllowed(host raw: String) -> Bool {
         let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
@@ -143,12 +144,12 @@ nonisolated enum GatewayAddress {
                 || (n[0] == 169 && n[1] == 254) || (n[0] == 100 && n[1] & 0xc0 == 64)
         }
         if host.allSatisfy({ $0.isNumber || $0 == "." }) { return false }
-        return host == "localhost" || !host.contains(".") || host.hasSuffix(".local") || host.hasSuffix(".ts.net")
+        return host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".ts.net")
             || privateNameSuffixes.contains(where: host.hasSuffix)
     }
 
     /// [own-vpn] Names that exist only on a network someone runs themselves (a home router's or a WireGuard VPN's own
-    /// DNS; tester Papy 2026-11-12, "old school WireGuard user"): `.home.arpa` (RFC 8375) and `.internal` are reserved
+    /// DNS; a tester, 2026-11-12, WireGuard user): `.home.arpa` (RFC 8375) and `.internal` are reserved
     /// for private use, and `.lan` is what home routers hand out and is not a public domain. None resolves on the
     /// internet, so plain http:// to one stays on that network, as with `.local`.
     static let privateNameSuffixes = [".home.arpa", ".internal", ".lan"]

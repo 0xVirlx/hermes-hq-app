@@ -92,7 +92,7 @@ nonisolated enum ConfigCopy {
         "fallback_providers": "Backup models to try, in order, if the default model fails.",
         "display.personality": "Default assistant style for new chats.",   // Mac polish #132: chats, not sessions
         "display.show_reasoning": "Show reasoning sections when the model provides them.",
-        "display.resume_last_session": "When on, Hermes HQ reopens your most recent chat when it starts. Turn it off to always start on the Bots list.",
+        "display.resume_last_session": "When on, HQ reopens your most recent chat when it starts. Turn it off to always start on the Bots list.",
         "desktop.repo_scan_enabled": "Scan folders on \(HostWord.phrase) for Git repositories to show in Projects.",
         "desktop.repo_scan_roots": "Folders to scan. Leave empty to scan the home folder.",
         "desktop.repo_scan_exclude_paths": "Folders (and everything in them) to skip during repository discovery.",
@@ -134,6 +134,10 @@ nonisolated enum ConfigCopy {
         "terminal.timeout": "How long a command can run before it is stopped.",
         "delegation.model": "Leave blank to use the main model.",
         "delegation.provider": "Leave blank to use the main model’s provider.",
+        "delegation.max_iterations": "Maximum tool-calling turns each subagent can take before stopping.",
+        "delegation.max_concurrent_children": "How many subagents can run at the same time.",
+        "delegation.child_timeout_seconds": "How long a subagent can run before it is stopped.",
+        "delegation.reasoning_effort": "How hard subagents think before answering, when a model route doesn’t override it.",
         // #105 (both): three look-alike switches on two pages; each says which one it is.
         "security.allow_private_urls": "Lets web tools reach addresses on your own network, like localhost. The browser has its own switch under Browser › Local & Private URLs.",
         "browser.allow_private_urls": "Lets the browser open addresses on your own network, like localhost. Web tools have their own switch under Safety › Privacy & Network.",

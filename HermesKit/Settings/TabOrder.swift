@@ -64,7 +64,8 @@ nonisolated enum TabChoice: Hashable, Sendable {
                                    "openclaw-skills", "openclaw-config", "openclaw-secrets", "openclaw-approvals", "openclaw-voice",
                                    "openclaw-models", "openclaw-search", "openclaw-plugins", "openclaw-mcp", "openclaw-memory",
                                    "openclaw-systems", "openclaw-custodian", "openclaw-meetings", "openclaw-profile", "openclaw-debug", "openclaw-live",
-                                   "openclaw-workboard", "openclaw-dreaming", "openclaw-skill-workshop", "openclaw-dashboards", "openclaw-activity", "openclaw-labs"]
+                                   "openclaw-workboard", "openclaw-dreaming", "openclaw-skill-workshop", "openclaw-dashboards", "openclaw-activity", "openclaw-labs",
+                                   "shopping", "openclaw-questions", "openclaw-memory-import"]
     /// [favorites-retired] A page that is gone → the page its stored tab (key or tag) now opens. Owner 2026-11-22: the
     /// Quick Actions page replaces Favorites.
     static let retired = ["favorites": "quick-actions"]
@@ -114,6 +115,8 @@ nonisolated enum TabChoice: Hashable, Sendable {
 
 nonisolated enum TabOrder {
     static let key = "hqn.tabOrder"
+    /// Per-gateway prefix (`hqn.tabOrder.<account.id>`): each gateway keeps its own bar / sidebar layout on this device.
+    static let accountPrefix = "hqn.tabOrder."
     static let didChange = Notification.Name("hqn.tabOrder.changed")
     /// The tabs before More. With More that is five, all the bar holds before iOS adds a More of its own.
     static let barLimit = 4
@@ -129,24 +132,69 @@ nonisolated enum TabOrder {
     }
     static let defaultTabs: [TabChoice] = HQTab.movable.map(TabChoice.main)
 
-    /// The tabs the bar shows, in its order (More not counted).
+    static func key(for accountId: String) -> String { accountPrefix + accountId }
+
+    /// The tabs the bar shows when no gateway is specified (the legacy global key).
     static var tabs: [TabChoice] {
-        get { tabs(in: .standard) }
-        set { if set(newValue, in: .standard) { NotificationCenter.default.post(name: didChange, object: nil) } }
+        get { tabs(for: nil, in: .standard) }
+        set { setTabs(newValue, for: nil) }
     }
 
     static func tabs(in defaults: UserDefaults) -> [TabChoice] {
-        guard let stored = defaults.array(forKey: key) else { return defaultTabs }
+        tabs(for: nil, in: defaults)
+    }
+
+    /// The tabs the bar shows for `accountId`, in its order (More not counted). Falls back to the legacy global key
+    /// (or `-hqn.tabOrder` launch argument) when this gateway has no layout of its own yet.
+    static func tabs(for accountId: String?, in defaults: UserDefaults = .standard) -> [TabChoice] {
+        let stored: [Any]?
+        if let accountId, !accountId.isEmpty, let accountStored = defaults.array(forKey: key(for: accountId)) {
+            stored = accountStored
+        } else {
+            stored = defaults.array(forKey: key)
+        }
+        guard let stored else { return defaultTabs }
         return normalized(stored.compactMap { $0 as? String }.compactMap(TabChoice.init(key:)))
+    }
+
+    /// Stores `tabs` for `accountId` in `.standard` and notifies observers when what the bar shows changed.
+    static func setTabs(_ tabs: [TabChoice], for accountId: String?) {
+        if set(tabs, for: accountId, in: .standard) {
+            NotificationCenter.default.post(name: didChange, object: accountId)
+        }
     }
 
     /// Stores `tabs` (the default is stored as nothing); answers whether what the bar shows changed.
     @discardableResult
     static func set(_ tabs: [TabChoice], in defaults: UserDefaults) -> Bool {
+        set(tabs, for: nil, in: defaults)
+    }
+
+    /// Stores `tabs` for `accountId` (as nothing when it matches `defaultTabs` and no legacy global key would shadow it);
+    /// answers whether what the bar shows for this gateway changed.
+    @discardableResult
+    static func set(_ tabs: [TabChoice], for accountId: String?, in defaults: UserDefaults = .standard) -> Bool {
         let next = normalized(tabs)
-        let before = self.tabs(in: defaults)
-        if next == defaultTabs { defaults.removeObject(forKey: key) } else { defaults.set(next.map(\.key), forKey: key) }
+        let before = self.tabs(for: accountId, in: defaults)
+        if let accountId, !accountId.isEmpty {
+            let accountKey = key(for: accountId)
+            if next == defaultTabs, defaults.object(forKey: key) == nil {
+                defaults.removeObject(forKey: accountKey)
+            } else {
+                defaults.set(next.map(\.key), forKey: accountKey)
+            }
+        } else {
+            if next == defaultTabs { defaults.removeObject(forKey: key) } else { defaults.set(next.map(\.key), forKey: key) }
+        }
         return next != before
+    }
+
+    /// Clears the legacy global tab order and every per-gateway tab order (for `-HQDebugResetTabs`).
+    static func resetAll(in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+        for existing in defaults.dictionaryRepresentation().keys where existing.hasPrefix(accountPrefix) {
+            defaults.removeObject(forKey: existing)
+        }
     }
 
     /// Each tab once, in the given order, at most `limit`; Bots leads when neither Bots nor Sessions is left (chats open
@@ -162,6 +210,28 @@ nonisolated enum TabOrder {
     /// Whether `tab` can be turned off: one of Bots and Sessions stays.
     static func canHide(_ tab: TabChoice, from tabs: [TabChoice]) -> Bool {
         tabs.contains(tab) && (!tab.isList || tabs.filter(\.isList).count > 1)
+    }
+
+    /// The editor and the bar need the same positions. OpenClaw has no shared Kanban/Artifacts tab and
+    /// builds just one chat list. A saved layout with only Bots uses its slot for Chats.
+    static func displayed(_ tabs: [TabChoice], openClaw: Bool) -> [TabChoice] {
+        guard openClaw else { return tabs }
+        let hasChats = tabs.contains(.main(.sessions))
+        return tabs.compactMap { tab in
+            if tab == .main(.workspace) { return nil }
+            if tab == .main(.bots) { return hasChats ? nil : .main(.sessions) }
+            return tab
+        }
+    }
+
+    /// Swap in place, keeping the remaining tabs in order and at least one list for opening chats.
+    static func replacing(_ old: TabChoice, with new: TabChoice, in tabs: [TabChoice]) -> [TabChoice]? {
+        guard let index = tabs.firstIndex(of: old), old != .main(.more),
+              TabChoice(key: new.key) == new, !tabs.contains(new),
+              new.isList || canHide(old, from: tabs) else { return nil }
+        var next = tabs
+        next[index] = new
+        return next
     }
 
     /// `items` as the bar shows them, by each one's tab tag: the shown tabs in `tabs` order, then More. A tab that is

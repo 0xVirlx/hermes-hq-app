@@ -72,14 +72,17 @@ nonisolated enum VoiceSettingsCatalog {
     static func numberProblem(key: String, value: Double) -> String? {
         guard key == "voice.max_recording_seconds" else { return nil }
         let whole = value.rounded(.towardZero)
-        guard value == whole, recordingLimit.contains(Int(whole)) else { return "Type a whole number from 1 to 600." }
+        guard value.isFinite, value == whole,
+              value >= Double(recordingLimit.lowerBound), value <= Double(recordingLimit.upperBound) else {
+            return "Type a whole number from 1 to 600."
+        }
         return nil
     }
 
     // MARK: Words
 
     /// The name on the Home Screen (the web's copy says "Hermes HQ"; this build says its own name).
-    static let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "Hermes HQ"
+    static let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "HQ"
 
     static let labels: [String: String] = [
         "stt.enabled": "Speech to Text",
@@ -262,7 +265,7 @@ nonisolated enum VoiceSettingsCatalog {
             "Your speech to text, the bot’s reply, then text to speech."
         }
     }
-    static var engineNote: String { "GPT-Live needs an OpenAI key on the bot’s gateway; Grok Live needs the Hermes HQ add-on and your Grok login on the computer. If either can’t start, or the connection drops, Talk carries on with Standard. \(DeviceWord.onlyHere)" }
+    static var engineNote: String { "GPT-Live needs an OpenAI key on the bot’s gateway; Grok Live needs the HQ add-on and your Grok login on the computer. If either can’t start, or the connection drops, Talk carries on with Standard. \(DeviceWord.onlyHere)" }
     static let micButtonTitle = "Mic Button"
     static func micButtonChoice(_ mode: MicButtonMode) -> String {
         switch mode {

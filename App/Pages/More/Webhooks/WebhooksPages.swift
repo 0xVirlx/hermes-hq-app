@@ -348,7 +348,7 @@ struct WebhooksListView: View {
                     .accessibilityIdentifier("webhooks.receiver-off")
                     if !model.readOnly {
                         Button(model.enabling ? "Turning On…" : "Turn On Webhooks") { model.turnOn() }
-                            .fontWeight(.semibold)
+                            .hqWeight(.semibold)
                             .disabled(!model.canWrite || model.enabling)
                             .accessibilityIdentifier("webhooks.turn-on")
                     }
@@ -481,7 +481,7 @@ struct WebhookDetailView: View {
                 } }
                 Section {
                     let url = Text(route.url.isEmpty ? "Not Known" : route.url)
-                        .font(Font.hq(.footnote).monospaced())
+                        .font(Font.hqMono(.footnote))
                         .foregroundStyle(Color.hqLabel)
                         .textSelection(.enabled)
                         .padding(.vertical, dp(6))
@@ -502,16 +502,15 @@ struct WebhookDetailView: View {
                         }
                     }
                 } header: { HQSectionLabel { Text("Webhook URL") } }
+                let details = facts(route)
                 Section {
-                    fact("Events", route.events.isEmpty ? "All Events" : route.events.joined(separator: ", "))
-                    fact("Deliver To", WebhookDeliver.label(route.deliver))
-                    if route.deliverOnly { fact("Deliver Payload Only", "Yes") }
-                    if !route.skills.isEmpty { fact("Skills", route.skills.joined(separator: ", ")) }
-                    fact("Secret", route.secretSet ? "Set" : "Not Set")
-                    if let created = route.createdAt {
-                        fact("Created", created.formatted(date: .abbreviated, time: .shortened))
+                    ForEach(details, id: \.title) { fact in
+                        InfoRow(fact.title, value: fact.value)
+                            .padding(.vertical, DeviceWord.isMac ? 0 : dp(4))
+                            .hqMacFormRowHeight()
                     }
                 }
+                .hqFormGroup(details.map { ($0.title, $0.value) })
                 if !route.description.isEmpty {
                     Section {
                         Text(route.description).foregroundStyle(Color.hqLabel).fixedSize(horizontal: false, vertical: true).padding(.vertical, dp(6))
@@ -545,23 +544,18 @@ struct WebhookDetailView: View {
         }
     }
 
-    private func fact(_ title: String, _ value: String) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).foregroundStyle(Color.hqLabel)
-                Spacer(minLength: 12)
-                Text(value).foregroundStyle(Color.hqLabel2).multilineTextAlignment(.trailing)
-            }
-            VStack(alignment: .leading, spacing: dp(4)) {
-                Text(title).foregroundStyle(Color.hqLabel)
-                Text(value).foregroundStyle(Color.hqLabel2).fixedSize(horizontal: false, vertical: true)
-            }
+    private func facts(_ route: WebhookRoute) -> [(title: String, value: String)] {
+        var rows = [
+            ("Events", route.events.isEmpty ? "All Events" : route.events.joined(separator: ", ")),
+            ("Deliver To", WebhookDeliver.label(route.deliver))
+        ]
+        if route.deliverOnly { rows.append(("Deliver Payload Only", "Yes")) }
+        if !route.skills.isEmpty { rows.append(("Skills", route.skills.joined(separator: ", "))) }
+        rows.append(("Secret", route.secretSet ? "Set" : "Not Set"))
+        if let created = route.createdAt {
+            rows.append(("Created", created.formatted(date: .abbreviated, time: .shortened)))
         }
-        // [macpass-settings2] The Mac form's row height, as Bot Profiles' facts: the extra 4 pt made these rows a third
-        // taller than every other Settings row.
-        .padding(.vertical, DeviceWord.isMac ? 0 : dp(4))
-        .hqMacFormRowHeight()
-        .accessibilityElement(children: .combine)
+        return rows
     }
 }
 
@@ -740,7 +734,7 @@ struct WebhookCreatedView: View {
     /// The value in monospaced type and its Copy: on the Mac a small push button at the value's trailing edge, in its
     /// row ([macpass-settings2]: a blue "Copy" link row under each value read as the iPhone's); a row of its own elsewhere.
     @ViewBuilder private func copyable(_ value: String, what: String) -> some View {
-        let text = Text(value).font(Font.hq(.footnote).monospaced()).foregroundStyle(Color.hqLabel).textSelection(.enabled)
+        let text = Text(value).font(Font.hqMono(.footnote)).foregroundStyle(Color.hqLabel).textSelection(.enabled)
             .padding(.vertical, dp(6))
             .accessibilityIdentifier("webhooks.created.\(what)")
         let button = Button("Copy") { copy(value, what) }

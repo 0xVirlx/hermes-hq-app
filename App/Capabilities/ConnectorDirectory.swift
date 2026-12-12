@@ -231,7 +231,7 @@ struct ConnectorWayRow: View {
         HStack(spacing: dp(12)) {
             ConnectorSymbolTile(name: title, symbol: symbol, size: 34)
             VStack(alignment: .leading, spacing: dp(2)) {
-                Text(title).font(Font.hq(.body).weight(SkillRowMetrics.titleWeight)).foregroundStyle(Color.hqLabel)   // [mac] regular on the Mac, as Skills' names (Mac polish #95)
+                Text(title).font(Font.hq(.body, weight: SkillRowMetrics.titleWeight)).foregroundStyle(Color.hqLabel)   // [mac] regular on the Mac, as Skills' names (Mac polish #95)
                 Text(detail).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -285,7 +285,7 @@ struct CatalogRow: View {
                 // [connectors-ux] the names semibold as every other row on Connectors, and the description without the
                 // name it often repeats ("GitLab: issues, …")
                 VStack(alignment: .leading, spacing: dp(2)) {
-                    Text(entry.title).font(Font.hq(.body).weight(SkillRowMetrics.titleWeight)).foregroundStyle(Color.hqLabel)   // [mac] regular on the Mac, as Skills' names (Mac polish #95)
+                    Text(entry.title).font(Font.hq(.body, weight: SkillRowMetrics.titleWeight)).foregroundStyle(Color.hqLabel)   // [mac] regular on the Mac, as Skills' names (Mac polish #95)
                     let words = entry.shortDescription
                     if !words.isEmpty {
                         Text(words).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2).lineLimit(2)
@@ -370,6 +370,7 @@ struct CatalogBrowseView: View {
 @MainActor final class CatalogLogoStore {
     static let shared = CatalogLogoStore()
     private let cache = NSCache<NSString, UIImage>()
+    private var reads: [String: Task<UIImage?, Never>] = [:]
     private var misses: Set<String> = []
     private let diskDirectory: URL?
     /// A key no source gave a definite answer for (offline, a timeout) is not asked again before this time, so a row
@@ -412,10 +413,10 @@ struct CatalogBrowseView: View {
 
     init(session: URLSession? = nil) {
         cache.countLimit = 160
+        cache.totalCostLimit = 12 << 20
         self.checksPublicDNS = (session == nil)
         if session == nil, let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
             let dir = root.appendingPathComponent("CatalogLogos", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             self.diskDirectory = dir
         } else {
             self.diskDirectory = nil
@@ -437,20 +438,19 @@ struct CatalogBrowseView: View {
         return diskDirectory.appendingPathComponent("\(String(safe.prefix(64)))-\(digest).png")
     }
 
-    /// Synchronous lookup (memory cache, then disk cache) so scrolled chat rows paint cached brand logos on frame 0.
-    func cachedImage(key: String) -> UIImage? {
-        if let hit = cache.object(forKey: key as NSString) { return hit }
-        if let url = diskURL(for: key), let data = try? Data(contentsOf: url), let image = UIImage(data: data) {
-            cache.setObject(image, forKey: key as NSString)
-            return image
-        }
-        return nil
+    /// Configuration is memory-only. A miss joins the asynchronous disk/network read.
+    func cachedImage(key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+
+    private func keep(_ image: UIImage, key: String) {
+        let cost = image.cgImage.map { $0.height * $0.bytesPerRow } ?? 0
+        cache.setObject(image, forKey: key as NSString, cost: cost)
     }
 
     private func saveToDisk(_ image: UIImage, key: String) {
         guard let url = diskURL(for: key) else { return }
         Task.detached(priority: .utility) {
             guard let data = image.pngData() else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
         }
     }
@@ -459,10 +459,25 @@ struct CatalogBrowseView: View {
         if let hit = cachedImage(key: key) { return hit }
         if misses.contains(key) { return nil }
         if let until = retryAfter[key], Date() < until { return nil }
+        if let read = reads[key] { return await read.value }
+        let read = Task { await self.resolve(key: key, slugs: slugs, site: site) }
+        reads[key] = read
+        defer { reads[key] = nil }
+        return await read.value
+    }
+
+    private func resolve(key: String, slugs: [String], site: URL?) async -> UIImage? {
+        if let url = diskURL(for: key) {
+            let hit = await Task.detached(priority: .utility) { () -> UIImage? in
+                guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+                return image.preparingForDisplay() ?? image
+            }.value
+            if let hit { keep(hit, key: key); return hit }
+        }
         #if DEBUG
         if ComposioClient.base != ComposioClient.productionBase {   // the stand-in serves the logos (UI tests)
             if let slug = slugs.first, let image = await ComposioLogoStore.shared.image(slug: slug, logo: "") {
-                cache.setObject(image, forKey: key as NSString)
+                keep(image, key: key)
                 return image
             }
             misses.insert(key)
@@ -481,7 +496,7 @@ struct CatalogBrowseView: View {
                 case .answered: continue
                 case .image(let data):
                     guard data != placeholder, let image = await SVGLogo.decode(data) else { continue }
-                    cache.setObject(image, forKey: key as NSString)
+                    keep(image, key: key)
                     saveToDisk(image, key: key)
                     retryAfter[key] = nil
                     return image
@@ -502,7 +517,7 @@ struct CatalogBrowseView: View {
                         return img.preparingForDisplay() ?? img
                     }.value
                     guard let image = decoded else { continue }
-                    cache.setObject(image, forKey: key as NSString)
+                    keep(image, key: key)
                     saveToDisk(image, key: key)
                     retryAfter[key] = nil
                     return image
@@ -783,9 +798,9 @@ struct CatalogAppView: View {
             VStack(spacing: dp(10)) {
                 Button { page.install(router: router) } label: {
                     HStack(spacing: dp(8)) {
-                        if page.installing { ProgressView().tint(Color.hqOnTint) }
+                        if page.installing { ProgressView().tint(Color.hqOnTintFill) }
                         Text(page.installing ? (entry.needsBuild ? "Installing… (this can take a few minutes)" : "Installing…") : "Install for \(page.parent.botName)")
-                            .font(Font.hq(.body).weight(.semibold))
+                            .font(Font.hq(.body, weight: .semibold))
                     }
                     .frame(maxWidth: .infinity, minHeight: dp(34))
                 }
@@ -823,7 +838,7 @@ struct CatalogAppView: View {
                     HStack {
                         Text("Learn More").foregroundStyle(Color.hqTint)
                         Spacer()
-                        Image(systemName: "arrow.up.right").font(Font.hq(.footnote).weight(.semibold)).foregroundStyle(Color.hqLabel3)
+                        Image(systemName: "arrow.up.right").font(Font.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel3)
                     }
                     .contentShape(Rectangle())
                 }

@@ -34,10 +34,21 @@ extension SessionStore {
 
     /// Everything the menu, the button and the strip read.
     func filterState(order: [String], botCount: Int) -> SessionFilterState {
-        SessionFilterState(prefs: view, showBackgroundRuns: showBackgroundRuns, showOutsideChats: showOutsideChats, botFilter: botFilter,
-                           projects: projectEntries(order: order, bot: botFilter), botCount: botCount, anySpend: anySpend, hasUnread: anyUnread,
-                           openClaw: account.isOpenClaw,
-                           anyOpenClawRepo: account.isOpenClaw && sessions.contains { ($0.openClawRepo?.isEmpty == false) })
+        let projects = projectEntries(order: order, bot: botFilter)
+        return SessionFilterState(prefs: view, showBackgroundRuns: showBackgroundRuns, showOutsideChats: showOutsideChats, botFilter: botFilter,
+                                  projects: projects, botCount: botCount, anySpend: anySpend, hasUnread: anyUnread,
+                                  openClaw: account.isOpenClaw,
+                                  anyOpenClawRepo: account.isOpenClaw && sessions.contains { ($0.openClawRepo?.isEmpty == false) },
+                                  statusCounts: statusCounts(projects: projects))
+    }
+
+    /// Live counts per `SessionStatus` under the active scope, for Filter › Status.
+    func statusCounts(projects: [SessionProjectEntry]? = nil) -> [SessionStatus: Int] {
+        SessionListPipeline.statusCounts(SessionListInput(live: sessions, archived: archivedSessions, prefs: view, botFilter: botFilter,
+                                                          projectsByProfile: projectsByProfile,
+                                                          projects: projects ?? projectEntries(bot: botFilter),
+                                                          archivedProjects: archivedProjects, keptProjects: keptProjects,
+                                                          openClaw: account.isOpenClaw))
     }
 
     /// Takes the menu's (or the strip's, or a chip's) new choices: kept on the device, the list redrawn, and the page
@@ -390,6 +401,7 @@ extension SessionStore {
                                                     projectPipelineBucket: projectPipelineFilter.flatMap { view.projectFilter == [$0.key] && isCodingProject($0.key) ? $0.bucket : nil },
                                                     liveUnderProjects: false,
                                                     openClaw: account.isOpenClaw, openClawGroups: openClawGroups,
+                                                    automations: account.isOpenClaw ? cronSessions : [],
                                                     now: now, calendar: calendar))
     }
 
@@ -519,7 +531,7 @@ extension SessionStore {
             onChange?()
             return
         }
-        if SessionListPipeline.isPageSection(id) || id == SessionListPipeline.recentOlderId || id == SessionListPipeline.openClawCodingId {
+        if SessionListPipeline.isPageSection(id) || id == SessionListPipeline.recentOlderId || SessionListPipeline.openClawStartsClosed(id) {
             // [project-sections] A project page's pile, [sessions-shape] and Recent's Older: one that starts closed, so
             // both are kept: closed by the user, and opened by the user.
             var closed = collapsedGroups, opened = openGroups

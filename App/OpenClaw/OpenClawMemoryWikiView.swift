@@ -26,14 +26,17 @@ enum OpenClawMemoryWikiScreen {
 @MainActor @Observable
 final class OpenClawMemoryWikiModel {
     enum Tab: String, CaseIterable, Identifiable {
-        case search = "Search"
+        case overview = "Overview"
+        /// Memory search (the web's name for it).
+        case search = "Memories"
         case wiki = "Wiki"
         case settings = "Settings"
         var id: String { rawValue }
     }
 
     enum WikiSubTab: String, CaseIterable, Identifiable {
-        case overview = "Overview"
+        /// The wiki's pages ("Pages", so it is not taken for the page's own Overview tab).
+        case overview = "Pages"
         case insights = "Insights"
         case search = "Search"
         case tools = "Vault"
@@ -232,11 +235,13 @@ final class OpenClawMemoryWikiModel {
 
     var agentChoices: [AgentChoice]
     var selectedAgentId: String
-    var tab: Tab = .search
+    var tab: Tab = .overview
     var wikiSubTab: WikiSubTab = .overview
 
     var loading = false
     var busy = false
+    /// The embeddings test (`doctor.memory.status` with `probe`) is running.
+    var probing = false
     var errorMessage: String?
     var noticeMessage: String?
 
@@ -252,6 +257,12 @@ final class OpenClawMemoryWikiModel {
     var searchWarning: String?
     var searchAction: String?
     var searchProtocolVersion = 1
+    /// The query the results on screen answer (nil before the first search).
+    var lastSearchedQuery: String?
+    var searchingMemories = false
+    var searchingWiki = false
+    var lastWikiSearch: String?
+    var statusError: String?
     var activeFilePreview: FilePreview?
 
     // Wiki state
@@ -339,6 +350,13 @@ final class OpenClawMemoryWikiModel {
     func handleAgentChanged() async {
         wikiRebuildRetryTask?.cancel()
         query = ""
+        memoryStatus = nil
+        lastSearchedQuery = nil
+        wikiQuery = ""
+        lastWikiSearch = nil
+        wikiAvailability = .idle
+        activeWikiPage = nil
+        activeFilePreview = nil
         searchResults = []
         searchProvider = ""
         searchMode = ""
@@ -383,18 +401,43 @@ final class OpenClawMemoryWikiModel {
             }
         }
 
-        if let rawStatus = try? await client.openClawNativeRequest(
-            "doctor.memory.status",
-            params: .object(["agentId": .string(selectedAgentId)]),
-            timeout: .seconds(20)
-        ) {
-            memoryStatus = OpenClawMemoryStatus.parse(rawStatus, fallbackAgentId: selectedAgentId)
+        let agent = selectedAgentId
+        statusError = nil
+        do {
+            let rawStatus = try await client.openClawNativeRequest(
+                "doctor.memory.status",
+                params: .object(["agentId": .string(agent)]),
+                timeout: .seconds(20)
+            )
+            guard agent == selectedAgentId, !Task.isCancelled else { return }
+            memoryStatus = OpenClawMemoryStatus.parse(rawStatus, fallbackAgentId: agent)
+        } catch {
+            guard agent == selectedAgentId, !Task.isCancelled else { return }
+            statusError = OpenClawErrors.message(for: error)
         }
 
         await loadSettingsState()
 
         if tab == .wiki {
             await loadWikiOverview()
+        }
+    }
+
+    /// Engine health's Test: asks the gateway to check the embeddings now (built-in engines only honour it).
+    func probeEmbeddings() async {
+        guard !probing else { return }
+        probing = true
+        errorMessage = nil
+        defer { probing = false }
+        do {
+            let raw = try await client.openClawNativeRequest(
+                "doctor.memory.status",
+                params: .object(["agentId": .string(selectedAgentId), "probe": .bool(true)]),
+                timeout: .seconds(35)
+            )
+            memoryStatus = OpenClawMemoryStatus.parse(raw, fallbackAgentId: selectedAgentId)
+        } catch {
+            errorMessage = OpenClawErrors.message(for: error)
         }
     }
 
@@ -436,17 +479,27 @@ final class OpenClawMemoryWikiModel {
 
     func runSearch() async {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        guard !q.isEmpty, !busy else { return }
+        let agent = selectedAgentId
+        let minimum = minScoreText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let minScore = Double(minimum.replacingOccurrences(of: ",", with: "."))
+        guard minimum.isEmpty || minScore.map({ $0.isFinite && $0 >= 0 }) == true else {
+            errorMessage = "Enter a nonnegative minimum score or leave the field blank."
+            return
+        }
+        searchingMemories = true
         busy = true
         errorMessage = nil
         searchWarning = nil
         searchAction = nil
         searchStale = false
-        defer { busy = false }
+        defer {
+            searchingMemories = false
+            busy = false
+        }
 
         // Use v2 when on provider-runtime OR when filtering by source (v2 filters `sources` server-side before `maxResults`).
         let preferV2 = memoryStatus?.isProviderRuntime == true || sourceFilter != .all
-        let minScore = Double(minScoreText.trimmingCharacters(in: .whitespacesAndNewlines))
 
         do {
             if preferV2 {
@@ -455,6 +508,7 @@ final class OpenClawMemoryWikiModel {
                 do {
                     try await executeSearchV1(query: q, minScore: minScore)
                 } catch {
+                    guard agent == selectedAgentId, !Task.isCancelled else { return }
                     let msg = OpenClawErrors.message(for: error).lowercased()
                     if msg.contains("version: 2") || msg.contains("provider runtime") {
                         try await executeSearchV2(query: q, minScore: minScore)
@@ -463,7 +517,11 @@ final class OpenClawMemoryWikiModel {
                     }
                 }
             }
+            guard agent == selectedAgentId, !Task.isCancelled else { return }
+            activeFilePreview = nil
+            lastSearchedQuery = q
         } catch {
+            guard agent == selectedAgentId, !Task.isCancelled else { return }
             errorMessage = OpenClawErrors.message(for: error)
         }
     }
@@ -476,6 +534,7 @@ final class OpenClawMemoryWikiModel {
         ]
         if let minScore, minScore > 0 { params["minScore"] = .number(minScore) }
         let res = try await client.openClawNativeRequest("memory.search", params: .object(params), timeout: .seconds(25))
+        guard params["agentId"]?.string == selectedAgentId, !Task.isCancelled else { return }
         searchProtocolVersion = 1
         searchProvider = RosterText.trimmed(res["provider"]) ?? ""
         searchMode = RosterText.trimmed(res["searchMode"]) ?? ""
@@ -519,6 +578,7 @@ final class OpenClawMemoryWikiModel {
             params["sources"] = .array([.string("sessions")])
         }
         let res = try await client.openClawNativeRequest("memory.search", params: .object(params), timeout: .seconds(25))
+        guard params["agentId"]?.string == selectedAgentId, !Task.isCancelled else { return }
         searchProtocolVersion = 2
         searchProvider = RosterText.trimmed(res["providerId"]) ?? ""
         searchMode = res["coverage"]?.string == "partial" ? "partial" : "v2"
@@ -546,7 +606,8 @@ final class OpenClawMemoryWikiModel {
     }
 
     func openSearchHit(_ hit: SearchHit) async {
-        guard hit.canPreviewFile else { return }
+        guard hit.canPreviewFile, !busy else { return }
+        let agent = selectedAgentId
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -573,6 +634,7 @@ final class OpenClawMemoryWikiModel {
                     guard let s = hit.startLine else { return nil }
                     return s...max(s, hit.endLine ?? s)
                 }()
+                guard agent == selectedAgentId, !Task.isCancelled else { return }
                 activeFilePreview = FilePreview(
                     title: hit.path,
                     subtitle: hit.citation ?? pid,
@@ -592,6 +654,7 @@ final class OpenClawMemoryWikiModel {
                     guard let s = hit.startLine else { return nil }
                     return s...max(s, hit.endLine ?? s)
                 }()
+                guard agent == selectedAgentId, !Task.isCancelled else { return }
                 activeFilePreview = FilePreview(
                     title: hit.path,
                     subtitle: hit.citation,
@@ -826,10 +889,15 @@ final class OpenClawMemoryWikiModel {
 
     func runWikiSearch() async {
         let q = wikiQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        guard !q.isEmpty, !busy else { return }
+        let agent = selectedAgentId
+        searchingWiki = true
         busy = true
         errorMessage = nil
-        defer { busy = false }
+        defer {
+            searchingWiki = false
+            busy = false
+        }
         do {
             // `wiki.search` returns a direct JSON array!
             let res = try await client.openClawNativeRequest("wiki.search", params: .object([
@@ -839,6 +907,8 @@ final class OpenClawMemoryWikiModel {
                 "corpus": .string(wikiSearchCorpus),
                 "backend": .string(wikiSearchBackend),
             ]), timeout: .seconds(45))
+            guard agent == selectedAgentId, !Task.isCancelled else { return }
+            lastWikiSearch = q
             let arr = res.array ?? res["results"]?.array ?? []
             wikiSearchHits = arr.enumerated().compactMap { idx, r in
                 let lookup = RosterText.trimmed(r["lookup"]) ?? RosterText.trimmed(r["path"]) ?? ""
@@ -1038,78 +1108,78 @@ final class OpenClawMemoryWikiModel {
         host?.navigationController?.pushViewController(vc, animated: true)
     }
 
+    func openPlugins() {
+        let vc = OpenClawPluginsScreen.make(client: client, account: account)
+        host?.navigationController?.pushViewController(vc, animated: true)
+    }
+
     func openMemoryImport() {
         let vc = OpenClawMemoryImportScreen.make(client: client, account: account, bots: bots, initialAgentId: selectedAgentId)
         host?.navigationController?.pushViewController(vc, animated: true)
     }
 }
 
+// [openclaw-look] The page is laid out once from the look kit's pieces (OCPage, cards of rows, tabs): the web's Memory
+// layout (Overview, Memories, Wiki, Settings), drawn for the Native look and for the OpenClaw Look by the kit.
 struct OpenClawMemoryWikiView: View {
     @Bindable var model: OpenClawMemoryWikiModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var pageWidth: CGFloat = 0
+    @State private var previewedHitId: String?
+
+    private var wide: Bool { sizeClass == .regular }
+    /// Two columns of cards need a pane at least this wide; under it the cards stack in the web's order.
+    private var twoColumns: Bool { wide && pageWidth >= 700 }
+    /// The file preview sits beside the results in a window wider than 900 pt; it is a sheet everywhere else.
+    private var sidePreview: Bool { wide && pageWidth > 900 }
 
     var body: some View {
-        List {
-            if model.agentChoices.count > 1 {
-                Section {
-                    Picker("Agent", selection: $model.selectedAgentId) {
-                        ForEach(model.agentChoices) { choice in
-                            Text(choice.label).tag(choice.id)
-                        }
-                    }
-                    .font(Font.hq(.body))
-                    .onChange(of: model.selectedAgentId) { _, _ in
-                        Task { await model.handleAgentChanged() }
-                    }
+        OCPage {
+            OCMemoryPageHead(title: "Memory",
+                             intro: "Choose how OpenClaw stores, searches, and maintains agent memory.",
+                             link: "https://docs.openclaw.ai/concepts/memory") {
+                if wide, model.agentChoices.count > 1 {
+                    agentMenu { OCMenuLabel(text: agentLabel, systemImage: "person.crop.circle") }
                 }
             }
-
-            Section {
-                HQSegmentedPicker(
-                    "View",
-                    options: OpenClawMemoryWikiModel.Tab.allCases.map { ($0.rawValue, $0) },
-                    selection: $model.tab
-                )
-                .labelsHidden()
-                .onChange(of: model.tab) { _, next in
-                    if next == .wiki, model.wikiAvailability == .idle {
-                        Task { await model.loadWikiOverview() }
-                    } else if next == .settings {
-                        Task { await model.loadSettingsState() }
-                    }
-                }
-            }
-
-            if let notice = model.noticeMessage {
-                Section {
-                    Label(notice, systemImage: "checkmark.circle.fill")
-                        .font(Font.hq(.footnote))
-                        .foregroundStyle(Color.hqGreen)
-                }
-            }
-            if let err = model.errorMessage {
-                Section {
-                    Label(err, systemImage: "exclamationmark.triangle.fill")
-                        .font(Font.hq(.footnote))
-                        .foregroundStyle(Color.hqRed)
-                }
-            }
-
+            OCTabs(OpenClawMemoryWikiModel.Tab.allCases, selection: $model.tab, identifier: "openclaw.memory.tabs") { $0.rawValue }
+            notices
             switch model.tab {
+            case .overview:
+                OpenClawMemoryOverviewCards(model: model, wide: wide, twoColumns: twoColumns)
             case .search:
-                searchSections
+                memoriesTab
             case .wiki:
-                OpenClawWikiTabSections(model: model)
+                OpenClawWikiTabSections(model: model, wide: wide, twoColumns: twoColumns)
             case .settings:
-                settingsSections
+                settingsTab
             }
         }
-        .listStyle(.insetGrouped)
-        .hqGroupedPage()
         .refreshable { await model.loadStatus() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+        .toolbar {
+            if !wide, model.agentChoices.count > 1 {
+                ToolbarItem(placement: .primaryAction) {
+                    agentMenu { agentFace }
+                }
+                .ocBarItem()
+            }
+        }
+        .onChange(of: model.selectedAgentId) { _, _ in
+            previewedHitId = nil
+            Task { await model.handleAgentChanged() }
+        }
+        .onChange(of: model.tab) { _, next in
+            if next == .wiki, model.wikiAvailability == .idle {
+                Task { await model.loadWikiOverview() }
+            } else if next == .settings {
+                Task { await model.loadSettingsState() }
+            }
+        }
         .onOpenClawEvents(client: model.client, matching: ["config.changed", "plugins.changed", "plugins.controlUi.changed"]) { _ in
             await model.loadStatus()
         }
-        .sheet(item: $model.activeFilePreview) { preview in
+        .sheet(item: previewSheet) { preview in
             OpenClawMemoryFilePreviewSheet(preview: preview)
         }
         .sheet(item: $model.activeWikiPage) { _ in
@@ -1117,233 +1187,452 @@ struct OpenClawMemoryWikiView: View {
         }
     }
 
-    // MARK: Search Tab
+    /// The preview as a sheet, except where the side pane shows it.
+    private var previewSheet: Binding<OpenClawMemoryWikiModel.FilePreview?> {
+        Binding(get: { sidePreview ? nil : model.activeFilePreview },
+                set: { model.activeFilePreview = $0 })
+    }
 
-    @ViewBuilder private var searchSections: some View {
-        Section {
-            HStack {
-                TextField("Search agent memories…", text: $model.query)
-                    .font(Font.hq(.body))
-                    .submitLabel(.search)
-                    .onSubmit { Task { await model.runSearch() } }
-                Button(model.busy ? "…" : "Search") {
-                    Task { await model.runSearch() }
+    // MARK: Agent, notices
+
+    private var agentLabel: String {
+        model.agentChoices.first(where: { $0.id == model.selectedAgentId })?.label ?? model.selectedAgentId
+    }
+
+    /// The chosen bot's face for the iPhone bar's picker (a system agent without a bot shows the person mark).
+    @ViewBuilder private var agentFace: some View {
+        if let bot = model.bots.first(where: { $0.id == model.selectedAgentId }) {
+            // A round face filling the bar's disc (the square face read as a stamp inside a circle).
+            HeadImage(raw: bot.head, profile: bot.id, size: dp(28))
+                .clipShape(Circle())
+        } else {
+            Image(systemName: "person.crop.circle")
+        }
+    }
+
+    private func agentMenu<MenuLabel: View>(@ViewBuilder label: () -> MenuLabel) -> some View {
+        Menu {
+            Picker("Agent", selection: $model.selectedAgentId) {
+                ForEach(model.agentChoices) { choice in
+                    Text(choice.label).tag(choice.id)
                 }
-                .font(Font.hq(.subheadline))
-                .disabled(model.busy)
             }
-            HQSegmentedPicker(
-                "Source",
-                options: OpenClawMemoryWikiModel.SourceFilter.allCases.map { ($0.rawValue, $0) },
-                selection: $model.sourceFilter
-            )
-            .labelsHidden()
-            TextField("Min score (optional, e.g. 0.5)", text: $model.minScoreText)
-                .font(Font.hq(.footnote))
-                .keyboardType(.decimalPad)
+        } label: {
+            label()
+        }
+        .accessibilityLabel("Agent")
+        .accessibilityValue(agentLabel)
+        .accessibilityIdentifier("openclaw.memory.agent")
+    }
+
+    @ViewBuilder private var notices: some View {
+        if let notice = model.noticeMessage {
+            OCNotice(notice, tone: .ok)
+        }
+        if let error = model.errorMessage {
+            OCNotice(error, tone: .bad)
+        }
+        if model.tab == .overview, let error = model.statusError {
+            OCNotice(error, tone: .bad) {
+                Button("Try again") { Task { await model.loadStatus() } }
+                    .ocButton()
+                    .disabled(model.loading)
+            }
+        }
+    }
+
+    // MARK: Memories tab
+
+    @ViewBuilder private var memoriesTab: some View {
+        if wide {
+            HStack(spacing: dp(8)) {
+                searchField
+                sourcePicker
+                minScoreField
+                searchButton
+            }
+        } else {
+            HStack(spacing: dp(8)) {
+                searchField
+                searchButton
+            }
+            HStack(spacing: dp(8)) {
+                sourcePicker
+                Spacer(minLength: 0)
+                minScoreField
+            }
         }
 
         if model.searchStale || model.searchWarning != nil || model.searchAction != nil {
-            Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(
-                        model.searchWarning ?? "Memory index may be stale.",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(Font.hq(.footnote))
-                    .foregroundStyle(Color.hqOrange)
-                    if let action = model.searchAction {
-                        Text(action)
-                            .font(Font.hqSystem(.caption2, design: .monospaced))
-                            .foregroundStyle(Color.hqLabel2)
-                    }
-                }
+            OCNotice(model.searchWarning ?? "Memory index may be stale.", tone: .warn)
+            if let action = model.searchAction {
+                OCCode(action)
             }
         }
 
-        Section {
-            if model.searchResults.isEmpty {
-                Text("Enter a query to search semantic and full-text memory on your OpenClaw gateway (supports v1 & v2 provider-runtime).")
-                    .font(Font.hq(.subheadline))
-                    .foregroundStyle(Color.hqLabel2)
+        if sidePreview, let preview = model.activeFilePreview {
+            HStack(alignment: .top, spacing: dp(16)) {
+                resultsSection.frame(maxWidth: .infinity, alignment: .topLeading)
+                previewPane(preview).frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        } else {
+            resultsSection
+        }
+    }
+
+    private var searchField: some View {
+        OCSearchField("Search this agent's memories", text: $model.query)
+            .submitLabel(.search)
+            .onSubmit { Task { await model.runSearch() } }
+            .accessibilityIdentifier("openclaw.memory.search")
+    }
+
+    private var searchButton: some View {
+        Button(model.searchingMemories ? "Searching…" : "Search") {
+            Task { await model.runSearch() }
+        }
+        .ocButton(.primary)
+        .disabled(model.busy || model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private var sourcePicker: some View {
+        OCSeg("Source",
+              options: OpenClawMemoryWikiModel.SourceFilter.allCases.map { ($0.rawValue, $0) },
+              selection: $model.sourceFilter)
+            .disabled(model.searchingMemories)
+    }
+
+    private var minScoreField: some View {
+        TextField("Min score", text: $model.minScoreText)
+            .keyboardType(.decimalPad)
+            .ocField(mono: true)
+            .frame(width: dp(118))
+            .accessibilityLabel("Minimum score, optional")
+    }
+
+    /// "hybrid search" or "keyword search", as the web names the two kinds; the provider when the gateway names it.
+    private var searchKind: String {
+        let kind: String = {
+            switch model.searchMode.lowercased() {
+            case "hybrid": "hybrid search"
+            case "fts-only": "keyword search"
+            case "v2": "provider runtime"
+            case "partial": "partial results"
+            default: model.searchMode
+            }
+        }()
+        return [model.searchProvider, kind].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var resultsSection: some View {
+        OCMemorySection(model.lastSearchedQuery == nil ? "Results" : OCMemoryText.count(model.searchResults.count, "result", "results")) {
+            if model.lastSearchedQuery != nil, !searchKind.isEmpty { OCHint(searchKind) }
+        } content: {
+            if model.searchingMemories && model.searchResults.isEmpty {
+                HQDelayedProgressView(label: "Searching memories…")
+            } else if model.searchResults.isEmpty, let query = model.lastSearchedQuery {
+                OCEmpty("No memories matched “\(query)”", systemImage: "magnifyingglass") {
+                    if model.sourceFilter != .all || !model.minScoreText.isEmpty {
+                        Button("Search without filters") {
+                            model.query = query
+                            model.sourceFilter = .all
+                            model.minScoreText = ""
+                            Task { await model.runSearch() }
+                        }.ocButton().disabled(model.busy)
+                    }
+                }
+            } else if model.searchResults.isEmpty {
+                OCCard { OCHint("Search for a person, project, decision or anything else this agent remembers.") }
             } else {
-                ForEach(model.searchResults) { hit in
-                    Button {
-                        Task { await model.openSearchHit(hit) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(hit.source == "sessions" ? "Sessions" : "Memory")
-                                    .font(Font.hq(.caption2).weight(.semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.hqTint.opacity(0.12))
-                                    .foregroundStyle(Color.hqTint)
-                                    .clipShape(Capsule())
-                                Text(lineLocationLabel(hit))
-                                    .font(Font.hqSystem(.caption, design: .monospaced))
-                                    .foregroundStyle(Color.hqLabel)
-                                    .lineLimit(1)
-                                Spacer()
-                                if let score = hit.score {
-                                    Text(String(format: "%.2f", score))
-                                        .font(Font.hq(.caption2))
-                                        .foregroundStyle(Color.hqLabel3)
-                                }
-                                if hit.canPreviewFile {
-                                    Image(systemName: "chevron.right")
-                                        .font(Font.hq(.caption2))
-                                        .foregroundStyle(Color.hqLabel3)
-                                }
-                            }
-                            Text(hit.snippet)
-                                .font(Font.hq(.footnote))
-                                .foregroundStyle(Color.hqLabel2)
-                                .multilineTextAlignment(.leading)
+                if let query = model.lastSearchedQuery, query != model.query.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    OCHint("Showing results for “\(query)”")
+                }
+                OCRows {
+                    ForEach(model.searchResults) { hit in
+                        Button {
+                            previewedHitId = hit.id
+                            Task { await model.openSearchHit(hit) }
+                        } label: {
+                            hitRow(hit)
                         }
-                        .padding(.vertical, 2)
+                        .ocPress()
+                        .disabled(!hit.canPreviewFile || model.busy)
+                        .accessibilityHint(hit.canPreviewFile ? "Opens the file preview" : "")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!hit.canPreviewFile)
                 }
             }
-        } header: {
-            let modeLabel: String = {
-                switch model.searchMode.lowercased() {
-                case "hybrid": "Hybrid"
-                case "fts-only": "Keyword"
-                case "v2": "v2 Runtime"
-                case "partial": "Partial v2"
-                default: model.searchMode
-                }
-            }()
-            let parts = [
-                model.searchResults.isEmpty ? "Results" : "Results (\(model.searchResults.count))",
-                model.searchProvider.isEmpty ? nil : model.searchProvider,
-                modeLabel.isEmpty ? nil : modeLabel,
-            ].compactMap { $0 }
-            HQSectionLabel { Text(parts.joined(separator: " · ")) }
         }
     }
 
-    // MARK: Settings Tab
-
-    @ViewBuilder private var settingsSections: some View {
-        Section {
-            let currentSlotId = model.memorySlot.pluginId ?? "none"
-            Picker("Memory Engine", selection: Binding(
-                get: { currentSlotId },
-                set: { next in Task { await model.setMemoryEngineSlot(next) } }
-            )) {
-                Text("Off (none)").tag("none")
-                if !model.memoryEnginePlugins.contains(where: { $0.id == "memory-core" }) {
-                    Text("OpenClaw Memory (memory-core)").tag("memory-core")
-                }
-                ForEach(model.memoryEnginePlugins) { pl in
-                    Text(pl.name).tag(pl.id)
-                }
-            }
-            .disabled(model.busy || !model.isAdmin)
-
-            if let owner = model.slotOwnerPlugin, !owner.enabled {
-                HStack {
-                    Text("\(owner.name) is currently disabled.")
-                        .font(Font.hq(.caption))
-                        .foregroundStyle(Color.hqOrange)
-                    Spacer()
-                    Button("Enable") {
-                        Task { await model.setPluginEnabled(pluginId: owner.id, enabled: true) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.busy || !model.isAdmin)
+    private func hitRow(_ hit: OpenClawMemoryWikiModel.SearchHit) -> some View {
+        let shown = sidePreview && model.activeFilePreview != nil && previewedHitId == hit.id
+        return VStack(alignment: .leading, spacing: dp(4)) {
+            HStack(alignment: .firstTextBaseline, spacing: dp(8)) {
+                Text(hit.path)
+                    .font(OCLook.mono.weight(.semibold))
+                    .foregroundStyle(Color.hqLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                OCChip(hit.source == "sessions" ? "sessions" : "memory")
+                if hit.canPreviewFile {
+                    Image(systemName: "chevron.right")
+                        .font(Font.hq(.caption2, weight: .semibold))
+                        .foregroundStyle(Color.hqLabel3)
+                        .accessibilityHidden(true)
                 }
             }
-        } header: {
-            HQSectionLabel { Text("Memory Engine (`plugins.slots.memory`)") }
-        }
-
-        Section {
-            if let am = model.activeMemoryPlugin {
-                Toggle("Active Memory", isOn: Binding(
-                    get: { am.enabled },
-                    set: { next in Task { await model.setPluginEnabled(pluginId: am.id, enabled: next) } }
-                ))
-                .disabled(model.busy || !model.isAdmin || !am.mutationAllowed)
-            }
-            if let mw = model.memoryWikiPlugin {
-                Toggle("Memory Wiki", isOn: Binding(
-                    get: { mw.enabled },
-                    set: { next in Task { await model.setPluginEnabled(pluginId: mw.id, enabled: next) } }
-                ))
-                .disabled(model.busy || !model.isAdmin || !mw.mutationAllowed)
-            }
-            if model.activeMemoryPlugin == nil && model.memoryWikiPlugin == nil {
-                Text("Memory add-on plugins (`active-memory`, `memory-wiki`) were not reported by `plugins.list`.")
-                    .font(Font.hq(.footnote))
+            let place = lineAndScore(hit)
+            if !place.isEmpty {
+                Text(place)
+                    .font(Font.hqSystem(.caption, design: .monospaced))
                     .foregroundStyle(Color.hqLabel2)
             }
-        } header: {
-            HQSectionLabel { Text("Memory Add-Ons") }
+            Text(OCMemoryText.tinted(hit.snippet, query: model.lastSearchedQuery ?? model.query))
+                .font(Font.hq(.footnote))
+                .foregroundStyle(Color.hqLabel2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            if let citation = hit.citation {
+                Text(citation)
+                    .font(Font.hqSystem(.caption, design: .monospaced))
+                    .foregroundStyle(Color.hqLabel3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
+        .ocMemoryRowRoom()
+        .background(shown ? OCColor.pressed : Color.clear)
+    }
 
-        Section {
-            Picker("Memory Citations", selection: $model.citationsMode) {
-                Text("Auto").tag("auto")
-                Text("On").tag("on")
-                Text("Off").tag("off")
-            }
-            .disabled(!model.isAdmin)
-
-            if model.activeMemoryPlugin != nil {
-                Picker("Active Memory Mode", selection: $model.activeMemoryMode) {
-                    Text("Escalate").tag("escalate")
-                    Text("Always").tag("always")
-                    Text("Off").tag("off")
-                }
-                .disabled(!model.isAdmin)
-
-                Picker("Active Memory Query", selection: $model.activeMemoryQueryMode) {
-                    Text("Message").tag("message")
-                    Text("Recent").tag("recent")
-                    Text("Full").tag("full")
-                }
-                .disabled(!model.isAdmin)
-
-                Toggle("Active Memory Logging", isOn: $model.activeMemoryLogging)
-                    .disabled(!model.isAdmin)
-            }
-
-            Button(model.busy ? "Saving…" : "Save Memory Preferences") {
-                Task { await model.saveMemoryPreferences() }
-            }
-            .disabled(model.busy || !model.isAdmin)
-        } header: {
-            HQSectionLabel { Text("Search & Recall Preferences") }
+    /// "lines 118–121 · score 0.91".
+    private func lineAndScore(_ hit: OpenClawMemoryWikiModel.SearchHit) -> String {
+        var parts: [String] = []
+        if let start = hit.startLine, let end = hit.endLine, end > start {
+            parts.append("lines \(start)–\(end)")
+        } else if let start = hit.startLine {
+            parts.append("line \(start)")
         }
+        if let score = hit.score { parts.append("score \(String(format: "%.2f", score))") }
+        return parts.joined(separator: " · ")
+    }
 
-        Section {
-            Button {
-                model.openDreaming()
-            } label: {
-                Label("Dreaming & Dream Diary…", systemImage: "moon.stars")
+    private func previewPane(_ preview: OpenClawMemoryWikiModel.FilePreview) -> some View {
+        OCMemorySection("Preview") {
+            Button("Close") {
+                previewedHitId = nil
+                model.activeFilePreview = nil
             }
-            Button {
-                model.openMemoryImport()
-            } label: {
-                Label("Memory Import & Session Backfill…", systemImage: "square.and.arrow.down")
+            .buttonStyle(.plain)
+            .font(Font.hq(.footnote))
+            .foregroundStyle(OCColor.accentText)
+        } content: {
+            OCCard {
+                Text(preview.title)
+                    .font(OCLook.mono.weight(.semibold))
+                    .foregroundStyle(Color.hqLabel)
+                    .textSelection(.enabled)
+                OpenClawMemoryFilePreviewBody(preview: preview)
             }
-        } header: {
-            HQSectionLabel { Text("Related Memory Tools") }
         }
     }
 
-    private func lineLocationLabel(_ hit: OpenClawMemoryWikiModel.SearchHit) -> String {
-        if let s = hit.startLine, let e = hit.endLine {
-            return "\(hit.path) · L\(s)–\(e)"
+    // MARK: Settings tab
+
+    @ViewBuilder private var settingsTab: some View {
+        if twoColumns {
+            HStack(alignment: .top, spacing: dp(16)) {
+                VStack(alignment: .leading, spacing: dp(16)) {
+                    engineSection
+                    addOnsSection
+                    importSection
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                recallSection.frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        } else {
+            engineSection
+            addOnsSection
+            recallSection
+            importSection
         }
-        if let s = hit.startLine {
-            return "\(hit.path) · L\(s)"
+    }
+
+    /// One pill per engine, then Off. OpenClaw's own engine is always offered, as is whatever the slot names now.
+    private var engineOptions: [(title: String, value: String)] {
+        var options: [(title: String, value: String)] = [("OpenClaw Memory", "memory-core")]
+        for plugin in model.memoryEnginePlugins where plugin.id != "memory-core" {
+            options.append((plugin.name, plugin.id))
         }
-        return hit.path
+        if let current = model.memorySlot.pluginId, !options.contains(where: { $0.value == current }) {
+            options.append((model.slotOwnerPlugin?.name ?? current, current))
+        }
+        options.append(("Off", "none"))
+        return options
+    }
+
+    private var engineHint: String {
+        switch model.memorySlot {
+        case .auto: "No engine is pinned in config, so the slot falls back to its default owner."
+        case .pinned: "This engine is pinned in config under plugins.slots.memory."
+        case .off: "Memory is switched off in config: plugins.slots.memory is set to none."
+        }
+    }
+
+    private var engineBinding: Binding<String> {
+        Binding(get: { model.memorySlot.pluginId ?? "none" },
+                set: { next in
+                    guard next != (model.memorySlot.pluginId ?? "none") else { return }
+                    Task { await model.setMemoryEngineSlot(next) }
+                })
+    }
+
+    @ViewBuilder private var engineControl: some View {
+        let options = engineOptions
+        if options.count <= 3 {
+            OCSeg("Memory engine", options: options, selection: engineBinding)
+        } else {
+            Menu {
+                Picker("Memory engine", selection: engineBinding) {
+                    ForEach(options.map(\.value), id: \.self) { value in
+                        Text(options.first(where: { $0.value == value })?.title ?? value).tag(value)
+                    }
+                }
+            } label: {
+                OCMenuLabel(text: options.first(where: { $0.value == engineBinding.wrappedValue })?.title ?? "Off")
+            }
+            .accessibilityLabel("Memory engine")
+        }
+    }
+
+    private var engineSection: some View {
+        OCMemorySection("Engine", help: "Exactly one memory plugin owns the memory slot. Selecting an engine enables it and disables the others.") {
+            OCRows {
+                OCMemorySettingRow(title: "Memory engine", subtitle: engineHint, stacked: !wide) {
+                    engineControl.disabled(model.busy || !model.isAdmin)
+                }
+                if let owner = model.slotOwnerPlugin, !owner.enabled {
+                    OCRow("This engine is disabled",
+                          subtitle: "The memory slot points at this plugin, but the plugin itself is disabled, so memory is not running.",
+                          titleTone: .warn,
+                          trailing: {
+                              Button("Enable") {
+                                  Task { await model.setPluginEnabled(pluginId: owner.id, enabled: true) }
+                              }
+                              .ocButton(.primary)
+                              .disabled(model.busy || !model.isAdmin)
+                          })
+                }
+            }
+        }
+    }
+
+    private func addOnRow(_ title: String, _ plugin: OpenClawMemoryWikiModel.MemoryPluginRow) -> some View {
+        OCToggleRow(title, subtitle: plugin.description, isOn: Binding(
+            get: { plugin.enabled },
+            set: { next in Task { await model.setPluginEnabled(pluginId: plugin.id, enabled: next) } }
+        ))
+        .disabled(model.busy || !model.isAdmin || !plugin.mutationAllowed)
+    }
+
+    private var addOnsSection: some View {
+        OCMemorySection("Add-ons", help: "These plugins layer on top of the engine instead of competing for the slot, so any combination can run at once.") {
+            OCRows {
+                if let activeMemory = model.activeMemoryPlugin {
+                    addOnRow("Active memory", activeMemory)
+                }
+                if let memoryWiki = model.memoryWikiPlugin {
+                    addOnRow("Memory wiki", memoryWiki)
+                }
+                if model.activeMemoryPlugin == nil && model.memoryWikiPlugin == nil {
+                    Text("The gateway did not report the active-memory or memory-wiki plugins.")
+                        .font(Font.hq(.footnote))
+                        .foregroundStyle(Color.hqLabel2)
+                        .ocMemoryRowRoom()
+                }
+                OCRow("Enable or disable add-ons", trailing: {
+                    Button("Open Plugins") { model.openPlugins() }
+                        .buttonStyle(.plain)
+                        .font(Font.hq(.subheadline))
+                        .foregroundStyle(OCColor.accentText)
+                })
+            }
+        }
+    }
+
+    private var recallSection: some View {
+        OCMemorySection("Search and recall", help: "How memory is quoted in replies and when active memory steps in.") {
+            OCRows {
+                OCMemorySettingRow(title: "Memory citations", subtitle: "Show where a remembered fact came from.", stacked: !wide) {
+                    OCSeg("Memory citations", options: [("Auto", "auto"), ("On", "on"), ("Off", "off")], selection: $model.citationsMode)
+                        .disabled(!model.isAdmin)
+                }
+                if model.activeMemoryPlugin != nil {
+                    OCMemorySettingRow(title: "Active memory mode", subtitle: "When the bot looks things up before replying.", stacked: !wide) {
+                        OCSeg("Active memory mode", options: [("Escalate", "escalate"), ("Always", "always"), ("Off", "off")],
+                              selection: $model.activeMemoryMode)
+                            .disabled(!model.isAdmin)
+                    }
+                    OCMemorySettingRow(title: "Active memory query", subtitle: "What is used as the lookup text.", stacked: !wide) {
+                        OCSeg("Active memory query", options: [("Message", "message"), ("Recent", "recent"), ("Full", "full")],
+                              selection: $model.activeMemoryQueryMode)
+                            .disabled(!model.isAdmin)
+                    }
+                    OCToggleRow("Active memory logging", isOn: $model.activeMemoryLogging)
+                        .disabled(!model.isAdmin)
+                }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(model.busy ? "Saving…" : "Save") {
+                        Task { await model.saveMemoryPreferences() }
+                    }
+                    .ocButton(.primary)
+                    .disabled(model.busy || !model.isAdmin)
+                    .accessibilityLabel("Save memory preferences")
+                }
+                .ocMemoryRowRoom()
+            }
+        }
+    }
+
+    private var importSection: some View {
+        OCMemorySection("Import", help: "Bring existing memory from other assistants into an agent workspace.") {
+            OCRows {
+                Button { model.openMemoryImport() } label: {
+                    OCRow("Open Memory Import", chevron: true, leading: { OCRowIcon(systemName: "square.and.arrow.down") })
+                }
+                .ocPress()
+                Button { model.openDreaming() } label: {
+                    OCRow("Dreaming and dream diary", chevron: true, leading: { OCRowIcon(systemName: "moon.stars") })
+                }
+                .ocPress()
+            }
+        }
+    }
+}
+
+/// A setting with its choice: beside the name in a wide pane, under it on a phone (so nothing is cut off).
+private struct OCMemorySettingRow<Control: View>: View {
+    var title: String
+    var subtitle: String?
+    var stacked: Bool
+    @ViewBuilder var control: Control
+
+    var body: some View {
+        if stacked {
+            VStack(alignment: .leading, spacing: dp(8)) {
+                VStack(alignment: .leading, spacing: dp(2)) {
+                    Text(title).font(OCLook.rowTitle).foregroundStyle(Color.hqLabel)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle).font(OCLook.rowNote).foregroundStyle(Color.hqLabel2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                control
+            }
+            .ocMemoryRowRoom()
+        } else {
+            OCRow(title, subtitle: subtitle, trailing: { control })
+        }
     }
 }

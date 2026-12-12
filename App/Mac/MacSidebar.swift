@@ -44,9 +44,23 @@ final class MacSidebar: UIView {
     /// shares one defaults file) folding its sidebar wrote the key under this one, and the next layout pass here (a
     /// sheet opening) gave the strip the rail's width while its rows were still the open sidebar's: names cut to "I"
     /// and "…" behind Bot Info. The strip's width and the rows it holds now always come from the same state.
+    /// [slim-rail] One-time default migration to the slim Places rail (Chats + Bots on rail, list column open inside macCanvas).
+    private static let slimRailDefaultsKey = "HQMacSlimRailLayoutV2"
+    private static let didMigrateSlimRailDefaults: Bool = {
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: slimRailDefaultsKey) {
+            defaults.set(true, forKey: collapsedKey)
+            defaults.set(false, forKey: botsInSidebarKey)
+            defaults.set(false, forKey: railNamedKey)
+            defaults.set(false, forKey: RootSplitController.listHiddenKey)
+            defaults.set(true, forKey: slimRailDefaultsKey)
+        }
+        return true
+    }()
+    static func ensureSlimRailDefaults() { _ = didMigrateSlimRailDefaults }
     private static var storedOpenWidth = CGFloat(UserDefaults.standard.double(forKey: openWidthKey))
-    private static var storedCollapsed = UserDefaults.standard.bool(forKey: collapsedKey)
-    private static var storedRailNamed = UserDefaults.standard.bool(forKey: railNamedKey)
+    private static var storedCollapsed: Bool = { _ = didMigrateSlimRailDefaults; return UserDefaults.standard.object(forKey: collapsedKey) == nil ? true : UserDefaults.standard.bool(forKey: collapsedKey) }()
+    private static var storedRailNamed: Bool = { _ = didMigrateSlimRailDefaults; return UserDefaults.standard.bool(forKey: railNamedKey) }()
     /// The open sidebar's width while its edge is dragged (nil otherwise).
     private(set) static var openDragWidth: CGFloat?
     /// The window's width at the last layout pass (0 before the first).
@@ -63,6 +77,34 @@ final class MacSidebar: UIView {
         let points = legible ? HQFont.legible(size * chrome) : size * chrome
         return HQFont.system(ofSize: points / max(HQFont.scale, 0.01), weight: weight)
     }
+    /// [portal] A row's name in Portal: the desktop's rail ink, 72 % at rest and 90 % chosen (`PortalChrome.navInk`);
+    /// the label in every other look, and under High Contrast or iOS Increase Contrast.
+    static func nameInk(marked: Bool) -> UIColor {
+        UIColor { @Sendable traits in
+            let label = HQPalette.label.resolvedColor(with: traits)
+            let (portal, strong) = ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self]) { ($0.isPortalDesktop, $0.state.contrastApplies) }
+            guard portal else { return label }
+            let contrast = strong || traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
+            return label.withAlphaComponent(PortalChrome.navInk(active: marked, contrast: contrast))
+        }
+    }
+    /// [portal] `points` on the screen as one of the sidebar's design points: `font` takes sizes tuned on the 77 %
+    /// window (`chrome`), in either idiom, so 14 on the screen is 18.2 of them.
+    static func onScreen(_ points: CGFloat) -> CGFloat { points / 0.77 }
+    /// A group's heading (Pinned, Work, Tools): the scheme's, medium, so section labels stay clearly smaller than the
+    /// 15 pt sidebar names in every look, Portal included.
+    static var headingFont: UIFont {
+        font(sized(13.5, scheme.heading), weight: .medium)
+    }
+    /// The heading's ink at rest: label 2. [portal] In Portal ink 60 % in dark and 64 % in light (`PortalChrome.groupInk`).
+    static let headingInk = UIColor { @Sendable traits in
+        let (portal, strong) = ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self]) { ($0.isPortalDesktop, $0.state.contrastApplies) }
+        guard portal, !strong, traits.accessibilityContrast != .high, !HQAccessibility.overrides.contrast else {
+            return HQPalette.label2.resolvedColor(with: traits)
+        }
+        return HQPalette.label.resolvedColor(with: traits).withAlphaComponent(PortalChrome.groupInk(dark: traits.userInterfaceStyle == .dark))
+    }
+
     /// How far a name in `font` may shrink to fit (`minimumScaleFactor`): `least`, but never under the Mac's smallest
     /// text (Mac polish #54: the named rail's longer names came to about 9.5 pt on the screen).
     static func shrink(_ font: UIFont, least: CGFloat) -> CGFloat {
@@ -96,7 +138,7 @@ final class MacSidebar: UIView {
     /// Sessions' does, so one list shows at a time. Held here for the launch, as the fold is (`storedCollapsed`).
     static let botsInSidebarKey = "HQMacBotsInSidebar"
     static let botsInSidebarChanged = Notification.Name("HQMacBotsInSidebarChanged")
-    private static var storedBotsInSidebar = UserDefaults.standard.object(forKey: botsInSidebarKey) == nil || UserDefaults.standard.bool(forKey: botsInSidebarKey)
+    private static var storedBotsInSidebar: Bool = { _ = didMigrateSlimRailDefaults; return UserDefaults.standard.bool(forKey: botsInSidebarKey) }()
     static var botsInSidebar: Bool {
         get { storedBotsInSidebar }
         set {
@@ -158,8 +200,11 @@ final class MacSidebar: UIView {
     /// here the places' names were 13, the group headings 10.4 and Search 12. Now the places' and New Bot's names are
     /// 15 (as the bots'), the headings 11 (macOS's own sidebar headings), Search 13, and no word is under 11.
     static func sized(_ was: CGFloat, _ now: CGFloat) -> CGFloat { tidy ? now : was }
-    /// The places' names: 19.5 here is 15 pt on the screen (Compact a step under, as the bots').
-    static var placeSize: CGFloat { sized(17, Density.compact ? scheme.rowCompact : scheme.row) }
+    /// The places' names: 19.5 here is 15 pt on the screen (Compact a step under, as the bots'), honored in Portal too
+    /// so sidebar names never drop below the owner's 15 pt minimum (`SidebarType.shipping`).
+    static var placeSize: CGFloat {
+        sized(17, Density.compact ? scheme.rowCompact : scheme.row)
+    }
     /// [sidebar-type] The sidebar's sizes and weights, today's or the native scheme (`SidebarType`).
     static var scheme: SidebarType { SidebarType.active }
     /// For before-and-after pictures: `-HQDebugSidebarTidy NO` draws the rows as they were (Debug builds only).
@@ -175,12 +220,15 @@ final class MacSidebar: UIView {
     /// The tab icons: 16 pt beside their names (Mail's). [mac] Owner 2026-10-29 on 452: "when the sidebar is minimized,
     /// the icons are too small": folded, the icon is all the row has, so it is drawn at the size of the bars' own
     /// buttons (22 pt) in a taller row.
-    static func iconSize(folded: Bool) -> CGFloat { (folded ? 22 : sized(16, scheme.icon)) * chrome }   // [sidebar-size] beside 15 pt names
+    /// [mac-polish-1209] On a whole point: 18 × 0.77 drew the icons at 13.86 pt, their strokes split over two pixels.
+    static func iconSize(folded: Bool) -> CGFloat { glyphPoints((folded ? 22 : sized(16, scheme.icon)) * chrome) }   // [sidebar-size] beside 15 pt names
     /// [mac] Mac polish #53: the open sidebar's icon column and where its names start after it, which the bots' rows
     /// share (`MacRailHead`): the bots' names started about 4 pt further in than the places' below them.
     /// [breathing-room] 12 inside the row (was 10): a face sat 6 pt inside the selected row's pill on the screen.
     static let iconLeading: CGFloat = MacCanvas.selectionInset
-    static var iconColumn: CGFloat { (iconSize(folded: false) * 1.5).rounded() }
+    /// [mac-polish-1209] An even width, so the column's centre (where the faces and icons centre) is a whole point: at
+    /// 21 a 26 pt face started half a pixel in and every face had a soft rim on a 1x screen.
+    static var iconColumn: CGFloat { (iconSize(folded: false) * 1.5 / 2).rounded() * 2 }
     static var labelLeading: CGFloat { iconLeading + iconColumn + 10 }
     /// [sidebar-feel] Owner 2026-11-13: the sidebar "feels off … I can't put my finger on it". Measured on the screen,
     /// its left edges nearly lined up and didn't: faces at 13 px, group headings at 15, the places' icons at 16 to 19,
@@ -189,9 +237,23 @@ final class MacSidebar: UIView {
     /// line, an empty section's hint), the icon column's centre (faces, icons, New Bot's +) and the name column
     /// (`MacBotsRail.nameLeading`). At the trailing end, chevrons, counts and "Working…" end `edgeInset` in.
     static var contentLeading: CGFloat { iconLeading + iconColumn / 2 - MacBotsRail.rowFace / 2 }
+    /// Leading inset of project rows nested under Sessions: aligned with the parent icon's centre (one nested step
+    /// past `iconLeading`, rather than `MacBotsRail.nameLeading`) so folder and project names keep generous room.
+    static var projectRowIndent: CGFloat { (iconLeading + iconColumn / 2).rounded() }
     static let edgeInset: CGFloat = MacCanvas.selectionInset   // [breathing-room] as the leading side
-    /// The nearest half point, the finest step UIKit lays out on here.
-    static func half(_ value: CGFloat) -> CGFloat { (value * 2).rounded() / 2 }
+    /// The nearest whole device pixel. [mac-polish-1209] It was the nearest half point, which is half a pixel on a 1x
+    /// screen: an edge there is smeared over two rows. Half points still on a Retina screen.
+    static func half(_ value: CGFloat) -> CGFloat { (value * pixelScale).rounded() / pixelScale }
+    /// [mac-polish-1209] The screen's pixels per point (1 on a non-Retina screen, 2 on Retina): the same cached
+    /// value `dp()` steps on, so the sidebar and everything else agree.
+    static var pixelScale: CGFloat { MacIdiom.backing }
+    /// [mac-polish-1209] A symbol's point size on a whole point (× 0.77 left them at 11.55 and 13.86, strokes split
+    /// over two pixels).
+    static func glyphPoints(_ value: CGFloat) -> CGFloat { max(1, value.rounded()) }
+    /// [mac-polish-1209] The gap between two rows: 2 whole points on every screen. It was dp(2), 1.5 pt before dp()
+    /// followed the screen (a half point at 1x, so rows stepped 37, 38, 37 px down the sidebar); dp(2) is now 2 at 1x
+    /// but still 1.5 on Retina, so this fixes it at 2 for both (Retina rows sit 0.5 pt further apart than before).
+    nonisolated static var rowGap: CGFloat { max(1, (2 * MacIdiom.design).rounded()) }
     /// [Mac AAA 2026-11-16] The sidebar's quietest words and marks (the ⌘K hint, a heading's chevron at rest, an empty
     /// section's hint). Label 3 measured 2.1:1 on the iOS look's light panel (2.6:1 dark), short of the owner's "well
     /// above 2:1" for the sidebar's dim text; half the label's ink is about 3.3:1 light and 3.9:1 dark, still a clear
@@ -215,7 +277,11 @@ final class MacSidebar: UIView {
     /// point each (`openRowHeight`): the sidebar is no taller than it was.
     /// [sidebar-intent] And one step more (5 px): a heading sat as far from the group above it as two rows sit from
     /// each other, so "Tools" read as one more row of the places, not as the name of what follows.
-    static var aboveHeading: CGFloat { ((headingHeight + dp(2)) / gridStep).rounded(.up) * gridStep - headingHeight + sectionBreak }
+    /// [mac-polish-1209] And about 12 pt more (`headingRoom`): 17 px over a heading against 14 under it, the groups ran
+    /// together (Finder's sidebar keeps about 28 over, 13 under).
+    static var aboveHeading: CGFloat { ((headingHeight + rowGap) / gridStep).rounded(.up) * gridStep - headingHeight + sectionBreak + headingRoom }
+    /// [mac-polish-1209] The room over a group's heading beyond `sectionBreak`, a whole number of points.
+    static var headingRoom: CGFloat { (12 / MacIdiom.design * chrome).rounded() }
     /// [sidebar-intent] Owner 2026-11-13: "make it all feel more intentional". What a break between two parts of the
     /// sidebar adds over the gap between two rows, the same everywhere: over a group's heading, and over the bar at
     /// the foot (the gateway's name sat a row's pitch under the last Tool, as if it were one).
@@ -232,7 +298,7 @@ final class MacSidebar: UIView {
         if image === TabIcons.bot { return (TabIcons.bot(pointSize: size, line: 0.07), size) }
         let drawn = TabIcons.redrawn(image, pointSize: size) ?? image
         let scale = TabIcons.symbolName(of: drawn).flatMap { opticalScale[$0] } ?? 1
-        return (drawn, size * scale)
+        return (drawn, glyphPoints(size * scale))   // [mac-polish-1209] whole point (× 0.88 left 12.32)
     }
     private static let opticalScale: [String: CGFloat] = ["bubble.left.and.bubble.right": 0.88, "rectangle.3.group": 0.9]
     /// [mac-ui-audit 2026-12-04] The weight a row's symbol is drawn at. Jobs' calendar (its grid of dots) and Artifacts'
@@ -313,7 +379,7 @@ final class MacSidebar: UIView {
     private let sessionsProjectsStack: UIStackView = {
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = dp(2)
+        stack.spacing = MacSidebar.rowGap   // [mac-polish-1209] a whole pixel, as the other rows
         return stack
     }()
     private var sessionsProjectRows: [MacSidebarProjectRow] = []
@@ -390,11 +456,20 @@ final class MacSidebar: UIView {
     private let gatewayArrows = UIImageView()
     private let gatewayNews = UIView()
     private let gatewayButton = UIButton(type: .custom).hqPad()
+    /// Compact centered gateway status dot shown in the slim folded rail above Settings.
+    private let railGatewayButton = UIButton(type: .custom).hqPad()
+    private let railGatewayDot = UIView()
+    private let railGatewayTip = UIToolTipInteraction()
+    private var railGatewayActive: [NSLayoutConstraint] = []
     /// Crisp 1 px hairline separating the scrolled places/Tools list from the bottom status & action bar.
     private let footerBarRule = UIView()
     private var footerBarRuleHeight: NSLayoutConstraint!
     static let connectionChanged = Notification.Name("HQMacSidebarConnectionChanged")
     private var connectionToken: NSObjectProtocol?
+    private var allGatewaysToken: NSObjectProtocol?
+    private var gatewayGroupsToken: NSObjectProtocol?
+    /// [all-gateways] Latest multi-gateway roster snapshot rendered in the sidebar (nil when All Gateways mode is off).
+    private var unifiedRoster: UnifiedGatewayRoster?
     private var settingsSize: [NSLayoutConstraint] = []
     private var settingsBesideAdd: [NSLayoutConstraint] = []
     private var settingsAboveToggle: [NSLayoutConstraint] = []
@@ -434,7 +509,7 @@ final class MacSidebar: UIView {
         accessibilityTraits = .tabBar
         accessibilityContainerType = .semanticGroup
         stack.axis = .vertical
-        stack.spacing = dp(2)
+        stack.spacing = Self.rowGap   // [mac-polish-1209] 2 whole points on every screen (see `rowGap`)
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.showsHorizontalScrollIndicator = false
@@ -456,10 +531,10 @@ final class MacSidebar: UIView {
             list.observe(\.contentSize, options: []) { [weak self] _, _ in MainActor.assumeIsolated { self?.placeFade() } },
         ] }
         botsStack.axis = .vertical
-        botsStack.spacing = dp(2)
+        botsStack.spacing = Self.rowGap   // [mac-polish-1209]
         botsStack.accessibilityIdentifier = "mac-sidebar.bots"
         foot.axis = .vertical
-        foot.spacing = dp(2)
+        foot.spacing = Self.rowGap   // [mac-polish-1209]
         foot.translatesAutoresizingMaskIntoConstraints = false
         foot.accessibilityIdentifier = "mac-sidebar.foot"
         footScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -565,6 +640,30 @@ final class MacSidebar: UIView {
         addSubview(gatewayDot)
         addSubview(gatewayLine)
         addSubview(gatewayButton)
+        railGatewayButton.translatesAutoresizingMaskIntoConstraints = false
+        railGatewayButton.isPointerInteractionEnabled = true
+        railGatewayButton.showsMenuAsPrimaryAction = true
+        railGatewayButton.accessibilityIdentifier = "mac-sidebar.rail-gateway"
+        railGatewayButton.addInteraction(railGatewayTip)
+        railGatewayButton.menu = UIMenu(title: "Gateways", children: [UIDeferredMenuElement.uncached { [weak self] done in
+            done(self?.tabs?.botsViewController.gatewaySwitcher?.menu([]).children ?? [])
+        }])
+        PointerEffects.outline(railGatewayButton) { [weak railGatewayButton] in
+            guard let railGatewayButton, railGatewayButton.bounds.width > 0, railGatewayButton.bounds.height > 0 else { return nil }
+            return PointerEffects.Outline(rect: railGatewayButton.bounds, radius: MacBotsRail.tileRadius, strong: false)
+        }
+        railGatewayDot.translatesAutoresizingMaskIntoConstraints = false
+        railGatewayDot.isUserInteractionEnabled = false
+        railGatewayDot.layer.cornerRadius = dp(4)
+        railGatewayButton.addSubview(railGatewayDot)
+        NSLayoutConstraint.activate([
+            railGatewayDot.widthAnchor.constraint(equalToConstant: dp(8)),
+            railGatewayDot.heightAnchor.constraint(equalToConstant: dp(8)),
+            railGatewayDot.centerXAnchor.constraint(equalTo: railGatewayButton.centerXAnchor),
+            railGatewayDot.centerYAnchor.constraint(equalTo: railGatewayButton.centerYAnchor),
+        ])
+        railGatewayButton.isHidden = true
+        addSubview(railGatewayButton)
         footerBarRule.translatesAutoresizingMaskIntoConstraints = false
         footerBarRule.isUserInteractionEnabled = false
         addSubview(footerBarRule)
@@ -574,8 +673,10 @@ final class MacSidebar: UIView {
         gatewayLeading = gatewayLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.contentInset + MacBotsRail.nameLeading)
         gatewayLeading.priority = .required - 1
         NSLayoutConstraint.activate([
-            footerBarRule.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.contentInset + dp(2)),
-            footerBarRule.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.contentInset + dp(2))),
+            // [mac-polish-1209] The same inset both sides as the line over the foot's places (`MacRailLine`, wide):
+            // the two rules ran 12 to 219 and 18 to 211 px in the Desktop Look.
+            footerBarRule.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.contentInset + MacRailLine.wideInset),
+            footerBarRule.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(Self.contentInset + MacRailLine.wideInset)),
             footerBarRule.bottomAnchor.constraint(equalTo: toggle.topAnchor, constant: -dp(6)),
             footerBarRuleHeight,
             gatewayDot.widthAnchor.constraint(equalToConstant: dp(7)), gatewayDot.heightAnchor.constraint(equalToConstant: dp(7)),
@@ -595,6 +696,15 @@ final class MacSidebar: UIView {
                 self?.showGateway()
                 SidebarUsageStore.shared.refresh(reason: .initial)   // signed in, or another gateway: its own plans
             }
+        }
+        allGatewaysToken = NotificationCenter.default.addObserver(forName: AllGatewaysMode.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.showGateway()
+                self?.botsChanged()
+            }
+        }
+        gatewayGroupsToken = NotificationCenter.default.addObserver(forName: GatewayGroupPrefs.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.botsChanged() }
         }
         railGrip.accessibilityIdentifier = "mac-sidebar.rail-edge"
         railGrip.addGestureRecognizer(MacGripPan(target: self, action: #selector(railDragged(_:))))
@@ -618,7 +728,13 @@ final class MacSidebar: UIView {
                              settingsButton.centerYAnchor.constraint(equalTo: toggle.centerYAnchor)]
         settingsAboveToggle = [settingsButton.centerXAnchor.constraint(equalTo: toggle.centerXAnchor),
                                settingsButton.bottomAnchor.constraint(equalTo: toggle.topAnchor, constant: -dp(2))]
-        footAboveSettings = usage.bottomAnchor.constraint(equalTo: settingsButton.topAnchor, constant: -dp(10))
+        railGatewayActive = [
+            railGatewayButton.centerXAnchor.constraint(equalTo: toggle.centerXAnchor),
+            railGatewayButton.bottomAnchor.constraint(equalTo: settingsButton.topAnchor, constant: -dp(2)),
+            railGatewayButton.widthAnchor.constraint(equalToConstant: dp(30)),
+            railGatewayButton.heightAnchor.constraint(equalToConstant: dp(26)),
+        ]
+        footAboveSettings = usage.bottomAnchor.constraint(equalTo: railGatewayButton.topAnchor, constant: -dp(4))
         // Mac polish #5: the foot is drawn whole when it fits (its own height, short of required), and the bots keep
         // their least (all but required, so a window shorter than every minimum breaks nothing).
         footWhole = footScroll.heightAnchor.constraint(equalTo: foot.heightAnchor)
@@ -746,6 +862,8 @@ final class MacSidebar: UIView {
     isolated deinit {
         if let themeToken { NotificationCenter.default.removeObserver(themeToken) }
         if let connectionToken { NotificationCenter.default.removeObserver(connectionToken) }
+        if let allGatewaysToken { NotificationCenter.default.removeObserver(allGatewaysToken) }
+        if let gatewayGroupsToken { NotificationCenter.default.removeObserver(gatewayGroupsToken) }
         chatsToken.forEach { NotificationCenter.default.removeObserver($0) }
         sceneTokens.forEach { NotificationCenter.default.removeObserver($0) }
         if let gatewayWatch { gatewayWatch.gateways.stopObserving(gatewayWatch.token) }
@@ -757,7 +875,7 @@ final class MacSidebar: UIView {
     /// `PagesTabs.isTool` the sidebar still drew it in Tools, now first under the heading, with Move to Places again.
     func isTool(_ controller: UIViewController) -> Bool {
         guard tabs?.pages?.isTool(controller) == true else { return false }
-        return TabChoice(tag: controller.tabBarItem.tag).map { !TabOrder.tabs.contains($0) } ?? true
+        return TabChoice(tag: controller.tabBarItem.tag).map { !TabOrder.tabs(for: tabs?.services.account?.id).contains($0) } ?? true
     }
 
     func rebuild() {
@@ -917,11 +1035,31 @@ final class MacSidebar: UIView {
             footEdgeHeight.constant = folded ? 9 + foot.spacing : 10
         }
         scroll.contentInset.bottom = showsBots && !folded ? 1 : 6
+        // [slim-rail] In the slim Places rail (folded, Bots out of sidebar), keep Chats (Sessions) and Bots pinned
+        // together at the very top, separated by a crisp hairline from workspace places (Tasks, Jobs, Kanban, Files…).
+        if folded && !showsBots {
+            let sessionsIdx = placeRows.firstIndex { $0.item.tag == HQTab.sessions.rawValue }
+            let botsIdx = placeRows.firstIndex { $0.item.tag == HQTab.bots.rawValue }
+            var messaging: [Row] = []
+            if let s = sessionsIdx { messaging.append(placeRows[s]) }
+            if let b = botsIdx { messaging.append(placeRows[b]) }
+            if !messaging.isEmpty {
+                let messagingSet = Set(messaging.map(ObjectIdentifier.init))
+                placeRows = messaging + placeRows.filter { !messagingSet.contains(ObjectIdentifier($0)) }
+            }
+        }
         // [sidebar-divider] Owner 2026-11-22: "a little divider line … to separate them from the main icons". The pages
         // added to the sidebar come after the main places (`MainTabController.setViewControllers`), under a faint line,
         // the one between the bots' groups, open or folded. No line while only main places (or only pages) show.
-        var sawMain = false, lined = false
-        for row in placeRows {
+        var sawMain = false, lined = false, messagingLined = false
+        for (idx, row) in placeRows.enumerated() {
+            let isMessaging = row.item.tag == HQTab.sessions.rawValue || row.item.tag == HQTab.bots.rawValue
+            if folded && !showsBots && !isMessaging && idx > 0 && !messagingLined {
+                let line = MacRailLine(wide: false)
+                line.accessibilityIdentifier = "mac-sidebar.messaging-line"
+                nav.addArrangedSubview(line)
+                messagingLined = true
+            }
             let added = SidebarEditing.isAddedPage(row.item.tag)
             if added, sawMain, !lined {
                 let line = MacRailLine(wide: !folded)
@@ -972,7 +1110,7 @@ final class MacSidebar: UIView {
         guard !toolRows.isEmpty else { return }
         if folded {
             // A row of its own (marked while a tool is on show), with a menu button over it that lists the tools.
-            let item = UITabBarItem(title: "Tools", image: UIImage(systemName: "wrench.and.screwdriver"), tag: -1)
+            let item = UITabBarItem(title: "All Tools", image: UIImage(systemName: "square.grid.2x2"), tag: -1)
             // Named as the places above it are, in the rail that shows names.
             let named = Self.railNamed
             let row = Row(item: item, shortcut: nil, folded: true, named: named)
@@ -984,8 +1122,8 @@ final class MacSidebar: UIView {
             row.toolTip = nil
             let button = UIButton(type: .custom).hqPad()
             button.accessibilityIdentifier = "mac-sidebar.tools-menu"
-            button.accessibilityLabel = "Tools"
-            button.toolTip = "Tools"
+            button.accessibilityLabel = "All Tools"
+            button.toolTip = "All Tools"
             button.showsMenuAsPrimaryAction = true
             MacHover.drawsOwnHover(button)   // [Mac AAA 2026-11-16] the row under it draws the hover (as every rail row)
             button.menu = UIMenu(title: "Tools", children: [UIDeferredMenuElement.uncached { done in
@@ -1010,10 +1148,18 @@ final class MacSidebar: UIView {
         // place above it and the Tool under it than every bots' heading sits to its rows (their names measured 46
         // and 32 apart where the bots' are 49 and 35). Half the difference over the heading and half under it, so
         // every heading's words keep one distance to the names round them; the rows under it stay on the grid.
+        let toolsTitle: String
+        if let appModel = tabs?.services as? AppModel, appModel.isAllGatewaysActive,
+           let activeTitle = tabs?.botsViewController.gatewaySwitcher?.gateways.accounts.first(where: \.isCurrent)?.title,
+           !activeTitle.isEmpty {
+            toolsTitle = "Tools · \(activeTitle)"
+        } else {
+            toolsTitle = "Tools"
+        }
         let lift = ((MacBotsRail.sidebarRowHeight - Self.openRowHeight) / 2).rounded(.down)
         let even = max(0, Self.half(MacBotsRail.sidebarRowHeight - Self.openRowHeight) - lift)
         if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(Self.aboveHeading + lift, after: last) }   // as over the bots' headings
-        let heading = MacSidebarHeading(title: "Tools", key: "tools", below: even) { [weak self] in self?.foldTools() }
+        let heading = MacSidebarHeading(title: toolsTitle, key: "tools", below: even) { [weak self] in self?.foldTools() }
         toolsHeading = heading
         moreToolsButton = nil
         stack.addArrangedSubview(heading)
@@ -1130,14 +1276,51 @@ final class MacSidebar: UIView {
         guard let tabs, showsBots else { return }
         let open = !Self.isCollapsed
         let bots = tabs.botsViewController
-        // [mac] Show Hidden Bots (the right click): a Hidden group last, open sidebar or rail.
-        // [pinned-only] Pinned Bots Only: the pins, and any other bot only while it wants the person or is on show.
-        let sections = Self.pinnedOnly ? BotList.pinnedOnly(bots.railSections(), open: openOwners) : bots.railSections()
-        let groups = MacBotsRail.titledGroups(sections, showHidden: bots.railShowsHidden)
-            .filter { open || !$0.items.isEmpty }   // the rail draws no empty section (no heading to carry it)
+        let appModel = tabs.services as? AppModel
+        let groups: [(title: String, block: BotListSectionID, items: [(block: BotListSectionID, item: MacBotsRail.Item)])]
+        if let appModel, appModel.isAllGatewaysActive {
+            let roster = appModel.unifiedRoster()
+            unifiedRoster = roster
+            var built: [(title: String, block: BotListSectionID, items: [(block: BotListSectionID, item: MacBotsRail.Item)])] = []
+            if !roster.pinnedBots.isEmpty || !roster.pinnedRooms.isEmpty {
+                let pinItems: [(block: BotListSectionID, item: MacBotsRail.Item)] =
+                    roster.pinnedBots.map { (.pinned, .scopedBot($0)) } + roster.pinnedRooms.map { (.pinned, .scopedRoom($0)) }
+                built.append((BotList.pinnedSectionName, .pinned, pinItems))
+            }
+            for gw in roster.gateways {
+                let block = BotListSectionID.gateway(gw.meta.accountId)
+                let rowItems: [(block: BotListSectionID, item: MacBotsRail.Item)] = gw.mergedRows().compactMap { row in
+                    switch row {
+                    case .bot(let wireKey): roster.botsByWireKey[wireKey].map { (block, .scopedBot($0)) }
+                    case .room(let wireKey): roster.roomsByWireKey[wireKey].map { (block, .scopedRoom($0)) }
+                    }
+                }
+                if open || !rowItems.isEmpty {
+                    built.append((gw.meta.title, block, rowItems))
+                }
+            }
+            if bots.railShowsHidden, !roster.hiddenBots.isEmpty || !roster.hiddenRooms.isEmpty {
+                let hiddenItems: [(block: BotListSectionID, item: MacBotsRail.Item)] =
+                    roster.hiddenBots.map { (.hidden, .scopedBot($0)) } + roster.hiddenRooms.map { (.hidden, .scopedRoom($0)) }
+                built.append(("Hidden", .hidden, hiddenItems))
+            }
+            groups = built
+        } else {
+            unifiedRoster = nil
+            // [mac] Show Hidden Bots (the right click): a Hidden group last, open sidebar or rail.
+            // [pinned-only] Pinned Bots Only: the pins, and any other bot only while it wants the person or is on show.
+            let sections = Self.pinnedOnly ? BotList.pinnedOnly(bots.railSections(), open: openOwners) : bots.railSections()
+            groups = MacBotsRail.titledGroups(sections, showHidden: bots.railShowsHidden)
+                .filter { open || !$0.items.isEmpty }   // the rail draws no empty section (no heading to carry it)
+        }
         // [chats-under] Open, each bot's chats under its row, as Filter › Chats Under Bots lists them in the Bots list
-        // (the rail's heads have no room for them).
-        let chats = open ? bots.railChats(for: groups.flatMap { $0.items.compactMap { $0.item.bot?.id } }) : [:]
+        // (the rail's heads have no room for them). In All Gateways mode, attach chats under the active gateway's bots.
+        let primaryAccountId = tabs.services.account?.id
+        let primaryBotIds = groups.flatMap { $0.items.compactMap { entry -> String? in
+            if let accId = entry.item.accountId, accId != primaryAccountId { return nil }
+            return entry.item.bot?.id
+        } }
+        let chats = open ? bots.railChats(for: primaryBotIds) : [:]
         let style = BotChatsStyle.saved
         var nextChats: [String: MacSidebarChat] = [:]
         var nextHeadings: [String: MacSidebarHeading] = [:]
@@ -1165,11 +1348,23 @@ final class MacSidebar: UIView {
                         // [mac] A section's heading has the list's section menu on its right click (Rename…, Move, Delete).
                         heading.sectionId = id
                         heading.addInteraction(UIContextMenuInteraction(delegate: self))
+                    } else if case .gateway(let accountId) = group.block {
+                        // [all-gateways] Gateway heading: live 3-tone status dot, collapsed count, and right-click gateway menu.
+                        heading.gatewayAccountId = accountId
+                        heading.addInteraction(UIContextMenuInteraction(delegate: self))
                     }
+                }
+                if case .gateway(let accountId) = group.block, let meta = unifiedRoster?.metaByAccountId[accountId] {
+                    heading.setGatewayIndicator(tone: meta.tone, status: meta.statusLabel, count: meta.itemCount)
+                } else {
+                    heading.setGatewayIndicator(tone: nil, status: nil, count: nil)
                 }
                 if nextHeadings[key] == nil { nextHeadings[key] = heading }
                 arranged.append(heading)
-                signature.append("#\(heading.key)\(group.title)\(heading.isFolded ? "-" : "+")")
+                let gwSig: String = if case .gateway(let accountId) = group.block, let meta = unifiedRoster?.metaByAccountId[accountId] {
+                    "|\(meta.tone)|\(meta.statusLabel ?? "")|\(meta.itemCount)"
+                } else { "" }
+                signature.append("#\(heading.key)\(group.title)\(heading.isFolded ? "-" : "+")\(gwSig)")
                 if heading.isFolded { continue }
                 if group.items.isEmpty, case .user(let id) = group.block {
                     // [mac] An empty section stays, with the list's hint, and takes a dragged bot (`railLanding`).
@@ -1188,7 +1383,9 @@ final class MacSidebar: UIView {
                 next[item.key] = head
                 arranged.append(head)
                 signature.append(item.key)
-                guard let bot = item.bot, let picked = chats[bot.id] else { continue }
+                guard let bot = item.bot,
+                      (item.accountId == nil || item.accountId == primaryAccountId),
+                      let picked = chats[bot.id] else { continue }
                 var looks: [(key: String, look: MacSidebarChat.Look)] = picked.shown.enumerated().map { index, session in
                     (bot.id + "\u{1F}" + session.id,
                      MacSidebarChat.Look(kind: .chat(session), botName: bot.name, tint: bot.chatsTint,
@@ -1337,6 +1534,8 @@ final class MacSidebar: UIView {
             switch head.item {
             case .bot(let bot): self.openBotChat(bot.id)
             case .room(let room): self.openRoom(room.id)
+            case .scopedBot(let scoped): self.openScopedBotChat(scoped)
+            case .scopedRoom(let scoped): self.openScopedRoom(scoped)
             }
         }, for: .touchUpInside)
         head.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -1400,6 +1599,28 @@ final class MacSidebar: UIView {
         tabs.botsViewController.openRoom(key)
     }
 
+    /// [all-gateways] Opens a bot belonging to any saved gateway, focusing that gateway smoothly if needed.
+    private func openScopedBotChat(_ scoped: ScopedBotItem) {
+        guard let tabs, let appModel = tabs.services as? AppModel else { return }
+        let markKey = scoped.wireKey
+        appModel.focusGatewayForUnifiedOpen(accountId: scoped.accountId, from: tabs.botsViewController) { [weak self, weak tabs] in
+            guard let self, let tabs else { return }
+            self.showBots(marking: markKey)
+            tabs.botsViewController.open(scoped.bot.id)
+        }
+    }
+
+    /// [all-gateways] Opens a group chat belonging to any saved gateway, focusing that gateway smoothly if needed.
+    private func openScopedRoom(_ scoped: ScopedRoomItem) {
+        guard let tabs, let appModel = tabs.services as? AppModel else { return }
+        let markKey = scoped.wireKey
+        appModel.focusGatewayForUnifiedOpen(accountId: scoped.accountId, from: tabs.botsViewController) { [weak self, weak tabs] in
+            guard let self, let tabs else { return }
+            self.showBots(marking: markKey)
+            tabs.botsViewController.openRoom(scoped.room.id)
+        }
+    }
+
     private func showBots(marking key: String) {
         guard let tabs, let bots = tabs.controller(for: .bots) else { return }
         if tabs.selectedViewController !== bots {
@@ -1415,7 +1636,15 @@ final class MacSidebar: UIView {
     /// The bot (or group chat, by room key) whose own chat is on show beside the list (nil: none, or another screen).
     /// [chats-under] `chat`: a bot's other chat on show (bot id + U+001F + session id), marked under its bot if listed there.
     func markOpen(bot: String?, room: String? = nil, chat: String? = nil) {
-        setOpenHead(bot ?? room.map(MacBotsRail.Item.roomKey) ?? chat)
+        let key: String?
+        if let activeAccountId = tabs?.services.account?.id, unifiedRoster != nil {
+            if let bot { key = ScopedBotKey(accountId: activeAccountId, profile: bot).wireKey }
+            else if let room { key = ScopedRoomKey(accountId: activeAccountId, roomId: room).wireKey }
+            else { key = chat }
+        } else {
+            key = bot ?? room.map(MacBotsRail.Item.roomKey) ?? chat
+        }
+        setOpenHead(key)
         markHeads()
         syncUsageProfile()
     }
@@ -1591,58 +1820,67 @@ final class MacSidebar: UIView {
     /// [sidebar-tidy] The foot's gateway line: the current gateway's name and a dot for the connection (green
     /// connected, orange while it connects, red offline or signed out), and the gateway switcher dropdown when multiple gateways exist.
     private func showGateway() {
-        let shown = Self.tidy && !Self.isCollapsed
+        let folded = Self.isCollapsed
+        let shown = Self.tidy && !folded
         gatewayDot.isHidden = !shown
         gatewayLine.isHidden = !shown
         gatewayButton.isHidden = true
-        guard shown, let tabs else { return }
+        railGatewayButton.isHidden = !folded
+        guard let tabs else { return }
         let gateways = tabs.botsViewController.gatewaySwitcher?.gateways
         let rows = gateways?.accounts ?? []
         let current = rows.first(where: \.isCurrent)?.title ?? tabs.services.account?.label ?? tabs.services.account?.baseURL.host() ?? ""
-        // [gateway-foot] More than one gateway: the line opens the Gateways menu, as the rail's switcher does.
         let switcher = switcherActive
         let switching = switcher ? gateways?.switchingTo.flatMap { id in rows.first { $0.id == id }?.title } : nil
+        let allMode = switcher && AllGatewaysMode.effective(accounts: rows.map(\.account), activeAccount: tabs.services.account)
+        let allLabel = rows.contains(where: { $0.account.isOpenClaw }) ? "All Hermes" : "All Gateways"
         let news = switcher && switching == nil && (gateways?.otherNews ?? 0) > 0
-        let title = switching.map { "Switching to \($0)…" } ?? current
-        let displayTitle = switching == nil ? Self.compactGatewayTitle(title) : title
+        let title = switching.map { "Switching to \($0)…" } ?? (allMode ? allLabel : current)
         let state = tabs.services.connection
-        let toggleWidth = (32 * Self.chrome).rounded()
-        gatewayLeading.constant = Self.contentInset + toggleWidth + dp(18)
-        gatewayName.text = displayTitle
-        footerBarRule.isHidden = Self.isCollapsed
-        // [macpass-sidebar] Type pass: 14.5 (11.2 pt on the screen), the size of the headings and a bot's step line; at 14
-        // the gateway's name was 10.8 pt, the one word in the sidebar under the 11 pt floor `sized` keeps.
-        gatewayName.font = Self.font(Self.sized(14, Self.scheme.gatewayName))
-        gatewayName.textColor = Self.scheme.gatewaySecondary ? HQPalette.label2 : HQPalette.label.withAlphaComponent(0.68)
-        // [Mac AAA 2026-11-16] Differentiate Without Colour: the colour alone told the states apart. Then reaching the
-        // gateway is a ring and being cut off a square, beside the connected dot.
         let shapes = HQAccessibility.differentiateWithoutColour
         let (dotColour, ring, square): (UIColor, Bool, Bool) = switch state {
         case .ready: (.systemGreen, false, false)
         case .connecting, .reconnecting: (.systemOrange, shapes, false)
         case .offline, .signedOut: (.systemRed, false, shapes)
         }
+        let currentRow = rows.first(where: \.isCurrent)
+        let twin = currentRow.map { row in rows.contains { $0.id != row.id && $0.title == row.title } } ?? false
+        let address = twin && switching == nil ? currentRow.map { " (" + GatewayNaming.host($0.account.baseURL, port: true) + ")" } ?? "" : ""
+        let tip = "\(AccountView.status(state)): \(title)\(address)"
+        if folded {
+            railGatewayDot.backgroundColor = ring ? .clear : dotColour
+            railGatewayDot.layer.borderColor = dotColour.cgColor
+            railGatewayDot.layer.borderWidth = ring ? HQShape.line(1.5) : 0
+            railGatewayDot.layer.cornerRadius = square ? 1.5 : dp(4)
+            railGatewayTip.defaultToolTip = tip
+            railGatewayButton.toolTip = tip
+            railGatewayButton.accessibilityLabel = "Gateway \(title), \(AccountView.status(state))"
+            railGatewayButton.showsMenuAsPrimaryAction = switcher
+            railGatewayButton.isEnabled = switching == nil
+            return
+        }
+        guard shown else { return }
+        let displayTitle = switching == nil ? Self.compactGatewayTitle(title) : title
+        let toggleWidth = (32 * Self.chrome).rounded()
+        gatewayLeading.constant = Self.contentInset + toggleWidth + dp(18)
+        gatewayName.text = displayTitle
+        footerBarRule.isHidden = Self.isCollapsed
+        gatewayName.font = Self.font(Self.sized(14, Self.scheme.gatewayName))
+        gatewayName.textColor = Self.scheme.gatewaySecondary ? HQPalette.label2 : HQPalette.label.withAlphaComponent(0.68)
         gatewayDot.backgroundColor = ring ? .clear : dotColour
         gatewayDot.layer.borderColor = dotColour.cgColor
         gatewayDot.layer.borderWidth = ring ? HQShape.line(1.5) : 0
         gatewayDot.layer.cornerRadius = square ? 1.5 : 3.5
-        // [Mac AAA 2026-11-16] Two gateways with one name (both on this Mac): the tooltip adds the address, as the
-        // Gateways menu's rows do, or nothing at the foot said which of the two was in use.
-        let currentRow = rows.first(where: \.isCurrent)
-        let twin = currentRow.map { row in rows.contains { $0.id != row.id && $0.title == row.title } } ?? false
-        let address = twin && switching == nil ? currentRow.map { " (" + GatewayNaming.host($0.account.baseURL, port: true) + ")" } ?? "" : ""
-        gatewayTip.defaultToolTip = "\(AccountView.status(state)): \(title)\(address)"
+        gatewayTip.defaultToolTip = tip
         gatewayName.accessibilityLabel = "Gateway \(title), \(AccountView.status(state))"
         gatewayName.alpha = switching == nil ? 1 : 0.6
         gatewayArrows.isHidden = !switcher
         gatewayNews.isHidden = !news
         gatewayButton.isHidden = !switcher
-        // [Mac AAA 2026-11-16] With the switcher on, the button over the name speaks for it: VoiceOver read the gateway
-        // twice (the name, then the button with the same words).
         gatewayName.isAccessibilityElement = !switcher
         guard switcher else { return }
         gatewayArrows.image = UIImage(systemName: "chevron.up.chevron.down",
-                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: Self.sized(14, Self.scheme.gatewayName) * 0.72 * Self.chrome, weight: .semibold))
+                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: Self.glyphPoints(Self.sized(14, Self.scheme.gatewayName) * 0.72 * Self.chrome), weight: .semibold))   // [mac-polish-1209] whole point
         gatewayArrows.tintColor = gatewayName.textColor
         gatewayNews.backgroundColor = HQPalette.tint
         gatewayButton.isEnabled = switching == nil
@@ -1928,7 +2166,8 @@ final class MacSidebar: UIView {
         let folded = Self.isCollapsed
         let size = ((folded ? 38 : 32) * Self.chrome).rounded()
         toggle.setImage(UIImage(systemName: "sidebar.left"), for: .normal)
-        toggle.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: (folded ? 19 : 15) * Self.chrome, weight: .regular), forImageIn: .normal)
+        // [mac-polish-1209] Symbol sizes on whole points (15 × 0.77 was 11.55 pt: soft strokes).
+        toggle.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: Self.glyphPoints((folded ? 19 : 15) * Self.chrome), weight: .regular), forImageIn: .normal)
         toggle.accessibilityLabel = folded ? "Show Sidebar" : "Hide Sidebar"
         toggle.toolTip = KeyCommands.tooltip(folded ? "Show Sidebar" : "Hide Sidebar", for: KeyCommands.toggleSidebar)
         NSLayoutConstraint.deactivate(toggleSize + [toggleLeading, toggleCentre])
@@ -1937,17 +2176,29 @@ final class MacSidebar: UIView {
         // [mac-sidebar] The + across the foot from the toggle, at its size; folded, the rail keeps the toggle alone (a
         // right click on it still offers Add to Sidebar ▸).
         addButton.setImage(UIImage(systemName: "plus"), for: .normal)
-        addButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: 15 * Self.chrome, weight: .regular), forImageIn: .normal)
+        addButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: Self.glyphPoints(15 * Self.chrome), weight: .regular), forImageIn: .normal)
         addButton.isHidden = folded
         NSLayoutConstraint.deactivate(addSize)
         addSize = [addButton.widthAnchor.constraint(equalToConstant: size), addButton.heightAnchor.constraint(equalToConstant: size)]
         NSLayoutConstraint.activate(addSize)
         // The gear at the toggle's size and weight: beside the + open, above the toggle on the folded rail.
         settingsButton.setImage(UIImage(systemName: "gearshape"), for: .normal)
-        settingsButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: (folded ? 19 : 15) * Self.chrome, weight: .regular), forImageIn: .normal)
-        NSLayoutConstraint.deactivate(settingsSize + settingsBesideAdd + settingsAboveToggle + [footBottom, footAboveSettings])
+        settingsButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: Self.glyphPoints((folded ? 19 : 15) * Self.chrome), weight: .regular), forImageIn: .normal)
+        NSLayoutConstraint.deactivate(settingsSize)
+        NSLayoutConstraint.deactivate(settingsBesideAdd)
+        NSLayoutConstraint.deactivate(settingsAboveToggle)
+        NSLayoutConstraint.deactivate(railGatewayActive)
+        NSLayoutConstraint.deactivate([footBottom, footAboveSettings])
         settingsSize = [settingsButton.widthAnchor.constraint(equalToConstant: size), settingsButton.heightAnchor.constraint(equalToConstant: size)]
-        NSLayoutConstraint.activate(settingsSize + (folded ? settingsAboveToggle + [footAboveSettings] : settingsBesideAdd + [footBottom]))
+        NSLayoutConstraint.activate(settingsSize)
+        if folded {
+            NSLayoutConstraint.activate(settingsAboveToggle)
+            NSLayoutConstraint.activate(railGatewayActive)
+            NSLayoutConstraint.activate([footAboveSettings])
+        } else {
+            NSLayoutConstraint.activate(settingsBesideAdd)
+            NSLayoutConstraint.activate([footBottom])
+        }
         layoutSettingsDot()
     }
 
@@ -2395,8 +2646,19 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         // [bots-rail] A head's menu is its row's in the Bots list. [rail-more] A group chat's too (Group Info, Pin…).
-        if let heading = interaction.view as? MacSidebarHeading, let id = heading.sectionId {
-            return tabs?.botsViewController.organizer?.sectionContextMenu(id)
+        if let heading = interaction.view as? MacSidebarHeading {
+            if let id = heading.sectionId {
+                return tabs?.botsViewController.organizer?.sectionContextMenu(id)
+            }
+            if let accountId = heading.gatewayAccountId,
+               let meta = unifiedRoster?.metaByAccountId[accountId],
+               let appModel = tabs?.services as? AppModel {
+                let ordered = unifiedRoster?.orderedAccountIds ?? []
+                let host = tabs?.botsViewController
+                return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak appModel, weak host] _ in
+                    appModel?.gatewayHeaderMenu(for: meta, orderedIds: ordered, from: host)
+                }
+            }
         }
         // [Mac UI check 2026-11-13] A chat under its bot: that chat's own actions (Pin, Rename…, Move to Project,
         // Archive, Delete…), the same menu its row in Sessions has. "N more" keeps the sidebar's menu.
@@ -2410,12 +2672,36 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
         if let head = interaction.view as? MacRailHead {
             switch head.item {
             case .bot(let bot): return tabs?.botsViewController.organizer?.contextMenu(for: bot)
+            case .scopedBot(let scoped):
+                if scoped.accountId == tabs?.services.account?.id {
+                    return tabs?.botsViewController.organizer?.contextMenu(for: scoped.bot)
+                }
+                return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                    let open = UIAction(title: "Open Chat", image: UIImage(systemName: "bubble.left")) { [weak self] _ in
+                        self?.openScopedBotChat(scoped)
+                    }
+                    return UIMenu(title: "\(scoped.bot.name) · \(scoped.gatewayTitle)", children: [open])
+                }
             case .room(let room):
                 guard let host = tabs?.botsViewController, let groups = tabs?.services as? GroupServices else { return nil }
                 return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak host, weak head] _ in
                     guard let host else { return nil }
                     // Mac polish #31: the list's own room menu, with its Move to Section.
                     return BotMenuNode.uiMenu(host.roomMenuNodes(room, services: groups, source: { head }), title: room.name).menu
+                }
+            case .scopedRoom(let scoped):
+                if scoped.accountId == tabs?.services.account?.id,
+                   let host = tabs?.botsViewController, let groups = tabs?.services as? GroupServices {
+                    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak host, weak head] _ in
+                        guard let host else { return nil }
+                        return BotMenuNode.uiMenu(host.roomMenuNodes(scoped.room, services: groups, source: { head }), title: scoped.room.name).menu
+                    }
+                }
+                return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                    let open = UIAction(title: "Open Group Chat", image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak self] _ in
+                        self?.openScopedRoom(scoped)
+                    }
+                    return UIMenu(title: "\(scoped.room.name) · \(scoped.gatewayTitle)", children: [open])
                 }
             }
         }
@@ -2542,7 +2828,7 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
     /// built but never shown here and the Tools keep their own order, so neither counts (with Bots first in the list,
     /// its missing superview cancelled every drop).
     private var dropRows: [Row] {
-        let order = TabOrder.tabs
+        let order = TabOrder.tabs(for: tabs?.services.account?.id)
         return rows.filter { row in
             guard row.superview != nil, !row.isTool, let choice = row.controller.flatMap({ TabChoice(tag: $0.tabBarItem.tag) }) else { return false }
             return order.contains(choice)
@@ -2996,7 +3282,7 @@ private final class Row: UIControl {
             disclosureButton = b
             return b
         }()
-        let cfg = UIImage.SymbolConfiguration(pointSize: dp(10), weight: .semibold)
+        let cfg = UIImage.SymbolConfiguration(pointSize: MacSidebar.glyphPoints(dp(10)), weight: .semibold)   // [mac-polish-1209] 7.5 → whole
         button.setImage(UIImage(systemName: open ? "chevron.down" : "chevron.right", withConfiguration: cfg), for: .normal)
         button.tintColor = MacSidebar.quietInk
         button.isHidden = hidden
@@ -3028,7 +3314,8 @@ private final class Row: UIControl {
     func recolor() {
         let dark = traitCollection.userInterfaceStyle == .dark
         icon.tintColor = isMarked ? HQPalette.label : HQPalette.label.withAlphaComponent(dark ? 0.62 : 0.58)
-        label.textColor = isTool && !isMarked && !folded && MacSidebar.tidy ? HQPalette.label.withAlphaComponent(Self.toolInk) : HQPalette.label
+        label.textColor = isTool && !isMarked && !folded && MacSidebar.tidy ? HQPalette.label.withAlphaComponent(Self.toolInk)
+            : MacSidebar.nameInk(marked: isMarked)   // [portal] the rail's ink in Portal, the label elsewhere
         let type = MacSidebar.scheme
         label.font = MacSidebar.font(named ? type.railPlace : MacSidebar.placeSize, weight: isMarked ? .medium : .regular)
         label.minimumScaleFactor = MacSidebar.shrink(label.font, least: named ? type.railPlaceLeast / type.railPlace : 0.85)
@@ -3088,6 +3375,7 @@ private final class MacSidebarProjectRow: UIControl {
         super.init(frame: .zero)
         isAccessibilityElement = true
         accessibilityLabel = title
+        toolTip = title
         switch kind {
         case .allChats: accessibilityIdentifier = "mac-sidebar.sessions.allChats"
         case .project(let key): accessibilityIdentifier = "mac-sidebar.sessions.project.\(key)"
@@ -3121,7 +3409,7 @@ private final class MacSidebarProjectRow: UIControl {
         addSubview(titleLabel)
         addSubview(badgeLabel)
 
-        let indent = MacBotsRail.nameLeading
+        let indent = MacSidebar.projectRowIndent
         let iconSide = dp(15)
         NSLayoutConstraint.activate([
             glyphView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent),
@@ -3132,7 +3420,7 @@ private final class MacSidebarProjectRow: UIControl {
             emojiLabel.centerXAnchor.constraint(equalTo: glyphView.centerXAnchor),
             emojiLabel.centerYAnchor.constraint(equalTo: glyphView.centerYAnchor),
 
-            titleLabel.leadingAnchor.constraint(equalTo: glyphView.trailingAnchor, constant: dp(8)),
+            titleLabel.leadingAnchor.constraint(equalTo: glyphView.trailingAnchor, constant: dp(6)),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: badgeLabel.leadingAnchor, constant: -dp(6)),
 
@@ -3158,6 +3446,7 @@ private final class MacSidebarProjectRow: UIControl {
         self.ready = ready
         if titleLabel.text != title { titleLabel.text = title }
         accessibilityLabel = title
+        toolTip = title
         recolor()
     }
 
@@ -3180,7 +3469,7 @@ private final class MacSidebarProjectRow: UIControl {
             glyphView.image = UIImage(systemName: "tray.full", withConfiguration: cfg)
             glyphView.tintColor = isMarked ? HQPalette.label : HQPalette.label.withAlphaComponent(dark ? 0.68 : 0.56)
             titleLabel.font = MacSidebar.font(MacSidebar.placeSize - dp(1), weight: isMarked ? .medium : .regular)
-            titleLabel.textColor = HQPalette.label
+            titleLabel.textColor = MacSidebar.nameInk(marked: isMarked)   // [portal] the rail's ink in Portal
         case .project(let key):
             if let emoji = look.emoji {
                 glyphView.isHidden = true
@@ -3196,7 +3485,7 @@ private final class MacSidebarProjectRow: UIControl {
                 glyphView.tintColor = key == SessionProjects.homeKey ? HQPalette.label2 : folderColor
             }
             titleLabel.font = MacSidebar.font(MacSidebar.placeSize - dp(1), weight: isMarked || needs > 0 ? .medium : .regular)
-            titleLabel.textColor = HQPalette.label
+            titleLabel.textColor = MacSidebar.nameInk(marked: isMarked)
         case .newProject:
             emojiLabel.isHidden = true
             glyphView.isHidden = false

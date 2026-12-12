@@ -52,10 +52,27 @@ final class SignInServiceDriver: SignInDriving {
         try await signInWithOpenClaw(address: address, token: token, bootstrapToken: nil, password: password, label: label, existingKey: existingKey)
     }
 
-    func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String?, password: String?, label: String?, existingKey: Data?) async throws {
+    func signInWithOpenClaw(address: String, token: String?, bootstrapToken: String?, password: String?,
+                            label: String?, existingKey: Data?, limitedAccess: Bool = false) async throws {
         do {
             signedIn = try await service.signInWithOpenClaw(address: address, token: token, bootstrapToken: bootstrapToken,
-                                                            password: password, label: label, access: access, existingKey: existingKey)
+                                                            password: password, label: label, access: access, existingKey: existingKey,
+                                                            limitedAccess: limitedAccess)
+        } catch {
+            throw Self.signInError(error)
+        }
+    }
+
+    // [ssh]
+    func sshPublicKey() -> String? { service.sshPublicKey }
+
+    func sshHostKey(_ target: SSHTarget) async throws -> (key: String, known: Bool) {
+        do { return try await service.sshHostKey(target) } catch { throw Self.signInError(error) }
+    }
+
+    func signInOverSSH(_ target: SSHTarget, hostKey: String, password: String?, label: String?) async throws {
+        do {
+            signedIn = try await service.signInOverSSH(target, hostKey: hostKey, password: password, label: label)
         } catch {
             throw Self.signInError(error)
         }

@@ -7,11 +7,13 @@
 import SwiftUI
 
 struct TabOrderPage: View {
-    /// [kanban-tab-one] The gateway whose Kanban Tab choice the page shows (nil: no picker).
+    /// [kanban-tab-one] The gateway whose tab layout and Kanban Tab choice the page shows (nil: global fallback, no picker).
     var account: GatewayAccount?
     /// [kanban-tab-one] Opened from a search for the picker: the list scrolls to it and marks it a moment.
     var revealKanban = false
-    @State private var shown = TabOrder.tabs
+    /// Follows gateway switches while Settings › Tabs stays open.
+    @State private var currentAccount: GatewayAccount?
+    @State private var shown: [TabChoice]
     #if targetEnvironment(macCatalyst)
     @State private var botsInSidebar = MacSidebar.botsInSidebar   // [bots-place]
     @State private var pinnedOnly = MacSidebar.pinnedOnly         // [pinned-only]
@@ -31,25 +33,28 @@ struct TabOrderPage: View {
     init(account: GatewayAccount? = nil, revealKanban: Bool = false) {
         self.account = account
         self.revealKanban = revealKanban
+        _currentAccount = State(initialValue: account)
+        _shown = State(initialValue: TabOrder.tabs(for: account?.id))
         _kanban = State(initialValue: Self.kanbanChoice(account))
     }
 
-    private var isOpenClaw: Bool { account?.isOpenClaw == true }
+    private var isOpenClaw: Bool { currentAccount?.isOpenClaw == true }
+    private var visibleShown: [TabChoice] { TabOrder.displayed(shown, openClaw: isOpenClaw) }
 
     var body: some View {
         let pages = Self.pageChoices()
-        let visibleShown = isOpenClaw ? shown.filter { $0 != .main(.workspace) } : shown
-        let movable = HQTab.movable.map(TabChoice.main).filter { !isOpenClaw || $0 != .main(.workspace) }
-        let more = movable.filter { !shown.contains($0) } + pages.map { TabChoice.page($0.id) }.filter { !shown.contains($0) }
-        let full = visibleShown.count >= TabOrder.limit
+        let current = visibleShown
+        let movable = TabOrder.displayed(TabOrder.defaultTabs, openClaw: isOpenClaw)
+        let more = (movable + pages.map { TabChoice.page($0.id) }).filter { !current.contains($0) }
+        let full = current.count >= TabOrder.limit
         ScrollViewReader { proxy in
             List { Group {
                 Section {
-                    ForEach(visibleShown, id: \.self) { tab in
-                        row(tab, pages: pages, isOn: true, enabled: TabOrder.canHide(tab, from: visibleShown))
+                    ForEach(current, id: \.self) { tab in
+                        row(tab, pages: pages, isOn: true, enabled: TabOrder.canHide(tab, from: current))
                     }
                     .onMove { from, to in
-                        var next = shown
+                        var next = current
                         next.move(fromOffsets: from, toOffset: to)
                         save(next)
                     }
@@ -69,7 +74,11 @@ struct TabOrderPage: View {
                         // Ids of their own: a row turned on is a new row in the bar, with its drag handle (one that kept
                         // its id moved across without one).
                         ForEach(more, id: \.addRowID) { tab in
-                            row(tab, pages: pages, isOn: false, enabled: !full)
+                            if full && !DeviceWord.isMac {
+                                replacementMenu(for: tab, in: current, pages: pages)
+                            } else {
+                                row(tab, pages: pages, isOn: false, enabled: !full)
+                            }
                         }
                     } header: { HQSectionLabel {
                         Text(DeviceWord.isMac ? "Add to Sidebar" : "Add a Tab")
@@ -77,7 +86,7 @@ struct TabOrderPage: View {
                         Text(addFooter(full: full))
                     } }
                 }
-                if shown != TabOrder.defaultTabs {
+                if current != movable {
                     Section {
                         Button("Use Default Tabs") { save(TabOrder.defaultTabs) }
                             .accessibilityIdentifier("tab-order.default")
@@ -86,6 +95,16 @@ struct TabOrderPage: View {
             }.hqMacSettingsRowInsets() }
             .settingsList()
             .environment(\.editMode, .constant(.active))
+            .onReceive(NotificationCenter.default.publisher(for: .hqGatewayDidSwitch)) { note in
+                let next = (note.object as? GatewayAccount) ?? MainTabController.current?.services.account
+                currentAccount = next
+                shown = TabOrder.tabs(for: next?.id)
+                kanban = Self.kanbanChoice(next)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: TabOrder.didChange)) { note in
+                if let accountId = note.object as? String, accountId != currentAccount?.id { return }
+                shown = TabOrder.tabs(for: currentAccount?.id)
+            }
             .task {
                 // [kanban-tab-one] A beat for the push to land before the list scrolls, then the mark for a moment.
                 guard revealKanban, kanban != nil else { return }
@@ -125,7 +144,7 @@ struct TabOrderPage: View {
     @ViewBuilder
     private var macSidebarOptionsSection: some View {
         Section {
-            if shown.contains(.main(.bots)) {
+            if visibleShown.contains(.main(.bots)) {
                 Toggle(isOn: Binding(get: { botsInSidebar }, set: { on in
                     Haptics.play(.selection)
                     botsInSidebar = on
@@ -173,7 +192,7 @@ struct TabOrderPage: View {
             .accessibilityIdentifier("tab-order.plan-usage")
             .onReceive(NotificationCenter.default.publisher(for: SidebarUsageStore.shownChanged)) { _ in planUsage = SidebarUsageStore.shown }
 
-            if let account, let kanban {
+            if let account = currentAccount, let kanban {
                 let choice = Binding(get: { kanban }, set: { (value: KanbanTabOverride) in
                     Haptics.play(.selection)
                     KanbanTabOverride.set(value, for: account)
@@ -228,14 +247,16 @@ struct TabOrderPage: View {
     /// doesn't). Drawn as the Settings root drew it: the Menu over the row on the iPhone and iPad (#107).
     @ViewBuilder
     private var kanbanSection: some View {
-        if let account, let kanban {
+        if let account = currentAccount, let kanban {
             let choice = Binding(get: { kanban }, set: { (value: KanbanTabOverride) in
                 Haptics.play(.selection)
                 KanbanTabOverride.set(value, for: account)
                 self.kanban = value
             })
             let label = Label {
-                Text(Self.kanbanName).foregroundStyle(Color.hqLabel)
+                HQFormRow(value: DeviceWord.isMac ? nil : kanban.title) {
+                    Text(Self.kanbanName).foregroundStyle(Color.hqLabel)
+                }
             } icon: {
                 iconBox(Image(uiImage: kanbanGlyph).foregroundStyle(Color.hqLabel))
             }
@@ -250,14 +271,14 @@ struct TabOrderPage: View {
                                 .hqMacSettingsControl()
                         }
                     } else {
-                        SettingsMenuRowFace(label: label, value: kanban.title)
+                        SettingsMenuRowFace(label: label)
                             .overlay {
                                 Menu {
                                     Picker("Kanban Tab", selection: choice) {
                                         ForEach(KanbanTabOverride.allCases) { Text($0.title).tag($0) }
                                     }
                                 } label: {
-                                    Color.clear.contentShape(Rectangle())
+                                    Color.clear.frame(minHeight: 44).contentShape(Rectangle())
                                 }
                                 .accessibilityLabel("Kanban Tab")
                                 .accessibilityValue(kanban.title)
@@ -284,7 +305,9 @@ struct TabOrderPage: View {
             jobsBadge = value
         })
         let label = Label {
-            Text("Jobs Badge").foregroundStyle(Color.hqLabel)
+            HQFormRow(value: DeviceWord.isMac ? nil : jobsBadge.title) {
+                Text("Jobs Badge").foregroundStyle(Color.hqLabel)
+            }
         } icon: {
             iconBox(symbol("calendar.badge.clock").foregroundStyle(Color.hqLabel))
         }
@@ -298,14 +321,14 @@ struct TabOrderPage: View {
                         .hqMacSettingsControl()
                 }
             } else {
-                SettingsMenuRowFace(label: label, value: jobsBadge.title)
+                SettingsMenuRowFace(label: label)
                     .overlay {
                         Menu {
                             Picker("Jobs Badge", selection: choice) {
                                 ForEach(JobsBadgeClear.allCases) { Text($0.title).tag($0) }
                             }
                         } label: {
-                            Color.clear.contentShape(Rectangle())
+                            Color.clear.frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .accessibilityLabel("Jobs Badge")
                         .accessibilityValue(jobsBadge.title)
@@ -321,7 +344,6 @@ struct TabOrderPage: View {
     private static var barName: String { DeviceWord.isMac ? "Sidebar" : "Tab Bar" }
     /// [mac] Mac polish #131: the control is "Kanban" on the Mac, which has places, not tabs.
     private static var kanbanName: String { DeviceWord.isMac ? "Kanban" : "Kanban Tab" }
-    private static var barWord: String { DeviceWord.isMac ? "sidebar" : "bar" }
 
     /// [mac-sidebar] The Mac's sidebar has no cap: every page can join it, from here or from the sidebar itself.
     private func addFooter(full: Bool) -> String {
@@ -333,14 +355,18 @@ struct TabOrderPage: View {
             return "These pages already show in the sidebar under Tools, or open from Settings. Turn one on to move it up "
                 + "to the places above. You can also \(DeviceWord.hold) a row under Tools and choose Move to Places."
         }
-        return full ? "The \(Self.barWord) holds \(TabOrder.limit) tabs, then More. Turn one off to add another."
-                    : "Turn a page on to give it a tab of its own. Until then it opens from More."
+        return full ? "The bar holds \(TabOrder.barLimit) tabs before More. Choose a page, then choose which tab it replaces."
+                    : "Turn a page on to give it a tab of its own."
     }
 
     private var barFooter: String {
+        if isOpenClaw {
+            return DeviceWord.isMac ? "Drag to reorder. Chats stays in the sidebar."
+                                    : "Drag to reorder. Chats stays visible and More stays last."
+        }
         var words = DeviceWord.isMac
             ? "Bots or Sessions always stays: chats open there."
-            : "More always stays last. Bots or Sessions always stays: chats open there."
+            : "Drag to reorder. Keep Bots or Sessions for opening chats. More stays last."
         // [more-bots] The Mac has no More: its list of bots is the first of the sidebar's Tools then.
         if !shown.contains(.main(.bots)) {
             words += DeviceWord.isMac ? " With Bots hidden, the list is under Tools, and a bot’s chat opens on Sessions."
@@ -352,20 +378,60 @@ struct TabOrderPage: View {
 
     private func save(_ next: [TabChoice]) {
         Haptics.play(.selection)
-        TabOrder.tabs = next
-        shown = TabOrder.tabs
+        TabOrder.setTabs(next, for: currentAccount?.id)
+        shown = TabOrder.tabs(for: currentAccount?.id)
+    }
+
+    private func name(_ tab: TabChoice, pages: [PageChoice]) -> String {
+        if isOpenClaw, tab == .main(.sessions) { return "Chats" }
+        if case .page(let id) = tab, let page = pages.first(where: { $0.id == id }) { return page.title }
+        return Self.title(tab)
+    }
+
+    /// A full bar still lets the user choose a page first. The menu lists only legal swaps.
+    private func replacementMenu(for tab: TabChoice, in current: [TabChoice], pages: [PageChoice]) -> some View {
+        let title = name(tab, pages: pages)
+        let accountID = currentAccount?.id
+        let page: PageChoice? = if case .page(let id) = tab { pages.first { $0.id == id } } else { nil }
+        let label = Label {
+            HQFormRow(value: "Replace…") { Text(title).foregroundStyle(Color.hqLabel) }
+        } icon: {
+            iconBox(icon(tab, page: page).foregroundStyle(Color.hqLabel))
+        }
+        return SettingsMenuRowFace(label: label)
+            .overlay {
+                Menu {
+                    Section("Add \(title)") {
+                        ForEach(current, id: \.self) { old in
+                            if let next = TabOrder.replacing(old, with: tab, in: current) {
+                                Button("Replace \(name(old, pages: pages))") {
+                                    // The gateway or layout may have changed while the menu was open.
+                                    guard currentAccount?.id == accountID, visibleShown == current else { return }
+                                    if let page, !Self.pageChoices().contains(where: { $0.id == page.id }) { return }
+                                    save(next)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Color.clear.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Add \(title)")
+                .accessibilityHint("Choose a tab to replace.")
+                .accessibilityIdentifier("tab-order.\(tab.key)")
+            }
     }
 
     private func row(_ tab: TabChoice, pages: [PageChoice], isOn: Bool, enabled: Bool) -> some View {
         let page: PageChoice? = if case .page(let id) = tab { pages.first { $0.id == id } ?? Self.fallback(id) } else { nil }
         return Toggle(isOn: Binding(get: { isOn }, set: { on in
-            save(on ? shown + [tab] : shown.filter { $0 != tab })
+            save(on ? visibleShown + [tab] : visibleShown.filter { $0 != tab })
         })) {
             Label {
                 VStack(alignment: .leading, spacing: dp(2)) {
-                    Text(page?.title ?? Self.title(tab)).foregroundStyle(Color.hqLabel)
+                    Text(name(tab, pages: pages)).foregroundStyle(Color.hqLabel)
                     if case .page(let id) = tab, isOn, !pages.contains(where: { $0.id == id }) {
-                        Text("Not on this gateway").font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+                        Text("Not on this gateway").font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                     }
                 }
             } icon: {
@@ -494,6 +560,7 @@ struct TabOrderPage: View {
                                                   "connectors": ("Connectors", "powerplug"), "artifacts": ("Artifacts", "photo.on.rectangle"),
                                                   "kanban": ("Kanban", "rectangle.split.3x1"), "pinned": ("Tiles", "rectangle.3.group"),
                                                   "marketplace": ("Marketplace", "bag"), "passwords": ("Passwords", "key"),
+                                                  "shopping": ("Shopping & Payments", "bag"),
                                                   ComposioRow.id: (ComposioRow.title, ComposioRow.outline),
                                                   QuickTileStore.rowID: (IntentsText.quickActions, "star.circle"),
                                                   "openclaw-workboard": ("Workboard", "rectangle.split.3x1"),

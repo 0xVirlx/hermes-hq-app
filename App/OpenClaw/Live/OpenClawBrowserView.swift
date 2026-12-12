@@ -3,6 +3,8 @@
 // `GET /tabs`, `POST /tabs/open`, `POST /tabs/focus`, `DELETE /tabs/:id`, `POST /navigate`, `POST /act`, `POST /screencast`)
 // plus authenticated view-only screencast WebSocket (`/browser/screencast?token=...`, binary `[uint32be len][JSON][JPEG]`)
 // that automatically re-requests a fresh single-use token on gateway reconnect and falls back to `POST /screenshot`.
+// [openclaw-look] The browser is a pane the Live Workspace page's Browser tab embeds (`OpenClawBrowserPane`): the web
+// panel's toolbar order, page tabs as the same chips the Terminal strip uses, the Control switch on the pane.
 
 import CoreGraphics
 import Observation
@@ -29,10 +31,13 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
     var currentUrl = ""
     var interactiveControl = true
     var streaming = false
+    var connecting = false
     var statusNote: String?
     var errorMessage: String?
     var busy = false
     var typeInputDraft = ""
+    var sendingText = false
+    @ObservationIgnored private var streamGeneration = 0
 
     @ObservationIgnored private weak var stageView: BrowserStageView?
     @ObservationIgnored private var decoder: BrowserFrameDecoder?
@@ -57,6 +62,7 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
 
     func start() async {
         await refreshStatusAndTabs()
+        guard !Task.isCancelled else { return }
         if running && activeTargetId != nil {
             await connectScreencast()
         }
@@ -113,12 +119,17 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
         guard running else {
             tabs = []
             activeTargetId = nil
+            currentUrl = ""
+            addressDraft = ""
+            typeInputDraft = ""
+            statusNote = nil
             disconnectScreencast()
             stageView?.clear()
             return
         }
 
-        if let tabsRes = try? await browserRPC(method: "GET", path: "/tabs", timeout: .seconds(12)) {
+        do {
+            let tabsRes = try await browserRPC(method: "GET", path: "/tabs", timeout: .seconds(12))
             let rawTabs = tabsRes["tabs"]?.array ?? tabsRes.array ?? []
             tabs = rawTabs.compactMap { t in
                 guard let id = RosterText.trimmed(t["targetId"]) ?? RosterText.trimmed(t["id"]) else { return nil }
@@ -132,10 +143,23 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
                 activeTargetId = tabs.first?.id
             }
             if let cur = tabs.first(where: { $0.id == activeTargetId }) {
-                currentUrl = cur.url
-                if addressDraft.isEmpty { addressDraft = cur.url }
+                updateURL(cur.url)
+            } else {
+                currentUrl = ""
+                addressDraft = ""
+                typeInputDraft = ""
+                statusNote = nil
+                disconnectScreencast()
+                stageView?.clear()
             }
+        } catch {
+            if !Task.isCancelled { errorMessage = OpenClawErrors.message(for: error) }
         }
+    }
+
+    private func updateURL(_ url: String) {
+        if addressDraft == currentUrl || addressDraft.isEmpty { addressDraft = url == "about:blank" ? "" : url }
+        currentUrl = url
     }
 
     func setBrowserRunning(_ start: Bool) async {
@@ -150,11 +174,14 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
     }
 
     func openNewTab(url: String = "about:blank") async {
+        guard !busy, interactiveControl, running else { return }
         busy = true; errorMessage = nil; defer { busy = false }
         do {
             let res = try await browserRPC(method: "POST", path: "/tabs/open", body: .object(["url": .string(url)]), timeout: .seconds(20))
             if let tid = RosterText.trimmed(res["targetId"]) ?? RosterText.trimmed(res["id"]) {
                 activeTargetId = tid
+                addressDraft = ""
+                typeInputDraft = ""
             }
             await refreshStatusAndTabs()
             await connectScreencast()
@@ -162,22 +189,44 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
     }
 
     func focusTab(_ tab: TabItem) async {
-        activeTargetId = tab.id
-        currentUrl = tab.url
-        addressDraft = tab.url
-        _ = try? await browserRPC(method: "POST", path: "/tabs/focus", body: .object(["targetId": .string(tab.id)]), timeout: .seconds(12))
-        await connectScreencast()
+        guard !busy else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            if interactiveControl {
+                _ = try await browserRPC(method: "POST", path: "/tabs/focus", body: .object(["targetId": .string(tab.id)]), timeout: .seconds(12))
+            }
+            activeTargetId = tab.id
+            addressDraft = ""
+            typeInputDraft = ""
+            updateURL(tab.url)
+            await connectScreencast()
+        } catch { errorMessage = OpenClawErrors.message(for: error) }
     }
 
     func closeTab(_ tab: TabItem) async {
+        guard !busy, interactiveControl else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
         let encoded = tab.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tab.id
-        _ = try? await browserRPC(method: "DELETE", path: "/tabs/\(encoded)", timeout: .seconds(12))
-        if activeTargetId == tab.id { activeTargetId = nil }
-        await refreshStatusAndTabs()
-        if activeTargetId != nil { await connectScreencast() }
+        do {
+            _ = try await browserRPC(method: "DELETE", path: "/tabs/\(encoded)", timeout: .seconds(12))
+            if activeTargetId == tab.id {
+                activeTargetId = nil
+                typeInputDraft = ""
+                addressDraft = ""
+                disconnectScreencast()
+                stageView?.clear()
+            }
+            await refreshStatusAndTabs()
+            if activeTargetId != nil { await connectScreencast() }
+        } catch { errorMessage = OpenClawErrors.message(for: error) }
     }
 
     func navigateToAddress() async {
+        guard !busy, interactiveControl, running else { return }
         var target = addressDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else { return }
         if !target.contains("://") { target = "https://\(target)" }
@@ -197,23 +246,31 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
     }
 
     func historyAction(_ js: String) async {
-        guard let tid = activeTargetId else { return }
-        _ = try? await browserRPC(method: "POST", path: "/act", body: .object([
-            "kind": .string("evaluate"),
-            "targetId": .string(tid),
-            "fn": .string(js),
-        ]), timeout: .seconds(12))
+        guard stageHasControl, let tid = activeTargetId else { return }
+        do {
+            _ = try await browserRPC(method: "POST", path: "/act", body: .object([
+                "kind": .string("evaluate"),
+                "targetId": .string(tid),
+                "fn": .string(js),
+            ]), timeout: .seconds(12))
+            errorMessage = nil
+        } catch { errorMessage = OpenClawErrors.message(for: error) }
     }
 
     func sendTypedText() async {
         let text = typeInputDraft
-        guard !text.isEmpty, let tid = activeTargetId else { return }
-        typeInputDraft = ""
-        _ = try? await browserRPC(method: "POST", path: "/act", body: .object([
-            "kind": .string("insertText"),
-            "targetId": .string(tid),
-            "text": .string(text),
-        ]), timeout: .seconds(12))
+        guard stageHasControl, !sendingText, !text.isEmpty, let tid = activeTargetId else { return }
+        sendingText = true
+        defer { sendingText = false }
+        do {
+            _ = try await browserRPC(method: "POST", path: "/act", body: .object([
+                "kind": .string("insertText"),
+                "targetId": .string(tid),
+                "text": .string(text),
+            ]), timeout: .seconds(12))
+            if activeTargetId == tid, typeInputDraft == text { typeInputDraft = "" }
+            errorMessage = nil
+        } catch { errorMessage = OpenClawErrors.message(for: error) }
     }
 
     // MARK: Authenticated View-Only Screencast WS (`/browser/screencast?token=...`)
@@ -222,6 +279,9 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
         disconnectScreencast()
         guard running, let tid = activeTargetId else { return }
 
+        let generation = streamGeneration
+        connecting = true
+        defer { if streamGeneration == generation { connecting = false } }
         statusNote = "Starting live screencast…"
         do {
             let res = try await browserRPC(method: "POST", path: "/screencast", body: .object([
@@ -231,6 +291,7 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
                 "quality": .number(72),
             ]), timeout: .seconds(15))
 
+            guard !Task.isCancelled, streamGeneration == generation, tid == activeTargetId else { return }
             let wsURL: URL?
             if let wsPath = RosterText.trimmed(res["wsPath"]) {
                 wsURL = Self.resolveWebSocketURL(base: account.baseURL, pathOrURL: wsPath)
@@ -241,7 +302,7 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
                 wsURL = nil
             }
             guard let wsURL else {
-                statusNote = "Screencast unavailable; capturing screenshot."
+                statusNote = "Live view unavailable. Capturing a screenshot…"
                 await captureScreenshotFallback()
                 return
             }
@@ -249,7 +310,7 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
             let dec = BrowserFrameDecoder(
                 decoded: { [weak self] frame, cgImage in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
+                        guard let self, self.streamGeneration == generation else { return }
                         self.pageCssSize = CGSize(width: frame.width, height: frame.height)
                         self.stageView?.show(cgImage, pageSize: self.pageCssSize)
                     }
@@ -260,8 +321,10 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
             self.decoder = dec
 
             var req = URLRequest(url: wsURL)
-            for (k, v) in client.openClawHTTPHeaders { req.setValue(v, forHTTPHeaderField: k) }
-            let task = URLSession.shared.webSocketTask(with: req)
+            if Self.isSameWebSocketOrigin(wsURL, gatewayBaseURL: account.baseURL) {
+                for (k, v) in client.openClawHTTPHeaders { req.setValue(v, forHTTPHeaderField: k) }
+            }
+            let task = OpenClawWebSurfacePolicy.noRedirectSession.webSocketTask(with: req)
             self.wsTask = task
             task.resume()
             streaming = true
@@ -271,7 +334,8 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
                 await self?.receiveScreencastLoop(task: task)
             }
         } catch {
-            statusNote = "Screencast unavailable (\(OpenClawErrors.message(for: error))); using screenshot."
+            guard !Task.isCancelled, streamGeneration == generation else { return }
+            statusNote = "Live view unavailable. Capturing a screenshot…"
             await captureScreenshotFallback()
         }
     }
@@ -285,7 +349,7 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
                 case .data(let data):
                     if let parsed = OpenClawLiveSupport.parseScreencastBinaryFrame(data) {
                         if let u = parsed.url, !u.isEmpty, u != currentUrl {
-                            currentUrl = u
+                            updateURL(u)
                         }
                         frameSeq += 1
                         let bf = BrowserFrame(
@@ -303,7 +367,7 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
                     if let d = text.data(using: .utf8),
                        let obj = try? JSONDecoder().decode(JSONValue.self, from: d),
                        let u = RosterText.trimmed(obj["url"]) {
-                        currentUrl = u
+                        updateURL(u)
                     }
                 @unknown default:
                     break
@@ -311,13 +375,15 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
             } catch {
                 guard !Task.isCancelled, task === wsTask else { return }
                 streaming = false
-                statusNote = "Screencast disconnected. Tap Refresh to reconnect."
+                statusNote = "Live view disconnected."
                 return
             }
         }
     }
 
     func disconnectScreencast() {
+        streamGeneration += 1
+        connecting = false
         wsReceiveTask?.cancel(); wsReceiveTask = nil
         wsTask?.cancel(with: .normalClosure, reason: nil); wsTask = nil
         decoder?.close(); decoder = nil
@@ -326,40 +392,93 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
 
     func captureScreenshotFallback() async {
         guard let tid = activeTargetId else { return }
+        let generation = streamGeneration
         if let res = try? await browserRPC(method: "POST", path: "/screenshot", body: .object(["targetId": .string(tid)]), timeout: .seconds(15)),
+           generation == streamGeneration, tid == activeTargetId,
            let b64 = RosterText.trimmed(res["base64"]) ?? RosterText.trimmed(res["data"]),
            let data = Data(base64Encoded: b64),
            let cg = BrowserFrameDecoder.decode(data) {
             let size = CGSize(width: CGFloat(cg.width), height: CGFloat(cg.height))
             pageCssSize = size
             stageView?.show(cg, pageSize: size)
+            statusNote = "Live view unavailable. Showing a screenshot."
+        } else if generation == streamGeneration {
+            statusNote = "Couldn’t load the browser view."
         }
     }
 
-    private static func resolveWebSocketURL(base: URL, pathOrURL: String) -> URL? {
-        if pathOrURL.hasPrefix("ws://") || pathOrURL.hasPrefix("wss://") || pathOrURL.hasPrefix("http://") || pathOrURL.hasPrefix("https://") {
-            guard var comps = URLComponents(string: pathOrURL) else { return nil }
-            if comps.scheme?.lowercased() == "https" { comps.scheme = "wss" }
-            else if comps.scheme?.lowercased() == "http" { comps.scheme = "ws" }
-            return comps.url
+    nonisolated static func isSameWebSocketOrigin(_ wsURL: URL, gatewayBaseURL base: URL) -> Bool {
+        let expectedScheme: String
+        switch (base.scheme ?? "").lowercased() {
+        case "https", "wss": expectedScheme = "wss"
+        case "http", "ws": expectedScheme = "ws"
+        default: return false
         }
-        // Preserve any base path prefix on the gateway URL (e.g. `https://host/gw` + `/browser/screencast?token=...`).
-        guard var baseComps = URLComponents(url: base, resolvingAgainstBaseURL: true),
-              let relComps = URLComponents(string: pathOrURL) else { return nil }
-        if baseComps.scheme?.lowercased() == "https" { baseComps.scheme = "wss" }
-        else if baseComps.scheme?.lowercased() == "http" { baseComps.scheme = "ws" }
+        guard let wsScheme = wsURL.scheme?.lowercased(), wsScheme == expectedScheme,
+              let baseHost = base.host?.lowercased(), !baseHost.isEmpty,
+              let wsHost = wsURL.host?.lowercased(), wsHost == baseHost,
+              wsURL.user == nil, wsURL.password == nil else {
+            return false
+        }
+        let defaultPort = expectedScheme == "wss" ? 443 : 80
+        let basePort = base.port ?? defaultPort
+        let wsPort = wsURL.port ?? defaultPort
+        return wsPort == basePort
+    }
+
+    /// Resolves a server-supplied screencast WebSocket path or URL strictly within `base`'s origin
+    /// (matching scheme without `https` -> `ws` downgrade, matching host, and matching port).
+    nonisolated static func resolveWebSocketURL(base: URL, pathOrURL: String) -> URL? {
+        let trimmed = pathOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            return nil
+        }
+        let expectedScheme: String
+        switch (base.scheme ?? "").lowercased() {
+        case "https", "wss": expectedScheme = "wss"
+        case "http", "ws": expectedScheme = "ws"
+        default: return nil
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("ws://") || lower.hasPrefix("wss://") || lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            guard var comps = URLComponents(string: trimmed),
+                  comps.user == nil, comps.password == nil else { return nil }
+            let s = (comps.scheme ?? "").lowercased()
+            if s == "https" { comps.scheme = "wss" }
+            else if s == "http" { comps.scheme = "ws" }
+            else { comps.scheme = s }
+            guard let resolved = comps.url,
+                  isSameWebSocketOrigin(resolved, gatewayBaseURL: base) else {
+                return nil
+            }
+            return resolved
+        }
+        // Reject scheme-relative (`//host`), backslash, or explicit-authority strings.
+        guard !trimmed.hasPrefix("//"), !trimmed.contains("\\"),
+              var baseComps = URLComponents(url: base, resolvingAgainstBaseURL: true),
+              let relComps = URLComponents(string: trimmed),
+              relComps.scheme == nil, relComps.host == nil,
+              relComps.user == nil, relComps.password == nil, relComps.port == nil else {
+            return nil
+        }
+        baseComps.scheme = expectedScheme
         let prefix = baseComps.path.hasSuffix("/") ? String(baseComps.path.dropLast()) : baseComps.path
         let suffix = relComps.path.hasPrefix("/") ? relComps.path : "/\(relComps.path)"
         baseComps.path = prefix + suffix
         baseComps.percentEncodedQuery = relComps.percentEncodedQuery
         baseComps.fragment = nil
-        return baseComps.url
+        guard let resolved = baseComps.url,
+              isSameWebSocketOrigin(resolved, gatewayBaseURL: base) else {
+            return nil
+        }
+        return resolved
     }
 
     // MARK: BrowserStageHost (Translates touches/scrolls on HQ's `BrowserStageView` into `browser.request POST /act`)
 
     func stageSend(_ input: BrowserInput) {
-        guard let tid = activeTargetId else { return }
+        guard stageHasControl, let tid = activeTargetId else { return }
         let cssW = pageCssSize.width
         let cssH = pageCssSize.height
         switch input {
@@ -406,121 +525,273 @@ final class OpenClawBrowserControllerModel: BrowserStageHost {
     func stageWillTap() {}
     func stageZoomed() {}
     func stageWatchTap() {
-        statusNote = "Enable Interactive Control to tap or scroll the live page."
+        statusNote = "Turn on Control to interact with this page."
     }
 }
 
+/// The browser on a page: the status line, the web panel's toolbar (back, forward, reload, address, open in your
+/// browser, more actions), the strip of page tabs, the live picture and the type bar. The Live Workspace page's Browser
+/// tab hosts it; the sheet wraps it. Whoever hosts it starts and stops the model.
+struct OpenClawBrowserPane: View {
+    @Bindable var model: OpenClawBrowserControllerModel
+    /// Starts or stops the gateway's browser (the page passes its own, which also says so in its notice strip).
+    var setRunning: ((Bool) async -> Void)?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.openURL) private var openURL
+    /// Start or Stop is on its way (the page's own call does not touch the browser model's `busy`).
+    @State private var switching = false
+
+    init(model: OpenClawBrowserControllerModel, setRunning: ((Bool) async -> Void)? = nil) {
+        self.model = model
+        self.setRunning = setRunning
+    }
+
+    private var wide: Bool { sizeClass == .regular }
+    private var working: Bool { model.busy || switching }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: dp(10)) {
+            statusLine
+            if model.running {
+                toolbar
+                tabStrip
+            }
+            note
+            page
+            if model.stageHasControl { typeBar }
+        }
+        .onChange(of: model.interactiveControl) { _, enabled in
+            if enabled && model.streaming { model.statusNote = nil }
+        }
+    }
+
+    // MARK: Status line
+
+    private var statusLine: some View {
+        HStack(spacing: dp(10)) {
+            OCChip(model.running ? "Running" : "Stopped", tone: model.running ? .ok : .neutral, dot: true)
+            profile
+            Spacer(minLength: 0)
+            if !wide && model.running { controlSwitch }
+            if model.running && model.interactiveControl {
+                Button(wide ? "Stop browser" : "Stop") { Task { await run(false) } }
+                    .ocButton(.danger)
+                    .disabled(working)
+            }
+        }
+    }
+
+    @ViewBuilder private var profile: some View {
+        if !model.selectedProfile.isEmpty {
+            let words = wide ? "Browser profile: \(model.selectedProfile)" : "Profile: \(model.selectedProfile)"
+            if model.profiles.count > 1 {
+                Menu {
+                    ForEach(model.profiles, id: \.self) { name in
+                        Button {
+                            guard name != model.selectedProfile else { return }
+                            model.selectedProfile = name
+                            Task { await model.start() }
+                        } label: {
+                            if name == model.selectedProfile { Label(name, systemImage: "checkmark") } else { Text(name) }
+                        }
+                    }
+                } label: {
+                    OCMenuLabel(text: words, bare: true)
+                }
+                .accessibilityLabel("Browser profile")
+                .accessibilityValue(model.selectedProfile)
+            } else {
+                Text(words)
+                    .font(Font.hq(.footnote))
+                    .foregroundStyle(Color.hqLabel2)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    /// Off means watch only; on means taps and typing are sent to the page.
+    private var controlSwitch: some View {
+        HStack(spacing: dp(8)) {
+            Text("Control")
+                .font(Font.hq(.subheadline))
+                .foregroundStyle(Color.hqLabel)
+                .accessibilityHidden(true)
+            Toggle("Control", isOn: $model.interactiveControl)
+                .labelsHidden()
+                .ocSwitch()
+                .accessibilityLabel("Control")
+                .accessibilityHint("Off means watch only")
+        }
+        .fixedSize()
+    }
+
+    // MARK: Toolbar
+
+    private var toolbar: some View {
+        HStack(spacing: dp(8)) {
+            iconButton("chevron.left", "Back") { Task { await model.historyAction("() => history.back()") } }
+                .disabled(!model.stageHasControl)
+            iconButton("chevron.right", "Forward") { Task { await model.historyAction("() => history.forward()") } }
+                .disabled(!model.stageHasControl)
+            if model.busy && model.running {
+                iconButton("xmark", "Stop loading") { Task { await model.historyAction("() => window.stop()") } }
+                    .disabled(!model.stageHasControl)
+            } else {
+                iconButton("arrow.clockwise", "Reload") { Task { await model.historyAction("() => location.reload()") } }
+                    .disabled(!model.stageHasControl)
+            }
+            TextField("Address", text: $model.addressDraft)
+                .ocField()
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.go)
+                .onSubmit { Task { await model.navigateToAddress() } }
+                .accessibilityLabel("Address")
+                .disabled(!model.interactiveControl)
+            Menu {
+                Section("More actions") {
+                    Button {
+                        if let url = currentWebURL { openURL(url) }
+                    } label: {
+                        Label("Open in your browser", systemImage: "arrow.up.forward.square")
+                    }
+                    .disabled(currentWebURL == nil)
+                    Button {
+                        UIPasteboard.general.string = model.currentUrl
+                    } label: {
+                        Label("Copy URL", systemImage: "square.on.square")
+                    }
+                    .disabled(model.currentUrl.isEmpty)
+                }
+            } label: {
+                OpenClawLiveIconFace(systemName: "ellipsis")
+            }
+            .accessibilityLabel("More actions")
+            if wide { controlSwitch }
+        }
+    }
+
+    private var currentWebURL: URL? {
+        let text = model.currentUrl.isEmpty ? model.addressDraft : model.currentUrl
+        guard let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
+
+    private func iconButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { OpenClawLiveIconFace(systemName: symbol) }
+            .ocPress()
+            .accessibilityLabel(label)
+    }
+
+    // MARK: Page tabs
+
+    private var tabStrip: some View {
+        HStack(spacing: dp(6)) {
+            OpenClawLiveTabs(selection: model.activeTargetId) {
+                ForEach(model.tabs) { tab in
+                    OpenClawLiveTabChip(
+                        title: tab.title.isEmpty ? "New tab" : tab.title,
+                        systemImage: "globe",
+                        selected: tab.id == model.activeTargetId,
+                        closeLabel: "Close tab \(tab.title)",
+                        onSelect: { Task { await model.focusTab(tab) } },
+                        onClose: model.interactiveControl ? { Task { await model.closeTab(tab) } } : nil
+                    )
+                    .id(tab.id)
+                }
+            }
+            if model.interactiveControl {
+                iconButton("plus", "New tab") { Task { await model.openNewTab() } }
+            }
+        }
+        .disabled(working)
+    }
+
+    // MARK: Page
+
+    @ViewBuilder private var note: some View {
+        if let err = model.errorMessage {
+            OCNotice(err, tone: .bad)
+        } else if let status = model.statusNote {
+            OCNotice(status) {
+                if model.running, model.activeTargetId != nil, !model.streaming, !model.connecting {
+                    Button("Reconnect") { Task { await model.connectScreencast() } }.ocButton()
+                }
+            }
+        } else if model.busy && model.running {
+            OCNotice("Loading page…")
+        }
+    }
+
+    @ViewBuilder private var page: some View {
+        if model.running && model.activeTargetId == nil {
+            OCEmpty("No browser tabs", message: model.interactiveControl ? "Use the plus button to open a tab." : "Turn on Control to open a tab.", systemImage: "rectangle.on.rectangle")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ocCardBack()
+        } else if model.running {
+            // The live picture of the gateway's browser (`BrowserStageView`): taps and scrolls on it go to the real page.
+            OpenClawBrowserStageRepresentable(model: model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ocCardBack()
+        } else {
+            OCEmpty("The gateway browser is not running.", systemImage: "globe") {
+                Button(working ? "Starting…" : "Start browser") { Task { await run(true) } }
+                    .ocButton(.primary)
+                    .disabled(working)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ocCardBack()
+        }
+    }
+
+    /// A phone keyboard cannot type straight into a picture, so text goes through this bar.
+    private var typeBar: some View {
+        HStack(spacing: dp(8)) {
+            TextField("Type on the page", text: $model.typeInputDraft)
+                .ocField()
+                .onSubmit { Task { await model.sendTypedText() } }
+            Button("Send") { Task { await model.sendTypedText() } }
+                .ocButton()
+                .disabled(model.typeInputDraft.isEmpty || model.sendingText)
+            Button("Enter") { model.stageSend(.key("Enter")) }
+                .ocButton()
+                .disabled(!model.stageHasControl)
+        }
+    }
+
+    private func run(_ start: Bool) async {
+        guard !switching else { return }
+        switching = true
+        defer { switching = false }
+        if let setRunning { await setRunning(start) } else { await model.setBrowserRunning(start) }
+    }
+}
+
+/// The browser alone on a full screen (kept for callers that present it over a page).
 struct OpenClawInteractiveBrowserSheet: View {
     @Bindable var model: OpenClawBrowserControllerModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                // Address bar & Nav buttons
-                HStack(spacing: 8) {
-                    Button { Task { await model.historyAction("() => history.back()") } } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .disabled(!model.running)
-
-                    Button { Task { await model.historyAction("() => history.forward()") } } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .disabled(!model.running)
-
-                    TextField("https://example.com", text: $model.addressDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(Font.hqSystem(.caption, design: .monospaced))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .onSubmit { Task { await model.navigateToAddress() } }
-
-                    Button { Task { await model.historyAction("() => location.reload()") } } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(!model.running)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Color.hqFill3)
-
-                // Tab strip
-                if !model.tabs.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(model.tabs) { t in
-                                let active = t.id == model.activeTargetId
-                                HStack(spacing: 4) {
-                                    Button(t.title.isEmpty ? "Tab" : String(t.title.prefix(20))) {
-                                        Task { await model.focusTab(t) }
-                                    }
-                                    .font(Font.hq(.caption2).weight(active ? .semibold : .regular))
-                                    Button {
-                                        Task { await model.closeTab(t) }
-                                    } label: {
-                                        Image(systemName: "xmark").font(Font.hq(.caption2))
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(active ? Color.hqTint.opacity(0.18) : Color.hqFill3, in: Capsule())
-                            }
-                            Button { Task { await model.openNewTab() } } label: {
-                                Image(systemName: "plus").font(Font.hq(.caption))
-                            }
-                            .buttonStyle(.bordered)
+            OpenClawBrowserPane(model: model)
+                .padding(.horizontal, dp(16))
+                .padding(.vertical, dp(10))
+                .background(OCColor.page.ignoresSafeArea())
+                .tint(OCColor.accentText)
+                .navigationTitle("Live Browser")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            model.stop()
+                            dismiss()
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
                     }
                 }
-
-                if let err = model.errorMessage {
-                    Text(err).font(Font.hq(.caption)).foregroundStyle(Color.hqRed).padding(6)
-                } else if let note = model.statusNote {
-                    Text(note).font(Font.hq(.caption)).foregroundStyle(Color.hqLabel2).padding(6)
-                }
-
-                // Live Browser Stage (HQ's hardware-accelerated CALayer `BrowserStageView`)
-                OpenClawBrowserStageRepresentable(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                // Quick text entry bar
-                HStack(spacing: 8) {
-                    TextField("Type into focused browser input…", text: $model.typeInputDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(Font.hq(.caption))
-                        .onSubmit { Task { await model.sendTypedText() } }
-                    Button("Send") { Task { await model.sendTypedText() } }
-                        .buttonStyle(.borderedProminent)
-                        .font(Font.hq(.caption))
-                        .disabled(model.typeInputDraft.isEmpty || !model.running)
-                    Button("Enter") { model.stageSend(.key("Enter")) }
-                        .buttonStyle(.bordered)
-                        .font(Font.hq(.caption))
-                        .disabled(!model.running)
-                }
-                .padding(8)
-                .background(Color.hqFill3)
-            }
-            .navigationTitle("Live Browser")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Toggle("Control", isOn: $model.interactiveControl)
-                        .toggleStyle(.button)
-                        .font(Font.hq(.caption))
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        model.stop()
-                        dismiss()
-                    }
-                }
-            }
-            .task { await model.start() }
-            .onDisappear { model.stop() }
+                .task { await model.start() }
+                .onDisappear { model.stop() }
         }
     }
 }

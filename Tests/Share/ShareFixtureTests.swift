@@ -185,8 +185,8 @@ nonisolated struct ShareFixtureAccount: Sendable {
         #expect(steps.all == [.connecting, .uploading(1, 2), .uploading(2, 2), .sending])
 
         let state = try await ShareFixture.state()
-        #expect(state.labels == ["GET /api/auth/me", "GET /api/files", "POST /api/files/upload-stream", "POST /api/files/upload-stream",
-                                 "POST /api/auth/ws-ticket", "UPGRADE /api/ws", "client.capabilities", "session.resume",
+        #expect(state.labels == ["GET /api/auth/me", "POST /api/auth/ws-ticket", "UPGRADE /api/ws", "GET /api/files",
+                                 "POST /api/files/upload-stream", "POST /api/files/upload-stream", "client.capabilities", "session.resume",
                                  "image.attach", "file.attach", "DELETE /api/files", "prompt.submit"])
         // §6.3: the key set of every call, exactly.
         #expect(state.keys("GET /api/auth/me") == [])
@@ -282,7 +282,9 @@ nonisolated struct ShareFixtureAccount: Sendable {
         try await Task.sleep(for: .seconds(4))                    // long enough for the held upload to finish over there
         let state = try await ShareFixture.state()
         #expect(state.prompts.isEmpty)
-        #expect(!state.labels.contains("POST /api/auth/ws-ticket") && !state.labels.contains("prompt.submit"))
+        // The handshake establishes upload mode. Cancellation must stop before opening the chat.
+        #expect(state.labels.contains("UPGRADE /api/ws"))
+        #expect(!state.labels.contains("session.resume") && !state.labels.contains("prompt.submit"))
     }
 
     /// Cancel while the gateway is slow to open the chat: the share ends as the person's Cancel at once (the socket
@@ -324,8 +326,8 @@ nonisolated struct ShareFixtureAccount: Sendable {
         let failed = await failure { try await account.sender().send(account.text("Never arrives", files: attachments), roster: account.roster) }
         #expect(failed == .refused("This bot is busy. Try again in a moment."))
         var state = try await ShareFixture.state()
-        #expect(state.labels == ["GET /api/auth/me", "GET /api/files", "POST /api/files/upload-stream", "POST /api/files/upload-stream",
-                                 "POST /api/auth/ws-ticket", "UPGRADE /api/ws", "client.capabilities", "session.resume",
+        #expect(state.labels == ["GET /api/auth/me", "POST /api/auth/ws-ticket", "UPGRADE /api/ws", "GET /api/files",
+                                 "POST /api/files/upload-stream", "POST /api/files/upload-stream", "client.capabilities", "session.resume",
                                  "DELETE /api/files", "DELETE /api/files"])
         // One DELETE per uploaded folder, each of them a folder an upload went to, all answered 200.
         let folders = state.uploads.compactMap { $0["path"]?.string }.map { ($0 as NSString).deletingLastPathComponent }
@@ -438,8 +440,8 @@ nonisolated struct ShareFixtureAccount: Sendable {
             (["target": "upload", "status": 429], note, .gateway(429), "Your gateway is busy. Try again in a minute.", true),
             (["target": "files", "status": 500], note, .gateway(500), "Your gateway had a problem with this share. Try again in a minute.", true),
             (["target": "session.resume", "code": 4001, "message": "session not found"], [],
-             .refused("Your gateway couldn’t find this bot’s chat. Open it in Hermes HQ, then share again."),
-             "Your gateway couldn’t find this bot’s chat. Open it in Hermes HQ, then share again.", false),
+             .refused("Your gateway couldn’t find this bot’s chat. Open it in HQ, then share again."),
+             "Your gateway couldn’t find this bot’s chat. Open it in HQ, then share again.", false),
             (["target": "session.resume", "code": 4009, "message": "session busy"], [],
              .refused("This bot is busy. Try again in a moment."), "This bot is busy. Try again in a moment.", false),
             (["target": "image.attach", "result": ["attached": false, "message": "That picture is not allowed here."]], photo,
@@ -465,7 +467,7 @@ nonisolated struct ShareFixtureAccount: Sendable {
         try await ShareFixture.post("revoke")
         let ended = await failure { try await account.sender().send(account.text("Never arrives"), roster: account.roster) }
         #expect(ended == .sessionEnded && ended?.blocksSheet == true && ended?.retryable == false)
-        #expect(ended?.message == "Your gateway ended this iPhone’s session. Open Hermes HQ to sign in again.")
+        #expect(ended?.message == "Your gateway ended this iPhone’s session. Open HQ to sign in again.")
         let state = try await ShareFixture.state()
         #expect(state.labels == ["GET /api/auth/me"])     // refused once, and the Keychain had nothing newer to try
         #expect(state.prompts.isEmpty)
@@ -477,7 +479,7 @@ nonisolated struct ShareFixtureAccount: Sendable {
         try await ShareFixture.post("share-hold", ["target": "prompt.submit", "drop": true])
         let failed = await failure { try await account.sender().send(account.text("Did it arrive?"), roster: account.roster) }
         #expect(failed == .unconfirmed && failed?.retryable == false && failed?.blocksSheet == false)
-        #expect(failed?.message == "Hermes HQ couldn’t confirm the share arrived. Check the chat before sending again.")
+        #expect(failed?.message == "HQ couldn’t confirm the share arrived. Check the chat before sending again.")
         try await Task.sleep(for: .seconds(2))
         let state = try await ShareFixture.state()
         #expect(state.texts == ["Did it arrive?"])        // the gateway has it, once

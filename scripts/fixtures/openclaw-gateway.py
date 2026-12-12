@@ -8,23 +8,33 @@ Supports:
       connect.challenge    -> validates connect req (minProtocol/maxProtocol, token, device signature presence)
       agents.list          -> demo agents (otto, wren)
       sessions.list        -> recents, cron, and messaging sessions
-      sessions.patch       -> updates session label
+      sessions.create      -> creates a grouped or individual chat
+      sessions.patch       -> updates session metadata and preferences
       sessions.delete      -> removes session
       chat.history         -> returns transcript with text, thinking, toolCall, toolResult blocks
       chat.send            -> streams agent tool events + chat delta/final (or exec.approval.requested when message contains "APPROVE_ME")
       chat.abort           -> aborts active run with state:"aborted"
       exec.approval.resolve-> resolves pending approval and emits exec.approval.resolved
       models.list, cron.list, skills.status, config.get
+  --pages                  -> also every read the OpenClaw tool and settings pages make (models.snapshot, plugins.list,
+                              workboard.cards.list …), answered from scripts/fixtures/openclaw_pages_data.py with
+                              invented data (otto, herald, ivy, wren, juno); writes answer {"ok": true} and change nothing
+  --log <file>             -> one line per request: the method, then its params (which reads a page makes; "?" marks
+                              a method the stand-in does not know)
 
 Usage:
   python3 scripts/fixtures/openclaw-gateway.py --port 9981 --token demo-token-123
 """
-import argparse, base64, hashlib, json, socket, struct, threading, time, uuid
+import argparse, base64, hashlib, importlib.util, json, pathlib, socket, struct, threading, time, uuid
 
 
 DEMO_TOKEN = "demo-token-123"
 DEMO_BOOTSTRAP_TOKEN = "demo-bootstrap-456"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+BUILT_IN = {"agents.list", "sessions.list", "sessions.create", "sessions.patch", "sessions.patchMany", "sessions.reset", "sessions.delete", "chat.history", "chat.send",
+            "chat.abort", "exec.approval.resolve", "models.list", "cron.list", "skills.status", "config.get"}
 
 
 class FixtureState:
@@ -109,6 +119,8 @@ class FixtureState:
             ],
         }
         self.aborted_runs: set[str] = set()
+        self.pages = None       # --pages: scripts/fixtures/openclaw_pages_data.py
+        self.log_path = None    # --log
         self.resolved_approvals: dict[str, str] = {}
 
 
@@ -280,10 +292,11 @@ def handle_client(conn: socket.socket, state: FixtureState):
                         "protocol": 4,
                         "server": {"version": "2026.10.2-fixture", "connId": f"conn-{uuid.uuid4().hex[:8]}"},
                         "features": {
-                            "methods": ["agents.list", "sessions.list", "chat.history", "chat.send", "chat.abort", "exec.approval.resolve"],
+                            "methods": ["agents.list", "sessions.list", "sessions.patch", "sessions.create", "chat.history", "chat.send", "chat.abort", "exec.approval.resolve"]
+                                       + (state.pages.methods() if state.pages else []),
                             "events": ["chat", "agent", "exec.approval.requested", "exec.approval.resolved", "sessions.changed"],
                         },
-                        "auth": auth_reply,
+                        "auth": {**auth_reply, **({"role": "operator", "scopes": state.pages.SCOPES} if state.pages else {})},
                     }
                 )
                 continue
@@ -292,25 +305,67 @@ def handle_client(conn: socket.socket, state: FixtureState):
                 reply_err("UNAUTHORIZED", "must connect first", {"code": "AUTH_REQUIRED"})
                 break
 
-            if rpc_method == "agents.list":
+            paged = state.pages.answer(rpc_method, params) if state.pages else None
+            if rpc_method == "exec.approval.list" and getattr(state, "pending_approvals", None):
+                paged = {"approvals": state.pending_approvals}
+            if state.log_path:
+                known = paged is not None or rpc_method in BUILT_IN or (
+                    rpc_method == "sessions.groups.list" and getattr(state, "organized", False))
+                with state.lock, open(state.log_path, "a") as log:
+                    log.write(f"{'' if known else '? '}{rpc_method} {json.dumps(params, sort_keys=True)}\n")
+            if paged is not None:
+                if isinstance(paged, dict) and "__error__" in paged:
+                    reply_err(*paged["__error__"])
+                else:
+                    reply_ok(paged)
+            elif rpc_method == "sessions.groups.list" and getattr(state, "organized", False):
+                reply_ok({"groups": [{"name": "Work", "position": 0}, {"name": "Trips", "position": 1},
+                                     {"name": "Home", "position": 2}], "sectionOrder": []})
+            elif rpc_method == "agents.list":
                 reply_ok({"defaultId": "otto", "mainKey": "main", "scope": "per-sender", "agents": state.agents})
             elif rpc_method == "sessions.list":
                 with state.lock:
                     rows = list(state.sessions.values())
-                reply_ok({"sessions": rows})
+                if params.get("archived") != "all":
+                    rows = [r for r in rows if bool(r.get("archived")) == (params.get("archived") is True)]
+                offset = params.get("offset", 0)
+                limit = params.get("limit", len(rows))
+                reply_ok({"sessions": rows[offset:offset + limit], "total": len(rows), "hasMore": offset + limit < len(rows)})
+            elif rpc_method == "sessions.create":
+                key = params.get("key") or f"agent:{params.get('agentId', 'otto')}:hq-{uuid.uuid4()}"
+                with state.lock:
+                    row = state.sessions.setdefault(key, {
+                        **{k: v for k, v in params.items() if k in ("category", "agentId", "model", "cwd", "displayName")},
+                        "key": key, "sessionId": str(uuid.uuid4()), "kind": "direct", "updatedAt": int(time.time() * 1000),
+                    })
+                reply_ok({"key": key, "sessionId": row.get("sessionId")})
+            elif rpc_method == "sessions.patchMany":
+                outcomes = []
+                with state.lock:
+                    for target in params["targets"]:
+                        key = target["key"]
+                        row = state.sessions.get(key)
+                        if not row or target.get("expectedSessionId", row.get("sessionId")) != row.get("sessionId"):
+                            outcomes.append({"key": key, "ok": False, "error": {"code": "INVALID_REQUEST", "message": "The session changed."}})
+                        else:
+                            row.update(params["patch"])
+                            outcomes.append({"key": key, "ok": True})
+                reply_ok({"outcomes": outcomes})
             elif rpc_method == "sessions.patch":
                 key = params.get("key", "")
-                label = params.get("label")
-                model = params.get("model")
-                thinking = params.get("thinkingLevel")
                 with state.lock:
-                    if key in state.sessions:
-                        if label:
-                            state.sessions[key]["label"] = label
-                        if model:
-                            state.sessions[key]["model"] = model
-                        if thinking:
-                            state.sessions[key]["thinkingLevel"] = thinking
+                    row = state.sessions.get(key)
+                    if params.get("expectedSessionId") and (not row or params["expectedSessionId"] != row.get("sessionId")):
+                        reply_err("INVALID_REQUEST", "The session changed.")
+                        continue
+                    if row:
+                        for field in ("label", "model", "thinkingLevel", "fastMode", "verboseLevel", "reasoningLevel",
+                                      "responseUsage", "category", "pinned", "archived", "snoozedUntil"):
+                            if field in params:
+                                if params[field] is None:
+                                    row.pop(field, None)
+                                else:
+                                    row[field] = params[field]
                 reply_ok({"ok": True})
             elif rpc_method == "sessions.reset":
                 key = params.get("key", "")
@@ -511,6 +566,102 @@ def add_side_chats(state: FixtureState):
         ]
 
 
+def add_organized_chats(state: FixtureState):
+    """[openclaw-chats] The owner's own order on the Chats list: pinned chats, chats in the gateway's groups (Work, Trips
+    and Home from --pages' sessions.groups.list; without --pages this adds that read too) and archived chats for the
+    Active | Archived switch. Invented rows only."""
+    now_ms = int(time.time() * 1000)
+    hour, day = 3_600_000, 86_400_000
+    rows = [
+        {"key": "agent:otto:hq-release", "label": "Add-on 0.9.90 release", "pinned": True, "category": "Work",
+         "lastMessagePreview": "Leak check: done, 2 images to look at.", "updatedAt": now_ms - 30 * 60_000},
+        {"key": "agent:wren:hq-leak-rules", "agentId": "wren", "label": "Leak check rules", "pinned": True,
+         "lastMessagePreview": "The leak check reads text only.", "updatedAt": now_ms - 2 * day},
+        {"key": "agent:otto:hq-cards-note", "label": "Cards note wording", "category": "Work",
+         "lastMessagePreview": "Shorter, and the example goes first.", "updatedAt": now_ms - 3 * day},
+        {"key": "agent:wren:hq-wide-table", "agentId": "wren", "label": "Wide table fix", "category": "Work",
+         "lastMessagePreview": "Columns wrap to fit now.", "updatedAt": now_ms - 9 * day},
+        {"key": "agent:otto:hq-garden", "label": "Garden plan", "category": "Home",
+         "lastMessagePreview": "Tomatoes go in after the last frost.", "updatedAt": now_ms - 5 * day},
+        {"key": "agent:otto:hq-old-privacy", "label": "Site privacy page", "archived": True,
+         "lastMessagePreview": "No leaks in the page copy.", "updatedAt": now_ms - 18 * day},
+        {"key": "agent:wren:hq-old-review", "agentId": "wren", "label": "Review the 0.9.80 diff", "archived": True,
+         "lastMessagePreview": "Approved with two small notes.", "updatedAt": now_ms - 25 * day},
+        {"key": "agent:otto:hq-old-trip", "label": "Weekend in Porto", "archived": True, "category": "Trips",
+         "lastMessagePreview": "Booked: two nights by the river.", "updatedAt": now_ms - 40 * day},
+    ]
+    with state.lock:
+        for row in rows:
+            row.setdefault("agentId", "otto")
+            row.setdefault("kind", "direct")
+            row.setdefault("messageCount", 4)
+            state.sessions[row["key"]] = row
+        # The trip chats from --side-chats go in Trips.
+        for key in ("agent:otto:hq-trip", "agent:otto:hq-trip-fork"):
+            if key in state.sessions:
+                state.sessions[key]["category"] = "Trips"
+        for index, row in enumerate(state.sessions.values()):
+            row.setdefault("sessionId", f"demo-{index}")
+            row.setdefault("model", "demo-chat")
+            row.setdefault("totalTokens", (index + 1) * 1876)
+            row.setdefault("contextTokens", 128000)
+        state.organized = True
+
+
+def add_chat_story(state: FixtureState, approval: bool = False):
+    """[openclaw-chat] otto's Main chat as the chat mockups draw it: a turn with tool counts and a table, two messages
+    that came in on Telegram, and two replies that each answer one of them (so "Replying to" shows). `approval` also
+    leaves a command waiting for an OK. Invented words only."""
+    now_ms = int(time.time() * 1000)
+    t = now_ms - 600_000
+
+    def tool(i, name, args):
+        return {"type": "toolCall", "id": f"story-{i}", "name": name, "arguments": args}
+
+    def result(i, name, text, at):
+        return {"role": "toolResult", "toolCallId": f"story-{i}", "toolName": name, "content": text, "timestamp": at}
+
+    tg = {"provenance": {"sourceChannel": "telegram"}, "senderLabel": "Owner"}
+    history = [
+        {"role": "user", "content": "Run the leak checks on the add-on before the release.", "timestamp": t},
+        {"role": "assistant", "content": [
+            tool(1, "exec", {"command": "python3 scripts/leak-check.py"}),
+            tool(2, "exec", {"command": "python3 scripts/lint-check.py"}),
+            tool(3, "exec", {"command": "git status --short"}),
+            tool(4, "read", {"path": "docs/release-checklist.md"}),
+        ], "timestamp": t + 20_000},
+        result(1, "exec", "clean", t + 21_000), result(2, "exec", "ok", t + 22_000),
+        result(3, "exec", "", t + 23_000), result(4, "read", "# Release checklist", t + 24_000),
+        {"role": "assistant", "content": "The text checks are **clean**. Two new images need a look before I publish.\n\n"
+         "| Check | Result | Time |\n|---|---|---|\n| Names and handles | Clean | 11 s |\n| Images | 2 to look at | 22 s |",
+         "timestamp": t + 42_000},
+        {"role": "user", "id": "story-u1", "content": "Is the add-on release ready to publish?", "timestamp": t + 120_000, **tg},
+        {"role": "user", "id": "story-u2", "content": "Also, when does the Mac download build start?", "timestamp": t + 130_000, **tg},
+        {"role": "assistant", "content": [
+            tool(5, "read", {"path": "docs/release-checklist.md"}),
+            tool(6, "read", {"path": "build/status.json"}),
+        ], "timestamp": t + 140_000},
+        result(5, "read", "# Release checklist", t + 141_000), result(6, "read", "{}", t + 142_000),
+        {"role": "assistant", "content": "[[reply_to: story-u1]] Almost. Three of five steps are done. The "
+         "[release checklist](https://example.com/release-checklist) has the rest.", "timestamp": t + 148_000},
+        {"role": "assistant", "content": "[[reply_to: story-u2]] It starts once the images are approved.",
+         "timestamp": t + 150_000},
+    ]
+    with state.lock:
+        state.history["agent:otto:main"] = history
+        main = state.sessions.get("agent:otto:main")
+        if main:
+            main["lastMessagePreview"] = "It starts once the images are approved."
+            main["messageCount"] = len(history)
+        if approval:
+            state.pending_approvals = [{
+                "id": "story-approval", "sessionKey": "agent:otto:main",
+                "request": {"command": "npm run build:mac -- --sign", "cwd": "/Users/me/addon",
+                            "description": "Build and sign the Mac download", "sessionKey": "agent:otto:main"},
+                "createdAtMs": now_ms - 20_000, "expiresAtMs": now_ms + 30 * 60_000,
+            }]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=9981)
@@ -519,11 +670,28 @@ def main():
     parser.add_argument("--side-chats", action="store_true",
                         help="screenshots: Main chat with helpers at work, side chats that came from it, a fork, "
                              "chats with people on Telegram and WhatsApp, and a snooze that has ended")
+    parser.add_argument("--chat-story", action="store_true",
+                        help="screenshots: otto's Main chat with tool counts, Telegram messages and replies to them")
+    parser.add_argument("--approval", action="store_true", help="with --chat-story: a command waits for an OK")
+    parser.add_argument("--organized", action="store_true",
+                        help="screenshots: pinned chats, chats in the gateway's groups, and archived chats")
+    parser.add_argument("--pages", action="store_true", help="answer the tool and settings pages' reads with invented data")
+    parser.add_argument("--log", help="write one line per request to this file")
     args = parser.parse_args()
 
     state = FixtureState(token=args.token, require_pairing=args.require_pairing)
     if args.side_chats:
         add_side_chats(state)
+    if args.chat_story:
+        add_chat_story(state, approval=args.approval)
+    if args.organized:
+        add_organized_chats(state)
+    state.log_path = args.log
+    if args.pages:
+        spec = importlib.util.spec_from_file_location("openclaw_pages_data", pathlib.Path(__file__).with_name("openclaw_pages_data.py"))
+        state.pages = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(state.pages)
+        state.pages.install(state)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", args.port))

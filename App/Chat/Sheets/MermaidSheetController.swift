@@ -111,6 +111,8 @@ final class MermaidSheetController: UIViewController, UIScrollViewDelegate, UICo
         let bounds = scroll.bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let fit = min(1.5, min((bounds.width - dp(32)) / img.size.width, (bounds.height - dp(32)) / img.size.height))
+        // [mermaid-zoom] A big diagram fitted to the screen is tiny: pinch can always reach twice its natural size.
+        scroll.maximumZoomScale = max(5, 2 / max(fit, 0.001))
         let drawn = CGSize(width: max(120, img.size.width * fit), height: max(80, img.size.height * fit))
         if scroll.zoomScale == 1 {
             imageView.frame = CGRect(origin: .zero, size: drawn)
@@ -196,10 +198,26 @@ final class MermaidSheetController: UIViewController, UIScrollViewDelegate, UICo
 
     private func sharePNG() {
         guard let png = MermaidRenderer.pngData(for: diagram, traits: traitCollection, scale: 3) else { return }
-        let file = FileManager.default.temporaryDirectory.appending(path: "mermaid-diagram.png")
-        try? png.write(to: file)
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "mermaid-export-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let file = folder.appending(path: "mermaid-diagram.png")
+        do {
+            try FileManager.default.createDirectory(
+                at: folder,
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.complete]
+            )
+            try png.write(to: file, options: [.atomic, .completeFileProtection])
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            Haptics.play(.error)
+            return
+        }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.popoverPresentationController?.barButtonItem = shareItem
+        sheet.completionWithItemsHandler = { _, _, _, _ in
+            try? FileManager.default.removeItem(at: folder)
+        }
         present(sheet, animated: true)
     }
 

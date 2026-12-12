@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Hermes.Core.Capabilities;
 using Hermes.Core.Gateways;
 using Hermes.Core.Insights;
+using Hermes.Core.Net;
 using Hermes.Core.Notifications;
 using Hermes.Core.Sessions;
 using Hermes.Core.Settings;
@@ -77,6 +78,9 @@ internal static class SettingsPanes
         "tool-calls" => ("Tool Calls", () => ToolCalls()),
         "notifications" => ("Notifications", () => Notifications()),
         "proactivity-beta" => (ProactivityBeta.PageLabel, () => ProactivityBetaPane.Make(page)),
+        // [proactivity-080] A search hit on one of its subpages: the pane, which opens the subpage once loaded.
+        // Back rebuilds the pane through the same maker, which asks for the subpage only once.
+        _ when ProactivityBeta.SubpageFrom(target) is { } subpage => (ProactivityBeta.PageLabel, ProactivityBetaPane.Opening(page, subpage)),
         "models" => (SettingsWords.ModelsLabel, () => ModelSettingsPane.MakeHub(page)),
         "main-model" => (SettingsWords.MainModelLabel, () => ModelSettingsPane.MakeMainModel(page)),
         "fallback-models" => (SettingsWords.FallbackModelsLabel, () => ModelSettingsPane.MakeFallbackModels(page)),
@@ -203,7 +207,9 @@ internal static class SettingsPanes
                     soundRow,
                     Kit.Nav(GMic, "Voice", null, () => Go(page, "voice"), "settings.general.voice"),
                     configStore != null
-                        ? Kit.Nav(ProactivityBetaPane.Glyph, ProactivityBeta.PageLabel, "Beta", () => Go(page, "proactivity-beta"), "settings.proactivity-beta")
+                        // [proactivity-080] Its value is the last status seen: "On · Next 8:00 AM", "Paused", "Off" (blank before any).
+                        ? Kit.Nav(ProactivityBetaPane.Glyph, ProactivityBeta.PageLabel, ProactivityBetaPane.RootRowValue(),
+                            () => Go(page, "proactivity-beta"), "settings.proactivity-beta")
                         : null),
                 Kit.Section("App & Sharing", null,
                     configStore != null
@@ -1723,7 +1729,7 @@ internal static class SettingsPanes
                     "Open Release Notes in Browser",
                     async () =>
                     {
-                        try { await Windows.System.Launcher.LaunchUriAsync(new Uri(release.HtmlUrl)); }
+                        try { await SafeLauncher.TryOpenHttpsAsync(release.HtmlUrl); }
                         catch (Exception ex) { AppLog.Error("update", ex); }
                     }));
                 return Kit.Row(null, "Update Available",
@@ -1752,7 +1758,7 @@ internal static class SettingsPanes
                     "Open GitHub Releases in Browser",
                     async () =>
                     {
-                        try { await Windows.System.Launcher.LaunchUriAsync(new Uri(release?.HtmlUrl ?? WindowsAppUpdater.ReleasesPageUrl)); }
+                        try { await SafeLauncher.TryOpenHttpsAsync(release?.HtmlUrl ?? WindowsAppUpdater.ReleasesPageUrl); }
                         catch (Exception ex) { AppLog.Error("update", ex); }
                     }));
                 return Kit.Row(null, "Software Update",
@@ -1842,9 +1848,10 @@ internal static class SettingsPanes
             BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(0), Tag = id,
         };
         AutomationProperties.SetName(b, title);
-        AutomationProperties.SetHelpText(b, $"Opens {new Uri(url).Host} in your browser.");
+        var safeHost = SafeUriPolicy.TryExternalHttp(url, out var parsed) && parsed != null ? parsed.Host : "";
+        AutomationProperties.SetHelpText(b, safeHost.Length > 0 ? $"Opens {safeHost} in your browser." : "Opens in your browser.");
         if (id != null) AutomationProperties.SetAutomationId(b, id);
-        b.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri(url));
+        b.Click += async (_, _) => await SafeLauncher.TryOpenHttpAsync(url);
         return b;
     }
 

@@ -171,6 +171,23 @@ enum NewChatLast {
     }
 }
 
+/// [start-page] Owner 2026-12-09: the Mac opens on a new chat, its message box ready, instead of the last chat (or an
+/// empty pane). On unless Settings › Chat › Open on a New Chat is turned off; never on the iPhone or iPad.
+enum LaunchStartPage {
+    static let key = "hqn.launchStartPage"
+
+    static var chosen: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        set {
+            guard newValue != chosen else { return }
+            UserDefaults.standard.set(newValue, forKey: key)
+            AppLog.note("settings", "Open on a New Chat \(newValue ? "on" : "off")")
+        }
+    }
+
+    static var isOn: Bool { DeviceWord.isMac && chosen }
+}
+
 /// [cmd-n] Tester 2026-11-02 (Mac): ⌘N asked for a bot (and a project) every time. It now starts a chat with one bot at
 /// once, Hermes (the default profile) unless Settings › Chat › New Chat (⌘N) names another; ⇧⌘N (New Chat With…) keeps
 /// the chooser. `ask` puts the chooser back on ⌘N.
@@ -294,4 +311,183 @@ enum ComposerStyle: String, CaseIterable, Identifiable {
     }
 
     static var isCompact: Bool { chosen == .compact }
+}
+
+/// [swipe-left] What a swipe in from the right edge of a bot's chat opens on iPhone and iPad (Settings › Chat ›
+/// Swipe Left in a Bot's Chat; owner 2026-12-09). The tab on that edge opens the same thing with a tap.
+/// - `.chats` (default): the bot's chats slide over the chat (`PhoneBotChatsDrawer`).
+/// - `.sideQuestion`: Hermes's `/btw`, typed into the message bar with the keys up (OpenClaw: its Side Chat sheet).
+/// - `.threads`: this chat's threads slide over it, newest first; a tap opens one.
+/// - `.browser`: Watch Browser for this chat (`AppModel.openBrowser`).
+/// - `.off`: no swipe and no tab.
+enum ChatSwipeLeft: String, CaseIterable, Identifiable {
+    case chats, sideQuestion, threads, browser, off
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chats: "Chats"
+        case .sideQuestion: "Side Question"
+        case .threads: "Threads"
+        case .browser: "Browser"
+        case .off: "Off"
+        }
+    }
+
+    /// Short description shown under each choice in Settings › Chat.
+    var subtitle: String {
+        switch self {
+        case .chats: "Other chats with this bot"
+        case .sideQuestion: "Ask a side question without interrupting"
+        case .threads: "This chat's threads"
+        case .browser: "Watch this chat's browser"
+        case .off: "Turn off the edge swipe and tab"
+        }
+    }
+
+    /// SF Symbol used for the Settings row's icon tile.
+    var symbol: String {
+        switch self {
+        case .chats: "bubble.left.and.text.bubble.right"
+        case .sideQuestion: "questionmark.bubble"
+        case .threads: "arrow.turn.down.right"
+        case .browser: "safari"
+        case .off: "minus.circle"
+        }
+    }
+
+    /// The edge tab's VoiceOver hint.
+    var hint: String {
+        switch self {
+        case .chats: "Shows this bot's other chats."
+        case .sideQuestion: "Asks a side question without interrupting this chat."
+        case .threads: "Shows this chat's threads."
+        case .browser: "Opens this chat's browser."
+        case .off: ""
+        }
+    }
+
+    static let key = "hqn.chatSwipeLeft"
+    static let didChange = Notification.Name("hqn.chatSwipeLeft.didChange")
+
+    static var chosen: ChatSwipeLeft {
+        get { UserDefaults.standard.string(forKey: key).flatMap(ChatSwipeLeft.init(rawValue:)) ?? .chats }
+        set {
+            guard newValue != chosen else { return }
+            UserDefaults.standard.set(newValue.rawValue, forKey: key)
+            AppLog.note("settings", "Swipe Left set to \(newValue.rawValue)")
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+}
+
+/// [all-gateways] Optional unified view across all saved gateways (Settings › Gateways › Show All Gateways Together,
+/// and "All Gateways" in the gateway switcher menu). Off by default so single-gateway behavior and resource usage
+/// stay completely unchanged unless opted in; only active when at least two gateways are saved.
+enum AllGatewaysMode {
+    static let key = "hqn.allGateways"
+    static let didChange = Notification.Name("hqn.allGateways.didChange")
+
+    static var isOn: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+        set {
+            guard newValue != isOn else { return }
+            UserDefaults.standard.set(newValue, forKey: key)
+            AppLog.note("settings", "All Gateways Together set to \(newValue)")
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    /// [all-gateways] Gateways eligible to combine in All Gateways Together.
+    /// Scoped to Hermes gateways so OpenClaw keeps its own dedicated Chats-first layout, tools, and theme.
+    nonisolated static func eligibleAccounts(_ accounts: [GatewayAccount]) -> [GatewayAccount] {
+        accounts.filter { !$0.isOpenClaw }
+    }
+
+    /// True when at least two eligible (Hermes) gateways are saved on this device.
+    nonisolated static func canEnable(accounts: [GatewayAccount]) -> Bool {
+        eligibleAccounts(accounts).count > 1
+    }
+
+    /// Whether the multi-gateway view is actually in effect for a device with `accountCount` eligible saved gateways.
+    nonisolated static func effective(isOn: Bool, accountCount: Int) -> Bool {
+        isOn && accountCount > 1
+    }
+
+    /// Whether the multi-gateway view is in effect for `accounts` and the currently focused `activeAccount`.
+    /// Focusing an OpenClaw gateway suspends unified Hermes mode so OpenClaw renders its full native experience.
+    nonisolated static func effective(isOn: Bool, accounts: [GatewayAccount], activeAccount: GatewayAccount?) -> Bool {
+        guard isOn, activeAccount?.isOpenClaw != true else { return false }
+        return eligibleAccounts(accounts).count > 1
+    }
+
+    static func effective(accountCount: Int) -> Bool {
+        effective(isOn: isOn, accountCount: accountCount)
+    }
+
+    static func effective(accounts: [GatewayAccount], activeAccount: GatewayAccount?) -> Bool {
+        effective(isOn: isOn, accounts: accounts, activeAccount: activeAccount)
+    }
+}
+
+/// [all-gateways] Device-local display order and collapse state for gateway groups when All Gateways Together is on.
+/// Stored separately from the active gateway so clicking a bot on another gateway never shifts gateways under the pointer.
+enum GatewayGroupPrefs {
+    static let orderKey = "hqn.gatewayGroups.order"
+    static let collapsedKey = "hqn.gatewayGroups.collapsed"
+    static let didChange = Notification.Name("hqn.gatewayGroups.didChange")
+
+    static var order: [String] {
+        get { UserDefaults.standard.stringArray(forKey: orderKey) ?? [] }
+        set {
+            guard newValue != order else { return }
+            UserDefaults.standard.set(newValue, forKey: orderKey)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    static var collapsed: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: collapsedKey) ?? []) }
+        set {
+            let sorted = newValue.sorted()
+            guard sorted != (UserDefaults.standard.stringArray(forKey: collapsedKey) ?? []) else { return }
+            UserDefaults.standard.set(sorted, forKey: collapsedKey)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    static func isCollapsed(_ accountId: String) -> Bool {
+        collapsed.contains(accountId)
+    }
+
+    static func setCollapsed(_ accountId: String, _ isCollapsed: Bool) {
+        var next = collapsed
+        if isCollapsed { next.insert(accountId) } else { next.remove(accountId) }
+        collapsed = next
+    }
+
+    static func toggleCollapsed(_ accountId: String) {
+        setCollapsed(accountId, !isCollapsed(accountId))
+    }
+
+    /// Orders `items` according to the persisted gateway order, appending any new gateways in their incoming order.
+    static func ordered<T>(_ items: [T], id: (T) -> String) -> [T] {
+        let byId = Dictionary(items.map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
+        let ids = GatewayDisambiguation.mergedOrder(saved: order, current: items.map(id))
+        return ids.compactMap { byId[$0] }
+    }
+
+    static func move(_ accountId: String, by delta: Int, among visible: [String]) {
+        order = GatewayDisambiguation.reordered(saved: order, visible: visible, moving: accountId, by: delta)
+    }
+
+    static func move(_ accountId: String, to targetId: String, among visible: [String]) {
+        order = GatewayDisambiguation.reordered(saved: order, visible: visible, moving: accountId, to: targetId)
+    }
+
+    /// Drops state for gateways that are no longer saved on this device.
+    static func prune(keeping accountIds: Set<String>) {
+        order = order.filter { accountIds.contains($0) }
+        collapsed = collapsed.filter { accountIds.contains($0) }
+    }
 }

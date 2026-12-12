@@ -74,6 +74,43 @@ import Testing
         #expect(!TabOrder.canHide(.main(.bots), from: tabs))   // not shown
     }
 
+    @Test func fullBarReplacesInPlaceAndNeverLosesTheLastChatList() throws {
+        let tabs = try #require(TabOrder.replacing(.main(.bots), with: settings, in: TabOrder.defaultTabs))
+        #expect(tabs == [settings, .main(.sessions), .main(.jobs), .main(.workspace)])
+        #expect(TabOrder.replacing(.main(.sessions), with: files, in: tabs) == nil)
+        #expect(TabOrder.replacing(.main(.sessions), with: .main(.bots), in: tabs)
+                == [settings, .main(.bots), .main(.jobs), .main(.workspace)])
+        #expect(TabOrder.replacing(.main(.jobs), with: settings, in: tabs) == nil)
+        #expect(TabOrder.replacing(.main(.jobs), with: .main(.more), in: tabs) == nil)
+        #expect(TabOrder.replacing(.main(.jobs), with: .page("unknown"), in: tabs) == nil)
+        #expect(TabOrder.replacing(.main(.bots), with: files, in: tabs) == nil)
+        let defaults = defaults()
+        TabOrder.set(tabs, for: "one", in: defaults)
+        #expect(TabOrder.tabs(for: "one", in: defaults) == tabs)
+        #expect(TabOrder.tabs(for: "two", in: defaults) == TabOrder.defaultTabs)
+    }
+
+    @Test func openClawEditsOnlyTheTabsItCanShow() {
+        let defaults = TabOrder.displayed(TabOrder.defaultTabs, openClaw: true)
+        #expect(defaults == [.main(.sessions), .main(.jobs)])
+        let filled = defaults + [files, settings]
+        #expect(TabOrder.normalized(filled, limit: TabOrder.barLimit) == filled)
+        #expect(TabOrder.replacing(.main(.sessions), with: .page("openclaw-skills"), in: filled) == nil)
+        let legacy: [TabChoice] = [files, .main(.workspace), .main(.bots), settings]
+        #expect(TabOrder.displayed(legacy, openClaw: true) == [files, .main(.sessions), settings])
+        #expect(TabOrder.displayed(legacy, openClaw: false) == legacy)
+    }
+
+    @MainActor @Test func allRegisteredPageChoicesHaveStableTags() {
+        for id in ["shopping", "openclaw-questions", "openclaw-memory-import"] {
+            let tab = TabChoice.page(id)
+            #expect(tab.tag > TabChoice.page("openclaw-labs").tag)
+            #expect(TabChoice(tag: tab.tag) == tab)
+            #expect(TabChoice(key: tab.key) == tab)
+            #expect(TabOrderPage.fallback(id).symbol != "square.dashed")
+        }
+    }
+
     @Test func theMacSidebarHoldsEveryPlace() {
         // [mac-sidebar] Owner 2026-10-31: no cap of four in the Mac's sidebar. The iPhone's and iPad's bar keep it.
         #expect(TabOrder.barLimit == 4)
@@ -148,5 +185,58 @@ import Testing
         }
         #expect(TabChoice(tag: HQTab.more.rawValue) == nil && TabChoice(key: "more") == nil)
         #expect(HQTab.bots.otherList == .sessions && HQTab.sessions.otherList == .bots && HQTab.jobs.otherList == nil)
+    }
+
+    @Test func eachGatewayKeepsItsOwnTabLayout() {
+        let defaults = defaults()
+        let gw1 = "https://one.example.com|user"
+        let gw2 = "https://two.example.com|user"
+        let gw3 = "https://three.example.com|user"
+
+        // All start at default.
+        #expect(TabOrder.tabs(for: gw1, in: defaults) == TabOrder.defaultTabs)
+        #expect(TabOrder.tabs(for: gw2, in: defaults) == TabOrder.defaultTabs)
+        #expect(TabOrder.tabs(for: gw3, in: defaults) == TabOrder.defaultTabs)
+
+        // Editing gateway 1 does not affect gateway 2 or 3.
+        #expect(TabOrder.set([.main(.sessions), files], for: gw1, in: defaults))
+        #expect(TabOrder.tabs(for: gw1, in: defaults) == [.main(.sessions), files])
+        #expect(TabOrder.tabs(for: gw2, in: defaults) == TabOrder.defaultTabs)
+        #expect(TabOrder.tabs(for: gw3, in: defaults) == TabOrder.defaultTabs)
+
+        // Editing gateway 2 gives it a different layout without affecting 1 or 3.
+        #expect(TabOrder.set([.main(.jobs), .main(.bots), settings], for: gw2, in: defaults))
+        #expect(TabOrder.tabs(for: gw1, in: defaults) == [.main(.sessions), files])
+        #expect(TabOrder.tabs(for: gw2, in: defaults) == [.main(.jobs), .main(.bots), settings])
+        #expect(TabOrder.tabs(for: gw3, in: defaults) == TabOrder.defaultTabs)
+
+        // Resetting gateway 1 back to default clears its key (no legacy global key present) and leaves gateway 2 alone.
+        #expect(TabOrder.set(TabOrder.defaultTabs, for: gw1, in: defaults))
+        #expect(defaults.object(forKey: TabOrder.key(for: gw1)) == nil)
+        #expect(TabOrder.tabs(for: gw1, in: defaults) == TabOrder.defaultTabs)
+        #expect(TabOrder.tabs(for: gw2, in: defaults) == [.main(.jobs), .main(.bots), settings])
+    }
+
+    @Test func fallsBackToLegacyGlobalOrderUntilGatewayEditsItsOwn() {
+        let defaults = defaults()
+        let gw1 = "https://one.example.com|user"
+        let gw2 = "https://two.example.com|user"
+        defaults.set(["sessions", "jobs"], forKey: TabOrder.key)
+
+        // Both inherit the legacy global layout (or -hqn.tabOrder launch argument) until edited.
+        #expect(TabOrder.tabs(for: gw1, in: defaults) == [.main(.sessions), .main(.jobs)])
+        #expect(TabOrder.tabs(for: gw2, in: defaults) == [.main(.sessions), .main(.jobs)])
+
+        // Resetting gateway 1 to defaults stores its own explicit default so it does not revert to the legacy global key.
+        #expect(TabOrder.set(TabOrder.defaultTabs, for: gw1, in: defaults))
+        #expect(TabOrder.tabs(for: gw1, in: defaults) == TabOrder.defaultTabs)
+        #expect(TabOrder.tabs(for: gw2, in: defaults) == [.main(.sessions), .main(.jobs)])
+
+        // resetAll clears both the legacy key and every per-gateway key.
+        TabOrder.resetAll(in: defaults)
+        #expect(defaults.object(forKey: TabOrder.key) == nil)
+        #expect(defaults.object(forKey: TabOrder.key(for: gw1)) == nil)
+        #expect(TabOrder.tabs(for: gw1, in: defaults) == TabOrder.defaultTabs)
+        #expect(TabOrder.tabs(for: gw2, in: defaults) == TabOrder.defaultTabs)
     }
 }

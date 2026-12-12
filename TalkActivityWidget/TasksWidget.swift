@@ -83,7 +83,7 @@ struct TasksWidget: Widget {
             TasksWidgetContent(entry: entry)
         }
         .configurationDisplayName("Tasks")
-        .description("Your Tasks from Hermes HQ: what's due, and what your bots have ready for you.")
+        .description("Your Tasks from HQ: what's due, and what your bots have ready for you.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge,
                             .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
@@ -129,13 +129,13 @@ struct TasksWidgetContent: View {
     @ViewBuilder private var quiet: some View {
         switch entry.state {
         case .off:
-            TileQuietView(symbol: "checklist", title: "Tasks Is Off", line: "Turn it on in Hermes HQ's Settings", tint: tint)
+            TileQuietView(symbol: "checklist", title: "Tasks Is Off", line: "Turn it on in HQ's Settings", tint: tint)
         case .needsAddOn:
             TileQuietView(symbol: "puzzlepiece.extension", title: "Update the Add-on", line: "Tasks needs a newer add-on on your computer", tint: tint)
         case .noList:
-            TileQuietView(symbol: "checklist", title: "Tasks", line: "Open Hermes HQ to see your list", tint: tint)
+            TileQuietView(symbol: "checklist", title: "Tasks", line: "Open HQ to see your list", tint: tint)
         case .signedOut, .live:
-            TileQuietView(symbol: nil, title: "Open Hermes HQ", line: nil, tint: tint)
+            TileQuietView(symbol: nil, title: "Open HQ", line: nil, tint: tint)
         }
     }
 }
@@ -323,6 +323,7 @@ struct TasksListView: View {
 /// One task's row as the page draws it: the circle (a button that ticks it, in the app), the name with its marks, the
 /// bot's line in its tone, the date at the end.
 struct TasksRowView: View {
+    @Environment(\.redactionReasons) private var redaction
     let row: TasksWidgetRow
     let entry: TasksWidgetEntry
     let tint: Color
@@ -339,7 +340,8 @@ struct TasksRowView: View {
             }
             .buttonStyle(.plain)
             .disabled(row.done || entry.sample)
-            .accessibilityLabel(row.done ? "Done" : "Mark Done")
+            .accessibilityLabel(row.checkLabel(redacted: !redaction.isEmpty || family.isAccessory))
+            .privacySensitive()
             Link(destination: entry.link(.task(id: row.id, account: entry.account)) ?? URL(string: "about:blank")!) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     VStack(alignment: .leading, spacing: 1) {

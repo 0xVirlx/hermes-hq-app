@@ -128,6 +128,7 @@ import UIKit
         }
         presented = nil
         presentedNav = nil
+        if chat?.docksLiveApprovals == true { chat?.setLiveApproval(nil) }   // [openclaw-look] the docked card goes with the screen
         if ownsSheets { sheets.removeAll() }
         guard installed else { return }
         installed = false
@@ -144,16 +145,9 @@ import UIKit
     var rowsInput: PromptRowsInput? {
         var out = PromptRowsInput()
         let asker = (prompting as? ChatRoomSurface)?.promptAsker   // [groups] a room names the member who asks
-        if let first = prompts.approvals.first {
-            let total = max(prompts.approvalStackTotal, prompts.approvals.count)
-            out.approval = ApprovalCardRow(
-                id: first.id, stackExpired: prompts.approvals.allSatisfy { expired.contains($0.id) },
-                command: first.command, description: first.description, showsDescription: first.showsDescription,
-                position: max(1, total - prompts.approvals.count + 1), total: total, allowSession: first.allowSession,
-                allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
-                leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: chat?.botName,
-                kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk)
-        }
+        // [openclaw-look] On an OpenClaw gateway the live approval is docked above the message box (`liveApproval`),
+        // not drawn in the transcript; its answered line still is (`receipts`).
+        if chat?.docksLiveApprovals != true { out.approval = liveApproval }
         if let clarify = prompts.clarify {
             out.clarifyNote = .asked(count: clarify.questions.count,
                                      first: clarify.questions.first?.question ?? "",
@@ -167,6 +161,27 @@ import UIKit
         }
         out.receipts = receipts   // [receipts]
         return out.approval == nil && out.clarifyNote == nil && out.receipts.isEmpty ? nil : out
+    }
+
+    /// The approval that waits now (the oldest of the stack), as its card shows it: the transcript's card on a Hermes
+    /// gateway, the docked card on an OpenClaw one.
+    var liveApproval: ApprovalCardRow? {
+        guard let first = prompts.approvals.first else { return nil }
+        let asker = (prompting as? ChatRoomSurface)?.promptAsker   // [groups] a room names the member who asks
+        let total = max(prompts.approvalStackTotal, prompts.approvals.count)
+        return ApprovalCardRow(
+            id: first.id, stackExpired: prompts.approvals.allSatisfy { expired.contains($0.id) },
+            command: first.command, description: first.description, showsDescription: first.showsDescription,
+            position: max(1, total - prompts.approvals.count + 1), total: total, allowSession: first.allowSession,
+            allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
+            leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: chat?.botName,
+            kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk)
+    }
+
+    /// [openclaw-look] Shows, changes or takes away the docked card (nothing on a Hermes gateway).
+    private func syncApprovalDock() {
+        guard let chat, chat.docksLiveApprovals else { return }
+        chat.setLiveApproval(liveApproval)
     }
 
     /// [receipts] Notes each open card's place and choice; a card that went leaves its line. Returns the messages whose
@@ -189,11 +204,19 @@ import UIKit
         for gone in previous.approvals where !open.contains(gone.id) {
             let place = receiptAnchors.removeValue(forKey: gone.id)
             let choice = receiptChoices.removeValue(forKey: gone.id) ?? gone.answering
-            let outcome = ApprovalReceipts.outcome(choice: choice, expired: expired.contains(gone.id),
-                                                   turnRunning: chat?.session.isRunning ?? false)
+            // Timed out by the gateway: the chat's notice is its one record, so no line here. A room shows no notice
+            // (`GroupRoomSession`): there its line says it expired, whatever was sent for it.
+            let timedOut = prompts.timedOut.contains(gone.id)
+            let noticed = timedOut && prompting is LiveChatSession
+            guard let outcome = ApprovalReceipts.line(choice: timedOut ? nil : choice, expired: expired.contains(gone.id) || timedOut,
+                                                      timedOut: noticed, turnRunning: chat?.session.isRunning ?? false) else {
+                AppLog.note("chat", "approval \(AppLog.tag(gone.id)) timed out: the notice stands for it, no receipt")
+                continue
+            }
+            // A website's line names the host that was reached (the label is only what the bot called it).
             let subject = gone.kind == .command
                 ? (gone.showsDescription ? gone.description : gone.command)
-                : gone.kind == .access ? (gone.path ?? gone.description) : (gone.label ?? gone.host ?? "")
+                : gone.kind == .access ? (gone.path ?? gone.description) : (gone.host ?? gone.label ?? "")
             let line = ApprovalReceiptRow(id: gone.id, outcome: outcome, kind: gone.kind, subject: subject,
                                           anchor: place?.anchor, seen: place?.seen ?? gone.firstSeen)
             AppLog.note("chat", "approval \(AppLog.tag(gone.id)) folded to its receipt (\(outcome.rawValue))")
@@ -217,11 +240,16 @@ import UIKit
             if lastDisplayedApprovalId != first.id {
                 lastDisplayedApprovalId = first.id
                 prompting.approvalDisplayed(first.id)
+                // VoiceOver hears a new card in the transcript (the docked one moves focus itself).
+                if chat?.docksLiveApprovals != true, let words = approvalAnnouncement(first) {
+                    HQAnnounce.say(words)
+                }
             }
         } else {
             lastDisplayedApprovalId = nil
         }
         updateDock(animated: previous.clarify?.id != prompts.clarify?.id)
+        syncApprovalDock()   // [openclaw-look]
         updateSheets()
         dropStaleConfirm()
         // An answered card that faded out now goes: the rows above glide into its place.
@@ -230,6 +258,18 @@ import UIKit
     }
 
     // MARK: Approval card
+
+    /// "otto needs approval to run a command" (a room names the member who asks).
+    private func approvalAnnouncement(_ approval: ApprovalPrompt) -> String? {
+        guard let chat else { return nil }
+        let asker = (prompting as? ChatRoomSurface)?.promptAsker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let who = asker?.isEmpty == false ? asker! : chat.botName
+        switch approval.kind {
+        case .command: return "\(who) needs approval to run a command"
+        case .access: return "\(who) needs folder access"
+        case .network: return "\(who) needs website access"
+        }
+    }
 
     private func updateTicker() {
         let needed = !prompts.approvals.isEmpty
@@ -270,7 +310,10 @@ import UIKit
                 changed = true
             }
         }
-        if changed { chat?.promptsDidChange() }
+        if changed {
+            syncApprovalDock()   // [openclaw-look] the docked card shows Dismiss once its time ran out
+            chat?.promptsDidChange()
+        }
     }
 
     func expiryLabel(firstSeen: Date) -> String {
@@ -279,15 +322,16 @@ import UIKit
     }
 
     func cardTapped(_ id: String, _ button: ApprovalButton) {
+        let digest = prompts.approvals.first(where: { $0.id == id })?.digest
         switch button {
-        case .run: answer(id, .once)
+        case .run: answer(id, .once, expectedDigest: digest)
         case .reject:
             if let approval = prompts.approvals.first(where: { $0.id == id }), approval.isSandbox {
                 confirmSandboxDeny(approval)
             } else {
-                answer(id, .deny)
+                answer(id, .deny, expectedDigest: digest)
             }
-        case .session: answer(id, .session)
+        case .session: answer(id, .session, expectedDigest: digest)
         case .always: confirmAlways(id)
         case .dismiss: prompting.dismissExpiredApproval(id)
         case .more: break
@@ -296,7 +340,8 @@ import UIKit
 
     /// [v0.23.4] Sandbox folder/website denials accept an optional reason string sent back to the sandbox.
     private func confirmSandboxDeny(_ approval: ApprovalPrompt) {
-        guard let chat else { answer(approval.id, .deny); return }
+        let digest = approval.digest
+        guard let chat else { answer(approval.id, .deny, expectedDigest: digest); return }
         let target = approval.kind == .access ? (approval.path ?? "this folder") : (approval.label ?? approval.host ?? "this website")
         let title = approval.kind == .access ? "Deny Folder Access?" : "Deny Website Access?"
         let alert = UIAlertController(title: title, message: "You can optionally tell \(chat.botName) why \(target) was denied.", preferredStyle: .alert)
@@ -308,14 +353,15 @@ import UIKit
         alert.addAction(UIAlertAction(title: "Deny", style: .destructive) { [weak self, weak alert] _ in
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = raw.map { String($0.prefix(500)) }
-            self?.answer(approval.id, .deny, reason: reason)
+            self?.answer(approval.id, .deny, reason: reason, expectedDigest: digest)
         })
-        alwaysConfirm = (approval.id, alert)
+        alwaysConfirm = (approval.id, digest, alert)
         chat.present(alert, animated: true)
     }
 
     private func confirmAlways(_ id: String) {
         guard let chat, let approval = prompts.approvals.first(where: { $0.id == id }) else { return }
+        let digest = approval.digest
         let title: String
         var message: String
         switch approval.kind {
@@ -341,14 +387,16 @@ import UIKit
         }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Always Allow", style: .destructive) { [weak self] _ in self?.answer(id, .always) })
-        alwaysConfirm = (id, alert)
+        alert.addAction(UIAlertAction(title: "Always Allow", style: .destructive) { [weak self] _ in
+            self?.answer(id, .always, expectedDigest: digest)
+        })
+        alwaysConfirm = (id, digest, alert)
         chat.present(alert, animated: true)
     }
 
     /// Verify round 3: the Always allow confirm, while it is up. It goes as soon as its approval is answered elsewhere
     /// (or expires): a tap on it then would allow nothing while feeling like a permanent rule was written.
-    private var alwaysConfirm: (id: String, alert: UIAlertController)?
+    private var alwaysConfirm: (id: String, digest: String, alert: UIAlertController)?
     private var lastDisplayedApprovalId: String?
 
     /// The "Skip All Questions?" confirm, while it is up: it goes as soon as its questions are answered or withdrawn
@@ -358,7 +406,7 @@ import UIKit
     private func dropStaleConfirm() {
         if let confirm = alwaysConfirm {
             let showing = confirm.alert.presentingViewController != nil && !confirm.alert.isBeingDismissed
-            if !(showing && isOpen(confirm.id)) {
+            if !(showing && isOpen(confirm.id, digest: confirm.digest)) {
                 alwaysConfirm = nil
                 if showing { confirm.alert.dismiss(animated: true) }
             }
@@ -374,18 +422,20 @@ import UIKit
     }
 
     /// Whether an approval still waits for this phone's answer (not answered elsewhere, not already being answered).
-    private func isOpen(_ id: String) -> Bool {
-        prompts.approvals.contains { $0.id == id && $0.answering == nil && !$0.leaving }
+    private func isOpen(_ id: String, digest: String? = nil) -> Bool {
+        prompts.approvals.contains {
+            $0.id == id && $0.answering == nil && !$0.leaving && (digest == nil || $0.digest == digest)
+        }
     }
 
-    private func answer(_ id: String, _ choice: ApprovalChoice, reason: String? = nil) {
+    private func answer(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil) {
         // Answered elsewhere meanwhile: nothing is sent, so nothing confirms it (no success tap, no allowlist rule).
-        guard isOpen(id) else { return }
+        guard isOpen(id, digest: expectedDigest) else { return }
         receiptChoices[id] = choice   // [receipts] the line names it once the card goes
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.prompting.answerApproval(id, choice, reason: reason)
+                try await self.prompting.answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
                 // Allowing plays success; Reject is silent (MEM:taptic-feedback-gaps).
                 if choice != .deny { Haptics.play(.success) }
             } catch {
@@ -408,7 +458,8 @@ import UIKit
     func showAll(_ id: String) {
         guard let chat, let approval = prompts.approvals.first(where: { $0.id == id }) else { return }
         if approval.showsDescription {
-            let blocks = ChatBlocksViewController(heading: nil, blocks: [.init(label: "Command details", text: approval.description)])
+            let blocks = ChatBlocksViewController(heading: nil, blocks: [.init(label: "Command details",
+                                                                               text: PromptText.revealingHidden(approval.description))])
             chat.present(ChatSheet.wrap(blocks, title: "Command"), animated: true)
         } else {
             chat.present(PromptCommandBlock.wholeCommandSheet(approval.command), animated: true)
@@ -453,8 +504,8 @@ import UIKit
 
     // MARK: [question-dictate] Dictation into the card (#438)
 
-    /// A question card (or its minimized bar) stands in the composer's place: Dictate with Hermes types into the card.
-    var coversComposer: Bool { dock != nil }
+    /// Dictation follows the visible input. A minimized question leaves the message field available.
+    var coversComposer: Bool { dock?.draft.minimized == false }
     /// A take types into the card now (Read Replies Aloud waits behind it).
     var cardDictating: Bool { dictation.isActive }
     /// Dictate with Hermes (⇧⌘D on the Mac) can start for the card: one is up, not on its way, and no dictation runs.
@@ -482,13 +533,18 @@ import UIKit
         let multi = Set(questions.filter(\.multiSelect).map { ClarifyLate.flat($0.question) })
         late = SettledClarifyCard(rows: rows, key: key, messageId: "", multi: multi, answerable: true, answeredLater: false)
         let typing = gone.isEditingText
-        let view = QuestionDockView(prompt: ClarifyPrompt(id: "late|\(key)", questions: questions), draft: gone.draft, later: true)
+        // The card says the bot went on without the answers, and what Send now does (a tester typed on, unaware).
+        let asker = (prompting as? ChatRoomSurface)?.promptAsker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = QuestionDockView.stoppedWaitingNote(asker?.isEmpty == false ? asker! : chat.botName)
+        let view = QuestionDockView(prompt: ClarifyPrompt(id: "late|\(key)", questions: questions), draft: gone.draft, later: true,
+                                    note: note)
         adopt(view)
         dock = view
         AppLog.trace("questions", "clarify \(AppLog.tag(gone.prompt.id)) ended unsent with answers typed: kept as Answer Now")
         // Mid-typing, the keyboard stays up on the same question.
         showQuestionDock(view, animated: false)
         if typing, !gone.draft.minimized { view.focusShownField() }
+        HQAnnounce.say(note)
         return true
     }
 

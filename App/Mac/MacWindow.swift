@@ -44,8 +44,12 @@ nonisolated(unsafe) private var pageBarWatchKey: UInt8 = 0
     private static var restoreGen = 0
     private static var frameSaveWork: DispatchWorkItem?
     private static var pendingFrame: CGRect?
+    #if DEBUG
     /// A tour sizes the window itself, and its sizes are nobody's choice.
     private static var touring: Bool { ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-HQDebugMacShots") } }
+    #else
+    private static var touring: Bool { false }
+    #endif
 
     /// Puts the main window where it was left, inside the screen it is on now (a second screen unplugged, a Dock that
     /// grew). For its first 1.5 s nothing is kept and the frame is held: the system places a new window itself once it
@@ -181,7 +185,7 @@ nonisolated(unsafe) private var pageBarWatchKey: UInt8 = 0
         for menu: UIMenu.Identifier in [.file, .edit] {
             builder.replaceChildren(ofMenu: menu) { children in children.filter { ($0 as? UIMenu)?.children.isEmpty != true } }
         }
-        builder.replaceChildren(ofMenu: .help) { _ in [UICommand(title: "Hermes HQ Support", action: support)] }
+        builder.replaceChildren(ofMenu: .help) { _ in [UICommand(title: "HQ Support", action: support)] }
     }
 
     /// A page that leaves its bar to the system (Settings and its pages, Bot Profiles, Status & Maintenance…): on the iPad
@@ -232,6 +236,7 @@ nonisolated(unsafe) private var pageBarWatchKey: UInt8 = 0
         standard.shadowColor = .clear
         // The page's title follows UI Scale with its rows (the system's 17 pt carries none).
         standard.titleTextAttributes[.font] = MacType.pageTitle   // [mac] Stress test 2026-10-28 #52
+        standard.titleTextAttributes[.kern] = ThemeChrome.titleAttributes(MacType.pageTitle)[.kern]   // [portal]
         standard.subtitleTextAttributes[.font] = pageSubtitle     // Mac polish #77
 
         let rest = standard.copy()
@@ -267,6 +272,7 @@ nonisolated(unsafe) private var pageBarWatchKey: UInt8 = 0
                 || (appearance.subtitleTextAttributes[.font] as? UIFont) != subtitle else { return nil }
         let copy = appearance.copy()
         copy.titleTextAttributes[.font] = title
+        copy.titleTextAttributes[.kern] = ThemeChrome.titleAttributes(title)[.kern]   // [portal]
         copy.subtitleTextAttributes[.font] = subtitle
         return copy
     }

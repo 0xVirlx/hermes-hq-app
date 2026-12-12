@@ -34,15 +34,136 @@ nonisolated struct ModelFallbackRow: Equatable, Hashable, Sendable {
         var rawText: String
         var isActionable: Bool
 
-        /// Validates that a parsed CLI fix command is a safe, single-command invocation suitable for running directly in
-        /// the in-app Terminal (no newlines, control characters, or shell chaining/redirection metacharacters).
+        /// Validates that a parsed CLI fix command matches a strict allowlist of known safe Hermes/provider CLI
+        /// auth/status/setup commands (no arbitrary binaries, no shell metacharacters, no ASCII control characters,
+        /// and no Unicode bidi or invisible characters).
         static func safeTerminalCommand(_ raw: String?) -> String? {
             guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !trimmed.isEmpty, trimmed.count <= 200 else { return nil }
-            let forbidden = CharacterSet(charactersIn: ";|&`$><(){}\\\n\r\0")
+            guard !ModelFallback.containsControlOrInvisibleCharacters(trimmed) else { return nil }
+            // Restrict to printable ASCII only (automatically excludes Unicode bidi, zero-width, and homoglyphs).
+            guard trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value <= 0x7E }) else { return nil }
+            let forbidden = CharacterSet(charactersIn: ";|&`$><(){}\\'\"~*?!#[]\n\r\0")
             guard trimmed.rangeOfCharacter(from: forbidden) == nil else { return nil }
-            guard !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else { return nil }
-            return trimmed
+
+            let tokens = trimmed.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            guard tokens.count >= 2, tokens.count <= 8 else { return nil }
+            guard tokens.allSatisfy(Self.isSafeArgToken) else { return nil }
+
+            let bin = tokens[0]
+            let sub = tokens[1]
+            let sub2 = tokens.count >= 3 ? tokens[2] : nil
+
+            let allowedPrefixCount: Int?
+            switch bin {
+            case "hermes":
+                switch sub {
+                case "login", "logout", "setup", "status", "doctor", "model":
+                    allowedPrefixCount = 2
+                case "auth":
+                    let allowedAuth: Set<String> = ["login", "logout", "status", "refresh", "add", "list", "select", "switch", "check"]
+                    allowedPrefixCount = sub2.flatMap { allowedAuth.contains($0) ? 3 : nil }
+                case "config":
+                    let allowedCfg: Set<String> = ["show", "check", "validate", "doctor"]
+                    allowedPrefixCount = sub2.flatMap { allowedCfg.contains($0) ? 3 : nil }
+                case "gateway":
+                    let allowedGw: Set<String> = ["status", "restart"]
+                    allowedPrefixCount = sub2.flatMap { allowedGw.contains($0) ? 3 : nil }
+                default:
+                    allowedPrefixCount = nil
+                }
+            case "claude":
+                switch sub {
+                case "login", "setup-token":
+                    allowedPrefixCount = 2
+                case "auth":
+                    let allowedAuth: Set<String> = ["login", "logout", "status"]
+                    allowedPrefixCount = sub2.flatMap { allowedAuth.contains($0) ? 3 : nil }
+                default:
+                    allowedPrefixCount = nil
+                }
+            case "codex":
+                switch sub {
+                case "login", "logout":
+                    allowedPrefixCount = 2
+                case "auth":
+                    let allowedAuth: Set<String> = ["login", "logout", "status"]
+                    allowedPrefixCount = sub2.flatMap { allowedAuth.contains($0) ? 3 : nil }
+                default:
+                    allowedPrefixCount = nil
+                }
+            case "gemini":
+                if sub == "auth", let sub2, ["login", "status"].contains(sub2) {
+                    allowedPrefixCount = 3
+                } else {
+                    allowedPrefixCount = nil
+                }
+            case "gcloud":
+                if sub == "auth", sub2 == "login" {
+                    allowedPrefixCount = 3
+                } else if sub == "auth", sub2 == "application-default", tokens.count >= 4, tokens[3] == "login" {
+                    allowedPrefixCount = 4
+                } else {
+                    allowedPrefixCount = nil
+                }
+            case "gh":
+                if sub == "auth", let sub2, ["login", "refresh", "status"].contains(sub2) {
+                    allowedPrefixCount = 3
+                } else {
+                    allowedPrefixCount = nil
+                }
+            case "openclaw":
+                switch sub {
+                case "login", "status", "doctor":
+                    allowedPrefixCount = 2
+                case "auth":
+                    let allowedAuth: Set<String> = ["login", "logout", "status"]
+                    allowedPrefixCount = sub2.flatMap { allowedAuth.contains($0) ? 3 : nil }
+                default:
+                    allowedPrefixCount = nil
+                }
+            default:
+                allowedPrefixCount = nil
+            }
+
+            guard let prefixCount = allowedPrefixCount else { return nil }
+            let rest = Array(tokens.dropFirst(prefixCount))
+            guard Self.areSafeTrailingArgs(rest) else { return nil }
+            return tokens.joined(separator: " ")
+        }
+
+        private static func isSafeArgToken(_ token: String) -> Bool {
+            guard !token.isEmpty, token.count <= 80, !token.contains("..") else { return false }
+            return token.unicodeScalars.allSatisfy { s in
+                (s.value >= 0x30 && s.value <= 0x39) // 0-9
+                || (s.value >= 0x41 && s.value <= 0x5A) // A-Z
+                || (s.value >= 0x61 && s.value <= 0x7A) // a-z
+                || s == "." || s == "_" || s == "-" || s == ":" || s == "/" || s == "=" || s == "+" || s == "@"
+            }
+        }
+
+        private static func areSafeTrailingArgs(_ args: [String]) -> Bool {
+            let allowedFlags: Set<String> = [
+                "--provider", "--profile", "--model", "--type", "--label", "--account",
+                "--console", "--sso", "--device-auth", "--no-browser", "--web", "--hostname",
+                "--scopes", "-p", "-m",
+            ]
+            for arg in args {
+                if arg.hasPrefix("-") {
+                    let flagName = arg.split(separator: "=", maxSplits: 1).first.map(String.init) ?? arg
+                    guard allowedFlags.contains(flagName) else { return false }
+                } else {
+                    // Safe positional identifier (provider/profile/model name, no path traversal or URL schemes).
+                    guard !arg.contains("://"),
+                          let first = arg.unicodeScalars.first,
+                          (first.value >= 0x30 && first.value <= 0x39)
+                          || (first.value >= 0x41 && first.value <= 0x5A)
+                          || (first.value >= 0x61 && first.value <= 0x7A) else {
+                        return false
+                    }
+                }
+            }
+            return true
         }
 
         /// Non-nil when `primaryCommand` can be launched directly in a fresh Terminal tab.
@@ -522,7 +643,7 @@ private final class ModelFallbackPillControl: UIButton {
     private func applyChrome() {
         backgroundColor = ChatPalette.promptCard.resolvedColor(with: traitCollection)
             .withAlphaComponent(interactive ? 0.92 : 0.76)
-        layer.cornerRadius = Theme.isDesktop ? min(HQShape.desktopRadius(.capsule), bounds.height / 2) : bounds.height / 2
+        layer.cornerRadius = Theme.isDesktop ? min(HQShape.desktopRadius(.pill), bounds.height / 2) : bounds.height / 2
         layer.cornerCurve = .continuous
         let edge = ChatPalette.promptEdge.resolvedColor(with: traitCollection)
         let fallbackEdge = ChatPalette.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.32)
@@ -560,7 +681,7 @@ private final class ModelFallbackPillControl: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = Theme.isDesktop ? min(HQShape.desktopRadius(.capsule), bounds.height / 2) : bounds.height / 2
+        layer.cornerRadius = Theme.isDesktop ? min(HQShape.desktopRadius(.pill), bounds.height / 2) : bounds.height / 2
         let padH: CGFloat = dp(14)
         let dotSize: CGFloat = 8
         let dotGap: CGFloat = dp(8)
@@ -688,7 +809,7 @@ private struct ModelFallbackSheetView: View {
                     .font(Font.hq(.headline))
                     .foregroundStyle(Color.hqLabel)
                 Text(detail.kicker)
-                    .font(Font.hq(.footnote).weight(.semibold))
+                    .font(Font.hq(.footnote, weight: .semibold))
                     .foregroundStyle(accentColor)
             }
             Spacer(minLength: 0)
@@ -698,7 +819,7 @@ private struct ModelFallbackSheetView: View {
     private var routeCard: some View {
         HStack(spacing: dp(8)) {
             Text(detail.primaryName)
-                .font(Font.hq(.footnote).weight(.semibold))
+                .font(Font.hq(.footnote, weight: .semibold))
                 .strikethrough(true, color: Color.hqLabel2)
                 .foregroundStyle(Color.hqLabel2)
                 .padding(.horizontal, dp(10))
@@ -707,12 +828,12 @@ private struct ModelFallbackSheetView: View {
                 .lineLimit(1)
 
             Image(systemName: "arrow.right")
-                .font(Font.hq(.caption).weight(.semibold))
+                .font(Font.hq(.caption, weight: .semibold))
                 .foregroundStyle(Color.hqLabel2)
                 .accessibilityHidden(true)
 
             Text(detail.fallbackName)
-                .font(Font.hq(.footnote).weight(.semibold))
+                .font(Font.hq(.footnote, weight: .semibold))
                 .foregroundStyle(Color.hqLabel)
                 .padding(.horizontal, dp(10))
                 .padding(.vertical, dp(6))
@@ -726,7 +847,7 @@ private struct ModelFallbackSheetView: View {
             Spacer(minLength: 4)
 
             Text(detail.routeStatus)
-                .font(Font.hq(.caption).weight(.medium))
+                .font(Font.hq(.caption, weight: .medium))
                 .foregroundStyle(Color.hqLabel2)
                 .lineLimit(1)
         }
@@ -746,7 +867,7 @@ private struct ModelFallbackSheetView: View {
         let envIsPrimary = detail.primaryCommand == nil || onRunInTerminal == nil
         return VStack(alignment: .leading, spacing: dp(10)) {
             Text("Fix on \(HostWord.phrase)")
-                .font(Font.hq(.caption).weight(.semibold))
+                .font(Font.hq(.caption, weight: .semibold))
                 .textCase(.uppercase)
                 .foregroundStyle(Color.hqLabel2)
 
@@ -764,7 +885,7 @@ private struct ModelFallbackSheetView: View {
                         HQToast.copied()   // [toast] the one "Copied"
                     } label: {
                         Text("Copy")
-                            .font(Font.hq(.caption).weight(.semibold))
+                            .font(Font.hq(.caption, weight: .semibold))
                             .foregroundStyle(Color.hqLabel)
                             .padding(.horizontal, dp(12))
                             .padding(.vertical, dp(6))
@@ -791,14 +912,14 @@ private struct ModelFallbackSheetView: View {
                     } label: {
                         HStack(spacing: dp(8)) {
                             Image(systemName: "apple.terminal")
-                                .font(Font.hq(.subheadline).weight(.semibold))
+                                .font(Font.hq(.subheadline, weight: .semibold))
                             Text(runnable != nil ? "Run in Terminal" : "Copy & Open Terminal")
-                                .font(Font.hq(.subheadline).weight(.semibold))
+                                .font(Font.hq(.subheadline, weight: .semibold))
                         }
-                        .foregroundStyle(Color.hqOnTint)
+                        .foregroundStyle(Color.hqOnTintFill)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: dp(44))
-                        .background(Color.hqTint, in: Capsule())
+                        .background(Color.hqTintFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("fallback.sheet.run-terminal")
@@ -826,30 +947,30 @@ private struct ModelFallbackSheetView: View {
                     if envIsPrimary {
                         HStack(spacing: dp(8)) {
                             Image(systemName: "key.fill")
-                                .font(Font.hq(.subheadline).weight(.semibold))
+                                .font(Font.hq(.subheadline, weight: .semibold))
                             Text(buttonTitle)
-                                .font(Font.hq(.subheadline).weight(.semibold))
+                                .font(Font.hq(.subheadline, weight: .semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.82)
                         }
-                        .foregroundStyle(Color.hqOnTint)
+                        .foregroundStyle(Color.hqOnTintFill)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: dp(44))
                         .padding(.horizontal, dp(12))
-                        .background(Color.hqTint, in: Capsule())
+                        .background(Color.hqTintFill, in: Capsule())
                     } else {
                         HStack(spacing: dp(8)) {
                             Image(systemName: "key.fill")
-                                .font(Font.hq(.footnote).weight(.semibold))
+                                .font(Font.hq(.footnote, weight: .semibold))
                                 .foregroundStyle(Color.hqTintText)
                             Text(buttonTitle)
-                                .font(Font.hq(.footnote).weight(.semibold))
+                                .font(Font.hq(.footnote, weight: .semibold))
                                 .foregroundStyle(Color.hqTintText)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.82)
                             Spacer(minLength: 4)
                             Image(systemName: "chevron.right")
-                                .font(Font.hq(.caption2).weight(.semibold))
+                                .font(Font.hq(.caption2, weight: .semibold))
                                 .foregroundStyle(Color.hqLabel3)
                         }
                         .padding(.horizontal, dp(12))
@@ -874,11 +995,11 @@ private struct ModelFallbackSheetView: View {
         VStack(spacing: dp(10)) {
             Button(action: onChooseModel) {
                 Text("Choose a Model")
-                    .font(Font.hq(.subheadline).weight(.semibold))
-                    .foregroundStyle(hasPrimaryFixAction ? Color.hqLabel : Color.hqOnTint)
+                    .font(Font.hq(.subheadline, weight: .semibold))
+                    .foregroundStyle(hasPrimaryFixAction ? Color.hqLabel : Color.hqOnTintFill)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: hasPrimaryFixAction ? dp(42) : dp(44))
-                    .background(hasPrimaryFixAction ? cardSurface : Color.hqTint, in: Capsule())
+                    .background(hasPrimaryFixAction ? cardSurface : Color.hqTintFill, in: Capsule())
                     .overlay(
                         Capsule().strokeBorder(hasPrimaryFixAction ? Color.hqStroke.opacity(0.56) : Color.clear, lineWidth: 0.75)
                     )
@@ -892,7 +1013,7 @@ private struct ModelFallbackSheetView: View {
                         && detail.primaryProvider.map { CredentialPoolSupport.supportsOAuthAdd($0) || CredentialPoolSupport.supportsApiKeyAdd($0) } == true
                     Button(action: onOpenProviders) {
                         Text(backupHint ? "Add Backup Account" : "Provider Settings")
-                            .font(Font.hq(.subheadline).weight(.semibold))
+                            .font(Font.hq(.subheadline, weight: .semibold))
                             .foregroundStyle(Color.hqLabel)
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: dp(42))
@@ -909,7 +1030,7 @@ private struct ModelFallbackSheetView: View {
                     HQToast.copied()   // [toast] the one "Copied"
                 } label: {
                     Text("Copy Details")
-                        .font(Font.hq(.subheadline).weight(.semibold))
+                        .font(Font.hq(.subheadline, weight: .semibold))
                         .foregroundStyle(Color.hqLabel)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: dp(42))

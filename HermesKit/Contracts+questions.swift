@@ -93,6 +93,9 @@ nonisolated struct ApprovalPrompt: Equatable, Sendable, Identifiable {
     var host: String? = nil
     var label: String? = nil
     var risk: String? = nil
+    /// Canonical SHA-256 digest of the security-relevant approval fields (`kind`, `command`, `path`, `access`, `host`,
+    /// `choices`, `allowSession`, `allowAlways`) used to prevent TOCTOU approval mutation between display and answer.
+    var digest: String = ""
 
     var isSandbox: Bool { kind == .access || kind == .network }
 
@@ -178,6 +181,9 @@ nonisolated struct ChatPrompts: Equatable, Sendable {
     var clarifyUndelivered = false
     /// The question of the running clarify (for the "asked" note while undelivered: none).
     var values: [ValuePrompt] = []
+    /// Approvals the gateway withdrew because their time ran out (`request.cancel {reason: timeout}`): the chat's
+    /// "timed out" notice is their one record, so no receipt line repeats it.
+    var timedOut: Set<String> = []
 
     var turnClarify: ClarifyPrompt? { clarifies.first(where: { !$0.isPluginOwned }) }
     var pluginClarifies: [ClarifyPrompt] { clarifies.filter(\.isPluginOwned) }
@@ -209,6 +215,8 @@ protocol ChatPrompting: AnyObject {
     func answerApproval(_ id: String, _ choice: ApprovalChoice) async throws
     /// [v0.23.4] Optional `reason` for denying a sandbox `access` or `network` approval.
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?) async throws
+    /// Optional `expectedDigest` binding the answer to the inspected `ApprovalPrompt.digest`.
+    func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws
     /// [v0.23.4] Tells the gateway the approval card is on screen (`approval.received`) so its timeout starts.
     func approvalDisplayed(_ id: String)
     func dismissExpiredApproval(_ id: String)
@@ -229,6 +237,9 @@ protocol ChatPrompting: AnyObject {
 extension ChatPrompting {
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?) async throws {
         try await answerApproval(id, choice)
+    }
+    func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws {
+        try await answerApproval(id, choice, reason: reason)
     }
     func approvalDisplayed(_ id: String) {}
 }

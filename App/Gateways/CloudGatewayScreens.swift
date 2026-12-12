@@ -44,7 +44,7 @@ private struct CloudWelcomeView: View {
             VStack(spacing: 0) {
                 CloudHero(size: 84)
                 Text(CloudCopy.heading)
-                    .font(Font.hq(.largeTitle).weight(.hqBold))
+                    .font(Font.hq(.largeTitle, weight: .hqBold))
                     .foregroundStyle(Color.hqLabel)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -287,7 +287,7 @@ struct CloudComposeView: View {
                     VStack(spacing: 0) {
                         CloudHero(size: 64)
                         Text(CloudCopy.firstHeading)
-                            .font(Font.hq(.title2).weight(.hqBold))
+                            .font(Font.hq(.title2, weight: .hqBold))
                             .foregroundStyle(Color.hqLabel)
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
@@ -302,22 +302,17 @@ struct CloudComposeView: View {
                     .padding(.bottom, dp(24))
                 }
                 CloudLabel(text: CloudCopy.name)
-                TextField(CloudCopy.name, text: $model.name, prompt: Text(CloudCopy.namePlaceholder))
-                    .font(Font.hq(.title3))
-                    .textInputAutocapitalization(.words)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .focused($nameFocused)
-                    .padding(.horizontal, dp(16))
-                    .frame(minHeight: dp(54))
-                    .cloudCard()
-                    .accessibilityIdentifier("cloud-gateway.name")
-                if model.nameTaken {
-                    Text(CloudCopy.nameTaken)
-                        .font(Font.hq(.footnote))
-                        .foregroundStyle(Color.hqRed)
+                HQField(label: CloudCopy.name, error: model.nameTaken ? CloudCopy.nameTaken : nil, showsLabel: false) {
+                    TextField(CloudCopy.name, text: $model.name, prompt: Text(CloudCopy.namePlaceholder))
+                        .font(Font.hq(.title3))
+                        .textInputAutocapitalization(.words)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .focused($nameFocused)
                         .padding(.horizontal, dp(16))
-                        .padding(.top, dp(6))
+                        .frame(minHeight: dp(54))
+                        .cloudCard()
+                        .accessibilityIdentifier("cloud-gateway.name")
                 }
                 if let field = model.sizeField {
                     CloudLabel(text: CloudCopy.size).padding(.top, dp(14))
@@ -399,7 +394,7 @@ struct CloudComposeView: View {
                 if !chosen.isEmpty, chosen == model.closestRegion {
                     Text(CloudCopy.closest).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel3)
                 }
-                Image(systemName: "chevron.up.chevron.down").font(Font.hq(.footnote).weight(.semibold)).foregroundStyle(Color.hqLabel3)
+                Image(systemName: "chevron.up.chevron.down").font(Font.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel3)
             }
             .padding(.horizontal, dp(16))
             .frame(minHeight: dp(52))
@@ -438,7 +433,7 @@ struct CloudComposeView: View {
             // [app-store-review] Guideline 3.1.1: no link to Nous Portal's priced "create an agent" page.
             #if !APP_STORE
             Link(CloudCopy.prices, destination: Portal.newAgentPage)
-                .font(Font.hq(.footnote).weight(.medium))
+                .font(Font.hq(.footnote, weight: .medium))
                 .foregroundStyle(Color.hqTintText)
                 .padding(.top, dp(2))
             #endif
@@ -466,12 +461,7 @@ struct CloudSizeCard: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(CloudCopy.sizeWord(key)).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
                     if let badge {
-                        Text(badge)
-                            .font(Font.hq(.caption).weight(.semibold))
-                            .foregroundStyle(Color.hqTintText)
-                            .padding(.horizontal, dp(8))
-                            .padding(.vertical, dp(2))
-                            .background(Color.hqTint.opacity(0.12), in: Capsule())
+                        HQBadge(text: badge, tone: .accent, style: .soft)
                     }
                     Spacer(minLength: 4)
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -490,7 +480,7 @@ struct CloudSizeCard: View {
                 #if !APP_STORE
                 if let info {
                     HStack(alignment: .firstTextBaseline, spacing: dp(4)) {
-                        Text(CloudPrices.dollars(info.perDay)).font(Font.hq(.title2).weight(.semibold)).foregroundStyle(Color.hqLabel).monospacedDigit()
+                        Text(CloudPrices.dollars(info.perDay)).font(Font.hq(.title2, weight: .semibold)).foregroundStyle(Color.hqLabel).monospacedDigit()
                         Text("a day").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
                     }
                 }
@@ -552,7 +542,7 @@ struct CloudScreenSizeCard: View {
             #if !APP_STORE
             if let info {
                 HStack(alignment: .firstTextBaseline, spacing: dp(4)) {
-                    Text(CloudPrices.dollars(info.perDay)).font(Font.hq(.title2).weight(.semibold)).foregroundStyle(Color.hqLabel).monospacedDigit()
+                    Text(CloudPrices.dollars(info.perDay)).font(Font.hq(.title2, weight: .semibold)).foregroundStyle(Color.hqLabel).monospacedDigit()
                     Text("a day").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
                 }
                 .padding(.top, dp(10))
@@ -565,15 +555,7 @@ struct CloudScreenSizeCard: View {
     }
 
     private func pill(_ text: String, symbol: String?) -> some View {
-        HStack(spacing: dp(4)) {
-            if let symbol { Image(systemName: symbol) }
-            Text(text)
-        }
-        .font(Font.hq(.caption).weight(.semibold))
-        .foregroundStyle(Color.hqTintText)
-        .padding(.horizontal, dp(8))
-        .padding(.vertical, dp(2))
-        .background(Color.hqTint.opacity(0.12), in: Capsule())
+        HQBadge(text: text, tone: .accent, style: .soft, symbol: symbol)
     }
 }
 
@@ -622,7 +604,7 @@ private struct CloudProgressView: View {
             CloudForge(seed: model.agentName, stage: model.forgeStage, side: side)
                 .padding(.vertical, -side * (CloudForge.room - 1) / 2 + 6)
             Text(model.workTitle)
-                .font(Font.hq(.title2).weight(.hqBold))
+                .font(Font.hq(.title2, weight: .hqBold))
                 .foregroundStyle(Color.hqLabel)
                 .multilineTextAlignment(.center)
                 .padding(.top, dp(14))
@@ -727,7 +709,7 @@ private struct CloudTips: View {
             let tip = tips[index]
             VStack(alignment: .leading, spacing: dp(12)) {
                 HStack {
-                    Text(CloudCopy.whileYouWait).font(Font.hq(.footnote).weight(.semibold)).foregroundStyle(Color.hqLabel2)
+                    Text(CloudCopy.whileYouWait).font(Font.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel2)
                     Spacer()
                     HStack(spacing: dp(6)) {
                         ForEach(tips.indices, id: \.self) { dot in
@@ -766,7 +748,7 @@ private struct CloudReadyView: View {
         CloudCentered {
             ReadyFace(model: model)
             Text(CloudCopy.ready(name))
-                .font(Font.hq(.title2).weight(.hqBold))
+                .font(Font.hq(.title2, weight: .hqBold))
                 .foregroundStyle(Color.hqLabel)
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
@@ -841,7 +823,7 @@ private struct CloudFailedView: View {
             .frame(width: badge, height: badge)
             .accessibilityHidden(true)
             Text(CloudCopy.failedTitle)
-                .font(Font.hq(.title2).weight(.hqBold))
+                .font(Font.hq(.title2, weight: .hqBold))
                 .foregroundStyle(Color.hqLabel)
                 .padding(.top, dp(20))
                 .accessibilityAddTraits(.isHeader)
@@ -907,7 +889,7 @@ struct CloudLabel: View {
             if Theme.isDesktop {
                 Text(text).hqDesktopLabel()
             } else {
-                Text(text).font(Font.hq(.subheadline).weight(.semibold)).foregroundStyle(Color.hqLabel2)
+                Text(text).font(Font.hq(.subheadline, weight: .semibold)).foregroundStyle(Color.hqLabel2)
             }
         }
         .padding(.horizontal, dp(16))
