@@ -1,7 +1,7 @@
 // The Jobs tab (docs/spec/1x-pages.md §3.4): the scope's jobs in the web's sections (Needs Attention, Running,
 // Scheduled, Paused, Completed folded), painted from the disk cache in the first frame, then refreshed. Rows: title +
-// schedule words + next run, ⋯ and a hold menu (Run Now, Pause/Resume, Delete Job), swipes (Pause/Resume and Run
-// leading, Delete trailing). Search behind the bar's magnifier; the scope pill under the title.
+// schedule words + next run, a hold menu, swipes (Pause/Resume and Run leading, Dismiss and Delete trailing).
+// Search behind the bar's magnifier; the scope pill under the title.
 
 import SwiftUI
 import UIKit
@@ -358,16 +358,16 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
         var nextRows: [String: JobRowModel] = [:]
         let bots = Dictionary((services?.bots ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for job in visible {
-            let section = JobWords.section(job, now: now)
+            let attention = store.attention(job, now: now)
+            let section = attention.section
             grouped[section, default: []].append(job.key)
-            let failed = JobWords.lastRunFailed(job)
             // Running: a Run Now still out, the gateway has a run out (one the scheduler started included), or a bot is
             // still working on what the last run handed it.
             let running = store.showsRunning(job) || JobWords.isRunning(job)
             nextRows[job.key] = JobRowModel(key: job.key, title: store.title(job),
                                             subtitle: JobWords.rowSchedule(job, now: now, running: running),
-                                            failed: failed, running: running, paused: section == .paused,
-                                            overdue: JobWords.nextRunOverdue(job, now: now) != nil,
+                                            failure: attention.failed && !running ? attention.failure : nil,
+                                            running: running, paused: section == .paused, overdue: attention.overdue != nil,
                                             wrapsSchedule: services?.account?.isOpenClaw == true,
                                             edge: JobWords.rowEdge(job, now: now, running: running),
                                             owner: job.owner, head: bots[job.owner]?.head)
@@ -492,12 +492,18 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
     }
 
     fileprivate func configureHeader(_ header: UICollectionViewListCell, _ section: JobWords.Section) {
-        let count = sections.first { $0.0 == section }?.1.count ?? 0
+        let keys = sections.first { $0.0 == section }?.1 ?? []
+        // Snapshot the filtered rows, including their run identities, before asking to dismiss them.
+        let failures = section == .needsAttention ? keys.compactMap { rows[$0]?.failure } : []
+        let dismiss: (() -> Void)? = failures.isEmpty ? nil : { [weak self] in
+            guard let self else { return }
+            self.actions.confirmDismissal(failures, from: self)
+        }
         let open = completedOpen || !query.isEmpty
         let toggle: (() -> Void)? = section == .completed && query.isEmpty ? { [weak self] in self?.toggleCompleted() } : nil
         let onCard = BackdropCards.on(self)
         header.contentConfiguration = UIHostingConfiguration {
-            JobSectionHeaderView(section: section, count: count, open: open, toggle: toggle, onCard: onCard)
+            JobSectionHeaderView(section: section, count: keys.count, open: open, toggle: toggle, dismiss: dismiss, onCard: onCard)
         }.hqMargins().margins(.all, 0)
         header.backgroundConfiguration = .clear()
         header.accessibilityIdentifier = "jobs.section.\(section.rawValue)"
@@ -741,8 +747,18 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
             done(false)
         }
         delete.image = UIImage(systemName: "trash.fill")
-        let config = UISwipeActionsConfiguration(actions: [delete])
-        config.performsFirstActionWithFullSwipe = true
+        var trailing = [delete]
+        if let failure = rows[job.key]?.failure {
+            let dismiss = UIContextualAction(style: .normal, title: "Dismiss") { [weak self] _, _, done in
+                self?.actions.setFailuresDismissed(true, for: [failure])
+                done(true)
+            }
+            dismiss.image = UIImage(systemName: "checkmark")
+            dismiss.backgroundColor = HQPalette.tint
+            trailing.insert(dismiss, at: 0)
+        }
+        let config = UISwipeActionsConfiguration(actions: trailing)
+        config.performsFirstActionWithFullSwipe = trailing.count == 1
         return config
     }
 }

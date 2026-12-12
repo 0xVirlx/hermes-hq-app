@@ -303,7 +303,7 @@ final class PagesTabs {
             (host as? MainTabController)?.badgeChanged()
         }
         attentionTimer?.invalidate()
-        attentionTimer = JobsBadge.nextChange(jobsStore.jobs, now: now).map { at in
+        attentionTimer = JobsBadge.nextChange(jobsStore.jobs, now: now, dismissedFailures: jobsStore.dismissedFailures).map { at in
             let timer = Timer(fire: at, interval: 0, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.showJobsTab() }
             }
@@ -895,7 +895,7 @@ final class PagesTabs {
         let defaults = UserDefaults.standard
         for key in [tabKey(account), availabilityKey(account), KanbanStore.slugKey(account), PagesScope.defaultsKey(account),
                     ArtifactsViewController.filterKey(account), MoreAvailability.key(account),   // [morepages]
-                    TasksHub.scopeKey(account), JobsBadge.seenKey(account)] {   // [tasks] [jobs-badge]
+                    TasksHub.scopeKey(account), JobsBadge.seenKey(account), JobsBadge.dismissedKey(account)] {   // [tasks] [jobs-badge]
             defaults.removeObject(forKey: key)
         }
     }

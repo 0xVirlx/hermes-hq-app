@@ -13,7 +13,7 @@ nonisolated enum SettingsWords {
     /// The footer under the Jobs Badge picker (Settings › Appearance › Tabs): what the number counts, and when it clears.
     static func jobsBadgeFooter(_ clear: JobsBadgeClear) -> String {
         switch clear {
-        case .whenFixed: "\(jobsBadgeLead) When Fixed: a job counts until it runs without a problem, or you pause or delete it."
+        case .whenFixed: "\(jobsBadgeLead) When Fixed keeps the count until the problem clears. You can also dismiss a failed run in Jobs."
         case .whenSeen: "\(jobsBadgeLead) When Seen: the number clears once you open Jobs, and a job counts again if it fails or runs late again."
         }
     }

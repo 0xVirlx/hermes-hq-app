@@ -112,6 +112,8 @@ final class JobsStore {
     @ObservationIgnored private(set) var deletedHere: Set<String> = []
     /// [jobs-badge] What the Jobs list has shown under Needs Attention (`JobsBadge.mark`), for the tab's "When Seen" count.
     private(set) var attentionSeen: Set<String> = []
+    /// One explicitly dismissed run per profile and job, independent of the automatic "When Seen" badge.
+    private(set) var dismissedFailures: [String: String] = [:]
     /// At most this many jobs are kept on disk per scope (D-J10); the rest arrive with the network.
     nonisolated static let cachedJobsLimit = 500
     /// [offline] §6.7: list reads run one at a time, none while the app is away, one catch-up on return.
@@ -130,6 +132,7 @@ final class JobsStore {
                                   action: { [weak self] in await self?.refresh(background: true) })
         flight = ReadFlight(isActive: { [weak self] in self?.appActive ?? false }, label: "jobs") { [weak self] in await self?.performRefresh() }
         attentionSeen = Set(UserDefaults.standard.stringArray(forKey: JobsBadge.seenKey(account)) ?? [])
+        dismissedFailures = UserDefaults.standard.dictionary(forKey: JobsBadge.dismissedKey(account)) as? [String: String] ?? [:]
         paintFromCache()
     }
 
@@ -296,6 +299,7 @@ final class JobsStore {
                 botWorkingFailed = true
             }
             setJobs(list)
+            pruneDismissals()
             let out = jobs.contains(where: JobWords.workIsOut)
             if out != runOut {
                 AppLog.trace("pages", "jobs scope \(scope): work-is-out \(runOut) -> \(out), backstop re-armed")
@@ -488,16 +492,50 @@ final class JobsStore {
     /// How many of the scope's jobs show Running (the row's rule): the Jobs tab's spinner.
     var workingCount: Int { jobs.count(where: { showsRunning($0) || JobWords.isRunning($0) }) }
 
+    func attention(_ job: CronJob, now: Date = Date()) -> JobAttention {
+        JobAttention(job, now: now, dismissedFailures: dismissedFailures)
+    }
+
+    /// A local preference, also available offline and on read-only gateways. Only apply to the runs the
+    /// person saw, even if a refresh finished with a newer failure while the confirmation was open.
+    func setFailuresDismissed(_ dismiss: Bool, for failures: [JobFailure]) {
+        let selected = Dictionary(failures.map { ($0.key, $0.run) }, uniquingKeysWith: { first, _ in first })
+        var next = dismissedFailures
+        for job in jobs where selected[job.key] != nil && !showsRunning(job) {
+            guard let failure = attention(job).failure, selected[job.key] == failure.run else { continue }
+            next[failure.key] = dismiss ? failure.run : nil
+        }
+        guard next != dismissedFailures else { return }
+        saveDismissals(next)
+        onChange?()
+    }
+
+    /// Only a fresh list can retire old marks. A cache can be truncated and a bot's list omits other bots.
+    private func pruneDismissals() {
+        guard !dismissedFailures.isEmpty else { return }
+        var next = scope == "all" ? [:] : dismissedFailures
+        for job in jobs where dismissedFailures[job.key] != nil {
+            let previous = dismissedFailures[job.key]
+            next[job.key] = JobWords.hasFailedResult(job) && JobFailure(job).run == previous ? previous : nil
+        }
+        if next != dismissedFailures { saveDismissals(next) }
+    }
+
+    private func saveDismissals(_ next: [String: String]) {
+        dismissedFailures = next
+        UserDefaults.standard.set(next, forKey: JobsBadge.dismissedKey(account))
+    }
+
     /// [jobs-badge] The Jobs tab's count: the scope's jobs under Needs Attention, or with "When Seen" those the list
     /// hasn't shown yet (`JobsBadge`).
     func attentionCount(clear: JobsBadgeClear, now: Date = Date()) -> Int {
-        JobsBadge.count(jobs, now: now, clear: clear, seen: attentionSeen)
+        JobsBadge.count(jobs, now: now, clear: clear, seen: attentionSeen, dismissedFailures: dismissedFailures)
     }
 
     /// [jobs-badge] The Jobs list is on screen: what is under Needs Attention now has been seen. Kept on this device
     /// per account, the newest `JobsBadge.seenLimit`.
     func markAttentionSeen(now: Date = Date()) {
-        let fresh = JobsBadge.marks(jobs, now: now).subtracting(attentionSeen).sorted()
+        let fresh = JobsBadge.marks(jobs, now: now, dismissedFailures: dismissedFailures).subtracting(attentionSeen).sorted()
         guard !fresh.isEmpty else { return }
         var order = (UserDefaults.standard.stringArray(forKey: JobsBadge.seenKey(account)) ?? []).filter { attentionSeen.contains($0) }
         order.append(contentsOf: fresh)
@@ -686,5 +724,6 @@ final class JobsStore {
         botWorking = [:]
         hasList = false
         attentionSeen = []   // [jobs-badge] its stored copy goes with the page's other choices (`PagesTabs.forgetDefaults`)
+        dismissedFailures = [:]
     }
 }

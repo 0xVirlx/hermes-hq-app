@@ -443,6 +443,23 @@ struct JobDetailView: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: dp(6), leading: 0, bottom: dp(6), trailing: 0))
                 }
+                let attention = store.attention(job)
+                if let failure = attention.failure, !store.showsRunning(job) {
+                    Button {
+                        model.actions.setFailuresDismissed(!attention.dismissed, for: [failure])
+                    } label: {
+                        Label(attention.failureActionTitle, systemImage: attention.failureActionSymbol)
+                            .font(Font.hq(.subheadline, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: dp(44))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("job.failure.dismiss")
+                    .hqDesktopBareRow()
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets())
+                }
             }
             .listSectionSeparator(.hidden)
 
@@ -462,7 +479,7 @@ struct JobDetailView: View {
                     }
                 }
                 if let last = job.lastRunAt, !last.isEmpty {
-                    let failed = !(job.lastError ?? "").isEmpty || ["error", "failed", "fail"].contains((job.lastStatus ?? "").lowercased())
+                    let failed = JobWords.hasFailedResult(job)
                     LabeledContent("Last Run", value: "\(JobWords.relativeDateTime(last)) · \(failed ? "Failed" : "OK")")
                 }
             } header: { HQSectionLabel { Text("Schedule") } }
