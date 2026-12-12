@@ -69,6 +69,18 @@ import WatchKit
     /// The iPhone's gateways changed (or the watch started with the last ones it sent): its current gateway is used.
     var dictation: WatchDictationSource { dictationChoice.effective }
 
+    /// The recorder for Hermes dictation in this chat: the demo simulates it; a gateway transcribes a real take.
+    func dictationEngine(for conversation: String) -> any WatchDictationEngine {
+        #if DEBUG
+        if let failing = FailingDemoDictationEngine.from(ProcessInfo.processInfo.arguments) { return failing }
+        #endif
+        if source is DemoWatchConversationSource { return DemoWatchDictationEngine() }
+        let source = source
+        return RecordingWatchDictationEngine(
+            transcribe: { audio, mime in try await source.transcribe(audio, mime: mime, in: conversation) },
+            speechToTextEnabled: { await source.speechToTextEnabled(in: conversation) })
+    }
+
     /// Picked in the watch's Settings: wins until the iPhone's setting changes.
     func chooseDictation(_ value: WatchDictationSource) {
         dictationChoice.choose(value)

@@ -85,3 +85,31 @@ Apple Watch. It starts with the iPhone's value. A pick on the watch wins until t
 same value arriving with every handoff is not a change, a different one takes over (`WatchDictationChoice`, kept in
 the watch's defaults with which side won; the footer says "From your iPhone…" or "Chosen on this watch…"). With
 nothing from the iPhone the watch uses Apple Watch, the iPhone's own default.
+
+## Dictation
+
+watchOS has no Speech framework, so the watch can't hear words itself the way the iPhone does.
+
+- **Apple Watch**: the mic is a `TextFieldLink`, the system's text input with its own dictation. What it returns is sent
+  as an ordinary message. Nothing of ours runs while it is open.
+- **Hermes**: the watch records (`WatchApp/WatchRecorder.swift`, `AVAudioRecorder`, AAC in M4A at 24 kHz mono, as the
+  iPhone's `DictationRecorder`) and reads the microphone level every 0.1 s. `WatchSilenceDetector` turns levels into
+  speech and quiet: the room's quiet level starts at the first reading and follows it (down at once, up 2 dB a second),
+  speech is 12 dB above it and above -45 dBFS. After the first word two seconds of quiet fill the ring around Send and
+  send the take; a word resets the ring; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
+  without a word end with "No Speech Detected"; a take ends at 60 s. The waveform draws the last 15 levels.
+- Before recording, as the iPhone does: the microphone permission (`AVAudioApplication.requestRecordPermission`,
+  `NSMicrophoneUsageDescription` in the watch's Info.plist, no entitlement) and `GET /api/config?profile=<bot>`
+  (`stt.enabled: false` stops it; an answer slower than 2 s or unreadable counts as on).
+- The take goes to the bot's gateway like the iPhone's (`VoiceGateway.transcribe`): `POST /api/audio/transcribe?profile=<bot>`
+  with `{"data_url": "data:audio/x-m4a;base64,…", "mime_type": "audio/x-m4a"}`, 45 s timeout; hermes-agent
+  `hermes_cli/web_routers/audio.py` `transcribe_audio_upload` answers `{"ok", "transcript", "provider"}`. The words are
+  sent to the bot as an ordinary message (through the iPhone, like typed text).
+- Messages, in the iPhone's words (`DictationController`): Speech to Text off (`stt.enabled: false` or the 400
+  `STT is disabled…`) → "Voice Unavailable / Speech to Text is off on your gateway…"; an empty transcript → "No Speech
+  Detected / Try recording again."; microphone refused → "Microphone Access Is Off"; Hermes' 401/403 → "Sign-in
+  expired"; no answer or a proxy's refusal → "Voice Transcription Failed" (couldn't reach the gateway), another
+  `detail` shown as it came; the recorder not starting → "Voice Recording Failed".
+- Not checked in the simulator: real recording, levels and the permission prompt on a watch, AAC accepted by the
+  gateway's Speech to Text from a watch take, and the system's dictation inside `TextFieldLink` (the simulator shows
+  only its keyboard).

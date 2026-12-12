@@ -464,7 +464,9 @@ merged here; their reports and the merge log are in `docs/m2-stream-reports.md`.
   gateway's bots; `WatchApp/LiveWatchConversationSource.swift` reads chats over HTTP only (no WebSocket on watchOS,
   TN3135) and sends through the phone (`WatchRelayMessage` → `AskBotIntent.send`).
 - `WatchStore` projects idle/working/streaming/approval states. `WatchDictation` owns explicit listening/countdown/
-  transcribing/cancelled/sent states behind `WatchDictationEngine`; phase one simulates all audio and transcription.
+  transcribing/cancelled/sent states behind `WatchDictationEngine`: the demo simulates audio and transcription; with a
+  gateway `RecordingWatchDictationEngine` records (AVAudioRecorder) and `WatchSpeechWire` posts the take to
+  `POST /api/audio/transcribe`. Dictation set to Apple Watch uses the system's text input instead.
 - `WatchTests/` runs logic and formatting tests on a watch simulator. Full scope and phase-two boundaries:
   [watch-demo.md](watch-demo.md). Complete states, transitions, code symbols and screenshot inventory:
   [watch-statechart.md](watch-statechart.md).

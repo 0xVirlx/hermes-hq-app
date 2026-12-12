@@ -178,6 +178,10 @@ nonisolated enum WatchMessageFormatter {
     /// The person scrolled to the top: the next older page.
     func loadOlder(in conversation: String)
     func history(in conversation: String) -> WatchHistoryStatus
+    /// A recording's words from the bot's Speech to Text (Hermes dictation). Throws `WatchDictationFailure`.
+    func transcribe(_ audio: Data, mime: String, in conversation: String) async throws -> String
+    /// Whether the bot's Speech to Text is on; nil when it isn't known.
+    func speechToTextEnabled(in conversation: String) async -> Bool?
 }
 
 extension WatchConversationSource {
@@ -186,6 +190,10 @@ extension WatchConversationSource {
     func close(_ conversation: String) {}
     func loadOlder(in conversation: String) {}
     func history(in conversation: String) -> WatchHistoryStatus { .complete }
+    func transcribe(_ audio: Data, mime: String, in conversation: String) async throws -> String {
+        throw WatchDictationFailure.unreachable
+    }
+    func speechToTextEnabled(in conversation: String) async -> Bool? { nil }
 }
 
 /// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.

@@ -10,7 +10,7 @@ Code key:
 - **Tailnet rule**: `HermesKit/Watch/WatchTailnet.swift` — `WatchTailnet.isTailnetHost(_:)` (`*.ts.net` or IPv4 in 100.64.0.0/10; IPv6 and other hosts are not).
 - **DEBUG seam**: `WatchApp/WatchDemoScreen.swift` — `WatchDemoScreen` (`-WatchDemoScreen <screen>`, compiled out of Release).
 - **Dictation**: `WatchApp/WatchDictationController.swift` — `WatchDictation`, `WatchDictation.Phase`.
-- **Audio abstraction**: `HermesKit/Watch/WatchDictation.swift` — `WatchDictationEngine`, `DemoWatchDictationEngine`, `WatchSilenceCountdown`.
+- **Audio abstraction**: `HermesKit/Watch/WatchDictation.swift` — `WatchDictationEngine`, `DemoWatchDictationEngine`, `WatchSilenceCountdown`, `WatchSilenceDetector`, `WatchDictationFailure`; `WatchApp/WatchRecorder.swift` — `RecordingWatchDictationEngine` (AVAudioRecorder), DEBUG `FailingDemoDictationEngine`; `HermesKit/Watch/WatchSpeechWire.swift` — Speech to Text over HTTP.
 - **Fixtures**: `HermesKit/Watch/WatchConversation.swift` — `DemoWatchConversationSource` (environment name "Demo", bots with bundled `WatchAvatar.asset` images), `NoGatewayWatchConversationSource` (no bots, nothing to send to, `reconnect()` never answers), `DemoWatchConversationSource.reconnect()` (answers after `reconnectDelay`, 1 s), `WatchMessageFormatter.displayMarkdown` (hides unclosed markers while streaming).
 - **Launcher**: `WatchComplication/HermesWatchComplication.swift` — `HermesWatchComplication`, `OpenHQProvider`.
 
@@ -40,6 +40,8 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Dictation | `.transcribing` | `dict-transcribing.png` | Success → sent; Cancel / Back / error → cancelled |
 | Dictation | `.cancelled` | `dict-cancelled.png` | **Quiescent end of this take**, not absorbing: Mic starts another take; no message is added |
 | Dictation | `.sent` | `dict-sent.png` | **Quiescent end of this take**, not absorbing: after chat settles Mic starts another take |
+| Dictation failure | `WatchDictation.failure != nil` (with `.cancelled`) | `dict-stt-off-49.png`, `dict-stt-off-40.png`, `dict-mic-off-49.png`, `dict-no-speech-49.png` | A system alert with the iPhone's words; OK clears it (`dismissFailure()`); Mic starts another take |
+| Dictation variant | `store.dictation == .device` | `dict-device-49.png` | The mic is a `TextFieldLink`: the system's text input, OS-owned; no waveform, ring or failure states of ours |
 | Presentation | `WatchChatPresentation.none` | `chat-reading.png`, `approval-card.png` | Approval card, media / table / code control (Write is not a presentation: see below) |
 | Presentation | `.approvalSheet` | `approval-sheet.png` (top), `approval-sheet-buttons.png` (scrolled to Run / Reject / More…) | Run, Reject, More…, close (X) / system dismissal. Full-screen system `.sheet` without the chat bar |
 | Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet, which stays up |
@@ -116,26 +118,29 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 
 ## Complete transitions: dictation
 
-`WatchDictation.Phase` makes listening and silence countdown distinct. Timing/amplitude are demo events behind the engine protocol; no microphone, audio session or transcription service is used.
+`WatchDictation.Phase` makes listening and silence countdown distinct. Applies to Hermes dictation (`store.dictation == .hermes`). The engine is `RecordingWatchDictationEngine` with a gateway (microphone level every 0.1 s through `WatchSilenceDetector`, the take posted to `POST /api/audio/transcribe`), `DemoWatchDictationEngine` in the demo (simulated levels and transcript).
 
 | State → event → state | Code file and symbol | Effect / guard |
 | --- | --- | --- |
 | not initialized → view/model init → `idle` | Dictation — `WatchDictation.phase` | No task or callback |
-| `idle` / `cancelled` / `sent` → Mic → `listening` | UI — `WatchChatView.composer(scrollToBottom:)`; Dictation — `start(send:)` | Invalidates previous generation via `cancel()`, resets reducer, stores callback, starts event stream |
+| `idle` / `cancelled` / `sent` → Mic → `listening` | UI — `WatchChatView.composer(scrollToBottom:)`; Dictation — `start(engine:send:)`; Store — `dictationEngine(for:)` | Invalidates previous generation via `cancel()`, clears a shown failure, resets the waveform, stores callback, runs `engine.prepare()` then the event stream |
+| `listening` → `prepare()` throws → `cancelled` + failure | Dictation — `start` → `fail(_:token:)`; Engine — `RecordingWatchDictationEngine.prepare()` | Microphone refused → Microphone Access Is Off; the gateway's `stt.enabled: false` (`GET /api/config`, asked for at most 2 s, unknown = on) → Voice Unavailable; recorder won't start → Voice Recording Failed |
+| `listening` → waiting event (no speech yet) → `listening` | Dictation — event loop; Audio — `WatchSilenceDetector.feed` | Level drawn; nothing counts down before the first word |
+| `listening` → no speech for 8 s → `cancelled` + No Speech Detected | Dictation — event loop `.noSpeech` → `fail`; Audio — `WatchSilenceDetector.noSpeechLimit` | The recording is deleted (`engine.stop()`) |
 | any active take → programmatic `start` → `cancelled` then `listening` | Dictation — `start(send:)`, `cancel()` | Synchronous cleanup outcome is transient; old completion cannot send |
-| `listening` → speech event → `listening` | Dictation — `start(send:)` event loop; Audio abstraction — `WatchSilenceCountdown.apply(_:)` | Updates level and resets silence to zero |
+| `listening` → speech event → `listening` | Dictation — `start(engine:send:)` event loop; Audio abstraction — `WatchSilenceCountdown.apply(_:)` | Pushes the level into `levels` (the waveform, newest on the right) and resets silence to zero |
 | `listening` → silence event → `countingDown` | Dictation — `start(send:)` event loop | Starts the two-second ring |
 | `countingDown` → silence below two seconds → `countingDown` | Dictation — `start(send:)`; Audio abstraction — `WatchSilenceCountdown` | Accumulates nonnegative elapsed silence; progress clamped to 0...1 |
 | `countingDown` → renewed speech → `listening` | Dictation — `start(send:)` event loop | Resets ring completely |
-| `countingDown` → accumulated silence reaches two seconds → `transcribing` | Dictation — event loop → `finish()` | Cancels level stream; requests one async demo transcript |
+| `countingDown` → accumulated silence reaches two seconds → `transcribing` | Dictation — event loop → `finish()` | Cancels level stream; stops the recorder and posts the take once (`engine.transcribe()`) |
 | `listening` / `countingDown` → up-arrow Send (prominent glass, ring = silence countdown) → `transcribing` | UI — `composer`; Dictation — `finish()` | Same path as auto-send. The bubble shows only the waveform; the "Sending after silence…" and "Demo · no audio" captions are gone |
-| `transcribing` → transcript succeeds → `sent` | Dictation — `finish()` task | Clears callback/task before invoking callback once; UI sends fixture text into the same conversation |
+| `transcribing` → transcript succeeds → `sent` | Dictation — `finish()` task | Clears callback/task before invoking callback once; UI sends the words as an ordinary message into the same conversation |
 | `listening` / `countingDown` / `transcribing` → X → `cancelled` | UI — `composer`; Dictation — `cancel()` | Cancels task, increments generation, discards callback, removes bubble; sends nothing |
 | any phase → chat disappears / Back → `cancelled` | UI — `WatchChatView.body.onDisappear`; Dictation — `cancel()` | Cleanup also applies to an idle/sent model being discarded |
-| `transcribing` → transcription throws → `cancelled` | Dictation — `finish()` catch → `cancel()` | Demo engine does not throw except cancellation; phase-two error UI is not implemented |
+| `transcribing` → transcription throws → `cancelled` + failure | Dictation — `finish()` catch → `fail(_:token:)`; Wire — `WatchSpeechWire.transcript(_:status:)` | Empty transcript → No Speech Detected; `STT is disabled` → Voice Unavailable; Hermes' 401/403 → Sign-in expired; no answer / proxy → Voice Transcription Failed (couldn't reach); other `detail` shown. Cancellation shows nothing |
 | any phase → stale generation / cancelled task completion → same | Dictation — token and `Task.isCancelled` guards in `start` and `finish` | No late send or resurrection |
 | `idle` / `transcribing` / `cancelled` / `sent` → `finish()` again → same | Dictation — `finish()` guard | Exactly-once admission |
-| `listening` / `countingDown` → engine ends before enough silence → same, manual exit still available | Dictation — event loop exhaustion | Demo engine always supplies sufficient silence; a production engine needs an explicit end/error policy |
+| `listening` / `countingDown` → engine ends before enough silence → `transcribing` | Dictation — event loop exhaustion → `finish()` | The recorder ends a take at 60 s (`RecordingWatchDictationEngine.longest`); what was said is sent |
 | `cancelled` / `sent` → no event → same | Dictation — retained outcome | Intentionally quiescent take outcome, not a dead end; next Mic starts another take |
 
 ## Complete transitions: presentations and scrolling
@@ -184,7 +189,7 @@ The presentation enum prevents independent booleans from showing competing sheet
 
 - `WatchMessageBlock.text` and `.onPhone` are pure formatter outputs, not asynchronous application states. `WatchMessageFormatter.blocks(_:)` folds fenced code and tables; prose remains text. `chat-table.png`, `chat-code.png` show the folded outputs. `WatchAttachment.image` / `.file` similarly describe content, not a media-loading lifecycle; images are bundled.
 - Widget `OpenHQProvider` has one static timeline entry and `.never` refresh. Placeholder, gallery snapshot and face rendering are WidgetKit-owned presentations, not an app connection state. The circular complication and a real tap were exercised; the app opened its bots list. A direct simulator `openurl` attempt was rejected by the watch simulator's LaunchServices, so the real complication tap, not that unsupported shortcut, is the launcher evidence.
-- System keyboard/dictation choices **inside the system `TextFieldLink` input** and clock-face editing are OS-owned states. They are not falsely modeled as app-controlled states. The app's microphone never opens system dictation.
+- System keyboard/dictation choices **inside the system `TextFieldLink` input** and clock-face editing are OS-owned states. They are not falsely modeled as app-controlled states. With Dictation set to Hermes the app's microphone never opens system dictation; set to Apple Watch it opens exactly that input (watchOS has no Speech framework).
 - Phase two (docs/watch-live.md): the live source reads over HTTP only. A live reply is not streamed word by word: the
   gateway streams only over its WebSocket, which a watch app can't open (TN3135), so `LiveWatchConversationSource.reply`
   reads the chat every 1.5 s and yields whole answers (`working` → `streaming` on the first answer → `idle` when no turn

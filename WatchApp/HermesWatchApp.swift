@@ -267,14 +267,14 @@ private struct WatchChatView: View {
                                 if dictation.phase == .transcribing {
                                     Text("Transcribing…").font(.body)
                                 } else {
-                                    TimelineView(.animation(minimumInterval: 0.1, paused: dictation.countdown.progress > 0)) { context in
-                                        HStack(spacing: 3) {
-                                            ForEach(0..<15) { bar in
-                                                Capsule().fill(.white)
-                                                    .frame(width: 4, height: 5 + 23 * dictation.level * abs(sin(Double(bar) + context.date.timeIntervalSinceReferenceDate * 5)))
-                                            }
-                                        }.frame(height: 32)
+                                    // What the microphone heard, newest on the right; still while the countdown runs.
+                                    HStack(spacing: 3) {
+                                        ForEach(Array(dictation.levels.enumerated()), id: \.offset) { _, level in
+                                            Capsule().fill(.white).frame(width: 4, height: 5 + 23 * level)
+                                        }
                                     }
+                                    .frame(height: 32)
+                                    .animation(.linear(duration: 0.1), value: dictation.levels)
                                     .accessibilityLabel(dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
                                 }
                             }
@@ -291,6 +291,14 @@ private struct WatchChatView: View {
                 .padding(.horizontal, 6).padding(.bottom, 14)   // the face stands taller than the bar's own room
             }
             .scrollPosition($position)
+            .alert(dictation.failure?.title ?? "", isPresented: Binding(
+                get: { dictation.failure != nil },
+                set: { if !$0 { dictation.dismissFailure() } }
+            )) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(dictation.failure?.message ?? "")
+            }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             // A reply growing at the end and an older page arriving at the top both keep what is on screen in place.
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
@@ -597,9 +605,20 @@ private struct WatchChatView: View {
                 .accessibilityIdentifier("watch.chat.avatar")
         }
         Spacer()
-        if dictation.phase.showsComposer {
+        if dictation.phase.showsComposer && store.dictation == .device {
+            // Apple Watch dictation: the system's text input, which offers the microphone.
+            TextFieldLink(prompt: Text("Dictate")) {
+                corner("mic.fill")
+            } onSubmit: { text in
+                store.send(text, in: route.conversation)
+                scrollRequest += 1
+            }
+            .buttonStyle(.plain).disabled(inputDisabled)
+            .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
+        } else if dictation.phase.showsComposer {
+            // Hermes dictation: the watch records, Hermes transcribes, the words go as a message.
             Button {
-                dictation.start { text in
+                dictation.start(engine: store.dictationEngine(for: route.conversation)) { text in
                     store.send(text, in: route.conversation)
                     scrollRequest += 1
                 }

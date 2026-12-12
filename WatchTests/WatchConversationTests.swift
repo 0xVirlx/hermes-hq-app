@@ -87,7 +87,7 @@ import Testing
     @Test @MainActor func cancelDictationNeverSends() async throws {
         let dictation = WatchDictation()
         var sends = 0
-        dictation.start { _ in sends += 1 }
+        dictation.start(engine: DemoWatchDictationEngine()) { _ in sends += 1 }
         dictation.finish()
         dictation.cancel()
         try await Task.sleep(for: .milliseconds(1700))
@@ -97,7 +97,7 @@ import Testing
     @Test @MainActor func manualDictationSendIsExactlyOnce() async throws {
         let dictation = WatchDictation()
         var sends: [String] = []
-        dictation.start { sends.append($0) }
+        dictation.start(engine: DemoWatchDictationEngine()) { sends.append($0) }
         dictation.finish()
         dictation.finish()
         try await Task.sleep(for: .milliseconds(1800))

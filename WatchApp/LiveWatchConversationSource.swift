@@ -237,6 +237,23 @@ import Foundation
         return answers.isEmpty ? nil : answers.contains(true)
     }
 
+    // MARK: Speech to Text (Hermes dictation)
+
+    func transcribe(_ audio: Data, mime: String, in conversation: String) async throws -> String {
+        let body = try WatchSpeechWire.body(audio: audio, mime: mime)
+        guard var request = account.request(WatchSpeechWire.path, query: WatchSpeechWire.query(profile: conversation),
+                                            method: "POST", body: body) else { throw WatchDictationFailure.signInExpired }
+        request.timeoutInterval = WatchSpeechWire.timeout
+        let (data, status): (Data, Int)
+        do { (data, status) = try await fetch(request) } catch { throw WatchDictationFailure.unreachable }
+        return try WatchSpeechWire.transcript(data, status: status)
+    }
+
+    func speechToTextEnabled(in conversation: String) async -> Bool? {
+        guard let data = try? await get(WatchSpeechWire.configPath, query: WatchSpeechWire.query(profile: conversation)) else { return nil }
+        return WatchSpeechWire.speechToTextEnabled(config: data)
+    }
+
     func appendReply(_ message: WatchMessage, in conversation: String) {}   // the reply is read back from the gateway
 
     /// Approval requests reach the iPhone over its WebSocket only; the watch has no way to see or answer them yet.

@@ -7,62 +7,100 @@ import Observation
         var hasBubble: Bool { isCapturing || self == .transcribing }
         var showsComposer: Bool { !hasBubble }
     }
+    static let bars = 15
     private(set) var phase: Phase = .idle
     private(set) var countdown = WatchSilenceCountdown()
-    private(set) var level = 0.4
-    private let engine: any WatchDictationEngine
+    /// The newest level (0…1).
+    private(set) var level = 0.0
+    /// The last `bars` levels, oldest first: the waveform draws what the microphone heard.
+    private(set) var levels = Array(repeating: 0.0, count: WatchDictation.bars)
+    /// Why the last take ended without words; the chat shows it until dismissed.
+    private(set) var failure: WatchDictationFailure?
+    private var engine: (any WatchDictationEngine)?
     private var task: Task<Void, Never>?
     private var generation = 0
     private var send: ((String) -> Void)?
 
-    init(engine: any WatchDictationEngine = DemoWatchDictationEngine()) { self.engine = engine }
-
-    func start(send: @escaping (String) -> Void) {
+    func start(engine: any WatchDictationEngine, send: @escaping (String) -> Void) {
         cancel()
+        failure = nil
+        self.engine = engine
         self.send = send
         phase = .listening
+        levels = Array(repeating: 0, count: Self.bars)
         let token = generation
-        let events = engine.events()
         task = Task { [weak self] in
-            for await event in events {
-                guard let self, self.generation == token, self.phase.isCapturing, !Task.isCancelled else { return }
+            do {
+                try await engine.prepare()
+            } catch {
+                self?.fail(error, token: token)
+                return
+            }
+            guard let self, self.generation == token, !Task.isCancelled else { return }
+            for await event in engine.events() {
+                guard self.generation == token, self.phase.isCapturing, !Task.isCancelled else { return }
                 self.countdown.apply(event)
                 switch event {
-                case .speech(let level): self.level = level; self.phase = .listening
-                case .silence: self.phase = .countingDown
+                case .speech(let level), .waiting(let level):
+                    self.push(level)
+                    self.phase = .listening
+                case .silence:
+                    self.phase = .countingDown
+                case .noSpeech:
+                    self.fail(WatchDictationFailure.noSpeech, token: token)
+                    return
                 }
                 if self.countdown.shouldSend { self.finish(); return }
             }
+            // The longest take ran out: what was said goes.
+            if self.generation == token, self.phase.isCapturing { self.finish() }
         }
     }
 
+    private func push(_ value: Double) {
+        level = value
+        levels.removeFirst()
+        levels.append(value)
+    }
+
     func finish() {
-        guard phase.isCapturing else { return }
+        guard phase.isCapturing, let engine else { return }
         task?.cancel()
         phase = .transcribing
         let token = generation
         task = Task { [weak self] in
-            guard let self else { return }
             do {
-                let text = try await self.engine.transcribe()
-                guard self.generation == token, !Task.isCancelled else { return }
+                let text = try await engine.transcribe()
+                guard let self, self.generation == token, !Task.isCancelled else { return }
                 let send = self.send
                 self.phase = .sent
                 self.send = nil
                 self.task = nil
+                self.engine = nil
                 send?(text)
             } catch {
-                if self.generation == token { self.cancel() }
+                self?.fail(error, token: token)
             }
         }
     }
 
     func cancel() {
+        engine?.stop()
+        engine = nil
         generation += 1
         task?.cancel()
         task = nil
         send = nil
         phase = .cancelled
         countdown = WatchSilenceCountdown()
+    }
+
+    func dismissFailure() { failure = nil }
+
+    private func fail(_ error: any Error, token: Int) {
+        guard generation == token else { return }
+        cancel()
+        if error is CancellationError { return }
+        failure = (error as? WatchDictationFailure) ?? .recordingFailed("stopped unexpectedly.")
     }
 }
