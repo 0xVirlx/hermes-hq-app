@@ -146,7 +146,7 @@ private struct WatchRootView: View {
                 case .working, .streaming:
                     path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
                     store.startReply(to: "A short plan", in: "scout")
-                case .chat, .details: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
+                case .chat, .details, .history, .historyCap: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale: break
                 }
             }
@@ -222,8 +222,12 @@ private struct WatchChatView: View {
     @State private var dictation = WatchDictation()
     @State private var scrollState: WatchScrollState = .atEnd
     @State private var scrollRequest = 0
-    /// Lazy rows have estimated heights: a jump by edge lands on the real end, where a jump to a marker overshot.
-    @State private var position = ScrollPosition(idType: String.self)
+    /// A chat opens at its end, the newest message, as on the iPhone. Jumps go by edge, never to a marker.
+    @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
+    /// The chat has been placed at its end once: reaching the top after that is the person's own scrolling.
+    @State private var settled = false
+    /// While an older page is on its way, what is on screen stays put (not observed: it changes every frame).
+    @State private var olderPage = OlderPageHold()
     private var bot: WatchBot? { store.bot(route.bot) }
 
     /// The bot's face in the bottom bar's centre, and the down arrow that takes its place (the same size).
@@ -238,6 +242,7 @@ private struct WatchChatView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("\(route.isThread ? "Thread" : "Main chat") · \(store.environmentName)")
                         .font(.caption2).foregroundStyle(.secondary)
+                    historyRow
                     ForEach(store.messages(in: route.conversation)) { message in
                         messageView(message)
                             .id(message.id)
@@ -273,7 +278,26 @@ private struct WatchChatView: View {
                 .padding(.horizontal, 6).padding(.bottom, 14)   // the face stands taller than the bar's own room
             }
             .scrollPosition($position)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            // A reply growing at the end and an older page arriving at the top both keep what is on screen in place.
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            // The person scrolled up to the top: the next older page (never on its own, never past the cap).
+            .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
+                geometry.visibleRect.minY < 60 && geometry.contentSize.height > geometry.containerSize.height
+            } action: { (_: Bool, nearTop: Bool) in
+                nearTopChanged(nearTop)
+            }
+            // Rows added above (the spinner, then the older page) push the offset down by their height, so the
+            // messages on screen don't move.
+            .onScrollGeometryChange(for: WatchScrollSpot.self) { (geometry: ScrollGeometry) -> WatchScrollSpot in
+                WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.contentOffset.y)
+            } action: { (old: WatchScrollSpot, new: WatchScrollSpot) in
+                holdOlderPage(old, new)
+            }
+            // The first page arrived (a live chat opens empty): start at its end.
+            .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
+                if !loading { position.scrollTo(edge: .bottom) }
+            }
             .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
                 let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
                 return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
@@ -291,7 +315,12 @@ private struct WatchChatView: View {
                 }
             }
             .onChange(of: scrollRequest) {
-                Task { try? await Task.sleep(for: .milliseconds(150)); position.scrollTo(edge: .bottom) }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    position.scrollTo(edge: .bottom)
+                    try? await Task.sleep(for: .milliseconds(300))
+                    settled = true
+                }
             }
             .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
             // The card becomes a taller receipt: keep it clear of the bottom bar.
@@ -308,14 +337,14 @@ private struct WatchChatView: View {
                 store.open(route.conversation)
                 store.markRead(route.conversation)
                 #if DEBUG
-                if let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments),
-                   screen == .details || screen == .working || screen == .streaming {
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(500))
-                        if screen == .details { position.scrollTo(id: "details", anchor: .top) } else { position.scrollTo(edge: .bottom) }
-                    }
-                }
+                if demoScroll() { return }
                 #endif
+                // Once the rows have their real heights: the end, as on the iPhone.
+                scrollRequest += 1
+            }
+            // A new message at the end (a refresh, a reply): followed while the person is at the end.
+            .onChange(of: store.messages(in: route.conversation).last?.id) {
+                if scrollState == .atEnd { scrollRequest += 1 }
             }
         }
         .navigationTitle(route.title)
@@ -327,6 +356,66 @@ private struct WatchChatView: View {
             set: { if !$0 && presentation.isApprovalSheet { presentation = .none } }
         )) {
             if let message = store.pendingApproval(in: route.conversation) { approvalSheet(message) }
+        }
+    }
+
+    /// Only the person's own scrolling reads older pages, never the first layout before the chat is at its end.
+    private func nearTopChanged(_ nearTop: Bool) {
+        guard nearTop, settled, store.history(in: route.conversation) == .more else { return }
+        olderPage.waiting = true
+        store.loadOlder(in: route.conversation)
+    }
+
+    private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
+        guard olderPage.waiting else { return }
+        if new.height != old.height {
+            let target = old.offset + (new.height - old.height)
+            if abs(new.offset - target) > 1 { position.scrollTo(y: target) }
+        }
+        if store.history(in: route.conversation) != .loadingOlder { olderPage.waiting = false }
+    }
+
+    #if DEBUG
+    /// DEBUG screens that start somewhere other than the end of the chat. True when the screen placed the chat itself.
+    private func demoScroll() -> Bool {
+        guard let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) else { return false }
+        switch screen {
+        case .details:
+            Task {
+                try? await Task.sleep(for: .milliseconds(500))
+                position.scrollTo(id: "details", anchor: .top)
+            }
+            return true
+        case .historyCap:
+            // Read older pages as scrolling to the top would, until the cap, then show the top.
+            Task {
+                for _ in 0..<100 {
+                    let status = store.history(in: route.conversation)
+                    if status == .capped || status == .complete { break }
+                    if status == .more { store.loadOlder(in: route.conversation) }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+                position.scrollTo(edge: .top)
+            }
+            return true
+        default:
+            return false
+        }
+    }
+    #endif
+
+    /// Above the oldest message shown: the first page or an older one on its way, or the note that the cap is reached.
+    @ViewBuilder private var historyRow: some View {
+        switch store.history(in: route.conversation) {
+        case .loading, .loadingOlder:
+            ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("watch.history.loading")
+        case .capped:
+            Text(WatchHistory.cappedNote)
+                .font(.caption2).foregroundStyle(.secondary)
+                .accessibilityIdentifier("watch.history.capped")
+        case .more, .complete:
+            EmptyView()
         }
     }
 
@@ -531,4 +620,15 @@ private struct WatchChatView: View {
     }
     private var cornerSize: CGFloat { WKInterfaceDevice.current().screenBounds.width < 180 ? 30 : 34 }
     private var inputDisabled: Bool { store.state(in: route.conversation) != .idle }
+}
+
+/// The transcript's height and how far it is scrolled, for keeping an older page from moving what is on screen.
+private struct WatchScrollSpot: Equatable {
+    var height: CGFloat
+    var offset: CGFloat
+}
+
+/// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
+private final class OlderPageHold {
+    var waiting = false
 }

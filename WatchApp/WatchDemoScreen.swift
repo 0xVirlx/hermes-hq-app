@@ -15,6 +15,13 @@ enum WatchDemoScreen: String, CaseIterable {
     case unreachable
     /// The demo gateway didn't answer and its address is a tailnet name.
     case unreachableTailscale
+    /// Atlas's chat with 250 messages, read a page at a time: opens at the newest 30; scrolling to the top reads more.
+    case history
+    /// The same chat read up to the 200-message cap, shown from the top (the note that older ones are on the iPhone).
+    case historyCap
+
+    /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
+    var longHistory: Int? { self == .history || self == .historyCap ? 250 : nil }
 
     init?(arguments: [String]) {
         guard let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1) else { return nil }
@@ -35,7 +42,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .empty: .noGateway
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
-        case .bots, .chat, .details, .thread, .working, .streaming, .approval: .bots
+        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap: .bots
         }
     }
 }

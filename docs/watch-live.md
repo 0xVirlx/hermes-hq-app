@@ -38,7 +38,7 @@ cookies, plus the Cloudflare Access headers, go only to the gateway's own host a
 | Session still good | `GET /api/auth/me` | On start and on Try Again |
 | Bots | none: the iPhone's roster | REST `GET /api/profiles` has no Bot Chat id and no `has_avatar` (`hermes_cli/web_routers/profiles.py`); the roster with `canonical_session` is RPC `profiles.list` only |
 | Faces | none: the iPhone's PNGs | Avatars are RPC `profiles.get_asset` only; no HTTP route |
-| A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages`; offset counts stored rows from the newest; resolves the compression tip. The Bot Chat is hidden, so `GET /api/sessions` never lists it |
+| A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages` (`limit`, `offset`, `order=latest` → `db.get_messages(latest=True, offset=…)`; there is no `before` cursor); offset counts stored rows from the newest, so the watch moves it by the rows that arrived since (`WatchHistory.takeLatest`); newest 30 first, 30 older per scroll to the top, at most 200 kept; resolves the compression tip. The Bot Chat is hidden, so `GET /api/sessions` never lists it |
 | Is a turn running | `GET /api/plugins/hermes-hq-push/serve/working`, `/sessions/working` | Optional (Hermes HQ plugin); without them a reply is done once it stays the same for two reads |
 
 Only user and assistant rows with words are shown; tool rows, tool calls and `[System: …]` scaffolding are left out.

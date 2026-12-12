@@ -250,9 +250,93 @@ extension WatchConversationSource {
         ]
     ]
 
-    func messages(in conversation: String) -> [WatchMessage] { conversations[conversation, default: []] }
+    init() {}
+
+    /// Atlas's chat holds `longHistory` made-up messages and is read like a gateway's: the newest 30 when it opens,
+    /// 30 older ones each time the person scrolls to the top, never more than 200 (`WatchHistory`), let go on close.
+    /// DEBUG `-WatchDemoScreen history` / `historyCap` and the tests use it.
+    init(longHistory: Int) {
+        conversations["atlas"] = Self.longChat(longHistory)
+        paged = ["atlas"]
+    }
+
+    static func longChat(_ count: Int) -> [WatchMessage] {
+        (1...max(count, 1)).map { n in
+            WatchMessage(id: "long-\(n)", isUser: n % 2 == 1,
+                         text: n % 2 == 1 ? "Message \(n): how is the trail now?" : "Message \(n): clear and quiet so far.")
+        }
+    }
+
+    // A paged chat: only the open one is in memory, as with a gateway.
+    private var paged: Set<String> = []
+    private var history = WatchHistory()
+    private var openChat: String?
+    private var loadingOlder = false
+    private var changed: @MainActor () -> Void = {}
+    /// How long an older page takes to arrive.
+    var pageDelay: Duration = .milliseconds(400)
+
+    func start(changed: @escaping @MainActor () -> Void, failed: @escaping @MainActor (WatchFailure) -> Void) {
+        self.changed = changed
+    }
+
+    func messages(in conversation: String) -> [WatchMessage] {
+        guard paged.contains(conversation) else { return conversations[conversation, default: []] }
+        return conversation == openChat ? history.messages : []
+    }
+
+    func history(in conversation: String) -> WatchHistoryStatus {
+        guard paged.contains(conversation) else { return .complete }
+        guard conversation == openChat, history.loaded else { return .loading }
+        if history.capped { return .capped }
+        if loadingOlder { return .loadingOlder }
+        return history.canLoadOlder ? .more : .complete
+    }
+
+    func open(_ conversation: String) {
+        if let current = openChat, current != conversation { close(current) }
+        guard paged.contains(conversation), openChat != conversation else { return }
+        openChat = conversation
+        history = WatchHistory()
+        history.takeLatest(page(conversation, offset: 0))
+    }
+
+    func close(_ conversation: String) {
+        guard openChat == conversation else { return }
+        openChat = nil
+        history = WatchHistory()
+        loadingOlder = false
+    }
+
+    func loadOlder(in conversation: String) {
+        guard conversation == openChat, history.canLoadOlder, !loadingOlder else { return }
+        loadingOlder = true
+        changed()
+        Task {
+            try? await Task.sleep(for: pageDelay)
+            guard openChat == conversation, loadingOlder else { return }
+            history.takeOlder(page(conversation, offset: history.rowsRead))
+            loadingOlder = false
+            changed()
+        }
+    }
+
+    /// `offset` rows back from the newest, a page at most; a row's id is its place in the chat.
+    private func page(_ conversation: String, offset: Int) -> WatchHistoryPage {
+        let all = conversations[conversation, default: []]
+        let end = max(all.count - offset, 0), start = max(end - WatchWire.pageSize, 0)
+        return WatchHistoryPage(messages: Array(all[start..<end]), rows: end - start, session: nil, rowIDs: Array(start..<end))
+    }
+
+    /// The open paged chat changed (a send, a reply, a decision): its newest page is read again.
+    private func reread(_ conversation: String) {
+        guard conversation == openChat else { return }
+        history.takeLatest(page(conversation, offset: 0))
+    }
+
     func send(_ text: String, in conversation: String) {
         conversations[conversation, default: []].append(.init(id: UUID().uuidString, isUser: true, text: text))
+        reread(conversation)
         if let index = bots.firstIndex(where: { $0.id == conversation }) {
             bots[index].activity = (bots.map(\.activity).max() ?? 0) + 1
         }
@@ -282,11 +366,13 @@ extension WatchConversationSource {
         } else {
             conversations[conversation, default: []].append(message)
         }
+        reread(conversation)
     }
     func approve(_ choice: String, in conversation: String) {
         guard let index = conversations[conversation]?.firstIndex(where: \.approval) else { return }
         conversations[conversation]?[index].approval = false
         conversations[conversation]?[index].text = "Demo decision: \(choice). Nothing was run."
+        reread(conversation)
     }
     func markRead(_ botID: String) {
         guard let index = bots.firstIndex(where: { $0.id == botID }) else { return }

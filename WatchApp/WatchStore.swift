@@ -31,7 +31,8 @@ import WatchKit
     static func launch(arguments: [String] = ProcessInfo.processInfo.arguments) -> WatchStore {
         #if DEBUG
         if let screen = WatchDemoScreen(arguments: arguments) {
-            return WatchStore(source: DemoWatchConversationSource(), appState: screen.appState)
+            let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:)) ?? DemoWatchConversationSource()
+            return WatchStore(source: demo, appState: screen.appState)
         }
         #endif
         let link = WatchLink.shared

@@ -376,6 +376,100 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         #expect(source.history(in: "otto") == .complete)
         #expect(gateway.paths.contains { $0.contains("offset=30") })
     }
+
+    @Test func openingAnotherChatLetsTheFirstGoAndComingBackReadsTheNewestAgain() async {
+        let gateway = StubGateway()
+        let ivyPath = "/api/sessions/20260101_090000_aa0003/messages"
+        gateway.set(messagesPath, pageData([row(1, "assistant", "From Otto.")]))
+        gateway.set(ivyPath, pageData([row(2, "assistant", "From Ivy.")]))
+        let source = LiveWatchConversationSource(account: account(bots: [
+            .init(profile: "otto", name: "Otto", session: "20260101_090000_aa0001"),
+            .init(profile: "ivy", name: "Ivy", session: "20260101_090000_aa0003")
+        ]), relay: StubRelay(), fetch: gateway.fetch)
+        source.open("otto")
+        await eventually { source.history(in: "otto") != .loading }
+        source.open("ivy")
+        #expect(source.messages(in: "otto").isEmpty)                   // only the chat on screen is kept
+        await eventually { source.history(in: "ivy") != .loading }
+        #expect(source.messages(in: "ivy").map(\.text) == ["From Ivy."])
+        let reads = gateway.paths.filter { $0.hasPrefix(messagesPath) }.count
+        gateway.set(messagesPath, pageData([row(1, "assistant", "From Otto."), row(3, "assistant", "Newer.")]))
+        source.close("ivy")
+        source.open("otto")
+        await eventually { source.history(in: "otto") != .loading }
+        #expect(source.messages(in: "otto").map(\.text) == ["From Otto.", "Newer."])
+        #expect(gateway.paths.filter { $0.hasPrefix(messagesPath) }.count == reads + 1)
+        #expect(gateway.paths.last?.contains("offset=0") == true)
+    }
+}
+
+@Suite("Watch demo long chat") @MainActor struct WatchDemoHistoryTests {
+    private func source() -> DemoWatchConversationSource {
+        let demo = DemoWatchConversationSource(longHistory: 250)
+        demo.pageDelay = .zero
+        return demo
+    }
+
+    private func loadOlder(_ demo: DemoWatchConversationSource) async {
+        let before = demo.messages(in: "atlas").count
+        demo.loadOlder(in: "atlas")
+        await eventually { demo.history(in: "atlas") != .loadingOlder && demo.messages(in: "atlas").count != before }
+    }
+
+    @Test func opensAtTheNewestThirtyAndReadsThirtyOlderAtATime() async {
+        let demo = source()
+        #expect(demo.messages(in: "atlas").isEmpty)                     // nothing before the chat is open
+        demo.open("atlas")
+        #expect(demo.messages(in: "atlas").map(\.id).first == "long-221")
+        #expect(demo.messages(in: "atlas").map(\.id).last == "long-250")
+        #expect(demo.history(in: "atlas") == .more)
+        await loadOlder(demo)
+        #expect(demo.messages(in: "atlas").count == 60)
+        #expect(demo.messages(in: "atlas").first?.id == "long-191")
+        #expect(demo.messages(in: "atlas").last?.id == "long-250")
+    }
+
+    @Test func atTwoHundredItStopsWithTheNote() async {
+        let demo = source()
+        demo.open("atlas")
+        for _ in 0..<10 where demo.history(in: "atlas") == .more { await loadOlder(demo) }
+        #expect(demo.messages(in: "atlas").count == WatchHistory.cap)
+        #expect(demo.messages(in: "atlas").first?.id == "long-51")
+        #expect(demo.history(in: "atlas") == .capped)
+        #expect(WatchHistory.cappedNote == "Showing the latest 200 messages. Older ones are on your iPhone.")
+        demo.loadOlder(in: "atlas")
+        #expect(demo.history(in: "atlas") == .capped)                   // nothing more is read
+        #expect(demo.messages(in: "atlas").count == WatchHistory.cap)
+    }
+
+    @Test func leavingLetsTheMessagesGoAndComingBackStartsAtTheNewest() async {
+        let demo = source()
+        demo.open("atlas")
+        await loadOlder(demo)
+        demo.close("atlas")
+        #expect(demo.messages(in: "atlas").isEmpty)
+        #expect(demo.history(in: "atlas") == .loading)
+        demo.open("atlas")
+        #expect(demo.messages(in: "atlas").count == 30)
+    }
+
+    @Test func aMessageSentWhileOpenIsAddedAtTheEnd() async {
+        let demo = source()
+        demo.open("atlas")
+        await loadOlder(demo)
+        demo.send("A new one", in: "atlas")
+        #expect(demo.messages(in: "atlas").count == 61)
+        #expect(demo.messages(in: "atlas").last?.text == "A new one")
+        await loadOlder(demo)                                           // the new row moved the offset, no repeats
+        #expect(Set(demo.messages(in: "atlas").map(\.id)).count == demo.messages(in: "atlas").count)
+        #expect(demo.messages(in: "atlas").first?.id == "long-161")
+    }
+
+    @Test func theUsualDemoChatsAreNotPaged() {
+        let demo = DemoWatchConversationSource()
+        #expect(demo.history(in: "atlas") == .complete)
+        #expect(!demo.messages(in: "atlas").isEmpty)
+    }
 }
 
 @Suite("Watch store and the handoff") @MainActor struct WatchStoreHandoffTests {

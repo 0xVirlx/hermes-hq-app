@@ -45,7 +45,12 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet, which stays up |
 | Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet |
 | Presentation | `.phoneHint` | `phone-hint.png` | OK / system dismissal; no transfer is performed |
-| Scroll | `WatchScrollState.atEnd` | `chat-bottom.png` | Scroll upward or content growth beyond the threshold |
+| Scroll | `WatchScrollState.atEnd` | `chat-49.png`, `chat-40.png`, `chat-entry-49.png` | Scroll upward or content growth beyond the threshold. Every chat opens here |
+| History | `WatchHistoryStatus.loading` | — (live only; a spinner above the messages) | The newest page arrives → `more` / `complete`; the chat is placed at its end |
+| History | `.more` | `history-older-before.png` | The person scrolls to the top → `loadingOlder` |
+| History | `.loadingOlder` | — (a spinner above the oldest message, about 0.4 s in the demo) | The page arrives → `more`, `complete` or `capped`; a failed read → `more` |
+| History | `.complete` | `chat-entry-49.png` (short demo chat) | Self-loop; the gateway has nothing older |
+| History | `.capped` | `history-cap.png`, `history-cap-40.png` | Grey note "Showing the latest 200 messages. Older ones are on your iPhone."; nothing older is read |
 | Scroll | `.moreBelow` | `chat-reading.png` | Scroll / down-arrow to the end; the arrow takes the bar's centre slot (in place of the bot avatar) and is hidden while dictation has a bubble |
 | System input | Outside the app's enums (OS-owned `TextFieldLink` input) | `write.png` | Done sends once; Cancel sends nothing |
 | Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network |
@@ -158,9 +163,16 @@ The presentation enum prevents independent booleans from showing competing sheet
 | `moreBelow` → geometry within 24 pt of the end → `atEnd` | UI — `onScrollGeometryChange` | Avatar returns |
 | `moreBelow` → down-arrow → `atEnd` once scroll settles | UI — down-arrow in `composer(scrollToBottom:)`, geometry callback | `ScrollPosition.scrollTo(edge: .bottom)`; the transcript's 14 pt bottom padding keeps the last message fully above the bar (`chat-49.png`, `chat-40.png`); the arrow, as big as the avatar, sits in the bar's centre, so it never covers text or buttons (`chat-scrolled-49.png`) |
 | chat `working` / `streaming` → reply grows → geometry-derived state | UI — `onChange` of the last message text, `.defaultScrollAnchor(.bottom, for: .sizeChanges)` | Follows the reply to the end while it is being written |
+| route `chat` appears → `atEnd` | UI — `ScrollPosition(edge: .bottom)`, `.defaultScrollAnchor(.bottom, for: .initialOffset)`, `onAppear` → `scrollRequest` | The end once rows have their real heights (150 ms); DEBUG `details` / `historyCap` place the chat themselves (`demoScroll()`) |
+| history `loading` → first page → `more` / `complete` + `atEnd` | Live — `LiveWatchConversationSource.loadLatest`; UI — `onChange` of `history == .loading` | A live chat opens empty and is placed at its end when the page arrives |
+| either scroll state → new last message → `atEnd` if it was `atEnd` | UI — `onChange` of the last message id | A refresh or reply is followed only while the person is at the end |
+| history `more` → the person scrolls within 60 pt of the top → `loadingOlder` | UI — `onScrollGeometryChange` → `nearTopChanged(_:)`, guard `settled`; Store — `loadOlder(in:)`; Live/Demo — `loadOlder(in:)` | Never on the first layout (`settled` is set after the chat was placed at its end) |
+| `loadingOlder` → page arrives → `more` / `complete` / `capped`, scroll position kept | Live/Demo — `WatchHistory.takeOlder`; UI — `holdOlderPage(_:_:)` | Each height change above moves the offset by the same amount (`ScrollPosition.scrollTo(y:)`), so the messages on screen don't move (`history-older-sheet.png`) |
+| `capped` → scroll to the top → `capped` | UI — `nearTopChanged` guard | Self-loop; the note stays, nothing is read |
+| route `chat` → Back / another chat → messages let go | Store — `close(_:)`; Live/Demo — `close(_:)` | Only the chat on screen is in memory; coming back reads the newest 30 again |
 | either scroll state → typed / transcribed Send → geometry-derived state | UI — `TextFieldLink` `onSubmit`, dictation callback, `scrollRequest.onChange` | Requests end scroll after 150 ms |
 | either scroll state → active dictation phase change → geometry-derived state | UI — `dictation.phase.onChange` | Keeps full waveform/countdown/transcribing bubble above composer |
-| either scroll state → DEBUG details / working → geometry-derived state | UI — `WatchChatView.body.onAppear` | Real message or end marker scroll after 500 ms |
+| either scroll state → DEBUG details → geometry-derived state | UI — `WatchChatView.demoScroll()` | The table/code message at the top after 500 ms |
 
 ## Pure projections, external states and deliberate gaps
 
