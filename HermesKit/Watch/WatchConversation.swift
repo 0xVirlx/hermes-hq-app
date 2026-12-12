@@ -30,6 +30,8 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var command: String? = nil
     /// A line from the watch itself, not the chat ("Not sent…"): small and grey, never sent anywhere.
     var note = false
+    /// A question from the bot with answers to pick from (`WatchQuestion.swift`); the message's text is the question.
+    var question: WatchQuestion? = nil
 
     /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
     var commandSummary: String {
@@ -165,6 +167,9 @@ nonisolated enum WatchMessageFormatter {
     /// Cumulative text snapshots; a live source can yield gateway updates without changing the UI/store.
     func reply(to text: String, in conversation: String) -> AsyncThrowingStream<String, Error>
     func approve(_ choice: String, in conversation: String)
+    /// The person picked an answer to a bot's question. True when the question took it (it was still waiting and the
+    /// answer is one of its options); a second answer is refused. Sources without questions keep the default (false).
+    func answer(_ option: String, toQuestion messageID: String, in conversation: String) -> Bool
     func appendReply(_ message: WatchMessage, in conversation: String)
     func markRead(_ botID: String)
     /// Ask the gateway again after it didn't answer (Try Again). True when it answered.
@@ -259,6 +264,23 @@ extension WatchConversationSource {
     ]
 
     init() {}
+
+    /// DEBUG `-WatchDemoScreen question` and the tests: Scout's chat ends with a question to answer
+    /// (`trailQuestion`). Not in the other demo screens, so their chats stay as they were (a waiting question blocks
+    /// sending, as an approval does).
+    init(asking: Bool) {
+        if asking { conversations["scout", default: []].append(Self.trailQuestion) }
+    }
+
+    /// A made-up `clarify`: three short answers and one that takes two lines.
+    static let trailQuestion = WatchMessage(
+        id: "trail-question", isUser: false, text: "Which trail should I plan for?",
+        question: WatchQuestion(options: [
+            "The shorter loop",
+            "The ridge path to the viewpoint",
+            "The long lakeside trail, with a picnic stop halfway round",
+            "Surprise me"
+        ]))
 
     /// Atlas's chat holds `longHistory` made-up messages and is read like a gateway's: the newest 30 when it opens,
     /// 30 older ones each time the person scrolls to the top, never more than 200 (`WatchHistory`), let go on close.
@@ -381,6 +403,15 @@ extension WatchConversationSource {
         conversations[conversation]?[index].approval = false
         conversations[conversation]?[index].text = "Demo decision: \(choice). Nothing was run."
         reread(conversation)
+    }
+    /// The demo keeps the answer on the watch: nothing is sent. A question takes one answer, one of its own.
+    func answer(_ option: String, toQuestion messageID: String, in conversation: String) -> Bool {
+        guard let index = conversations[conversation]?.firstIndex(where: { $0.id == messageID }),
+              let question = conversations[conversation]?[index].question,
+              !question.isAnswered, question.accepts(option) else { return false }
+        conversations[conversation]?[index].question?.answer = option
+        reread(conversation)
+        return true
     }
     func markRead(_ botID: String) {
         guard let index = bots.firstIndex(where: { $0.id == botID }) else { return }

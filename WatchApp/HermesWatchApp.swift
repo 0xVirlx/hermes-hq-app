@@ -154,6 +154,7 @@ private struct WatchRootView: View {
                 guard path.isEmpty, let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) else { return }
                 switch screen {
                 case .approval: path = [.init(bot: "nova", conversation: "nova", title: "Nova")]
+                case .question: path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
                 case .thread: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas"), .init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
                 case .working, .streaming:
                     path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
@@ -347,6 +348,7 @@ private struct WatchChatView: View {
             .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
             // The card becomes a taller receipt: keep it clear of the bottom bar.
             .onChange(of: store.pendingApproval(in: route.conversation) == nil) { scrollRequest += 1 }
+            .onChange(of: store.pendingQuestion(in: route.conversation) == nil) { scrollRequest += 1 }
             .onChange(of: store.messages(in: route.conversation).last?.text) {
                 // Follow a reply while it is being written.
                 if store.working.contains(route.conversation) { scrollRequest += 1 }
@@ -373,6 +375,15 @@ private struct WatchChatView: View {
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
         } message: { Text("Open this chat in Hermes HQ on your iPhone. This demo does not transfer content.") }
+        .watchQuestionSheet($presentation, question: store.latestQuestion(in: route.conversation)) {
+            store.answer($0, toQuestion: store.latestQuestion(in: route.conversation)?.id ?? "", in: route.conversation)
+        }
+        .sheet(isPresented: Binding(
+            get: { presentation == .approvalMore && store.pendingApproval(in: route.conversation) != nil },
+            set: { if !$0 && presentation == .approvalMore { presentation = .none } }
+        )) {
+            WatchApprovalMoreSheet(decide: decide)
+        }
         .sheet(isPresented: Binding(
             get: { presentation.isApprovalSheet && store.pendingApproval(in: route.conversation) != nil },
             set: { if !$0 && presentation.isApprovalSheet { presentation = .none } }
@@ -519,7 +530,17 @@ private struct WatchChatView: View {
             Text(message.text).font(.caption2).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center)
                 .accessibilityIdentifier("watch.note")
-        } else if message.approval { approvalCard(message).padding(.trailing, 0) } else { bubble(message) }
+        } else if message.approval {
+            switch store.local.approvalStyle {
+            case .card: approvalCard(message)
+            case .inline:
+                WatchInlineApproval(message: message, decide: decide, more: { presentation = .approvalMore })
+            }
+        } else if message.question != nil {
+            WatchQuestionEntry(message: message, style: store.local.questionStyle, open: { presentation = .questionSheet },
+                               answer: { store.answer($0, toQuestion: message.id, in: route.conversation) },
+                               settled: { scrollRequest += 1 })
+        } else { bubble(message) }
     }
 
     private func bubble(_ message: WatchMessage) -> some View {
@@ -677,12 +698,26 @@ private struct WatchCornerIcon: View {
     }
 }
 
-/// The watch's own settings. One for now: who turns speech into words.
+/// The watch's own settings: inline requests, auto-send after silence, who turns speech into words.
 private struct WatchSettingsView: View {
     let store: WatchStore
 
     var body: some View {
         List {
+            Section {
+                Toggle("Inline Approvals", isOn: Binding(get: { store.local.approvals }, set: store.setInlineApprovals))
+                    .accessibilityIdentifier("watch.settings.inlineApprovals")
+                Toggle("Inline Questions", isOn: Binding(get: { store.local.questions }, set: store.setInlineQuestions))
+                    .accessibilityIdentifier("watch.settings.inlineQuestions")
+            } footer: {
+                Text("Off: a card that opens the request full screen.")
+            }
+            Section {
+                Toggle("Auto-Send After Silence", isOn: Binding(get: { store.local.autoSend }, set: store.setAutoSend))
+                    .accessibilityIdentifier("watch.settings.autoSend")
+            } footer: {
+                Text("Off: a dictation is sent only with Send; X throws it away.")
+            }
             Section {
                 Picker("Dictation", selection: Binding(get: { store.dictation }, set: { store.chooseDictation($0) })) {
                     ForEach(WatchDictationSource.allCases, id: \.self) { source in

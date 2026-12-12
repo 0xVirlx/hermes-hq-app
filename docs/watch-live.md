@@ -61,6 +61,11 @@ own port and key), not on the gateway the iPhone signs in to. So:
 - **Approvals**: requests reach clients over the WebSocket only, and the HTTP answer route
   (`POST /api/plugins/hermes-hq-push/approvals/{id}`) needs the action token that comes in a push. The live watch
   shows no approval cards yet; the demo keeps its card and sheet.
+- **Questions** (the bot's `clarify`): the watch has the card, sheet and inline views (`WatchQuestion`, `WatchApp/WatchQuestionViews.swift`,
+  `WatchInlineViews.swift`), but a live gateway sends a question and takes its answer only over the WebSocket, which a
+  watch app can't open. So `LiveWatchConversationSource` has no questions and `answer(_:toQuestion:in:)` returns false.
+  TODO: they will arrive through the Hermes HQ plugin (like the push approvals' action token); until then only the demo
+  (`-WatchDemoScreen question`) shows them.
 
 ## Screens
 

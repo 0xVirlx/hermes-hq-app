@@ -34,6 +34,7 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Chat | `.working` | `working.png` | First delta → streaming; task error/cancellation → idle |
 | Chat | `.streaming` | `streaming.png` | End → idle; error/cancellation → idle |
 | Chat | `.awaitingApproval` | `approval-card.png`, `approval-dismissed.png` | The chat shows only the compact approval card. A decision made in the sheet → idle (`approval-resolved.png`); closing the sheet leaves this state; no demo expiry |
+| Chat | `.awaitingAnswer` | `question-card-49.png` | The bot's question (`WatchMessage.question`, `asksQuestion`) waits for an answer; Send and the microphone are off, as with an approval. An answer from the card's sheet or inline → `idle`; closing the sheet leaves it waiting. Demo only (`-WatchDemoScreen question`); a live gateway sends questions over the WebSocket only |
 | Dictation | `WatchDictation.Phase.idle` | `chat-reading.png` | Mic starts capture; initialization-only baseline |
 | Dictation | `.listening` | `dict-listening.png` | Silence, manual Send, Cancel or Back |
 | Dictation | `.countingDown` | `dict-countdown.png` | More speech resets; two seconds of silence auto-sends; Send / Cancel / Back |
@@ -46,6 +47,8 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Presentation | `.approvalSheet` | `approval-sheet.png` (top), `approval-sheet-buttons.png` (scrolled to Run / Reject / More…) | Run, Reject, More…, close (X) / system dismissal. Full-screen system `.sheet` without the chat bar |
 | Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet, which stays up |
 | Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet |
+| Presentation | `.questionSheet` | `question-sheet-49.png`, `question-sheet-40.png` | Answer frames (a tap sends at once, the chosen frame breaks apart, then the sheet closes), own answer, close (X). Inline Questions off |
+| Presentation | `.approvalMore` | `inline-approval-more-49.png` | Inline Approvals' "…": Allow for This Chat, Always Allow (confirmation), close (X) |
 | Presentation | `.phoneHint` | `phone-hint.png` | OK / system dismissal; no transfer is performed |
 | Navigation | `.settings` | `settings-49.png`, `settings-40.png`, `settings-picker-49.png`, `settings-chosen-49.png` | Back to `bots`. One row: Dictation (system `Picker`, `.navigationLink` style: Hermes / Apple Watch) and a footer saying where the value came from |
 | Dictation setting | `WatchDictationChoice.winner == .phone` | `settings-49.png` | The iPhone's value (`WatchHandoff.dictation`), Apple Watch when none came yet |
