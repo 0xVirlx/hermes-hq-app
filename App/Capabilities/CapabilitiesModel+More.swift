@@ -251,9 +251,14 @@ extension CapabilitiesModel {
     }
 
     var shownPlugins: [PluginInfo] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (plugins ?? []).filter { plugin in
-            q.isEmpty || [plugin.name, plugin.description].contains { $0.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let words = query.split(whereSeparator: \.isWhitespace)
+        guard let plugins, !words.isEmpty else { return plugins ?? [] }
+        // As in the Marketplace, every word must match. Keep the bot's order and the original rows.
+        return plugins.filter { plugin in
+            let fields = [plugin.title, plugin.name, plugin.catalogName ?? "", plugin.description]
+            return words.allSatisfy { word in
+                fields.contains { $0.localizedStandardContains(word) }
+            }
         }
     }
 

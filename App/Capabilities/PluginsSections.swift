@@ -12,77 +12,56 @@ struct PluginsSections: View {
     var body: some View {
         if let plugins = model.plugins {
             let shown = model.shownPlugins
-            if plugins.isEmpty, model.pluginNotice == nil {
-                // [find-plugins] No plugins yet: say so in the list, with Find Plugins under it to pick one (as Connectors
-                // does), rather than the centred empty state with only Install from Git (stress test 2026-10-28 #90).
-                if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
-                        // [plugin-rows] Owner 2026-11-10: one line; the heading above names the bot.
-                        Text(model.readOnly ? "\(model.botName) has no plugins." : "None yet. Pick one below to add it.")
-                            .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, dp(4))
-                            .accessibilityIdentifier("plugins.empty")
-                        if !model.readOnly {
-                            Button {
-                                router.push(PluginInstallController(model: model, router: router))
-                            } label: {
-                                Label("Install from Git…", systemImage: "plus")
-                            }
-                            .accessibilityIdentifier("plugins.install")
-                            .hqMacPushButton(leading: true)   // [macpass-settings r2] the Mac's push button, as Add Gateway…
-                            .hqMacSettingsControl()
-                        }
-                    } header: { HQSectionLabel {
-                        Text("Plugins for \(model.botName)")
-                    } } footer: { HQSectionFooter {
-                        Text("Plugins add tools, memory, models and more. Changes take effect after your gateway restarts.")
-                    } }
+            let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let noMatches = !query.isEmpty && shown.isEmpty
+            updateAllSection
+            Section {
+                if let notice = model.pluginNotice {
+                    NoticeRow(text: notice, symbol: "info.circle.fill", tint: Color.hqTint,
+                              action: noticeActionTitle, run: noticeAction, close: { model.pluginNotice = nil; model.pluginNoticeAction = nil })
+                        .accessibilityIdentifier("plugins.notice")
                 }
-                PluginFindSection(model: model, router: router)
-            } else if shown.isEmpty, model.pluginNotice == nil, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                // [find-plugins] A search none of the bot's plugins answers: only the catalog's matches, as Connectors.
-                PluginFindSection(model: model, router: router)
-            } else {
-                updateAllSection
-                Section {
-                    if let notice = model.pluginNotice {
-                        NoticeRow(text: notice, symbol: "info.circle.fill", tint: Color.hqTint,
-                                  action: noticeActionTitle, run: noticeAction, close: { model.pluginNotice = nil; model.pluginNoticeAction = nil })
-                            .accessibilityIdentifier("plugins.notice")
+                if noMatches {
+                    Text("No installed plugins match “\(query)”.")
+                        .foregroundStyle(Color.hqLabel2).padding(.vertical, dp(4))
+                        .accessibilityIdentifier("plugins.no-results")
+                } else if plugins.isEmpty {
+                    Text(model.readOnly ? "\(model.botName) has no plugins." : "None yet. Pick one below to add it.")
+                        .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, dp(4))
+                        .accessibilityIdentifier("plugins.empty")
+                }
+                ForEach(shown) { plugin in
+                    PluginRow(plugin: plugin, busy: model.pluginBusy.contains(plugin.name), readOnly: model.readOnly,
+                              updateAvailable: PluginUpdateReminder.shared.showsUpdate(profile: model.profile, plugin: plugin),
+                              warnings: model.pluginWarnings[plugin.name] ?? [],
+                              toggle: { model.setPlugin(plugin, enabled: $0) },
+                              open: { router.push(PluginPageController(model: model, plugin: plugin, router: router)) },
+                              page: model.dashboardPage(for: plugin),
+                              openPage: { PluginPagesSection.open($0, model: model, router: router) })
+                    if plugin.isKanban { kanban }
+                }
+                if !model.readOnly, !noMatches {
+                    Button {
+                        router.push(PluginInstallController(model: model, router: router))
+                    } label: {
+                        Label("Install from Git…", systemImage: "plus")
                     }
-                    if plugins.isEmpty {
-                        Text("No plugins for \(model.botName).").foregroundStyle(Color.hqLabel2).padding(.vertical, dp(12))
-                    } else if shown.isEmpty {
-                        Text("No Results for “\(model.query)”").foregroundStyle(Color.hqLabel2).padding(.vertical, dp(12))
+                    .accessibilityIdentifier("plugins.install")
+                    .hqMacPushButton(leading: true)   // [macpass-settings r2] the Mac's push button, as Add Gateway…
+                    .hqMacSettingsControl()
+                }
+            } header: { HQSectionLabel {
+                Text("Plugins for \(model.botName)")
+            } } footer: {
+                if !noMatches {
+                    HQSectionFooter {
+                        Text(plugins.isEmpty ? "Plugins add tools, memory, models and more. Changes take effect after your gateway restarts." : "Plugin changes take effect after your gateway restarts.")
                     }
-                    ForEach(shown) { plugin in
-                        PluginRow(plugin: plugin, busy: model.pluginBusy.contains(plugin.name), readOnly: model.readOnly,
-                                  updateAvailable: PluginUpdateReminder.shared.showsUpdate(profile: model.profile, plugin: plugin),
-                                  warnings: model.pluginWarnings[plugin.name] ?? [],
-                                  toggle: { model.setPlugin(plugin, enabled: $0) },
-                                  open: { router.push(PluginPageController(model: model, plugin: plugin, router: router)) },
-                                  page: model.dashboardPage(for: plugin),
-                                  openPage: { PluginPagesSection.open($0, model: model, router: router) })
-                        if plugin.isKanban { kanban }
-                    }
-                    if !model.readOnly {
-                        Button {
-                            router.push(PluginInstallController(model: model, router: router))
-                        } label: {
-                            Label("Install from Git…", systemImage: "plus")
-                        }
-                        .accessibilityIdentifier("plugins.install")
-                        .hqMacPushButton(leading: true)   // [macpass-settings r2] the Mac's push button, as Add Gateway…
-                        .hqMacSettingsControl()
-                    }
-                } header: { HQSectionLabel {
-                    Text("Plugins for \(model.botName)")
-                } } footer: { HQSectionFooter {
-                    Text(plugins.isEmpty && !model.readOnly ? "Find one below, or install one from Git." : "Plugin changes take effect after your gateway restarts.")
-                } }
-                PluginFindSection(model: model, router: router)
+                }
             }
+            PluginFindSection(model: model, router: router)
         } else if model.pluginsUnavailable {
             Section {
                 Text("This gateway’s Hermes is too old to manage plugins here. Update Hermes on \(HostWord.updateTarget).")
