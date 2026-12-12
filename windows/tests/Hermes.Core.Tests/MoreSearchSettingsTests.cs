@@ -86,7 +86,7 @@ public class MoreSearchSettingsTests
     [Theory]
     [InlineData("export", new string[0])]
     [InlineData("import", new[] { "more:import-sessions" })]
-    [InlineData("factory", new string[0])]
+    [InlineData("factory", new[] { "app:theme" })]
     [InlineData("backup", new string[0])]
     [InlineData("reset", new[] { "app:sound" })]   // Sound's "preset", as the Mac's substring match finds it
     public void NoFileActionRows(string query, string[] ids)
@@ -124,6 +124,12 @@ public class MoreSearchSettingsTests
     [InlineData("verbose", "app:detailed-log", "about:detailed-log")]
     [InlineData("tapback", "app:message-reactions", "row:message-reactions")]
     [InlineData("rose pine", "app:theme", "theme")]
+    [InlineData("Haze", "app:theme", "theme")]
+    [InlineData("Haze Light", "app:theme", "theme")]
+    [InlineData("Haze Dark", "app:theme", "theme")]
+    [InlineData("Factory", "app:theme", "theme")]
+    [InlineData("Factory Light", "app:theme", "theme")]
+    [InlineData("Factory Dark", "app:theme", "theme")]
     public void APickedRowOpensItsTargetInSettings(string query, string id, string target)
     {
         var row = SettingsGroup(query)!.Rows[0];

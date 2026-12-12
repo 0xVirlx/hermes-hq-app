@@ -73,7 +73,7 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
         // (owner 2026-11-16) is the app's own too, beside Nous whose blue it keeps.
         #expect(SkinCatalog.all.map(\.id) == ["nous", "portal", "paper", "github", "catppuccin", "everforest", "solarized", "rose-pine",
                                                "nous-alt", "codex", "notion", "vercel", "night-owl",
-                                               "midnight", "ember", "mono", "slate", "cyberpunk", "lobster", "ios"])
+                                               "midnight", "ember", "mono", "slate", "cyberpunk", "lobster", "factory-dark", "ios"])
         #expect(SkinCatalog.skin("midnight")?.description == "Deep blue-violet with cool accents")
         #expect(SkinCatalog.skin("ios")?.label == "iOS System")
         #expect(SkinCatalog.skin("ios")?.description == "iOS colors, true black in dark, system blue")
@@ -215,6 +215,37 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
         }
     }
 
+    @Test func hazeKeepsItsStoredIDAndFollowsAppearanceInBothLooks() throws {
+        let skin = try #require(SkinCatalog.skin("factory-dark", on: .hermes))
+        #expect(skin.label == "Haze" && skin.onlyModeTag == nil)
+        #expect(!skin.light.rendersDark && skin.dark?.rendersDark == true)
+        #expect(skin.light.mutedForeground.contrast(with: skin.light.accent) >= 4.5)
+        #expect(SkinCatalog.skin(skin.id, on: .openClaw) == nil)
+        let suite = defaults()
+        suite.set("factory-dark", forKey: "hqn.theme.skin")
+        #expect(ThemeStore(defaults: suite).load().skin == skin)
+        for desktop in [false, true] {
+            #expect(SkinCatalog.offered(in: ThemeState(desktopLook: desktop)).contains(skin))
+            let set = ThemeResolver.resolve(ThemeState(skinID: skin.id, desktopLook: desktop))
+            #expect(set.forcedDark == nil && set.light != set.dark)
+            #expect(set.light.syntax != nil && set.dark.syntax != nil && set.light.syntax != set.dark.syntax)
+            #expect(set.macSidebarPalette(dark: false)?.frame == RGBA(hex: 0xEFEDF5))
+            #expect(set.macSidebarPalette(dark: false)?.selection == RGBA(hex: 0xE5DFFB))
+            #expect(set.macSidebarPalette(dark: true)?.frame == RGBA(hex: 0x15141A))
+            #expect(set.macSidebarPalette(dark: true)?.selection == RGBA(hex: 0x2C293E))
+            if !desktop {
+                #expect(set.light.page == RGBA(hex: 0xF8F7FB))
+                #expect(set.light.sidebar == RGBA(hex: 0xEFEDF5))
+                #expect(set.light.cellPressed == RGBA(hex: 0xE5DFFB))
+                #expect(set.light.tint == RGBA(hex: 0x6046B3))
+                #expect(set.dark.page == RGBA(hex: 0x1A191F))
+                #expect(set.dark.sidebar == RGBA(hex: 0x15141A))
+                #expect(set.dark.cellPressed == RGBA(hex: 0x2C293E))
+                #expect(set.dark.tint == RGBA(hex: 0xA99AF5))
+            }
+        }
+    }
+
     /// Every seed against the web app's own table, when the read-only reference is on this Mac.
     @Test func generatedSeedsEqualTheWebTable() throws {
         let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -223,7 +254,7 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
         #expect(text.contains("\"portal\": ("))
         #expect(text.contains("\"cyberpunk\": ("))
         #expect(text.contains("\"lobster\": ("))
-        #expect(text.components(separatedBy: "SkinSeeds(").count - 1 == 34, "14 skins with two palettes, 6 with one")
+        #expect(text.components(separatedBy: "SkinSeeds(").count - 1 == 36, "15 skins with two palettes, 6 with one")
     }
 }
 
@@ -534,7 +565,7 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
             let tile = SettingsRowLabel.tile(for: symbol)
             #expect(tile.colour != 0x8E8E93, "\(symbol) should have an intentional colored tile, not fallback grey")
         }
-        for skinID in ["everforest", "mono", "cyberpunk"] {
+        for skinID in ["everforest", "mono", "cyberpunk", "factory-dark"] {
             ThemeTable.$testSet.withValue(ThemeResolver.resolve(ThemeState(skinID: skinID))) {
                 #expect(Theme.inkIcons == .tiles, "\(skinID) uses harmonized skin-tinted row tiles")
             }
@@ -1351,7 +1382,8 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
     /// A search for what was on Theme's other tabs opens its own page.
     @Test func searchOpensThePageThatHoldsIt() {
         func find(_ words: String) -> [SettingsSearchEntry] { SettingsSearch.results(words, in: SettingsSearch.appRows) }
-        #expect(find("chat background").first?.target == .root("background:chats"))
+        // Send While Replying also matches “background work” in Chat. The exact page comes first and Theme stays out.
+        #expect(find("chat background").map(\.target) == [.root("background:chats"), .root(ChatSettingsRows.sendWhileBusy)])
         #expect(find("app background").first?.target == .root("background:app"))
         #expect(find("wallpaper").map(\.target).contains(.root("background:chats")))
         #expect(find("backgrounds").map(\.target).contains(.root("backgrounds")), "the page with both rows")
@@ -1362,7 +1394,6 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
             #expect(find("native").first?.target == .root("row:desktop-look"))
             #expect(find("desktop look").first?.target == .root("row:desktop-look"))   // legacy alias stays searchable
         }
-        #expect(find("chat background").count == 1, "Chat Background alone, not the Theme row too")
         #expect(find("skin").first?.target == .root("theme"), "the themes themselves")
         #expect(find("chat bubbles").first?.context == "Appearance" && find("app background").first?.context == "Backgrounds")
     }
@@ -2594,7 +2625,7 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
         #expect(row?.label == "UI Scale" && row?.target == .root("row:ui-scale"))
     }
 
-    /// [theme-audit] Locks in contrast and separation guarantees across every skin (20), mode, and look.
+    /// [theme-audit] Locks in contrast and separation guarantees across every skin, mode, and look.
     /// [portal] Portal (Nous and Hermes Portal in the Hermes Look) is the redesigned desktop app's own values, and four
     /// of its surface pairs are parted there by a line or a shadow, not by tone: the sidebar beside the stage, and in
     /// light the menus, the message bar and a page's cards. For those pairs only, the tone floor is replaced by the

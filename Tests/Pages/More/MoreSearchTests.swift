@@ -225,6 +225,19 @@ struct MoreSearchTests {
         #expect((group?.rows.count ?? 0) <= MoreSearch.limit)
     }
 
+    @Test func hazeAndItsFormerNamesFindTheSameThemePicker() {
+        let settings = SettingsSearch.index(side: .hermes)
+        #expect(SettingsSearch.results("Factory", in: settings).contains { $0.target == .root("theme") })
+        for query in ["Haze", "Haze Light", "Haze Dark", "Factory Light", "Factory Dark"] {
+            let groups = MoreSearch.results(query: query, pages: Self.pages, bots: [], sessions: [], settings: settings, actions: [])
+            #expect(groups.flatMap(\.rows).map(\.id) == ["app:theme"])
+            #expect(SettingsSearch.results(query, in: settings).map(\.target) == [.root("theme")])
+        }
+        let reset = SettingsSearch.results("factory reset", in: settings)
+        #expect(reset.contains { $0.target == .action("reset") })
+        #expect(!reset.contains { $0.target == .root("theme") })
+    }
+
     @Test func settingsResultsHaveUniqueIDsForSo() {
         let settings = SettingsSearch.index()
         let entries = SettingsSearch.results("so", in: settings)

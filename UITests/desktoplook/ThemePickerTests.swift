@@ -41,6 +41,34 @@ final class ThemePickerTests: XCTestCase {
         XCTAssertTrue(native.buttons["theme.skin.oc-dash"].wait(for: \.isSelected, toEqual: true, timeout: 12))
     }
 
+    @MainActor func testHazeFollowsAppearanceAfterRelaunchInTheHermesLook() {
+        let app = open("hermes", appearance: true)
+        let row = app.hqAppearance(app.buttons["settings.theme-row"])
+        XCTAssertTrue(row.isHittable)
+        row.tap()
+        let card = app.buttons["theme.skin.factory-dark"]
+        for _ in 0..<10 where !(card.exists && card.isHittable) { app.swipeUp() }
+        XCTAssertTrue(card.isHittable)
+        XCTAssertTrue(card.label.hasPrefix("Haze, "))
+        XCTAssertFalse(card.label.contains("Only"))
+        card.tap()
+        XCTAssertTrue(card.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        app.terminate()
+
+        let again = open("hermes", look: true, reset: false, appearance: true)
+        let saved = again.hqAppearance(again.buttons["settings.theme-row"])
+        XCTAssertTrue(saved.label.contains("Haze") || saved.value as? String == "Haze")
+        let appearance = again.hqAppearance(again.buttons["settings.appearance"])
+        for mode in ["Dark", "Light", "System"] {
+            appearance.tap()
+            let option = again.buttons[mode].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", mode), object: appearance)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        }
+    }
+
     @MainActor func testGridAtLargeScaleAndContourSwitch() {
         let claw = open("openclaw", scale: 150)
         let first = claw.buttons["theme.skin.oc-claw"]

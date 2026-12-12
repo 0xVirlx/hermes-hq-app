@@ -92,7 +92,8 @@ nonisolated enum SettingsSearch {
     /// backgrounds' words are their own rows', which open their own pages: a search never leads to a page without what
     /// was typed. The Desktop Look's row is only there where its controls are shown.
     /// [macpass-settings2] And each skin's own name ("rose pine", "midnight" found nothing).
-    static let themeKeywords = ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine", "high contrast", "light owl"]
+    static let themeKeywords = ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine",
+                                "high contrast", "light owl", "factory dark", "factory light"]
         + SkinCatalog.all.map { $0.label.lowercased() }
     /// [openclaw-themes] On OpenClaw's side the grid holds OpenClaw's themes, and no Hermes desktop app's rows.
     static let openClawThemeKeywords = ["theme", "skin", "colours", "colors", "openclaw themes", "accent", "accent color",

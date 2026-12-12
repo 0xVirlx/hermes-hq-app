@@ -90,7 +90,8 @@ public static class SettingsSearch
         target.StartsWith(ActionPrefix, StringComparison.Ordinal) && target.Length > ActionPrefix.Length ? target[ActionPrefix.Length..] : null;
 
     public static readonly string[] ThemeKeywords =
-        ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine", "high contrast"];
+        ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine", "high contrast",
+            "factory light", "factory dark"];
 
     /// Everything Settings has on Windows, as the Mac's index words it (e27566897, b446e2abf, dcf89ffb1, 517927687).
     public static IReadOnlyList<SettingsSearchEntry> Index { get; } =

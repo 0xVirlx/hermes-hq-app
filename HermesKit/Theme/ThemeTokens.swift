@@ -167,6 +167,14 @@ nonisolated struct ThemeSet: Sendable, Hashable {
 
     func tokens(dark wantsDark: Bool) -> ThemeTokens { wantsDark ? dark : light }
 
+    /// Haze pairs a darker window frame with a lavender selection in both looks.
+    /// Other skins keep the Mac's standard frame shading and selection rules.
+    func macSidebarPalette(dark: Bool) -> (frame: RGBA, selection: RGBA)? {
+        guard state.skinID == "factory-dark" else { return nil }
+        let palette = state.skin.seeds(dark: dark)
+        return (palette.sidebarBackground ?? palette.background, palette.accent)
+    }
+
     /// The tokens to draw with: iOS Increase Contrast turns the Desktop Look's High Contrast on.
     func tokens(dark wantsDark: Bool, increaseContrast: Bool) -> ThemeTokens {
         guard increaseContrast, let strong = wantsDark ? systemContrastDark : systemContrastLight else { return tokens(dark: wantsDark) }
