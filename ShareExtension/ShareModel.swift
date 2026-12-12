@@ -65,6 +65,7 @@ final class ShareModel {
         if let roster, let store {
             selection = ShareSheetState.selection(bots: bots, remembered: store.lastChoice(account: roster.account))
         }
+        guard !isBlocked else { return }
         let limit = limit
         loading = Task { [weak self, folder] in
             let loaded = await ShareItemLoader.load(inputs, into: folder, limit: limit, picture: { SharePictures.bitmap($0) })
@@ -133,7 +134,7 @@ final class ShareModel {
         failure = nil
         move(to: .sending(.connecting))
         let request = ShareRequest(bot: bot, message: message, shared: items.compactMap(\.sharedText),
-                                   attachments: items.compactMap(\.attachment), limit: limit)
+                                   attachments: items.compactMap(\.attachment), limit: limit, origin: .current())
         let keychain = keychain
         hold()
         sending = Task { [weak self] in

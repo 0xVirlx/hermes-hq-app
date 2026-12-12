@@ -189,7 +189,8 @@ extension WatchSync: WCSessionDelegate {
         let reply = UncheckedReply(replyHandler)
         Task { @MainActor in
             do {
-                _ = try await AskBotIntent.send(profile: relay.profile, name: relay.name, message: relay.text, wait: false)
+                _ = try await AskBotIntent.send(profile: relay.profile, name: relay.name, message: relay.text, wait: false,
+                                                 origin: relay.origin)
                 reply.call(WatchRelayMessage.reply(error: nil))
             } catch {
                 AppLog.note("watch", "relay not sent")
@@ -204,4 +205,9 @@ nonisolated private struct UncheckedReply: @unchecked Sendable {
     let handler: ([String: Any]) -> Void
     init(_ handler: @escaping ([String: Any]) -> Void) { self.handler = handler }
     func call(_ value: [String: Any]) { handler(value) }
+}
+
+extension WatchRelayMessage {
+    /// [1158] Where the message was written. `MessageOrigin` cleans the name and drops a generic one ("Apple Watch").
+    var origin: MessageOrigin { MessageOrigin(kind: .watch, name: deviceName) }
 }

@@ -9,6 +9,7 @@ import Foundation
 
 extension LiveChatSession {
     func discardQueued(_ id: String) {
+        if isServerQueueItem(id) { discardServerQueued(id); return }
         guard !steeringIds.contains(id) else { return }
         guard let index = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
         let item = queuedMessages.remove(at: index)
@@ -58,7 +59,8 @@ extension LiveChatSession {
         let old = queuedMessages[index]
         AppLog.trace("send", "queued \(AppLog.tag(id)) edited in place (\(index + 1) of \(queuedMessages.count))")
         queuedMessages[index] = QueuedMessage(id: old.id, text: text, attachments: old.attachments, memo: old.memo,
-                                              hidden: old.hidden, display: old.display)
+                                              hidden: old.hidden, display: old.display, queuedOffline: old.queuedOffline,
+                                              automation: old.automation, clientLabel: old.clientLabel, origin: .current())
         return true
     }
 
@@ -68,8 +70,10 @@ extension LiveChatSession {
         changes.markState()
         scheduleFlush()
         // The row may have reached the head while it was held (the reply ended): it, and the rows behind it, go now.
-        if !turn.busy { drainQueueHead() }
+        drainQueueHead()
     }
 
-    func isQueuedSending(_ id: String) -> Bool { steeringIds.contains(id) }
+    func isQueuedSending(_ id: String) -> Bool {
+        steeringIds.contains(id) || serverAdmissions.contains { $0.id == id && $0.steering }
+    }
 }
