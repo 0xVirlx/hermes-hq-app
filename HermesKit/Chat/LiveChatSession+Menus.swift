@@ -23,6 +23,8 @@ final class ChatMenusState {
     var runningPlaceholderAfter: Duration = .milliseconds(250)
     /// The chat's folder from `session.resume` / `session.info` (`cwd`): Files, Changes and Branch read it.
     var cwd: String?
+    /// [v1.0.2] The session's frozen terminal backend (`local`, `docker`, `ssh`, …) from `CanonicalSnapshotInfo`.
+    var terminalBackend: String?
     /// [threads] A thread of a bot's chat: its bar keeps the bot's face beside its own short title.
     var isThread = false
     /// Rewinds (Regenerate, Edit, Rewind to Here) whose send is in flight, by the send's local id.
@@ -122,9 +124,14 @@ extension LiveChatSession: ChatModelControlling {
             // [settings] The chat's folder became known or changed: the Files bar button follows (3x-settings §12).
             NotificationCenter.default.post(name: LiveChatSession.workingDirectoryChanged, object: self)
         }
+        var backendChanged = false
+        if let backend = info["terminal_backend"]?.nonEmptyString, backend != menus.terminalBackend {
+            menus.terminalBackend = backend
+            backendChanged = true
+        }
         if let yolo = info["yolo"]?.bool { state.yolo = yolo }
         if let mode = info["approval_mode"]?.nonEmptyString { state.approvalMode = mode.lowercased() }
-        guard state != menus.modelState else { return }
+        guard state != menus.modelState || backendChanged else { return }
         menus.modelState = state
         modelStateChanged()
     }
@@ -164,12 +171,16 @@ extension LiveChatSession: ChatModelControlling {
 
 extension LiveChatSession {
     var commandsCatalogKey: CommandsCatalogCache.Key {
-        CommandsCatalogCache.Key(account: account.id, scope: runtimeSessionId.map { "session:\($0)" } ?? "profile:\(profile)")
+        let session = account.isOpenClaw ? readSessionId ?? storedSessionId ?? runtimeSessionId : runtimeSessionId
+        return CommandsCatalogCache.Key(account: account.id, scope: session.map { "session:\($0)" } ?? "profile:\(profile)")
     }
 
     /// The newest catalog this account and profile has seen (typed commands resolve against it).
     var latestCommandsCatalog: CommandsCatalog? {
-        authorityCatalog(CommandsCatalogCache.shared.cached(commandsCatalogKey) ?? CommandsCatalogCache.shared.latest(account: account.id, profile: profile))
+        let cached = CommandsCatalogCache.shared.cached(commandsCatalogKey)
+        // OpenClaw may expose different skills in two sessions with the same agent.
+        if account.isOpenClaw { return authorityCatalog(cached) }
+        return authorityCatalog(cached ?? CommandsCatalogCache.shared.latest(account: account.id, profile: profile))
     }
 
     private func authorityCatalog(_ catalog: CommandsCatalog?) -> CommandsCatalog? {
@@ -182,10 +193,16 @@ extension LiveChatSession {
     /// profile's newest list answers if there is one (spec 1x §7.1: offline ☰ still opens with the cached list; a
     /// resumed chat's new runtime id or an hour-old entry doesn't empty it).
     func loadCommandsCatalog(fresh: Bool = false) async throws -> CommandsCatalog {
-        if !fresh, let cached = authorityCatalog(CommandsCatalogCache.shared.fresh(commandsCatalogKey)) { return cached }
+        let key = commandsCatalogKey
+        if !fresh, let cached = authorityCatalog(CommandsCatalogCache.shared.fresh(key)) { return cached }
         let fallback = latestCommandsCatalog
         if connection != .ready, let fallback { return fallback }
         do {
+            if account.isOpenClaw {
+                let catalog = try await openClawCommands()
+                CommandsCatalogCache.shared.store(catalog, for: key, profile: profile)
+                return catalog
+            }
             let result = try await sessionCall("commands.catalog", timeout: .seconds(30), runtime: .optional) { _ in [:] }
             guard result.object != nil else { throw MenusError("Hermes sent its list of commands in a shape this app doesn't read.") }
             let catalog = authorityCatalog(CommandsCatalog(json: result))!
@@ -194,6 +211,11 @@ extension LiveChatSession {
         } catch {
             if error is CancellationError { throw error }
             if let fallback { return fallback }
+            if account.isOpenClaw {
+                var local = CommandsCatalog()
+                local.openClaw = OpenClawCommands([])
+                return local
+            }
             throw error
         }
     }

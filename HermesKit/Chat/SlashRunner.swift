@@ -143,6 +143,18 @@ extension LiveChatSession: ChatSlashRunning {
             return
         }
         let shown: String? = recordInput ? "/\(name)" : nil
+        // Keep HQ's navigation and side-chat actions. Other OpenClaw text commands are
+        // real chat sends, including skills and /status, /think, /reasoning and /usage.
+        // A same-named Hermes action could otherwise change an unrelated setting.
+        if client.account.isOpenClaw {
+            switch name {
+            case "btw", "side", "new", "clear", "reset", "stop", "help", "commands", "title": break
+            case "model" where arg.isEmpty, "compact" where arg.isEmpty, "compress" where arg.isEmpty: break
+            default:
+                send(command)
+                return
+            }
+        }
         var catalog = latestCommandsCatalog
         if ModelMutation.isAuthority(client) {
             // Local controls (especially Stop) must not wait for command discovery.
@@ -193,7 +205,7 @@ extension LiveChatSession: ChatSlashRunning {
             let targetKey = readSessionId ?? storedSessionId ?? runtimeSessionId ?? ""
             NotificationCenter.default.post(
                 name: Notification.Name("hq.openClaw.openSideChat"),
-                object: nil,
+                object: client,
                 userInfo: [
                     "sessionKey": targetKey,
                     "title": title,
@@ -364,6 +376,11 @@ extension LiveChatSession: ChatSlashRunning {
 
     /// The Stop button's own path for the turn, then `process.stop` (spec 1x §8.2).
     private func slashStop(_ out: SlashOutput) async {
+        if client.account.isOpenClaw {
+            if isRunning { stop(); out.finish("Stop requested.") }
+            else { out.finish("There’s no reply to stop.") }
+            return
+        }
         var lines: [String] = []
         if isRunning {
             stop()
