@@ -167,6 +167,20 @@ nonisolated enum WatchMessageFormatter {
     func markRead(_ botID: String)
 }
 
+/// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.
+@MainActor final class NoGatewayWatchConversationSource: WatchConversationSource {
+    let environmentName = ""
+    let bots: [WatchBot] = []
+    func messages(in conversation: String) -> [WatchMessage] { [] }
+    func send(_ text: String, in conversation: String) {}
+    func reply(to text: String, in conversation: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
+    }
+    func approve(_ choice: String, in conversation: String) {}
+    func appendReply(_ message: WatchMessage, in conversation: String) {}
+    func markRead(_ botID: String) {}
+}
+
 @MainActor final class DemoWatchConversationSource: WatchConversationSource {
     let environmentName = "Demo"
     private(set) var bots: [WatchBot] = [

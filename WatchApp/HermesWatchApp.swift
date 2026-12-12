@@ -2,7 +2,7 @@ import SwiftUI
 import WatchKit
 
 @main struct HermesWatchApp: App {
-    @State private var store = WatchStore()
+    @State private var store = WatchStore.launch()
 
     var body: some Scene {
         WindowGroup {
@@ -97,12 +97,22 @@ private struct WatchRootView: View {
     let store: WatchStore
     @State private var path: [WatchRoute] = []
     private var navigationState: WatchRoute { path.last ?? .bots }
-    @State private var appState: WatchAppState = .bots
-    private var signedOut: Binding<Bool> {
-        Binding(get: { appState == .signedOut }, set: { appState = $0 ? .signedOut : .bots })
-    }
 
     var body: some View {
+        Group {
+            if let notice = store.appState.notice {
+                WatchNoticeView(notice: notice)
+            } else {
+                botsList
+            }
+        }
+        .onOpenURL { url in
+            guard url.scheme == "hermeshq-watch", url.host == "bots" else { return }
+            if navigationState != .bots { path = [] }
+        }
+    }
+
+    private var botsList: some View {
         NavigationStack(path: $path) {
             ScrollView {
                 LazyVStack(spacing: 10) {
@@ -114,9 +124,6 @@ private struct WatchRootView: View {
                         .accessibilityLabel(bot.unread > 0 ? "\(bot.name), \(bot.unread) unread" : bot.name)
                         .accessibilityIdentifier("watch.bot.\(bot.id)")
                     }
-                    Button("Sign-in preview") { appState = .signedOut }
-                        .buttonStyle(.glass).buttonBorderShape(.capsule)
-                        .accessibilityIdentifier("watch.signin")
                 }
             }
             // The environment (account or gateway) sits on the clock's row, on the left.
@@ -130,25 +137,17 @@ private struct WatchRootView: View {
             .navigationDestination(for: WatchRoute.self) { route in
                 WatchChatView(store: store, route: route) { path.append($0) }
             }
-            .sheet(isPresented: signedOut) { WatchSignInView() }
-            .onOpenURL { url in
-                guard url.scheme == "hermeshq-watch", url.host == "bots" else { return }
-                appState = .bots
-                if navigationState != .bots { path = [] }
-            }
             #if DEBUG
             .onAppear {
-                let arguments = ProcessInfo.processInfo.arguments
-                guard let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1), path.isEmpty else { return }
-                switch arguments[flag + 1] {
-                case "signin": appState = .signedOut
-                case "approval": path = [.init(bot: "nova", conversation: "nova", title: "Nova")]
-                case "thread": path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas"), .init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
-                case "working", "streaming":
+                guard path.isEmpty, let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) else { return }
+                switch screen {
+                case .approval: path = [.init(bot: "nova", conversation: "nova", title: "Nova")]
+                case .thread: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas"), .init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
+                case .working, .streaming:
                     path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
                     store.startReply(to: "A short plan", in: "scout")
-                case "chat", "details": path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
-                default: break
+                case .chat, .details: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
+                case .bots, .empty, .emptySSH: break
                 }
             }
             #endif
@@ -156,20 +155,30 @@ private struct WatchRootView: View {
     }
 }
 
-private struct WatchSignInView: View {
-    @Environment(\.dismiss) private var dismiss
+/// Full screen in place of the bots list when there is no gateway the watch can use. Not a sheet: no buttons, no
+/// title. It fits the smallest watch without scrolling; only a large text size falls back to a scrolling column.
+private struct WatchNoticeView: View {
+    let notice: WatchNotice
+
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                Image(systemName: "iphone.and.arrow.forward").font(.largeTitle).foregroundStyle(.tint)
-                Text("Sign in on iPhone").font(.headline)
-                Text("Open Hermes HQ on your iPhone to sign in.")
-                    .multilineTextAlignment(.center)
-                Text("Account transfer is not available in this demo.")
-                    .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("Done") { dismiss() }.buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(WatchPalette.strong)
-            }.padding(.horizontal, 8)
-        }.navigationTitle("Sign In")
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 6) {
+            Image(systemName: notice.symbol).font(.title2).foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text(notice.title).font(.headline).multilineTextAlignment(.center)
+                .accessibilityIdentifier("watch.notice.title")
+            Text(notice.message).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .accessibilityIdentifier("watch.notice.message")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -268,14 +277,11 @@ private struct WatchChatView: View {
             .onAppear {
                 store.markRead(route.conversation)
                 #if DEBUG
-                let arguments = ProcessInfo.processInfo.arguments
-                if let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1) {
-                    let screen = arguments[flag + 1]
-                    if screen == "details" || screen == "working" || screen == "streaming" {
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(500))
-                            reader.scrollTo(screen == "details" ? "details" : "bottom", anchor: screen == "details" ? .top : .bottom)
-                        }
+                if let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments),
+                   screen == .details || screen == .working || screen == .streaming {
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        reader.scrollTo(screen == .details ? "details" : "bottom", anchor: screen == .details ? .top : .bottom)
                     }
                 }
                 #endif

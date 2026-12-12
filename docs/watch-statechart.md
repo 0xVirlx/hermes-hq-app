@@ -4,12 +4,13 @@ This is the **phase-one offline demo**, not an authentication/transport state ma
 
 Code key:
 
-- **States**: `HermesKit/Watch/WatchState.swift` — `WatchAppState`, `WatchChatState`, `WatchChatPresentation` (with `isApprovalSheet`, `dismissing(_:)`), `WatchScrollState`, `WatchApprovalChoice`.
-- **UI**: `WatchApp/HermesWatchApp.swift` — `WatchRootView`, `WatchRoute`, `WatchChatView`, `WatchSignInView`, `WatchBotTile`, `WatchAvatarView`. All buttons, bubbles, pills and the bottom bar use Liquid Glass (`.buttonStyle(.glass)` / `.glassProminent`, `.glassEffect`, `GlassEffectContainer`).
-- **Chat**: `WatchApp/WatchStore.swift` — `WatchStore`.
+- **States**: `HermesKit/Watch/WatchState.swift` — `WatchAppState` (with `notice`, `launch(gateways:)`), `WatchGatewayRoute`, `WatchNotice`, `WatchChatState`, `WatchChatPresentation` (with `isApprovalSheet`, `dismissing(_:)`), `WatchScrollState`, `WatchApprovalChoice`.
+- **UI**: `WatchApp/HermesWatchApp.swift` — `WatchRootView`, `WatchNoticeView`, `WatchRoute`, `WatchChatView`, `WatchBotTile`, `WatchAvatarView`. All buttons, bubbles, pills and the bottom bar use Liquid Glass (`.buttonStyle(.glass)` / `.glassProminent`, `.glassEffect`, `GlassEffectContainer`).
+- **Chat**: `WatchApp/WatchStore.swift` — `WatchStore` (with `appState`, `launch(arguments:)`).
+- **DEBUG seam**: `WatchApp/WatchDemoScreen.swift` — `WatchDemoScreen` (`-WatchDemoScreen <screen>`, compiled out of Release).
 - **Dictation**: `WatchApp/WatchDictationController.swift` — `WatchDictation`, `WatchDictation.Phase`.
 - **Audio abstraction**: `HermesKit/Watch/WatchDictation.swift` — `WatchDictationEngine`, `DemoWatchDictationEngine`, `WatchSilenceCountdown`.
-- **Fixtures**: `HermesKit/Watch/WatchConversation.swift` — `DemoWatchConversationSource` (environment name "Demo", bots with bundled `WatchAvatar.asset` images), `WatchMessageFormatter.displayMarkdown` (hides unclosed markers while streaming).
+- **Fixtures**: `HermesKit/Watch/WatchConversation.swift` — `DemoWatchConversationSource` (environment name "Demo", bots with bundled `WatchAvatar.asset` images), `NoGatewayWatchConversationSource` (no bots, nothing to send to), `WatchMessageFormatter.displayMarkdown` (hides unclosed markers while streaming).
 - **Launcher**: `WatchComplication/HermesWatchComplication.swift` — `HermesWatchComplication`, `OpenHQProvider`.
 
 Screenshot names refer to the local acceptance evidence, not resources committed to this public repository. All content is invented. A screenshot proves the visible state, not the physical microphone, haptics, a network request or real sign-in.
@@ -18,8 +19,9 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 
 | Region | Enum state | Screenshot | Exit / terminal status |
 | --- | --- | --- | --- |
-| Application | `WatchAppState.bots` | `bots.png` (environment name "Demo" top-left, in the clock's row) | Sign-in preview, navigation, or relaunch; not terminal |
-| Application | `.signedOut` | `signin.png` | Done / system close returns to the **demo**, not a successful sign-in; real account transfer is deliberately absent |
+| Application | `WatchAppState.bots` | `bots.png` (environment name "Demo" top-left, in the clock's row) | Navigation or relaunch; not terminal |
+| Application | `.noGateway` | `empty.png` (49 mm), `empty-40.png` (40 mm) | Full screen, not a sheet: `iphone` symbol, "Add a gateway on iPhone", one sentence; no buttons, no title, fits without scrolling. A plain launch starts here until the iPhone hands a gateway over (transfer not built yet, so today it is **quiescent**) |
+| Application | `.sshOnly` | `empty-ssh.png`, `empty-ssh-40.png` | Same screen, sentence "This gateway connects through SSH on your iPhone, so it can't be used on Apple Watch."; leaves when a usable gateway arrives (transfer not built yet) |
 | Navigation | `WatchRoute.bots` | `bots.png`, `bots-scrolled.png` | Tap a bot; represented by `path.isEmpty`, projected by `WatchRootView.navigationState` |
 | Navigation | `.chat(bot:conversation:title:)` | `chat-reading.png`, `chat-bottom.png`, `chat-table.png`, `chat-code.png`, `media-thread-link.png`, `new-chat.png` | Back, thread, New Chat (toolbar), launcher URL |
 | Navigation | `.thread(bot:conversation:title:)` | `thread.png`, `thread-reply.png` | Back, New Chat (toolbar), launcher URL |
@@ -51,18 +53,20 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 
 | State → event → state | Code file and symbol | Effect / guard |
 | --- | --- | --- |
-| not initialized → launch → `bots` + route `bots` | UI — `WatchRootView.appState`, `.path`, `.navigationState` | Demo source, empty path; no account lookup |
-| app `bots` → Sign-in preview → `signedOut` | UI — `WatchRootView.body` | Opens sign-in preview sheet |
-| `signedOut` → Done / system close → `bots` | UI — `WatchSignInView.body`, `WatchRootView.signedOut` binding | Preview dismissal only; no auth success implied |
+| not initialized → plain launch → `noGateway` | Chat — `WatchStore.launch(arguments:)`; States — `WatchAppState.launch(gateways: [])` | `NoGatewayWatchConversationSource`; `WatchRootView.body` shows `WatchNoticeView` instead of the `NavigationStack` |
+| gateways from the iPhone → first screen: none → `noGateway`; only `sshOnPhone` → `sshOnly`; any `direct` → `bots` | States — `WatchAppState.launch(gateways:)` | Pure, unit-tested. **Not wired yet**: nothing hands gateways over (no WatchConnectivity transfer), so a running app never leaves `noGateway` today |
+| `noGateway` / `sshOnly` → tap anywhere, crown → same | UI — `WatchNoticeView` | No buttons and no navigation title by design; a large text size falls back to a scrolling column (`ViewThatFits`) |
+| `noGateway` / `sshOnly` → launcher URL → same | UI — `WatchRootView.body.onOpenURL` | Only empties the path; the notice stays |
+| launch → DEBUG `empty` → `noGateway`; DEBUG `emptySSH` → `sshOnly` | DEBUG seam — `WatchDemoScreen.appState`; Chat — `WatchStore.launch(arguments:)` | Demo source behind the notice; nothing pushed |
+| launch → DEBUG `bots` / any chat screen → `bots` + route `bots` | DEBUG seam — `WatchDemoScreen`; UI — `WatchRootView.botsList` | Demo source, empty path; the old `signin` value is unknown now and launches like a plain launch |
 | route `bots` → bot row tap → `chat(botID,title)` | UI — `WatchRootView.body` NavigationLink | Opens that bot's main fixture chat, not a thread or a new chat |
 | route `chat` → Thread line tap → `thread(threadID,title)` | UI — `WatchChatView.messageView(_:)`, root destination's `open` closure | Appends thread route; reuses renderer and its separate source conversation |
 | route `thread` → Back → previous `chat` | UI — `WatchRootView.body` NavigationStack binding | System pops path; `WatchChatView.onDisappear` cancels dictation |
 | route `chat` → Back → preceding route or `bots` | UI — `WatchRootView.body` NavigationStack binding | A New Chat can be stacked on another chat/thread; Back restores that predecessor |
 | route `chat` or `thread` → New Chat (top-right toolbar button, `topBarTrailing`) → new `chat` | UI — `WatchChatView.body` `.toolbar` item `watch.newchat`, root `open` closure | New UUID-qualified **in-memory** conversation; same bot (`WatchRoute.bot`) so the same avatar; no gateway session. There is no chat menu and no avatar action any more |
-| app / route `*` → valid launcher URL → app `bots`, route `bots` | UI — `WatchRootView.body.onOpenURL` | Requires scheme `hermeshq-watch`, host `bots`; closes preview and empties path |
+| app / route `*` → valid launcher URL → route `bots` (app state unchanged) | UI — `WatchRootView.body.onOpenURL` | Requires scheme `hermeshq-watch`, host `bots`; empties the path |
 | app / route `*` → unrelated URL → same | UI — `WatchRootView.body.onOpenURL` | Guard rejects it |
-| app / route `*` → process relaunch → `bots` / `bots` | UI — `HermesWatchApp`, `WatchRootView` initial state | Demo data resets; no persistence |
-| launch → DEBUG `signin` → `signedOut` | UI — `WatchRootView.body.onAppear` | Capture seam, compiled out in Release |
+| app / route `*` → process relaunch → plain launch (`noGateway`) | UI — `HermesWatchApp`, `WatchStore.launch(arguments:)` | Nothing persisted; with a DEBUG screen argument the demo data resets |
 | launch → DEBUG `chat` / `details` → `chat(atlas)` | UI — `WatchRootView.body.onAppear` | `details` also requests real message scrolling |
 | launch → DEBUG `thread` → `chat(atlas)` then `thread(weekend-thread)` | UI — `WatchRootView.body.onAppear` | Actual navigation destination, not a separate screenshot view |
 | launch → DEBUG `approval` → `chat(nova)` + awaiting approval | UI — `WatchRootView.body.onAppear`; Chat — `state(in:)` | Existing fixture request |

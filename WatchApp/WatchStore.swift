@@ -4,6 +4,8 @@ import WatchKit
 @MainActor @Observable final class WatchStore {
     private let source: any WatchConversationSource
     private(set) var revision = 0
+    /// The first screen: the bots list, or a notice in its place.
+    private(set) var appState: WatchAppState
     private(set) var chatStates: [String: WatchChatState] = [:]
     var working: Set<String> { Set(chatStates.filter { $0.value.isBusy }.keys) }
 
@@ -14,7 +16,21 @@ import WatchKit
     }
     private var replies: [String: Task<Void, Never>] = [:]
 
-    init(source: any WatchConversationSource = DemoWatchConversationSource()) { self.source = source }
+    init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots) {
+        self.source = source
+        self.appState = appState
+    }
+
+    /// The store a launch starts with. The watch has no sign-in of its own: until the iPhone hands a gateway over,
+    /// there is none, and the notice says where to add one. DEBUG `-WatchDemoScreen` runs the demo fixtures instead.
+    static func launch(arguments: [String] = ProcessInfo.processInfo.arguments) -> WatchStore {
+        #if DEBUG
+        if let screen = WatchDemoScreen(arguments: arguments) {
+            return WatchStore(source: DemoWatchConversationSource(), appState: screen.appState)
+        }
+        #endif
+        return WatchStore(source: NoGatewayWatchConversationSource(), appState: .launch(gateways: []))
+    }
 
     var environmentName: String { source.environmentName }
     var bots: [WatchBot] {
