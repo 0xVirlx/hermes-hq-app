@@ -395,7 +395,7 @@ private struct WatchChatView: View {
         Group {
             ScrollView {
                 // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 7) {
                     historyRow
                     ForEach(store.messages(in: route.conversation)) { message in
                         messageView(message)
@@ -406,7 +406,7 @@ private struct WatchChatView: View {
                             Spacer(minLength: 20)
                             Group {
                                 if dictation.phase == .transcribing {
-                                    Text("Transcribing…").font(.body)
+                                    Text("Transcribing…").font(.footnote)
                                 } else {
                                     // What the microphone heard, newest on the right; still while the countdown runs.
                                     HStack(spacing: 3) {
@@ -743,29 +743,23 @@ private struct WatchChatView: View {
     }
 
     private func bubble(_ message: WatchMessage) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if message.isUser {
-                Text("You").font(.caption2.bold()).foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 5) {
-                    WatchAvatarView(bot: bot, name: route.title, size: 18)
-                    Text(route.title).font(.caption2.bold()).foregroundStyle(.secondary)
-                }
-            }
-            ForEach(Array(WatchMessageFormatter.blocks(message.text).enumerated()), id: \.offset) { _, block in
+        VStack(alignment: .leading, spacing: 5) {
+            // No author line: the bubble's side and tint say who wrote it; VoiceOver hears the name.
+            ForEach(Array(WatchMessageFormatter.blocks(message.text).enumerated()), id: \.offset) { index, block in
                 switch block {
                 case .text(let text):
                     let shown = WatchMessageFormatter.displayMarkdown(text)
                     Text((try? AttributedString(markdown: shown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(shown))
-                        .font(.body).fixedSize(horizontal: false, vertical: true)
+                        .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel(index == 0 ? "\(message.isUser ? "You" : route.title): \(shown)" : shown)
                 case .onPhone(let kind):
                     Button { phoneHint = true } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Label(kind, systemImage: kind == "Code" ? "chevron.left.forwardslash.chevron.right" : "tablecells")
-                                .font(.caption)
-                            Text("Show on iPhone").font(.caption2)
+                                .font(.caption2)
+                            Text("Show on iPhone").font(.system(.caption2).weight(.regular)).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 14))
+                    }.buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 12)).controlSize(.small)
                 }
             }
             ForEach(message.attachments, id: \.self) { attachment in
@@ -782,17 +776,17 @@ private struct WatchChatView: View {
                 Button {
                     open(.init(bot: route.bot, conversation: thread, title: route.title, isThread: true))
                 } label: {
-                    Text("Thread · \(message.replies) replies").font(.caption).frame(maxWidth: .infinity)
+                    Text("Thread · \(message.replies) replies").font(.caption2).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glass).buttonBorderShape(.capsule)
+                .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.small)
                 .accessibilityIdentifier("watch.thread")
             }
         }
         .buttonBorderShape(.capsule)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .glassEffect(message.isUser ? .regular.tint(WatchPalette.strong.opacity(0.8)) : .regular, in: RoundedRectangle(cornerRadius: 18))
-        .padding(message.isUser ? .leading : .trailing, 14)
+        .padding(8)
+        .glassEffect(message.isUser ? .regular.tint(WatchPalette.strong.opacity(0.8)) : .regular, in: RoundedRectangle(cornerRadius: 14))
+        .padding(message.isUser ? .leading : .trailing, 12)
     }
 
     /// Keyboard (opens the system text input at once) in the leading corner, the bot's face in the centre, the
