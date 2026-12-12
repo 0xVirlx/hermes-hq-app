@@ -256,6 +256,8 @@ private struct WatchChatView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("\(route.isThread ? "Thread" : "Main chat") · \(store.environmentName)")
                         .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityLabel("\(route.title), \(route.isThread ? "thread" : "main chat"), \(store.environmentName)")
+                        .accessibilityAddTraits(.isHeader)
                     historyRow
                     ForEach(store.messages(in: route.conversation)) { message in
                         messageView(message)
@@ -369,7 +371,8 @@ private struct WatchChatView: View {
                 if scrollState == .atEnd { scrollRequest += 1 }
             }
         }
-        .navigationTitle(route.title)
+        // No navigation title: a bot's name can be long and the bar keeps only Back. The name stays for VoiceOver
+        // (the portrait in the bar and the header line below).
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
         } message: { Text("Open this chat in Hermes HQ on your iPhone. This demo does not transfer content.") }
