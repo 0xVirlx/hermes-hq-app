@@ -141,6 +141,26 @@ import UIKit
         #expect(SettingsCategory.accounts.title == "Accounts & Keys")
     }
 
+    #if targetEnvironment(macCatalyst)
+    @Test func sidebarMenusLinkToSettingsWithoutSwitchingBotLayouts() {
+        func titles(in menu: UIMenu) -> [String] {
+            menu.children.flatMap { element -> [String] in
+                if let submenu = element as? UIMenu { return titles(in: submenu) }
+                return [element.title]
+            }
+        }
+        for menu in [SidebarEditing.spaceMenu(), SidebarEditing.rowMenu(for: .main(.sessions))] {
+            let actions = titles(in: menu)
+            #expect(!actions.contains("Bots in Sidebar"))
+            #expect(actions.contains("Sidebar Settings…"))
+            #expect(actions.contains("Plan Usage"))
+        }
+        let sidebar = SettingsSearch.results("Sidebar", in: SettingsSearch.index())
+        #expect(sidebar.first?.target == .root("tab-order"))
+        #expect(SettingsDestination.section(forRootID: "tab-order") == .appearance)
+    }
+    #endif
+
     @Test func navigatorCategoriesMatchNewHomes() {
         for id in ["vault", "providers", "keys", "billing"] {
             #expect(SettingsNavigator.category(of: id) == .accounts, "\(id)")

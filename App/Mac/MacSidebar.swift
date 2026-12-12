@@ -23,7 +23,9 @@ final class MacSidebar: UIView {
     /// width is kept across launches (in points at 100 %, so UI Scale still grows it), and a window too narrow for it
     /// squeezes it back toward `narrowestOpen` before anything folds.
     static var openWidth: CGFloat {
-        let wanted = openDragWidth ?? (savedOpenWidth * uiScale).rounded()
+        fittedOpenWidth(openDragWidth ?? (savedOpenWidth * uiScale).rounded())
+    }
+    private static func fittedOpenWidth(_ wanted: CGFloat) -> CGFloat {
         let room = windowWidth > 0 ? windowWidth - PaneLayout.minWidth : .greatestFiniteMagnitude
         return max(narrowestOpen, min(wanted, widestOpen, room))
     }
@@ -64,7 +66,7 @@ final class MacSidebar: UIView {
     /// The open sidebar's width while its edge is dragged (nil otherwise).
     private(set) static var openDragWidth: CGFloat?
     /// The window's width at the last layout pass (0 before the first).
-    private static var windowWidth: CGFloat = 0
+    private(set) static var windowWidth: CGFloat = 0
     /// [mac] Stress test 2026-10-28 #64: the sidebar's own scale, the UI Scale percent alone. Through `HQFont.scale` it
     /// took each look's Mac base too (× 1.3 / × 1.15), so it was 248 pt wide in one look and 238 in the other, with
     /// 59 pt rows and ~20 pt names where a Mac sidebar has 28–32 pt rows and 13 pt names. Now both looks match.
@@ -130,12 +132,8 @@ final class MacSidebar: UIView {
     /// [rail-names] The rail's width while its edge is dragged (nil otherwise): it follows the pointer, then settles.
     private(set) static var railDragWidth: CGFloat?
     static let collapsedKey = "HQMacSidebarCollapsed"
-    /// [bots-place] Owner 2026-11-18 (the Mac UX review): "I don't like having the bots visible with the sessions visible
-    /// … now I have 2 paths to do a thing and have to make a subconscious choice every time I move my cursor to that
-    /// side of the app". Then: "an option inside the app to have your bot faces in the sidebar or have them in an icon
-    /// where you open them up into the first panel where the sessions are now". On (as it was, and unless turned off):
-    /// the bots are in the sidebar. Off: Bots is a row above Sessions, and its list opens beside the sidebar as
-    /// Sessions' does, so one list shows at a time. Held here for the launch, as the fold is (`storedCollapsed`).
+    /// [bots-place] The slim rail defaults to a Bots button that opens the list beside the sidebar.
+    /// Turning on Bots in Sidebar puts the list in the sidebar itself. This choice survives updates.
     static let botsInSidebarKey = "HQMacBotsInSidebar"
     static let botsInSidebarChanged = Notification.Name("HQMacBotsInSidebarChanged")
     private static var storedBotsInSidebar: Bool = { _ = didMigrateSlimRailDefaults; return UserDefaults.standard.bool(forKey: botsInSidebarKey) }()
@@ -434,7 +432,7 @@ final class MacSidebar: UIView {
     /// The rows' and the toggle's gap from the strip's edges.
     static var contentInset: CGFloat { inset }
     private let toggle = UIButton(type: .system).hqPad()
-    /// [mac-sidebar] The foot's +: Add to Sidebar ▸ and Sidebar Settings…, the menu a right click on the sidebar gives.
+    /// The + button at the foot opens the list of destinations to add.
     private let addButton = UIButton(type: .system).hqPad()
     private var addTrailing: NSLayoutConstraint!
     private var addSize: [NSLayoutConstraint] = []
@@ -786,8 +784,7 @@ final class MacSidebar: UIView {
                 MainActor.assumeIsolated { self?.botsChanged() }
             }
         }
-        // [bots-place] Bots in Sidebar flipped (Settings › Sidebar, the sidebar's own menu): the rows again, and the
-        // Bots list comes beside the sidebar or folds back into it.
+        // Rebuild both columns when Bots in Sidebar changes in Settings › Appearance › Sidebar.
         sceneTokens.append(NotificationCenter.default.addObserver(forName: Self.botsInSidebarChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -820,8 +817,7 @@ final class MacSidebar: UIView {
         })
         SidebarUsageStore.shared.attach(tabs.services)
         #if DEBUG
-        // `-HQDebugBotsInSidebarFlip <s>`: Bots in Sidebar flips that many seconds after the sidebar is made, as the
-        // menu's item does (pair it with `-HQDebugMacShots <name> -HQDebugMacShotsWait <more s>` for the picture after).
+        // `-HQDebugBotsInSidebarFlip <s>` simulates changing the Settings switch after the sidebar is made.
         let flip = UserDefaults.standard.double(forKey: "HQDebugBotsInSidebarFlip")
         if flip > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + flip) { Self.botsInSidebar.toggle() } }
         #endif
@@ -2064,13 +2060,14 @@ final class MacSidebar: UIView {
     @objc private func railDragged(_ pan: UIPanGestureRecognizer) {
         // Open, every state of the drag is the open sidebar's (Mac 915 sent all but the first to the rail's code
         // below, which rebuilt the sidebar on each move: the drag all but froze, owner 2026-11-09).
-        guard Self.isCollapsed else { return openDragged(pan) }
+        let travel = (pan as? MacGripPan)?.travel(in: self) ?? pan.translation(in: self)
+        let moved = effectiveUserInterfaceLayoutDirection == .rightToLeft ? -travel.x : travel.x
+        guard Self.isCollapsed else { return openDragged(pan.state, moved: moved) }
         let compact = Self.compactRailWidth, named = Self.namedRailWidth
         switch pan.state {
         case .began:
             railDragStart = Self.railWidth
         case .changed:
-            let moved = ((pan as? MacGripPan)?.travel(in: self).x ?? pan.translation(in: self).x) * (effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1)   // [rest-hands 2026-11-17]
             let width = min(max(railDragStart + moved, compact - 12), named + 16)
             Self.railDragWidth = width
             MacWindow.cursor("resizeLeftRightCursor")
@@ -2094,27 +2091,26 @@ final class MacSidebar: UIView {
 
     /// [sidebar-width] The open sidebar's edge follows the pointer between its narrowest and widest; let go, the width
     /// is kept. A double click puts the usual width back.
-    private func openDragged(_ pan: UIPanGestureRecognizer) {
-        switch pan.state {
+    func openDragged(_ state: UIGestureRecognizer.State, moved: CGFloat) {
+        switch state {
         case .began:
             railDragStart = Self.openWidth
         case .changed:
-            let moved = ((pan as? MacGripPan)?.travel(in: self).x ?? pan.translation(in: self).x) * (effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1)   // [rest-hands 2026-11-17]
-            Self.openDragWidth = min(max(railDragStart + moved, Self.narrowestOpen), Self.widestOpen)
+            Self.openDragWidth = railDragStart + moved
             MacWindow.cursor("resizeLeftRightCursor")
             superview?.setNeedsLayout()
             superview?.layoutIfNeeded()
         default:
-            let moved = ((pan as? MacGripPan)?.travel(in: self).x ?? pan.translation(in: self).x) * (effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1)
             let asked = railDragStart + moved
             Self.openDragWidth = nil
             MacWindow.cursor("arrowCursor")
-            if pan.state == .ended, asked <= Self.narrowestOpen - MacPaneDivider.collapseOvershoot {
+            if state == .ended, asked <= Self.narrowestOpen - MacPaneDivider.collapseOvershoot {
                 toggleCollapsed()
                 return
             }
-            if pan.state == .ended {
-                Self.savedOpenWidth = Self.openWidth / max(Self.uiScale, 0.01)   // as the window let it be
+            if state == .ended {
+                // After clearing the live drag, openWidth reads the previous preference.
+                Self.savedOpenWidth = Self.fittedOpenWidth(asked) / max(Self.uiScale, 0.01)
                 AppLog.note("mac", "sidebar width \(Int(Self.openWidth))")
             }
             superview?.setNeedsLayout()
