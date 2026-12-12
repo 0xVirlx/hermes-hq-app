@@ -4,7 +4,7 @@ import Foundation
 nonisolated enum WatchDictationEvent: Equatable, Sendable {
     /// Speech, with its level (0…1) for the waveform.
     case speech(Double)
-    /// Quiet after speech, for this long: two seconds of it send the words.
+    /// Quiet after speech, for this long: `WatchSilenceCountdown.total` seconds of it send the words.
     case silence(TimeInterval)
     /// Nothing said yet, with the level (0…1): the waveform moves, nothing counts down.
     case waiting(Double)
@@ -30,6 +30,10 @@ extension WatchDictationEngine {
 }
 
 @MainActor struct DemoWatchDictationEngine: WatchDictationEngine {
+    /// Auto-Send After Silence off: the quiet after the simulated words goes on (up to the longest take) and nothing
+    /// is sent until the person taps Send.
+    var autoSend = true
+
     func events() -> AsyncStream<WatchDictationEvent> {
         AsyncStream { continuation in
             let task = Task {
@@ -38,7 +42,8 @@ extension WatchDictationEngine {
                         try await Task.sleep(for: .milliseconds(100))
                         continuation.yield(.speech(0.35 + abs(sin(Double(tick))) * 0.6))
                     }
-                    for _ in 0..<22 {
+                    // Enough quiet for the grace period and the ring, a little more; or as long as a take may last.
+                    for _ in 0..<(autoSend ? Int((WatchSilenceCountdown.total + 0.5) * 10) : 600) {
                         try await Task.sleep(for: .milliseconds(100))
                         continuation.yield(.silence(0.1))
                     }
@@ -54,16 +59,61 @@ extension WatchDictationEngine {
     }
 }
 
+/// The quiet after the words, as the ring around Send shows it. Pure: the events (a tenth of a second each) say how
+/// long it has been quiet; the wall times only draw the ring smoothly between them.
+///
+/// The first `grace` seconds of quiet (a breath, a pause between words) fill nothing. Then the ring fills in
+/// `fill` seconds, evenly, and `total` seconds of quiet send the take. Speech empties the ring in `resetDuration`
+/// (it runs back, it doesn't jump).
 nonisolated struct WatchSilenceCountdown: Equatable, Sendable {
+    static let grace: TimeInterval = 1.5
+    static let fill: TimeInterval = 2.5
+    static let total: TimeInterval = grace + fill
+    static let resetDuration: TimeInterval = 0.2
+
     private(set) var silence: TimeInterval = 0
-    var progress: Double { min(1, max(0, silence / 2)) }
-    var shouldSend: Bool { silence >= 2 - 0.0001 }
-    mutating func apply(_ event: WatchDictationEvent) {
+    /// When the quiet began (the first quiet event's start); nil while there is speech or nothing counts yet.
+    private(set) var startedAt: Date?
+    /// A reset in progress: the ring's fill when speech came back, and when.
+    private var resetFrom = 0.0
+    private var resetAt: Date?
+
+    /// The ring's fill by the events alone (0...1), as of the last one.
+    var progress: Double { min(1, max(0, (silence - Self.grace) / Self.fill)) }
+    var shouldSend: Bool { silence >= Self.total - 0.0001 }
+
+    mutating func apply(_ event: WatchDictationEvent, at now: Date = .now) {
         switch event {
-        case .speech, .waiting, .noSpeech: silence = 0
-        case .silence(let seconds): silence += max(0, seconds)
+        case .speech, .waiting, .noSpeech:
+            if startedAt != nil {
+                resetFrom = progress(at: now)
+                resetAt = resetFrom > 0 ? now : nil
+            }
+            silence = 0
+            startedAt = nil
+        case .silence(let seconds):
+            if startedAt == nil {
+                startedAt = now.addingTimeInterval(-max(0, seconds))
+                resetAt = nil
+            }
+            silence += max(0, seconds)
         }
     }
+
+    /// The ring's fill at a moment, for drawing every frame: it follows the clock from when the quiet began, so it
+    /// grows evenly, not in a step per reading; after speech it runs back to empty.
+    func progress(at date: Date) -> Double {
+        if let startedAt {
+            return min(1, max(0, (date.timeIntervalSince(startedAt) - Self.grace) / Self.fill))
+        }
+        if let resetAt, resetFrom > 0 {
+            return max(0, resetFrom * (1 - date.timeIntervalSince(resetAt) / Self.resetDuration))
+        }
+        return 0
+    }
+
+    /// The ring is drawn (or still emptying) at this moment.
+    func isActive(at date: Date) -> Bool { progress(at: date) > 0 }
 }
 
 /// Speech or quiet from the microphone's level (`AVAudioRecorder.averagePower`, dBFS), a reading at a time. Pure, so
@@ -71,12 +121,16 @@ nonisolated struct WatchSilenceCountdown: Equatable, Sendable {
 ///
 /// The quiet level of the room is followed (`floor`): it starts at the first reading (taken right after the tap,
 /// before anyone speaks), goes down at once and up slowly while it is quiet. A reading counts as speech when it is
-/// `margin` dB above it and above `minimumSpeech`, so steady noise (a fan, traffic) is not speech. Until the first
-/// speech nothing counts down (the person may still be thinking); after `noSpeechLimit` without speech the take ends.
+/// `margin` dB above it and above `minimumSpeech`, so steady noise (a fan, traffic) is not speech, and it takes
+/// `speechReadings` readings in a row. Until the first speech nothing counts down (the person may still be
+/// thinking); after `noSpeechLimit` without speech the take ends.
 nonisolated struct WatchSilenceDetector: Equatable, Sendable {
     static let margin = 12.0
     static let minimumSpeech = -45.0
     static let noSpeechLimit: TimeInterval = 8
+    /// Readings in a row above the speech level before it counts as speech: one loud reading (a tap on the table, a
+    /// cough, a door) is not a word and doesn't empty the ring.
+    static let speechReadings = 2
     /// How fast the quiet level may rise while quiet (dB a second): a fan turning on doesn't count as speech for long.
     static let floorRise = 2.0
 
@@ -84,6 +138,7 @@ nonisolated struct WatchSilenceDetector: Equatable, Sendable {
     private(set) var heardSpeech = false
     private(set) var waited: TimeInterval = 0
     private var ended = false
+    private var speechRun = 0
 
     /// dBFS → 0…1 for the waveform: -50 dB and below is flat, -10 dB and above is full.
     static func level(_ decibels: Double) -> Double {
@@ -101,10 +156,12 @@ nonisolated struct WatchSilenceDetector: Equatable, Sendable {
         }
         let isSpeech = db >= max(quiet + Self.margin, Self.minimumSpeech)
         if db < quiet { floor = db } else if !isSpeech { floor = min(db, quiet + Self.floorRise * seconds) }
-        if isSpeech {
+        speechRun = isSpeech ? speechRun + 1 : 0
+        if isSpeech && speechRun >= Self.speechReadings {
             heardSpeech = true
             return .speech(level)
         }
+        // A single loud reading counts as the quiet it was (or the waiting, before the first word).
         if heardSpeech { return .silence(seconds) }
         return wait(level, seconds)
     }

@@ -277,7 +277,7 @@ private struct WatchChatView: View {
                                     }
                                     .frame(height: 32)
                                     .animation(.linear(duration: 0.1), value: dictation.levels)
-                                    .accessibilityLabel(dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
+                                    .accessibilityLabel(store.local.autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
                                 }
                             }
                             .padding(12)
@@ -641,7 +641,8 @@ private struct WatchChatView: View {
         } else if dictation.phase.showsComposer {
             // Hermes dictation: the watch records, Hermes transcribes, the words go as a message.
             Button {
-                dictation.start(engine: store.dictationEngine(for: route.conversation)) { text in
+                dictation.start(engine: store.dictationEngine(for: route.conversation, autoSend: store.local.autoSend),
+                                autoSend: store.local.autoSend) { text in
                     store.send(text, in: route.conversation)
                     scrollRequest += 1
                 }
@@ -652,12 +653,18 @@ private struct WatchChatView: View {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
                 .overlay {
-                    Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
-                        .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90)).padding(-2)
+                    // Drawn from the clock, every frame: the ring fills evenly (not a step per microphone reading)
+                    // and runs back to empty when speech returns. Not at all with Auto-Send After Silence off.
+                    if store.local.autoSend {
+                        TimelineView(.animation(paused: !dictation.phase.isCapturing)) { timeline in
+                            Circle().trim(from: 0, to: dictation.countdown.progress(at: timeline.date))
+                                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                .rotationEffect(.degrees(-90)).padding(-2)
+                        }
+                    }
                 }
                 .accessibilityLabel("Send dictation")
-                .accessibilityValue("Silence countdown \(Int(dictation.countdown.progress * 100)) percent")
+                .accessibilityValue(store.local.autoSend ? "Silence countdown \(Int(dictation.countdown.progress * 100)) percent" : "")
                 .accessibilityIdentifier("watch.dictation.send")
                 .disabled(dictation.phase == .transcribing)
         }

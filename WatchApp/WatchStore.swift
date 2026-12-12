@@ -87,11 +87,11 @@ import WatchKit
     var dictation: WatchDictationSource { dictationChoice.effective }
 
     /// The recorder for Hermes dictation in this chat: the demo simulates it; a gateway transcribes a real take.
-    func dictationEngine(for conversation: String) -> any WatchDictationEngine {
+    func dictationEngine(for conversation: String, autoSend: Bool = true) -> any WatchDictationEngine {
         #if DEBUG
         if let failing = FailingDemoDictationEngine.from(ProcessInfo.processInfo.arguments) { return failing }
         #endif
-        if source is DemoWatchConversationSource { return DemoWatchDictationEngine() }
+        if source is DemoWatchConversationSource { return DemoWatchDictationEngine(autoSend: autoSend) }
         let source = source
         return RecordingWatchDictationEngine(
             transcribe: { audio, mime in try await source.transcribe(audio, mime: mime, in: conversation) },

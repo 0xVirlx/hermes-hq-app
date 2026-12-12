@@ -21,7 +21,9 @@ import Observation
     private var generation = 0
     private var send: ((String) -> Void)?
 
-    func start(engine: any WatchDictationEngine, send: @escaping (String) -> Void) {
+    /// `autoSend`: quiet after the words fills the ring and sends the take (Settings › Auto-Send After Silence). Off:
+    /// no ring and no sending by silence; only Send sends, and the longest take ends it as it does.
+    func start(engine: any WatchDictationEngine, autoSend: Bool = true, send: @escaping (String) -> Void) {
         cancel()
         failure = nil
         self.engine = engine
@@ -39,18 +41,18 @@ import Observation
             guard let self, self.generation == token, !Task.isCancelled else { return }
             for await event in engine.events() {
                 guard self.generation == token, self.phase.isCapturing, !Task.isCancelled else { return }
-                self.countdown.apply(event)
+                if autoSend { self.countdown.apply(event) }
                 switch event {
                 case .speech(let level), .waiting(let level):
                     self.push(level)
                     self.phase = .listening
                 case .silence:
-                    self.phase = .countingDown
+                    self.phase = autoSend ? .countingDown : .listening
                 case .noSpeech:
                     self.fail(WatchDictationFailure.noSpeech, token: token)
                     return
                 }
-                if self.countdown.shouldSend { self.finish(); return }
+                if autoSend, self.countdown.shouldSend { self.finish(); return }
             }
             // The longest take ran out: what was said goes.
             if self.generation == token, self.phase.isCapturing { self.finish() }
