@@ -372,7 +372,7 @@ enum ChatSwipeLeft: String, CaseIterable, Identifiable {
     /// Short description shown under each choice in Settings › Chat.
     var subtitle: String {
         switch self {
-        case .chats: "Other chats with this bot"
+        case .chats: "This bot’s chats and projects"
         case .sideQuestion: "Ask a side question without interrupting"
         case .threads: "This chat's threads"
         case .browser: "Watch this chat's browser"
@@ -394,7 +394,7 @@ enum ChatSwipeLeft: String, CaseIterable, Identifiable {
     /// The edge tab's VoiceOver hint.
     var hint: String {
         switch self {
-        case .chats: "Shows this bot's other chats."
+        case .chats: "Shows this bot’s chats and projects."
         case .sideQuestion: "Asks a side question without interrupting this chat."
         case .threads: "Shows this chat's threads."
         case .browser: "Opens this chat's browser."

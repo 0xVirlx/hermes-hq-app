@@ -391,7 +391,9 @@ final class SessionStore {
     @ObservationIgnored var projectReads: Set<String> = []
     /// Bots whose projects wait their turn (at most `projectsWindow` asks in the air).
     @ObservationIgnored var projectQueue: [String] = []
-    /// The recents limit the last full read asked for (50, or 300 while a filter is on), and a deeper read owed.
+    /// Open bot chat drawers share the deeper page without changing the Sessions tab's filters.
+    @ObservationIgnored var botChatsDrawers: Set<ObjectIdentifier> = []
+    /// The recents limit the last full read asked for (50 or 300), and a deeper read owed.
     @ObservationIgnored private(set) var lastFullLimit = 0
     @ObservationIgnored var deepReadOwed = false
     // [/sessions-m9]
@@ -699,6 +701,7 @@ final class SessionStore {
         isRefreshing = false
         forceNextNotify = false
         chatFocused = false
+        botChatsDrawers.removeAll()
         startedRows.removeAll()                         // [#440]
         lastProbeMatchAt = nil
         latestQueue = []

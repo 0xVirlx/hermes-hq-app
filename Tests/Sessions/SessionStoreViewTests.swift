@@ -208,6 +208,50 @@ import Testing
         store.stop()
     }
 
+    @Test func botChatDrawersShareTheDeeperPageWithoutChangingFilters() async {
+        let client = BotsFakeGatewayClient()
+        client.onREST { _, _, query, _ in
+            let recent = Self.srow("recent", profile: "otto")
+            return Self.sidebar(Self.limit(query) == "300" ? [recent, Self.srow("older")] : [recent])
+        }
+        let store = makeStore(client)
+        defer { store.stop() }
+        #expect(await BotsTest.waitUntil { store.loadState == .ready })
+        #expect(store.sessions.map(\.id) == ["recent"])
+        let prefs = store.view
+        let first = NSObject(), second = NSObject()
+        store.setBotChatsDrawer(first, shown: true)
+        store.setBotChatsDrawer(first, shown: true)
+        store.setBotChatsDrawer(second, shown: true)
+        #expect(await BotsTest.waitUntil { !store.isRefreshing && store.sessions.contains { $0.id == "older" } })
+        #expect(reads(client, limit: "300") == 1)
+        #expect(store.view == prefs && store.botFilter == nil && store.statusChip == nil)
+        store.setBotChatsDrawer(first, shown: false)
+        store.setBotChatsDrawer(first, shown: false)
+        #expect(store.wantsDeepRead)
+        await store.refresh()
+        #expect(reads(client, limit: "300") == 2)
+        store.setBotChatsDrawer(second, shown: false)
+        #expect(!store.wantsDeepRead)
+        await store.refresh()
+        #expect(reads(client, limit: "50") == 2)
+        store.setBotFilter("ivy")
+        store.setBotChatsDrawer(first, shown: true)
+        store.setBotChatsDrawer(first, shown: false)
+        #expect(store.wantsDeepRead && store.botFilter == "ivy")
+        #expect(await BotsTest.waitUntil { !store.isRefreshing })
+        #expect(reads(client, limit: "300") == 3)
+    }
+
+    @Test func openClawDrawerDoesNotRequestADeeperPage() {
+        var account = GatewayAccount.botsTestAccount
+        account.engine = .openclaw
+        let store = SessionStore(client: BotsFakeGatewayClient(account: account), account: account,
+                                 cacheDirectory: BotsTest.tempDirectory(), timing: .fast, autoStart: false)
+        store.setBotChatsDrawer(NSObject(), shown: true)
+        #expect(!store.wantsDeepRead)
+    }
+
     // MARK: Mark All as Read (§5.6)
 
     @Test func markAllReadWritesFourAtATime() async throws {

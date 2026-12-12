@@ -283,7 +283,7 @@ struct ChatSections: View {
 
     private var swipeLeftSection: some View {
         Section {
-            ChatSwipeLeftPicker(revealed: revealed == ChatSettingsRows.swipeLeft)
+            ChatSwipeLeftPicker(revealed: revealed == ChatSettingsRows.swipeLeft, openClaw: model.isOpenClaw)
         } header: {
             HQSectionLabel { Text(SettingsSearch.swipeLeftLabel) }
         } footer: {
@@ -547,6 +547,7 @@ struct ChatSections: View {
 /// [swipe-left] Settings › Chat › Swipe Left in a Bot's Chat: native checkmark rows matching the rest of the page.
 struct ChatSwipeLeftPicker: View {
     var revealed = false
+    var openClaw = false
     @State private var chosen = ChatSwipeLeft.chosen
 
     var body: some View {
@@ -558,13 +559,14 @@ struct ChatSwipeLeftPicker: View {
 
     private func row(_ option: ChatSwipeLeft) -> some View {
         let selected = option == chosen
+        let subtitle = openClaw && option == .chats ? "Other chats with this bot" : option.subtitle
         return Button {
             Haptics.play(.selection)
             chosen = option
             ChatSwipeLeft.chosen = option
         } label: {
             HStack(spacing: dp(12)) {
-                SettingsRowLabel(title: option.title, systemImage: option.symbol, subtitle: option.subtitle)
+                SettingsRowLabel(title: option.title, systemImage: option.symbol, subtitle: subtitle)
                 Spacer(minLength: dp(8))
                 if selected {
                     Image(systemName: "checkmark")
@@ -580,7 +582,7 @@ struct ChatSwipeLeftPicker: View {
         .id(option == .chats ? ChatSettingsRows.swipeLeft : "swipe-left.\(option.rawValue)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(option.title)
-        .accessibilityHint(option.subtitle)
+        .accessibilityHint(subtitle)
         .accessibilityValue(selected ? "Selected" : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("settings.swipe-left.\(option.rawValue)")

@@ -178,7 +178,7 @@ def usage_of(sid):
 
 # session.create mints a live session; its row appears with the first prompt (tui_gateway contracts/sessions.py). Until then
 # it is in neither the lists nor the REST reads, and a resume answers from the live session alone.
-PENDING = {}
+PENDING = {}         # Chat's profile and optional project folder, kept through resume and the first write.
 PENDING_SEED = {}    # [threads] a pending chat's parent and seed rows, by its id
 def pending_sid(asked):
     for sid in PENDING:
@@ -631,7 +631,7 @@ def rpc(method, params):
         live = pending_sid(params.get('session_id'))
         if live:
             with lock:
-                add_session(live, PENDING[live], None, [], now())
+                add_session(live, title=None, messages=[], last_active=now(), **PENDING[live])
                 try: return resumed(live)
                 finally: SESSIONS.pop(live, None)
         sid = find_session(params.get('session_id')) or bot_chat_id(profile if profile in BOT_NAMES else 'default')
@@ -682,7 +682,8 @@ def rpc(method, params):
     if method == 'session.create':
         with lock:
             sid = f's-new-{sum(1 for k in SESSIONS if k.startswith("s-new-")) + len(PENDING) + 1}'
-            PENDING[sid] = profile
+            PENDING[sid] = {'profile': profile}
+            if params.get('cwd'): PENDING[sid]['cwd'] = params['cwd']
             # [threads] Hermes keeps a new chat's parent and its seed rows (tui_gateway `_create_session`,
             # `_coerce_seed_history`): user / assistant rows with words; "hidden" is the one display kind a client may give.
             seed = [{'role': m['role'], 'content': m.get('content') or m.get('text'),
@@ -697,7 +698,7 @@ def rpc(method, params):
         if not title: raise Fault(4021, 'title required')
         with lock:
             live = pending_sid(params.get('session_id'))
-            if live: add_session(live, PENDING.pop(live), title, [], now())
+            if live: add_session(live, title=title, messages=[], last_active=now(), **PENDING.pop(live))
             sid = find_session(params.get('session_id'))
             if not sid: raise Fault(4001, 'session not found')
             SESSIONS[sid]['title'] = title
@@ -708,7 +709,7 @@ def rpc(method, params):
             with lock:
                 made = PENDING_SEED.pop(live, None) or {}
                 seed = [{'id': i + 1, 'timestamp': now(), **m} for i, m in enumerate(made.get('seed') or [])]
-                add_session(live, PENDING.pop(live), None, seed, now())
+                add_session(live, title=None, messages=seed, last_active=now(), **PENDING.pop(live))
                 SESSIONS[live]['parent'] = made.get('parent')
                 SESSIONS[live]['seeded'] = bool(made.get('seeded'))
                 SESSIONS[live]['started_at'] = now()

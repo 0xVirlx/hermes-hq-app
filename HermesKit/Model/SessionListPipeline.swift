@@ -602,7 +602,9 @@ nonisolated enum SessionListPipeline {
                 let tail = homeLast && item.element.id == home && r != needsRank ? 1 : 0
                 return (tail, r, item.offset)
             }
-            out += groups.enumerated().sorted { sortKey($0) < sortKey($1) }.map(\.element)
+            // Ranking reads every chat in the project. Do that once per group, outside the sort comparisons.
+            let rankedGroups = groups.enumerated().map { (key: sortKey($0), group: $0.element) }
+            out += rankedGroups.sorted { $0.key < $1.key }.map(\.group)
         case .bot:
             // [manual-order] One group per bot, the bot with the newest chat first, then the user's order.
             var groups = bucketed(listedRest) { session in

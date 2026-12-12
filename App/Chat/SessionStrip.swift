@@ -165,11 +165,15 @@ nonisolated enum SessionStripRules {
 
     static func sameBot(_ a: String, _ b: String) -> Bool { (a.isEmpty ? "default" : a) == (b.isEmpty ? "default" : b) }
 
+    /// Shared by the bot list and the drawer's cross-bot project view.
+    static func isPhoneChat(_ chat: SessionSummary, hidden: Set<String>) -> Bool {
+        !chat.archived && SessionList.isVisible(chat) && !chat.title.hasPrefix("Task: ") && !hidden.contains(chat.id)
+    }
+
     /// The phone's list and count share this membership, independent of the Mac's existing list.
     static func phoneChats(bot: Bot?, sessions: [SessionSummary], profile: String, hidden: Set<String>) -> [SessionSummary] {
         sessions.filter {
-            sameBot($0.profile, profile) && !$0.archived && $0.id != bot?.canonicalSessionId
-                && SessionList.isVisible($0) && !$0.title.hasPrefix("Task: ") && !hidden.contains($0.id)
+            sameBot($0.profile, profile) && $0.id != bot?.canonicalSessionId && isPhoneChat($0, hidden: hidden)
         }.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
     }
 
@@ -391,14 +395,14 @@ extension SessionStripRules {
     }
 
     /// The sheet and its All count must use exactly the same membership as the phone strip.
-    static func phoneChats(app: AppModel, model: any ChatSessionModel) -> [SessionSummary] {
+    static func phoneChats(app: AppModel, model: any ChatSessionModel, hidden: Set<String>? = nil) -> [SessionSummary] {
         let profile = model.profile.isEmpty ? "default" : model.profile
         let current = (model as? LiveChatSession)?.storedSessionId
         return SessionStripRules.phoneChats(bot: app.botStore?.bot(named: profile), sessions: app.sessionsOutsideKeptProjects(keeping: current),
-                                            profile: profile, hidden: phoneHiddenChats(app: app))
+                                            profile: profile, hidden: hidden ?? phoneHiddenChats(app: app))
     }
 
-    private static func phoneHiddenChats(app: AppModel) -> Set<String> {
+    static func phoneHiddenChats(app: AppModel) -> Set<String> {
         var hidden: Set<String> = []
         for bot in app.bots { if let id = bot.canonicalSessionId, !id.isEmpty { hidden.insert(id) } }
         if let account = app.account?.id {
@@ -473,7 +477,7 @@ extension SessionStripRules {
     }
 
     /// That chat opens in this one's place: a quick fade, the bar and the strip staying where they are.
-    static func open(_ entry: SessionStripEntry, from screen: ChatViewController, app: AppModel) {
+    static func open(_ entry: SessionStripEntry, from screen: ChatViewController, app: AppModel, chatProfile: String? = nil) {
         guard !entry.current, let navigation = screen.navigationController else { return }
         let profile = screen.session.profile.isEmpty ? "default" : screen.session.profile
         let model: any ChatSessionModel
@@ -481,7 +485,9 @@ extension SessionStripRules {
             guard let bot = app.botStore?.bot(named: profile) else { return }
             model = app.chat(for: bot)
         } else {
-            guard let summary = app.sessions.first(where: { $0.id == entry.id }) else { return }
+            guard let summary = app.sessions.first(where: {
+                $0.id == entry.id && SessionStripRules.sameBot($0.profile, chatProfile ?? profile)
+            }) else { return }
             model = app.chat(for: summary)
         }
         // Keep the canonical chat (and its composer draft) underneath on iPhone and iPad.

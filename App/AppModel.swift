@@ -393,7 +393,9 @@ final class AppModel: AppServices {
             sessionStore?.markOpened(session)
             return chat(for: owner)
         }
-        if let away = awayChats.first(where: { $0.storedSessionId == session.id }) {   // verify round 3
+        if let away = awayChats.first(where: {
+            $0.storedSessionId == session.id && SessionStripRules.sameBot($0.profile, session.profile)
+        }) {
             if let source = session.source { away.sessionSource = source }
             away.openedAsRunningInbox = session.source == CronInboxAPI.sessionSource && session.isRunning
             sessionStore?.markOpened(session)

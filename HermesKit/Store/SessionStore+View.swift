@@ -5,7 +5,7 @@
 import Foundation
 
 extension SessionStore {
-    /// `recents_limit` of a full read: 50, and 300 while a filter narrows the list (`V/store/layout.ts:41,45`).
+    /// `recents_limit` of a full read: 50, and 300 while a filter or a bot's drawer narrows the list.
     static let recentsLimit = 50
     static let deepRecentsLimit = 300
     /// [perf-returns] The short top page a reconnect reads instead of the full list (docs/spec/3x-sessions.md §11.5):
@@ -30,7 +30,20 @@ extension SessionStore {
     }
 
     /// "A filter searches the loaded page, so switching one on has to deepen the page" (§3.6). Archived has its own read.
-    var wantsDeepRead: Bool { !view.statusFilter.isEmpty || botFilter != nil || statusChip != nil || !effectiveProjects.isEmpty }
+    var wantsDeepRead: Bool {
+        !botChatsDrawers.isEmpty || !view.statusFilter.isEmpty || botFilter != nil || statusChip != nil || !effectiveProjects.isEmpty
+    }
+
+    /// The drawer filters the same recent chats as the bot chip. Only the first open drawer needs to request them.
+    func setBotChatsDrawer(_ owner: AnyObject, shown: Bool) {
+        guard !account.isOpenClaw else { return }
+        let id = ObjectIdentifier(owner)
+        guard shown else { botChatsDrawers.remove(id); return }
+        let wasDeep = wantsDeepRead
+        guard botChatsDrawers.insert(id).inserted, !wasDeep else { return }
+        // A shorter refresh may be replacing a deep page. readInFull checks the limit again when it finishes.
+        if isRefreshing || lastFullLimit < Self.deepRecentsLimit { readInFull() }
+    }
 
     /// Everything the menu, the button and the strip read.
     func filterState(order: [String], botCount: Int) -> SessionFilterState {
