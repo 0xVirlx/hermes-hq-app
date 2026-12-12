@@ -234,7 +234,7 @@ extension WatchConversationSource {
         .init(id: "nova", name: "Nova", avatar: .asset("AvatarNova"), unread: 1, activity: 2),
         .init(id: "scout", name: "Scout", avatar: .asset("AvatarScout"), unread: 0, activity: 1)
     ]
-    private var conversations: [String: [WatchMessage]] = [
+    var conversations: [String: [WatchMessage]] = [
         "atlas": [
             .init(id: "question", isUser: true, text: "Plan a quiet weekend outdoors."),
             .init(id: "plan", isUser: false, text: """
@@ -291,6 +291,11 @@ extension WatchConversationSource {
     init(longHistory: Int) {
         conversations["atlas"] = Self.longChat(longHistory)
         paged = ["atlas"]
+    }
+
+    /// Atlas's chat is the rich-content sample (`-WatchDemoScreen rich…`): headings, lists, code, tables, cards.
+    init(rich: Bool) {
+        if rich { conversations["atlas"] = WatchDemoRich.chat }
     }
 
     static func longChat(_ count: Int) -> [WatchMessage] {

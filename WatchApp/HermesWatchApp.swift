@@ -492,7 +492,8 @@ private struct WatchRootView: View {
                 case .working, .streaming:
                     present(.init(bot: "scout", conversation: "scout", title: "Scout"))
                     store.startReply(to: "A short plan", in: "scout")
-                case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
+                case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge, .rich, .richScrolled, .richTable, .richWide, .richCards,
+                     .richUnsupported: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched: break
                 }
@@ -892,6 +893,13 @@ private struct WatchChatView: View {
         case .botMenu, .thinkingGauge:
             botMenu = true
             return false
+        case .rich, .richScrolled, .richTable, .richWide, .richCards, .richUnsupported:
+            guard let target = screen.richTarget else { return false }
+            Task {
+                try? await Task.sleep(for: .milliseconds(700))
+                position.scrollTo(id: target.id, anchor: target.anchor)
+            }
+            return true
         default:
             return false
         }

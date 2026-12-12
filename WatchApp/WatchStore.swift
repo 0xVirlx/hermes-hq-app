@@ -44,7 +44,7 @@ import WatchKit
     static func launch(arguments: [String] = ProcessInfo.processInfo.arguments) -> WatchStore {
         #if DEBUG
         if let screen = WatchDemoScreen(arguments: arguments) {
-            let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:)) ?? DemoWatchConversationSource()
+            let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:)) ?? DemoWatchConversationSource(rich: screen.isRich)
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.

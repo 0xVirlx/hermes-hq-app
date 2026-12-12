@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Watch rich text: blocks") struct WatchRichTextTests {
     @Test func headingsListsAndParagraphs() {
-        let blocks = WatchRichText.blocks("# Plan\n\nA short line.\nSecond line.\n\n## Steps\n- one\n- two\n  - nested\n1. first\n2. second\n- [x] done\n- [ ] todo")
+        let blocks = WatchRichText.blocks("# Plan\n\nA short line.\nSecond line.\n\n## Steps\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n- [x] done\n- [ ] todo")
         #expect(blocks[0] == .heading(level: 1, text: "Plan"))
         #expect(blocks[1] == .paragraph("A short line.\nSecond line."))
         #expect(blocks[2] == .heading(level: 2, text: "Steps"))
@@ -16,7 +16,7 @@ import Testing
         guard case .list(let numbered) = blocks[4] else { Issue.record("numbers"); return }
         #expect(numbered.map(\.marker) == ["1.", "2."])
         guard case .list(let tasks) = blocks[5] else { Issue.record("tasks"); return }
-        #expect(tasks.map(\.marker) == ["☑", "☐"] || tasks.map(\.marker).suffix(2) == ["☑", "☐"])
+        #expect(tasks.map(\.marker) == ["☑", "☐"])
     }
 
     @Test func codeFencesKeepTheirTextAndSayWhenUnfinished() {

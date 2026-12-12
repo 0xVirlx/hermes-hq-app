@@ -95,7 +95,7 @@ nonisolated enum WatchCards {
         for key in keys {
             let value: String
             if let s = o[key] as? String { value = s }
-            else if let n = o[key] as? NSNumber, !(o[key] is Bool) { value = n.stringValue }
+            else if let n = o[key] as? NSNumber, !isBool(n) { value = n.stringValue }
             else { continue }
             let line = value.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }.joined(separator: " ")
@@ -104,9 +104,12 @@ nonisolated enum WatchCards {
         return ""
     }
 
+    /// JSON `true`/`false` are NSNumbers too, and `0 is Bool` is true in Swift: only the real booleans are refused.
+    private static func isBool(_ n: NSNumber) -> Bool { CFGetTypeID(n) == CFBooleanGetTypeID() }
+
     private static func number(_ o: [String: Any], _ keys: [String]) -> Double? {
         for key in keys {
-            if let n = o[key] as? NSNumber, !(o[key] is Bool), n.doubleValue.isFinite, n.doubleValue >= 0 { return n.doubleValue }
+            if let n = o[key] as? NSNumber, !isBool(n), n.doubleValue.isFinite, n.doubleValue >= 0 { return n.doubleValue }
             if let s = o[key] as? String, let d = Double(s.trimmingCharacters(in: .whitespaces)), d >= 0 { return d }
         }
         return nil
