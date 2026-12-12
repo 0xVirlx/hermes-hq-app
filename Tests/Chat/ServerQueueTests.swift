@@ -5,7 +5,7 @@ import UIKit
 
 @MainActor @Suite("Busy messages · authority queue", .serialized)
 struct ServerQueueTests {
-    private func busy(holdSupport: Bool = true) async throws -> (ChatHarness, LiveChatSession) {
+    private func busy(holdSupport: Bool = true, reportingHelper: Bool = false) async throws -> (ChatHarness, LiveChatSession) {
         let h = try ChatHarness(ready: ["session_authority": true])
         try h.setPage("24", "perf-page-latest-24.json")
         let s = h.make()
@@ -22,8 +22,59 @@ struct ServerQueueTests {
             }
         }
         if holdSupport { s.applyServerQueue(from: ["pending": [], "queue_held": false]) }
-        await h.emit([h.event("message.start", ["admission_id": "running"]), h.event("message.delta", ["text": "Thinking"])])
+        if reportingHelper {
+            await h.emit([h.event("message.start", ["admission_id": "running", "display_kind": "async_delegation_complete"])])
+        } else {
+            await h.emit([h.event("message.start", ["admission_id": "running"]), h.event("message.delta", ["text": "Thinking"])])
+        }
         return (h, s)
+    }
+
+    @Test func autoPreservesTheReportBeforeItsFirstWordAndFollowsItOnce() async throws {
+        let (h, s) = try await busy(reportingHelper: true)
+        s.send("What time is it?", mode: .auto)
+        let pending = try #require(s.inlineFollowUps.first)
+        #expect(pending.isAuto && s.queueCardMessages.isEmpty)
+        let receipt = "accepted-hq-" + pending.bubbleID
+        #expect(await waitUntil { s.isServerQueueItem(receipt) })
+        #expect(h.client.calls("session.redirect").isEmpty && h.client.calls("session.steer").isEmpty)
+        #expect(h.client.calls("prompt.submit").first?.params["queued"] == true)
+        await h.emit([h.event("message.delta", ["text": "The report is ready."]),
+                      h.event("message.complete", ["admission_id": "running", "text": "The report is ready."]),
+                      h.event("message.start", ["admission_id": .string(receipt)]),
+                      h.event("message.delta", ["text": "Noon."])])
+        #expect(!s.turn.reportingHelper && s.inlineFollowUps.isEmpty)
+        #expect(s.messages.suffix(3).map(\.plainText) == ["The report is ready.", "What time is it?", "Noon."])
+        #expect(h.client.calls("prompt.submit").count == 1)
+        s.send("In London", mode: .auto)
+        await s.typedSteerChain?.value
+        #expect(h.client.calls("session.redirect").count == 1)
+    }
+
+    @Test func onlyAStartedHelperReportIsProtectedOnResume() async throws {
+        let (h, s) = try await busy()
+        let producer: JSONValue = .string(#"["async_delegation","example",1]"#)
+        s.applyServerQueue(from: ["running": true, "pending": [
+            ["admission_id": "later", "automation": true, "status": "queued", "input_id": producer],
+            ["admission_id": "running", "status": "started", "text": "[ASYNC DELEGATION COMPLETE — example]"]
+        ]])
+        #expect(!s.turn.reportingHelper)
+        s.applyServerQueue(from: ["running": true, "pending": [
+            ["admission_id": "running", "automation": true, "status": "started", "input_id": producer]
+        ]])
+        #expect(s.turn.reportingHelper)
+        s.send("One more question", mode: .auto)
+        #expect(await waitUntil { !s.inlineFollowUps.isEmpty && s.queuedMessages.isEmpty })
+        #expect(h.client.calls("session.redirect").isEmpty)
+        #expect(h.client.calls("prompt.submit").count == 1)
+    }
+
+    @Test func explicitSteerStillTargetsTheReport() async throws {
+        let (h, s) = try await busy(reportingHelper: true)
+        s.send("Just the total", mode: .steer)
+        await s.typedSteerChain?.value
+        #expect(h.client.calls("session.redirect").count == 1)
+        #expect(h.client.calls("prompt.submit").isEmpty)
     }
 
     private let completion = "[IMPORTANT: Background process proc_demo completed normally (exit code 0).\nCommand: echo done\nOutput:\ndone]"

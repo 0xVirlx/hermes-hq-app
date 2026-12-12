@@ -304,6 +304,35 @@ struct AttachmentReviewPipelineTests {
 @Suite("Attachments review: uploads, downloads, background", .serialized)
 @MainActor
 struct AttachmentReviewTransferTests {
+    @Test func savedSandboxImageUsesOnlyThisChatsGateway() async throws {
+        let client = FakeTransferClient()
+        AttachmentCenter.debugRegister(AttachmentCenter(account: client.account, client: client))
+        defer { AttachmentCenter.signedOut(accountId: client.account.id) }
+        let context = MediaContext(accountId: client.account.id, profile: "ivy", storedSessionId: "sample")
+        let image = reviewPNG(20, 10)
+        client.onDownload { endpoint, query, file, _ in
+            #expect(endpoint == "/api/fs/download")
+            #expect(query == [URLQueryItem(name: "path", value: "/mnt/data/chart A.png"),
+                              URLQueryItem(name: "profile", value: "ivy")])
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try image.write(to: file)
+        }
+        let source = "[Get the chart](sandbox:/mnt/data/chart%20A.png)"
+        let output = MarkdownRenderer.render(source, style: ChatStyleCache.shared.style(for: .large))
+        guard case .media(let refs)? = output.blocks.first else { Issue.record("Missing chart"); return }
+        let attachment = try #require(refs.first?.attachment)
+        let loaded = try await MediaLoader.shared.image(attachment, context: context, maxPixel: 256)
+        #expect(loaded.pixelWidth == 20 && loaded.pixelHeight == 10)
+        #expect(client.downloadCount == 1)
+        for (status, expected) in [(403, MediaLoadError.forbidden), (404, .notFound)] {
+            client.onDownload { _, _, _, _ in throw HTTPError(status: status, body: nil) }
+            let url = try #require(URL(string: "sandbox:/mnt/data/unavailable-\(status).png"))
+            let other = try #require(MarkdownMedia.ref(fromLink: url)?.attachment)
+            await #expect(throws: expected) { try await MediaLoader.shared.image(other, context: context, maxPixel: 256) }
+        }
+        #expect(client.downloadCount == 3)
+    }
+
     @Test func backgroundExpiryWaitsForTheForeground() async throws {
         let client = FakeTransferClient()
         let center = AttachmentCenter(account: client.account, client: client)

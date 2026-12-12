@@ -1139,7 +1139,9 @@ nonisolated private struct BlockBuilder {
                 // [attachments] an inline media or file link: a glyph, then the link (taps open the viewer / preview)
                 c.link = MarkdownMedia.linkURL(ref)
                 out.append(MarkdownMedia.glyph(ref, font: attributes(ctx)[.font] as? UIFont ?? style.body, color: theme.link))
-            } else if let dest = l.destination, let url = URL(string: dest), url.scheme != nil || dest.hasPrefix("#") {
+            } else if let dest = l.destination, !SandboxFileLink.matches(dest),
+                      let url = URL(string: dest), url.scheme != nil || dest.hasPrefix("#") {
+                // Don't let URL repair a rejected sandbox path (for example, turning %XX into %25XX).
                 c.link = url
             }
             let before = out.length

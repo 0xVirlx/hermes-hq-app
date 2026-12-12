@@ -267,9 +267,16 @@ enum SendWhileBusy: String, CaseIterable, Identifiable {
     var pickerTitle: String { self == .auto ? "Auto (recommended)" : title }
     var explanation: String {
         switch self {
-        case .auto: "Hermes can work in the background while you keep chatting."
-        case .steer: "Add follow-ups to the current reply."
-        case .queue: "Send follow-ups when the current reply finishes."
+        case .auto: ChatRowNotes.sendAuto
+        case .steer: ChatRowNotes.sendSteer
+        case .queue: ChatRowNotes.sendQueue
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .auto: "sparkles"
+        case .steer: "arrow.turn.down.right"
+        case .queue: "clock"
         }
     }
 

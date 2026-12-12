@@ -45,6 +45,24 @@ import UIKit
         }
     }
 
+    @Test func settingsExplainOnlyTheAvailableChoicesBeforeSelection() {
+        let modes = SendWhileBusy.options(running: true, allowAuto: true)
+        #expect(modes.map(\.pickerTitle) == ["Auto (recommended)", "Steer", "Queue"])
+        #expect(modes.map(\.symbol) == ["sparkles", "arrow.turn.down.right", "clock"])
+        #expect(modes.map(\.explanation) == [
+            "Hermes can give longer tasks to a helper while you keep chatting.",
+            "Add a detail or correction to guide the current reply.",
+            "Send your message separately after the current reply finishes."
+        ])
+        let openClaw = SendWhileBusy.options(running: true, allowAuto: false)
+        #expect(openClaw == [.steer, .queue])
+        for saved in modes {
+            #expect(openClaw.filter { $0 == saved.available(allowAuto: false) }.count == 1)
+        }
+        #expect(ChatRowNotes.sendOverride(mac: false).contains("Touch and hold Send"))
+        #expect(ChatRowNotes.sendOverride(mac: true).contains("⌘Return"))
+    }
+
     @Test func menuAndKeyboardOverridesApplyToOneSendOnly() throws {
         let key = SendWhileBusy.key
         let saved = UserDefaults.standard.object(forKey: key)
@@ -104,11 +122,16 @@ import UIKit
         let entry = SettingsSearch.appRows.first { $0.id == "app:send-while-busy" }
         #expect(entry?.label == "Send While Replying")
         #expect(entry?.target == .root(ChatSettingsRows.sendWhileBusy))
-        for query in ["auto", "follow up", "background work", "steer", "queue"] {
+        for query in ["auto", "follow up", "background work", "steer", "queue", "helper", "guide the current reply", "send separately"] {
             let matches = SettingsSearch.results(query, in: SettingsSearch.appRows).filter { $0.id == entry?.id }
             #expect(matches.count == 1)
         }
         let openClaw = SettingsSearch.appRows(for: .openClaw)
-        #expect(!SettingsSearch.results("auto", in: openClaw).contains { $0.id == entry?.id })
+        for query in ["auto", "helper", "background work"] {
+            #expect(!SettingsSearch.results(query, in: openClaw).contains { $0.id == entry?.id })
+        }
+        for query in ["correction", "separately"] {
+            #expect(SettingsSearch.results(query, in: openClaw).contains { $0.id == entry?.id })
+        }
     }
 }

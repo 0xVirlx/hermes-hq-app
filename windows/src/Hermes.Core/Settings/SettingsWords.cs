@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Hermes.Core.Composer;
 using Hermes.Core.Gateways;
 using Hermes.Core.Transcripts;
 
@@ -124,7 +125,15 @@ public static class SettingsWords
     public const string InAppTipsLabel = "In-App Tips";
     public const string SessionStripLabel = "Other Chats at the Top";
     public const string SendWhileBusyLabel = "Send While Replying";
-    public const string SendWhileBusyNote = "Auto lets Hermes decide when to work in the background. Steer adds your message to the current reply. Queue waits until it finishes. Ctrl+Enter queues a message, or steers it if Queue is selected.";
+    public const string SendWhileBusyShortcut = "Right-click Send to choose for one message. Ctrl+Enter queues a message, or steers it if Queue is selected.";
+    public static string Explanation(this SendMode mode, bool busy = true) => mode switch
+    {
+        SendMode.Auto => "Hermes can give longer tasks to a helper while you keep chatting.",
+        SendMode.Steer => busy ? "Add a detail or correction to guide the current reply." : "Send directly.",
+        SendMode.Queue => "Send your message separately after the current reply finishes.",
+        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+    };
+    public static readonly string SendWhileBusyNote = string.Join(" ", Enum.GetValues<SendMode>().Select(m => m.Explanation()).Append(SendWhileBusyShortcut));
     public const string NewChatAsksProjectLabel = "New Chat Asks for a Project";
     public const string NewChatAsksProjectNote = "Off, New Chat with a bot picked on Sessions starts in no project at once, with no sheet.";
     public const string ModelsLabel = "Models";

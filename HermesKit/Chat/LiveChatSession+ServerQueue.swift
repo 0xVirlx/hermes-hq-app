@@ -68,6 +68,7 @@ extension LiveChatSession {
             if isServerQueueItem(active.id), let item = active.inlineFollowUp, !turn.busy {
                 startInlineFollowUp(item)
             }
+            turn.reportingHelper = active.isHelperReport
             activeAdmissionId = active.id
             guidanceAdmissions.started(active.id)
             activeExecutionGeneration = active.executionGeneration ?? activeExecutionGeneration
@@ -202,6 +203,8 @@ extension LiveChatSession {
         }
         switch event.type {
         case "message.start":
+            turn.reportingHelper = event.payload["display_kind"]?.string == "async_delegation_complete"
+                || (id != nil && id == activeAdmissionId && turn.reportingHelper)
             activeAdmissionId = id
             if let id { guidanceAdmissions.started(id) }
             activeExecutionGeneration = event.generation ?? event.payload["execution_generation"]?.int

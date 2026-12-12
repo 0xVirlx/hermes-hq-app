@@ -1,5 +1,6 @@
 using Hermes.Core.Chat;
 using Hermes.Core.Composer;
+using Hermes.Core.Settings;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
@@ -25,12 +26,9 @@ internal static class SendModeMenu
                 KeyboardAcceleratorTextOverride = mode == chosen ? "Enter" : mode == alternate ? "Ctrl+Enter" : "",
             };
             AutomationProperties.SetAutomationId(action, "composer.send." + mode.ToString().ToLowerInvariant());
-            AutomationProperties.SetHelpText(action, mode switch
-            {
-                SendMode.Auto => "Let Hermes decide how to handle this",
-                SendMode.Steer => busy ? "Add to the current reply" : "Send directly",
-                _ => "Send when this reply finishes",
-            });
+            var detail = mode.Explanation(busy);
+            AutomationProperties.SetHelpText(action, detail);
+            ToolTipService.SetToolTip(action, detail);
             action.Click += (_, _) => session.Outgoing.WithSendMode(mode, send);
             menu.Items.Add(action);
         }

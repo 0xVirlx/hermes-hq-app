@@ -71,6 +71,18 @@ public static class PendingAdmissions
     public static IReadOnlyList<PendingAdmission> Parse(JsonNode? json) =>
         [.. (json as JsonArray ?? []).Select(PendingAdmission.Parse).OfType<PendingAdmission>()];
 
+    internal static string? ReportingHelperId(JsonArray? pending, long? generation)
+    {
+        if (pending == null) return null;
+        var active = pending.Where(row => row.Str("status") == "started" && row.Bool("steering") != true &&
+            (generation == null || row.Int("execution_generation") is not long current || current == generation)).Take(2).ToArray();
+        if (active.Length != 1 || active[0].Get("automation")?.GetValueKind() != JsonValueKind.True ||
+            active[0].Str("input_id") is not { } input || ProducerParts(input) is not { Count: 3 } parts ||
+            J.AsString(parts[0]) != "async_delegation" || parts[1]?.GetValueKind() != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(J.AsString(parts[1])) || parts[2]?.GetValueKind() != JsonValueKind.String) return null;
+        return active[0].Text("admission_id");
+    }
+
     // session_authority._pending_receipt includes internal wakes in the same FIFO as user input.
     // Preserve the full snapshot for reconciliation and turn events. Only user input belongs on the card.
     internal static bool IsComposerMessage(PendingAdmission row)
@@ -92,16 +104,18 @@ public static class PendingAdmissions
     private static bool IsProducerId(string id)
     {
         if (id.StartsWith("bot:", StringComparison.Ordinal)) return BotDelivery.IsMatch(id);
-        if (!id.StartsWith('[')) return false;
-        try
-        {
-            if (JsonNode.Parse(id) is not JsonArray parts || parts.Count is not (3 or 4)) return false;
-            var kind = J.AsString(parts[0]);
-            return parts.Count == 4 ? kind is "heartbeat" or "plugin"
-                : kind is "completion" or "heartbeat" or "watch_match" or "watch_disabled" or "async_delegation"
-                    or "kanban-wake" or "loop-tick" or "goal-continuation" or "cron" or "plugin-card";
-        }
-        catch (JsonException) { return false; }
+        if (ProducerParts(id) is not { Count: 3 or 4 } parts) return false;
+        var kind = J.AsString(parts[0]);
+        return parts.Count == 4 ? kind is "heartbeat" or "plugin"
+            : kind is "completion" or "heartbeat" or "watch_match" or "watch_disabled" or "async_delegation"
+                or "kanban-wake" or "loop-tick" or "goal-continuation" or "cron" or "plugin-card";
+    }
+
+    private static JsonArray? ProducerParts(string id)
+    {
+        if (!id.StartsWith('[')) return null;
+        try { return JsonNode.Parse(id) as JsonArray; }
+        catch (JsonException) { return null; }
     }
 
     private static readonly Regex BotDelivery = new(@"\Abot:[0-9a-f]{32,64}(?::retry)?\z");

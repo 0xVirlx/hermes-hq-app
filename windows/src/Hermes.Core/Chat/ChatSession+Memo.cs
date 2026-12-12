@@ -124,7 +124,10 @@ public sealed partial class ChatSession : IMemoChatSession
         string typed,
         bool queued = false,
         IReadOnlyList<DraftAttachment>? attachments = null,
-        AttachmentCenter? center = null)
+        AttachmentCenter? center = null) => SendMemoCoreAsync(memo, typed, queued, attachments, center, queueId: null);
+
+    private Task<SendOutcome> SendMemoCoreAsync(MemoFile memo, string typed, bool queued,
+        IReadOnlyList<DraftAttachment>? attachments, AttachmentCenter? center, string? queueId)
     {
         IReadOnlyList<DraftAttachment> extra = attachments is { Count: > 0 } ? [.. attachments] : [];
         if (center != null) _sendingCenter = center;
@@ -142,7 +145,7 @@ public sealed partial class ChatSession : IMemoChatSession
             }
             else
             {
-                local = _t.AddLocalUser(MemoText.Optimistic(memo.Path, typed, memo.Words));
+                local = _t.AddLocalUser(MemoText.Optimistic(memo.Path, typed, memo.Words), [], queueId);
             }
         }
         if (extra.Count > 0)

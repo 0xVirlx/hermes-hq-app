@@ -876,6 +876,9 @@ extension LiveChatSession {
 
     private func graftInflightTurn(_ inflight: [String: JSONValue], running: Bool) {
         flushDeltas()
+        if running, let kind = inflight["display_kind"]?.nonEmptyString {
+            turn.reportingHelper = kind == "async_delegation_complete"
+        }
         let corrections = InflightCorrections(inflight)
         if let user = inflight["user"]?.nonEmptyString, let note = Self.inflightNote(user, inflight) {
             if running { turn.inflightUserKey = Hydration.userDisplayKey(user) }

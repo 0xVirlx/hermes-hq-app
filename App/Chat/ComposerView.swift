@@ -2448,13 +2448,13 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         let actions = modes.map { mode in
             let shortcut = mode == chosen ? " ↩" : mode == alternate ? " ⌘↩" : ""
             let title = mode.title + (showsShortcuts ? shortcut : "")
-            let details: (String, String)
+            let detail: String
             switch mode {
-            case .auto: details = ("Let Hermes decide how to handle this", "sparkles")
-            case .steer: details = (isRunning ? "Add to the current reply" : "Send directly", "arrow.turn.down.right")
-            case .queue: details = ("Send when this reply finishes", "text.line.last.and.arrowtriangle.forward")
+            case .auto: detail = "Let Hermes use a helper if needed"
+            case .steer: detail = isRunning ? "Guide the current reply" : "Send directly"
+            case .queue: detail = "Send when this reply finishes"
             }
-            let action = UIAction(title: title, subtitle: details.0, image: UIImage(systemName: details.1)) { [weak self] _ in
+            let action = UIAction(title: title, subtitle: detail, image: UIImage(systemName: mode.symbol)) { [weak self] _ in
                 guard let self, self.primary == .send else { return }
                 self.send(mode: mode)
             }

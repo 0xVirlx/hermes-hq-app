@@ -12,13 +12,14 @@ public sealed partial class ChatComposer
     /// Sends `memo` (with `typed` beside it, possibly "") as this chat's next message.
     public void SendMemo(MemoFile memo, string typed)
     {
-        var toQueue = Queue.TakeQueueChoice();
-        if (!toQueue && Session.MemoSteers(typed, Queue.RedirectUnsupported))
+        var mode = Queue.TakeSendMode();
+        var waitForReport = mode == SendMode.Auto && Session.ReportingHelper && !SteerRule.IsSlashCommand(typed.Trim());
+        if (!waitForReport && mode != SendMode.Queue && Session.MemoSteers(typed, Queue.RedirectUnsupported))
         {
             SteerMemo(memo, typed);
             return;
         }
-        Queue.Send(typed, payload: memo, steer: false);
+        Queue.SendMemoOrWait(memo, typed, waitForReport);
     }
 
     /// The memo's bubble shows at once under the running reply; it stages, then steers after any steer still out. Stop

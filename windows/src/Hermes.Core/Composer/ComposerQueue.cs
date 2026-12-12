@@ -24,6 +24,7 @@ public interface IQueueHost
     bool Busy { get; }
     /// Typed words may go into the running reply now (no Stop unwinding, nothing waiting on another process).
     bool CanSteerNow { get; }
+    bool ReportingHelper => false;
     /// The optimistic bubble, busy at once, then prompt.submit (with `queued:true` for queue drains).
     Task<SendOutcome> SendAsync(QueuedMessage message, bool queued);
     /// Stop, locally first (the chat raises its own Stopped, which parks the queue).
@@ -111,9 +112,7 @@ public sealed partial class ComposerQueue
         finally { _sendChoice = null; }
     }
 
-    internal bool TakeQueueChoice() => TakeSendMode() == SendMode.Queue;
-
-    private SendMode TakeSendMode()
+    internal SendMode TakeSendMode()
     {
         var choice = _sendChoice ?? PreferredMode;
         _sendChoice = null;
@@ -159,13 +158,21 @@ public sealed partial class ComposerQueue
         if (text.Trim().Length == 0 && attachments == 0 && payload == null) return;
         var inline = mode != SendMode.Queue && steer && display == null && attachments == 0 && payload == null
             && !SteerRule.IsSlashCommand(text.Trim());
-        if (inline && InlineMessages.Count == 0 && SteersTyped(text, display, attachments))
+        // A redirect replaces a helper's report. Auto can instead submit a separate, inline follow-up.
+        if (inline && !(mode == SendMode.Auto && _host.ReportingHelper) && InlineMessages.Count == 0 && SteersTyped(text, display, attachments))
         {
             SteerTyped(text, mode);
             return;
         }
+        SendOrWait(new QueuedMessage(NextId(inline ? mode : SendMode.Queue), text, display, false, attachments, attachedLabel, payload));
+    }
+
+    internal void SendMemoOrWait(Voice.MemoFile memo, string typed, bool inline) =>
+        SendOrWait(new QueuedMessage(NextId(inline ? SendMode.Auto : SendMode.Queue), typed, Payload: memo));
+
+    private void SendOrWait(QueuedMessage message)
+    {
         bool waitInLine;
-        var message = new QueuedMessage(NextId(inline ? mode : SendMode.Queue), text, display, false, attachments, attachedLabel, payload);
         lock (_lock)
         {
             // A fresh message is fresh intent: a park left by an earlier Stop never holds it back.

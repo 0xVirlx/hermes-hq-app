@@ -468,7 +468,7 @@ public sealed partial class ChatSession : IAsyncDisposable
                 StoredIdResolved?.Invoke(from, resolved);   // [WIN-OWN-TURN-ROWS]
             }
             // [WIN-INFLIGHT-GRAFT] running, the inflight and queued prompts, a lost send that arrived after all
-            ApplyQueueSnapshot(res);
+            ApplyQueueSnapshot(res, bindingRuntime: true);
             if (GraftInflight(res, resuming: res.Str("status") == "resuming")) _ = RefreshQuietly();
             Changed?.Invoke();
             RuntimeBound?.Invoke(_runtimeId);
@@ -826,7 +826,11 @@ public sealed partial class ChatSession : IAsyncDisposable
             CacheWarmUntil = Hermes.Core.Composer.PromptCacheClock.MergeWarmUntil(CacheWarmUntil, e.Payload);
         }
         Transcript.Outcome outcome;
-        lock (_lock) outcome = _t.Apply(e);
+        lock (_lock)
+        {
+            outcome = _t.Apply(e);
+            if (outcome == Transcript.Outcome.TurnEnded) _reportingHelper = false;
+        }
         if (e.Type == "message.start" && _client.Rpc.SessionAuthority) Outgoing.DrainHead();
         EventApplied?.Invoke(e);
         if (outcome == Transcript.Outcome.Problem)
@@ -875,7 +879,7 @@ public sealed partial class ChatSession : IAsyncDisposable
                             TimeSpan.FromSeconds(30));
                         // [WIN-INFLIGHT-GRAFT] another turn than ours runs now: ours is sealed and read afresh; then
                         // running, the inflight and queued prompts, a lost send that arrived after all
-                        ApplyQueueSnapshot(snapshot);
+                        ApplyQueueSnapshot(snapshot, bindingRuntime: true);
                         read |= EndOwnTurnIfAnotherRuns(snapshot);
                         read |= GraftInflight(snapshot);
                     }

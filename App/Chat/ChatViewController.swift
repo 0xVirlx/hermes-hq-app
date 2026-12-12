@@ -6233,11 +6233,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         following = true
         let source = liftSource.map { view.convert($0, from: nil) }
         let before = session.messages.last?.id
-        // [send-while-busy] A memo follows Settings › Chat › Send While Replying as typed words do (owner 2026-11-18):
-        // Steer puts it into the running reply, Queue keeps it waiting behind it.
-        if composer.sendsToQueue { (session as? ChatSendQueueing)?.queuesNextSend = true }
+        // Preserve the one-message override, including the difference between Auto and Steer.
         let taken = attachments?.takeForSend() ?? []   // #521: photos/files attached before or during memo review go with it
-        memos.sendMemo(memo, text: text, attachments: taken)
+        memos.sendMemo(memo, text: text, attachments: taken, mode: composer.sendMode)
         if let sent = session.messages.last, sent.id != before, sent.role == .user, atEnd, let source {
             pendingLift = (sent.id, source, CACurrentMediaTime())
         }

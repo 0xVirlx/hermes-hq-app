@@ -147,8 +147,8 @@ nonisolated enum SettingsSearch {
 
     private static func busySendKeywords(allowAuto: Bool) -> [String] {
         ["steer", "queue", "send mode", "busy", "while running", "interrupt", "busy input mode", "command return",
-         "default send", "follow-ups", "follow up", ChatRowNotes.sendWhileBusy(allowAuto: allowAuto)]
-            + (allowAuto ? ["auto", "automatic", "background work", "delegate"] : [])
+         "default send", "follow-ups", "follow up", ChatRowNotes.sendSteer, ChatRowNotes.sendQueue, ChatRowNotes.sendOverride()]
+            + (allowAuto ? ["auto", "automatic", "background work", "delegate", ChatRowNotes.sendAuto] : [])
     }
 
     /// [openclaw-themes] The rows for a side: on OpenClaw's, the look is the OpenClaw Look and Theme finds its themes.

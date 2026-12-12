@@ -8,6 +8,9 @@ import Foundation
 /// Per-turn client state (04 §4 `ClientSessionState`).
 struct TurnState {
     var busy = false
+    /// The helper has finished and Hermes is writing its report. A redirect here can
+    /// erase the report before its first word, even though the helper was successful.
+    var reportingHelper = false
     var awaitingResponse = false
     var sawAssistantPayload = false
     var turnLive = false
@@ -1308,7 +1311,7 @@ final class LiveChatSession: ChatSessionModel {
         guard let rid = result["session_id"]?.nonEmptyString else { return }
         let old = runtimeSessionId
         AppLog.trace("chat", "bind \(AppLog.tag(storedSessionId)): runtime \(AppLog.tag(old)) → \(AppLog.tag(rid))\(rid == old ? " (same)" : ", seq reset"), resolved \(AppLog.tag(result["session_key"]?.nonEmptyString ?? result["resumed"]?.nonEmptyString))")
-        if rid != old { lastSeq = nil; activeAdmissionId = nil; activeExecutionGeneration = nil }
+        if rid != old { lastSeq = nil; activeAdmissionId = nil; activeExecutionGeneration = nil; turn.reportingHelper = false }
         runtimeSessionId = rid
         if old != rid { onRuntimeBound?(old, rid) }
         retiredRuntimeId = nil
@@ -1436,7 +1439,8 @@ final class LiveChatSession: ChatSessionModel {
         let defersForLink = defersSendUntilReady
         let conversationText = !toQueue && isConversationText(text, display: display, attachments: attachments)
         let auto = mode == .auto && conversationText
-        if !toQueue, !defersForLink, steersTyped(text, display: display, attachments: attachments) {
+        if !toQueue, !defersForLink, !(auto && turn.reportingHelper),
+           steersTyped(text, display: display, attachments: attachments) {
             steerTyped(text, auto: auto)
             return
         }
@@ -2063,7 +2067,11 @@ final class LiveChatSession: ChatSessionModel {
         AppLog.trace("send", "queue drain \(logIds): \(AppLog.tag(next.id)) goes out (\(next.hidden ? "hidden goal" : next.memo != nil ? "memo" : "message"), \(queuedMessages.count) left, \(observing ? "on screen" : "off screen"))")
         changes.markState()
         if next.hidden { submitHidden(next.text, queued: true); return }    // [activity] goal continuation
-        if let memo = next.memo { beginMemoSend(memo, typed: next.text, queued: true, attachments: next.attachments); return }   // VOICE #521
+        if let memo = next.memo {
+            beginMemoSend(memo, typed: next.text, queued: true, attachments: next.attachments,
+                          inlineItem: next.isInlineFollowUp ? next : nil)
+            return
+        }
         // [threads] §9 offline outbox: if a message queued while offline drains into an externally busy chat, route
         // directly to a thread instead of blocking behind the other run.
         if next.queuedOffline == true, !next.isInlineFollowUp, shouldRouteToBusyThread?() == true,
@@ -2494,6 +2502,7 @@ final class LiveChatSession: ChatSessionModel {
     func settleFlags() {
         activeAdmissionId = nil
         activeExecutionGeneration = nil
+        turn.reportingHelper = false
         refusedBusyQueueId = nil
         turn.busy = false
         turn.submitHeld = false
