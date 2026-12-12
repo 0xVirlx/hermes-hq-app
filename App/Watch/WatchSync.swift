@@ -104,7 +104,7 @@ import WatchConnectivity
         let saved = try? AccountVault.app.load()
         let parkedBots = saved.map { parkedRosters.bots(for: $0) } ?? [:]
         let parked = parkedBots.mapValues { WatchParkedRoster.rows(bots: $0) }
-        let models = saved.map { Self.favoriteModels(for: $0) }
+        let models = saved.map { Self.favoriteModels(for: $0) } ?? [:]
         let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked)
         guard let data = try? handoff.encoded() else { return }
         if data != lastSent {
