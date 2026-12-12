@@ -158,7 +158,8 @@ private struct WatchRootView: View {
                 case .working, .streaming:
                     path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
                     store.startReply(to: "A short plan", in: "scout")
-                case .chat, .details, .history, .historyCap: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
+                case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge:
+                    path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
                 case .settings: path = [.settings]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale: break
                 }
@@ -241,6 +242,8 @@ private struct WatchChatView: View {
     @State private var settled = false
     /// While an older page is on its way, what is on screen stays put (not observed: it changes every frame).
     @State private var olderPage = OlderPageHold()
+    /// The bot menu, opened by a tap on the bot's face in the bar (`WatchBotMenuView`).
+    @State private var botMenu = false
     private var bot: WatchBot? { store.bot(route.bot) }
 
     /// The bot's face in the bottom bar's centre, and the down arrow that takes its place: as small as the corner
@@ -379,6 +382,9 @@ private struct WatchChatView: View {
         )) {
             if let message = store.pendingApproval(in: route.conversation) { approvalSheet(message) }
         }
+        .sheet(isPresented: $botMenu) {
+            WatchBotMenuView(store: store, bot: route.bot, name: route.title) { WatchAvatarView(bot: bot, name: route.title, size: 32) }
+        }
     }
 
     /// Only the person's own scrolling reads older pages, never the first layout before the chat is at its end.
@@ -421,6 +427,9 @@ private struct WatchChatView: View {
                 position.scrollTo(edge: .top)
             }
             return true
+        case .botMenu, .thinkingGauge:
+            botMenu = true
+            return false
         default:
             return false
         }
@@ -602,8 +611,9 @@ private struct WatchChatView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
         } else {
-            WatchAvatarView(bot: bot, name: route.title, size: face)
-                .accessibilityIdentifier("watch.chat.avatar")
+            Button { botMenu = true } label: { WatchAvatarView(bot: bot, name: route.title, size: face) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(route.title) menu").accessibilityIdentifier("watch.chat.avatar")
         }
         Spacer()
         if dictation.phase.showsComposer && store.dictation == .device {

@@ -21,6 +21,10 @@ enum WatchDemoScreen: String, CaseIterable {
     case historyCap
     /// The watch's Settings (Dictation), opened from the bots list.
     case settings
+    /// Atlas's bot menu (a tap on its portrait in the chat): picture, name, model, thinking level.
+    case botMenu
+    /// Atlas's thinking gauge, opened from its menu; `-WatchThinking <level>` sets the level it starts at.
+    case thinkingGauge
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var longHistory: Int? { self == .history || self == .historyCap ? 250 : nil }
@@ -34,6 +38,13 @@ enum WatchDemoScreen: String, CaseIterable {
     static func dictation(_ arguments: [String]) -> WatchDictationSource? {
         guard let flag = arguments.firstIndex(of: "-WatchDictation"), arguments.indices.contains(flag + 1) else { return nil }
         return WatchDictationSource(rawValue: arguments[flag + 1])
+    }
+
+    /// DEBUG `-WatchThinking none|minimal|low|medium|high|xhigh|max|ultra`: the level Atlas's chat starts at.
+    static func thinking(_ arguments: [String]) -> String? {
+        guard let flag = arguments.firstIndex(of: "-WatchThinking"), arguments.indices.contains(flag + 1) else { return nil }
+        let level = arguments[flag + 1]
+        return WatchThinking.rank(level) == nil ? nil : level
     }
 
     /// The made-up address each unreachable screen pretends to have dialled; it goes through the real heuristic.
@@ -50,7 +61,8 @@ enum WatchDemoScreen: String, CaseIterable {
         case .empty: .noGateway
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
-        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap, .settings: .bots
+        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap, .settings, .botMenu,
+             .thinkingGauge: .bots
         }
     }
 }
