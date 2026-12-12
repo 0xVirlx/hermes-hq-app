@@ -154,9 +154,9 @@ The presentation enum prevents independent booleans from showing competing sheet
 | `phoneHint` → system dismissal → `none` | UI — `presenting(_:)` | Outgoing dismissal cannot clear a different current presentation (`dismissing(_:)` ignores it) |
 | presentation `none` → normal transcript scroll / reply delta → `none` | UI — `WatchChatView.body` | No modal side effect |
 | scroll uninitialized → view init → `atEnd` | UI — `scrollState` | Re-evaluated by actual geometry on first layout |
-| `atEnd` → scroll up / content grows beyond the bar clearance (66 pt) remaining → `moreBelow` | UI — `onScrollGeometryChange` | Swaps the bar's avatar for the down-arrow, only when the normal composer is visible |
-| `moreBelow` → geometry within the clearance of the end → `atEnd` | UI — `onScrollGeometryChange` | Avatar returns |
-| `moreBelow` → down-arrow → `atEnd` once scroll settles | UI — down-arrow in `composer(scrollToBottom:)`, geometry callback | `ScrollViewReader.scrollTo("bottom")`; the end marker keeps the last message fully above the bar (`chat-bottom.png`); the arrow sits in the bar, so it never covers text or buttons |
+| `atEnd` → scroll up / content grows more than 24 pt beyond the end (`endSlack`) → `moreBelow` | UI — `onScrollGeometryChange` | Swaps the bar's avatar for the down-arrow, only when the normal composer is visible |
+| `moreBelow` → geometry within 24 pt of the end → `atEnd` | UI — `onScrollGeometryChange` | Avatar returns |
+| `moreBelow` → down-arrow → `atEnd` once scroll settles | UI — down-arrow in `composer(scrollToBottom:)`, geometry callback | `ScrollPosition.scrollTo(edge: .bottom)`; the transcript's 14 pt bottom padding keeps the last message fully above the bar (`chat-49.png`, `chat-40.png`); the arrow, as big as the avatar, sits in the bar's centre, so it never covers text or buttons (`chat-scrolled-49.png`) |
 | chat `working` / `streaming` → reply grows → geometry-derived state | UI — `onChange` of the last message text, `.defaultScrollAnchor(.bottom, for: .sizeChanges)` | Follows the reply to the end while it is being written |
 | either scroll state → typed / transcribed Send → geometry-derived state | UI — `TextFieldLink` `onSubmit`, dictation callback, `scrollRequest.onChange` | Requests end scroll after 150 ms |
 | either scroll state → active dictation phase change → geometry-derived state | UI — `dictation.phase.onChange` | Keeps full waveform/countdown/transcribing bubble above composer |

@@ -222,16 +222,20 @@ private struct WatchChatView: View {
     @State private var dictation = WatchDictation()
     @State private var scrollState: WatchScrollState = .atEnd
     @State private var scrollRequest = 0
+    /// Lazy rows have estimated heights: a jump by edge lands on the real end, where a jump to a marker overshot.
+    @State private var position = ScrollPosition(idType: String.self)
     private var bot: WatchBot? { store.bot(route.bot) }
 
-    /// Height of the bottom bar's buttons and the room kept clear under the last message.
-    private let barButton: CGFloat = 34
-    private let barClearance: CGFloat = 66
+    /// The bot's face in the bottom bar's centre, and the down arrow that takes its place (the same size).
+    private let face: CGFloat = 42
+    /// How far from the end still counts as "at the end" (the bar's own room is the scroll view's safe area).
+    private let endSlack: CGFloat = 24
 
     var body: some View {
-        ScrollViewReader { reader in
+        Group {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
+                VStack(alignment: .leading, spacing: 12) {
                     Text("\(route.isThread ? "Thread" : "Main chat") · \(store.environmentName)")
                         .font(.caption2).foregroundStyle(.secondary)
                     ForEach(store.messages(in: route.conversation)) { message in
@@ -264,26 +268,30 @@ private struct WatchChatView: View {
                         Text("Working…").font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("watch.working")
                     }
-                    Color.clear.frame(height: barClearance).id("bottom")
                 }
-                .padding(.horizontal, 6).padding(.bottom, 8)
+                .scrollTargetLayout()
+                .padding(.horizontal, 6).padding(.bottom, 14)   // the face stands taller than the bar's own room
             }
+            .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
                 let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
-                return remaining > barClearance ? WatchScrollState.moreBelow : WatchScrollState.atEnd
+                return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
             } action: { _, state in scrollState = state }
+            // Text passing under the bar fades out instead of showing through its buttons; only as tall as the bar.
             .overlay(alignment: .bottom) {
-                composer { withAnimation { reader.scrollTo("bottom", anchor: .bottom) } }
-                    .padding(.horizontal, 17).padding(.bottom, 9)
-                    .background(alignment: .bottom) {
-                        // Only as tall as the bar, so the last line of text above it stays clear.
-                        LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 70).allowsHitTesting(false)
-                    }
+                LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 56).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+            }
+            // The system bottom bar: toolbar-sized buttons in the display's corners, kept inside its rounded edge,
+            // and the transcript ends above it.
+            .toolbar {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    composer { withAnimation { position.scrollTo(edge: .bottom) } }
+                }
             }
             .onChange(of: scrollRequest) {
-                Task { try? await Task.sleep(for: .milliseconds(150)); reader.scrollTo("bottom", anchor: .bottom) }
+                Task { try? await Task.sleep(for: .milliseconds(150)); position.scrollTo(edge: .bottom) }
             }
             .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
             // The card becomes a taller receipt: keep it clear of the bottom bar.
@@ -304,13 +312,12 @@ private struct WatchChatView: View {
                    screen == .details || screen == .working || screen == .streaming {
                     Task {
                         try? await Task.sleep(for: .milliseconds(500))
-                        reader.scrollTo(screen == .details ? "details" : "bottom", anchor: screen == .details ? .top : .bottom)
+                        if screen == .details { position.scrollTo(id: "details", anchor: .top) } else { position.scrollTo(edge: .bottom) }
                     }
                 }
                 #endif
             }
         }
-        .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle(route.title)
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
@@ -456,61 +463,72 @@ private struct WatchChatView: View {
         .padding(message.isUser ? .leading : .trailing, 14)
     }
 
-    /// Keyboard (opens the system text input at once), the bot's avatar, and the microphone, as one glass group.
-    private func composer(scrollToBottom: @escaping () -> Void) -> some View {
-        GlassEffectContainer(spacing: 4) {
-            HStack {
-                if dictation.phase.showsComposer {
-                    TextFieldLink(prompt: Text("Message")) {
-                        Image(systemName: "keyboard").frame(width: barButton, height: barButton)
-                    } onSubmit: { text in
-                        store.send(text, in: route.conversation)
-                        scrollRequest += 1
-                    }
-                    .buttonStyle(.glass).buttonBorderShape(.circle).disabled(inputDisabled)
-                    .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
-                } else {
-                    Button { dictation.cancel() } label: { Image(systemName: "xmark").frame(width: barButton, height: barButton) }
-                        .buttonStyle(.glass).buttonBorderShape(.circle)
-                        .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
-                }
-                Spacer(minLength: 4)
-                if scrollState == .moreBelow && dictation.phase.showsComposer {
-                    // In the bar's free centre slot, so it never covers text or buttons.
-                    Button(action: scrollToBottom) { Image(systemName: "arrow.down").font(.body.bold()).frame(width: barButton, height: barButton) }
-                        .buttonStyle(.glass).buttonBorderShape(.circle)
-                        .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
-                } else {
-                    WatchAvatarView(bot: bot, name: route.title, size: barButton + 8)
-                        .accessibilityIdentifier("watch.chat.avatar")
-                }
-                Spacer(minLength: 4)
-                if dictation.phase.showsComposer {
-                    Button {
-                        dictation.start { text in
-                            store.send(text, in: route.conversation)
-                            scrollRequest += 1
-                        }
-                    } label: { Image(systemName: "mic.fill").frame(width: barButton, height: barButton) }
-                        .buttonStyle(.glass).buttonBorderShape(.circle).disabled(inputDisabled)
-                        .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
-                } else {
-                    Button { dictation.finish() } label: {
-                        Image(systemName: "arrow.up").font(.body.bold()).frame(width: barButton, height: barButton)
-                    }
-                    .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(WatchPalette.strong)
-                    .overlay {
-                        Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
-                            .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .rotationEffect(.degrees(-90)).padding(-3)
-                    }
-                    .accessibilityLabel("Send dictation")
-                    .accessibilityValue("Silence countdown \(Int(dictation.countdown.progress * 100)) percent")
-                    .accessibilityIdentifier("watch.dictation.send")
-                    .disabled(dictation.phase == .transcribing)
-                }
+    /// Keyboard (opens the system text input at once) in the leading corner, the bot's face in the centre, the
+    /// microphone in the trailing corner. The system bottom bar places them inside the display's rounded corners.
+    @ViewBuilder private func composer(scrollToBottom: @escaping () -> Void) -> some View {
+        if dictation.phase.showsComposer {
+            TextFieldLink(prompt: Text("Message")) {
+                corner("keyboard")
+            } onSubmit: { text in
+                store.send(text, in: route.conversation)
+                scrollRequest += 1
             }
+            .buttonStyle(.plain).disabled(inputDisabled)
+            .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
+        } else {
+            Button { dictation.cancel() } label: { corner("xmark") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
+        }
+        Spacer()
+        if scrollState == .moreBelow && dictation.phase.showsComposer {
+            // In the bar's centre, where the face was, so it never covers text or buttons.
+            Button(action: scrollToBottom) {
+                Image(systemName: "arrow.down").font(.footnote.bold())
+                    .frame(width: face, height: face)
+                    .glassEffect(.regular.interactive(), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
+        } else {
+            WatchAvatarView(bot: bot, name: route.title, size: face)
+                .accessibilityIdentifier("watch.chat.avatar")
+        }
+        Spacer()
+        if dictation.phase.showsComposer {
+            Button {
+                dictation.start { text in
+                    store.send(text, in: route.conversation)
+                    scrollRequest += 1
+                }
+            } label: { corner("mic.fill") }
+                .buttonStyle(.plain).disabled(inputDisabled)
+                .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
+        } else {
+            Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
+                .buttonStyle(.plain)
+                .overlay {
+                    Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
+                        .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90)).padding(-2)
+                }
+                .accessibilityLabel("Send dictation")
+                .accessibilityValue("Silence countdown \(Int(dictation.countdown.progress * 100)) percent")
+                .accessibilityIdentifier("watch.dictation.send")
+                .disabled(dictation.phase == .transcribing)
         }
     }
+
+    /// A corner button of the bottom bar, as big as the system's toolbar buttons (Back): 34 pt, 30 pt on the
+    /// narrowest watches. Glass, white symbol; the send button is tinted.
+    private func corner(_ symbol: String, prominent: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: cornerSize * 0.46, weight: prominent ? .bold : .medium))
+            .foregroundStyle(.white)
+            .frame(width: cornerSize, height: cornerSize)
+            .glassEffect(prominent ? .regular.tint(WatchPalette.strong).interactive() : .regular.interactive(), in: Circle())
+            .contentShape(Circle().inset(by: -6))
+    }
+    private var cornerSize: CGFloat { WKInterfaceDevice.current().screenBounds.width < 180 ? 30 : 34 }
     private var inputDisabled: Bool { store.state(in: route.conversation) != .idle }
 }
