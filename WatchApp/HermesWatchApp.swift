@@ -57,9 +57,19 @@ private struct WatchChatStage {
     /// The flying portrait stands in for the face in the bar's centre, so the bar's own face stays invisible.
     var holdsFace = false
     /// Where the bar's face is, in screen coordinates: the flying portrait's landing place.
-    var landing: (CGRect) -> Void = { _ in }
+    var landing: (WatchBarPart, CGRect) -> Void = { _, _ in }
     /// Back to the bots list. Nil in a thread: the system's Back pops it.
     var back: (() -> Void)?
+    /// What the bots list's keyboard or microphone asked for, once the chat has come in.
+    var launch: WatchChatLaunch?
+    var consumeLaunch: () -> Void = {}
+}
+
+private extension View {
+    /// Tells the stage where this bar part sits (before any offset), so the flight can land on it.
+    func barPart(_ part: WatchBarPart, _ stage: WatchChatStage) -> some View {
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing(part, $0) }
+    }
 }
 
 /// The bot's image; the initial is only a fallback while there is no image.
@@ -94,35 +104,67 @@ private struct WatchAvatarView: View {
     }
 }
 
-private struct WatchBotTile: View {
+/// One row of the bots carousel: the portrait (with the unread badge) and, under it, the name of the bot at rest.
+private struct WatchCarouselRow: View {
     let bot: WatchBot
+    let size: CGFloat
+    let pitch: CGFloat
+    /// Where the viewport's middle is, in the carousel's coordinate space.
+    let viewportMid: CGFloat
+    let resting: Bool
+    let showsName: Bool
+    let reduceMotion: Bool
     /// The portrait is flying (or has flown) into the chat: this one stays invisible so it is not drawn twice.
-    var portraitHidden = false
-    var onPortraitFrame: (CGRect) -> Void = { _ in }
+    let portraitHidden: Bool
+    let onMidY: (CGFloat) -> Void
+    let onPortraitFrame: (CGRect) -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
-            WatchAvatarView(bot: bot, name: bot.name, size: 104)
+        VStack(spacing: 4) {
+            WatchAvatarView(bot: bot, name: bot.name, size: size)
                 .opacity(portraitHidden ? 0 : 1)
                 // Gone at once: the flying copy takes over from the first frame, a fading original would show twice.
                 .transaction(value: portraitHidden) { $0.animation = nil }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onPortraitFrame($0) }
                 .overlay(alignment: .topTrailing) {
                     if bot.unread > 0 {
-                        Text("\(bot.unread)").font(.caption.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 3)
+                        Text("\(bot.unread)").font(.caption2.bold())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
                             .glassEffect(.regular.tint(.blue), in: .capsule)
-                            .offset(x: 6, y: -2)
+                            .offset(x: 4, y: -2)
                             .accessibilityLabel("\(bot.unread) unread")
                     }
                 }
-            Text(bot.name).font(.headline)
+            Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                .opacity(showsName ? 1 : 0)
+                .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
+        .frame(height: pitch)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("carousel")).midY } action: { onMidY($0) }
+        // Farther from the middle: smaller and dimmer. While the list moves every portrait is a little smaller; at
+        // rest the middle one grows. Reduce Motion keeps the sizes and only dims.
+        .visualEffect { content, proxy in
+            let distance = proxy.frame(in: .named("carousel")).midY - viewportMid
+            let away = WatchCarousel.falloff(distance: distance, pitch: pitch)
+            let scale = reduceMotion ? 1 : (1 - 0.5 * away) * (resting ? 1 : 0.86)
+            return content.scaleEffect(scale).opacity(1 - 0.55 * away)
+        }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(bot.unread > 0 ? "\(bot.name), \(bot.unread) unread" : bot.name)
+        .accessibilityAddTraits(.isButton)
     }
 }
+
+/// What the chat should do once it has come in: the bots list's keyboard and microphone start something.
+private enum WatchChatLaunch: Equatable {
+    case dictate
+    case send(String)
+}
+
+/// Which of the bar's three places.
+private enum WatchBarPart: Hashable { case keyboard, face, microphone }
 
 private struct WatchRootView: View {
     let store: WatchStore
@@ -131,9 +173,17 @@ private struct WatchRootView: View {
     /// into the bar (a system push cannot carry one view across two screens). Threads and Settings still push.
     @State private var entry: WatchChatEntry = .list
     @State private var openRoute: WatchRoute?
-    @State private var tileFrames: [String: CGRect] = [:]
-    @State private var fromFrame: CGRect = .zero
-    @State private var landing: CGRect?
+    @State private var carousel = WatchCarousel()
+    @State private var carouselPosition = ScrollPosition(idType: String.self)
+    @State private var tracker = CarouselTracker()
+    /// Where the centred portrait rests, on screen: where a flight starts and ends.
+    @State private var restRect: CGRect = .zero
+    @State private var barFrames: [WatchBarPart: CGRect] = [:]
+    @State private var launch: WatchChatLaunch?
+    @State private var settleTask: Task<Void, Never>?
+    /// The carousel keeps the order it first showed (opening a bot moves it to the top of `store.bots`, which would
+    /// shift the rows under the flying portrait); bots that appear later are added at the end.
+    @State private var carouselOrder: [String] = []
     @State private var epoch = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var navigationState: WatchRoute { path.last ?? openRoute ?? .bots }
@@ -146,6 +196,18 @@ private struct WatchRootView: View {
         #endif
         return spring
     }
+    private static let restSpring = Animation.spring(duration: 0.35, bounce: 0.05)
+
+    private var side: CGFloat { WatchCornerIcon.side }
+    private var portraitSize: CGFloat {
+        CGFloat(WatchCarousel.portraitSize(screenWidth: Double(WatchScreen.bounds.width), button: Double(side)))
+    }
+    private var pitch: CGFloat { portraitSize + 26 }
+    private var carouselBots: [WatchBot] {
+        let known = carouselOrder.compactMap { id in store.bots.first { $0.id == id } }
+        return known + store.bots.filter { !carouselOrder.contains($0.id) }
+    }
+    private var centeredBot: WatchBot? { carousel.centered.flatMap { id in carouselBots.first { $0.id == id } } }
 
     var body: some View {
         Group {
@@ -153,7 +215,7 @@ private struct WatchRootView: View {
                 WatchNoticeView(notice: notice, retryPhase: store.retryPhase) { store.tryAgain() }
             } else {
                 botsList
-                    .overlay { flyingPortrait }
+                    .overlay { flyingLayer }
             }
         }
         .onOpenURL { url in
@@ -162,34 +224,94 @@ private struct WatchRootView: View {
         }
     }
 
+    // MARK: flying pieces
+
     /// The bar face's place; before the bar has reported it, a guess at the bottom centre.
-    private var landingFrame: CGRect {
-        if let landing { return landing }
-        let side = WatchCornerIcon.side, screen = WatchScreen.bounds
-        return CGRect(x: screen.midX - side / 2, y: screen.maxY - side - 4, width: side, height: side)
+    private var landingFrame: CGRect { barFrame(.face) }
+
+    private func barFrame(_ part: WatchBarPart) -> CGRect {
+        if let frame = barFrames[part] { return frame }
+        let screen = WatchScreen.bounds
+        let x: CGFloat = switch part {
+        case .keyboard: screen.midX - side - WatchBarMetrics.gap - side / 2
+        case .face: screen.midX - side / 2
+        case .microphone: screen.midX + side / 2 + WatchBarMetrics.gap
+        }
+        return CGRect(x: x, y: screen.maxY - side - WatchBarMetrics.bottomInset, width: side, height: side)
     }
 
-    /// The tapped portrait on its way: the same image, resized and moved in one motion, in screen coordinates.
-    @ViewBuilder private var flyingPortrait: some View {
-        if entry.isFlying, !reduceMotion, let route = openRoute {
-            let rect = entry.isPlaced ? landingFrame : (tileFrames[route.bot] ?? fromFrame)
-            GeometryReader { proxy in
-                let origin = proxy.frame(in: .global).origin
-                WatchAvatarView(bot: store.bot(route.bot), name: route.title, size: rect.width)
-                    .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+    /// Next to the resting portrait, on its left or right.
+    private func carouselFrame(_ part: WatchBarPart) -> CGRect {
+        let rest = restRect == .zero ? CGRect(x: WatchScreen.bounds.midX - portraitSize / 2, y: 60, width: portraitSize, height: portraitSize) : restRect
+        let x = part == .keyboard ? rest.minX - 8 - side : rest.maxX + 8
+        return CGRect(x: x, y: rest.midY - side / 2, width: side, height: side)
+    }
+
+    /// The tapped portrait and the two side buttons: each one view, moved and resized in one motion, in screen
+    /// coordinates, above everything else.
+    @ViewBuilder private var flyingLayer: some View {
+        GeometryReader { proxy in
+            let origin = proxy.frame(in: .global).origin
+            ZStack {
+                if entry.isFlying, !reduceMotion, let route = openRoute {
+                    let rect = entry.isPlaced ? landingFrame : restRect
+                    WatchAvatarView(bot: store.bot(route.bot), name: route.title, size: rect.width)
+                        .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                if entry != .open, let bot = centeredBot ?? openRoute.flatMap({ store.bot($0.bot) }) {
+                    ForEach([WatchBarPart.keyboard, .microphone], id: \.self) { part in
+                        let rect = entry.isPlaced ? barFrame(part) : carouselFrame(part)
+                        let away = entry == .list && !carousel.showsSideButtons
+                        sideButton(part, bot: bot)
+                            .frame(width: side, height: side)
+                            .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+                            .offset(x: away ? (part == .keyboard ? -170 : 170) : 0)
+                            .opacity(reduceMotion && away ? 0 : 1)
+                            .allowsHitTesting(entry == .list && carousel.showsSideButtons)
+                    }
+                }
             }
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .ignoresSafeArea()
+    }
+
+    /// The carousel's keyboard and microphone. The keyboard opens the system's text input (it cannot be opened from
+    /// code), and the chat opens once the words are in; the microphone opens the chat and starts dictating.
+    @ViewBuilder private func sideButton(_ part: WatchBarPart, bot: WatchBot) -> some View {
+        if part == .keyboard || store.dictation == .device {
+            TextFieldLink(prompt: Text(part == .keyboard ? "Message" : "Dictate")) {
+                WatchCornerIcon(symbol: part == .keyboard ? "keyboard" : "mic.fill")
+            } onSubmit: { text in
+                launch = .send(text)
+                openChat(bot)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(part == .keyboard ? "Write to \(bot.name)" : "Dictate to \(bot.name)")
+            .accessibilityIdentifier(part == .keyboard ? "watch.carousel.write" : "watch.carousel.dictate")
+        } else {
+            Button {
+                launch = .dictate
+                openChat(bot)
+            } label: { WatchCornerIcon(symbol: "mic.fill") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dictate to \(bot.name)")
+                .accessibilityIdentifier("watch.carousel.dictate")
         }
     }
 
+    // MARK: opening and closing
+
     private func openChat(_ bot: WatchBot) {
         guard entry == .list else { return }
+        settleTask?.cancel()
+        carousel.settle(on: bot.id)
+        _ = carousel.open()
         epoch += 1
-        fromFrame = tileFrames[bot.id] ?? .zero
-        landing = nil
         openRoute = WatchRoute(bot: bot.id, conversation: bot.id, title: bot.name)
+        barFrames = [:]
         if reduceMotion {
             withAnimation(.easeInOut(duration: 0.25)) { entry = .open }
         } else {
@@ -200,7 +322,7 @@ private struct WatchRootView: View {
     /// Mounted outside the screen; once the bar has said where its face is, everything moves in together.
     private func place() async {
         guard entry == .mounting else { return }
-        for _ in 0..<20 where landing == nil { try? await Task.sleep(for: .milliseconds(15)) }
+        for _ in 0..<20 where barFrames[.face] == nil { try? await Task.sleep(for: .milliseconds(15)) }
         try? await Task.sleep(for: .milliseconds(30))
         guard entry == .mounting else { return }
         let mine = epoch
@@ -215,6 +337,12 @@ private struct WatchRootView: View {
         guard entry == .open || entry == .entering else { return }
         epoch += 1
         let mine = epoch
+        launch = nil
+        // The opened bot moved to the top of the list: put the carousel back on it, unseen, before it returns.
+        if let id = openRoute?.bot {
+            carousel.settle(on: id)
+            carouselPosition.scrollTo(id: id, anchor: .center)
+        }
         if reduceMotion {
             withAnimation(.easeInOut(duration: 0.25)) { entry = .list; openRoute = nil }
         } else {
@@ -231,33 +359,90 @@ private struct WatchRootView: View {
     private func present(_ route: WatchRoute) { openRoute = route; entry = .open }
     #endif
 
+    // MARK: the carousel
+
+    private func scrollPhaseChanged(_ phase: ScrollPhase) {
+        settleTask?.cancel()
+        if phase == .idle {
+            settleTask = Task {
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled, carousel.phase != .opening else { return }
+                let id = tracker.centeredID() ?? carousel.centered
+                if let id, let frame = tracker.frames[id] { restRect = frame }
+                withAnimation(Self.restSpring) { carousel.settle(on: id) }
+            }
+        } else if carousel.phase == .settled {
+            withAnimation(Self.restSpring) { carousel.scrollingBegan() }
+        }
+    }
+
+    /// A row moved: the bot nearest the middle changed, one haptic click for each bot passed.
+    private func rowMoved() {
+        guard let id = tracker.centeredID(), carousel.center(on: id) else { return }
+        WKInterfaceDevice.current().play(.click)
+    }
+
+    private var carouselList: some View {
+        GeometryReader { proxy in
+            let mid = proxy.size.height / 2
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(carouselBots) { bot in
+                        WatchCarouselRow(
+                            bot: bot, size: portraitSize, pitch: pitch, viewportMid: mid,
+                            resting: carousel.phase == .settled,
+                            showsName: carousel.phase == .settled && carousel.centered == bot.id,
+                            reduceMotion: reduceMotion,
+                            portraitHidden: entry.showsChat && openRoute?.bot == bot.id,
+                            onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id); rowMoved() },
+                            onPortraitFrame: { frame in
+                                tracker.frames[bot.id] = frame
+                                if carousel.phase == .settled, carousel.centered == bot.id, restRect != frame { restRect = frame }
+                            }
+                        )
+                        .id(bot.id)
+                        .onTapGesture {
+                            guard entry == .list else { return }
+                            if carousel.centered == bot.id && carousel.phase == .settled {
+                                openChat(bot)
+                            } else {
+                                withAnimation { carouselPosition.scrollTo(id: bot.id, anchor: .center) }
+                            }
+                        }
+                        .accessibilityAction { if entry == .list { openChat(bot) } }
+                        .accessibilityIdentifier("watch.bot.\(bot.id)")
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollPosition($carouselPosition)
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
+            .onScrollPhaseChange { _, phase in scrollPhaseChanged(phase) }
+            .onAppear {
+                if carouselOrder.isEmpty { carouselOrder = store.bots.map(\.id) }
+                if carousel.centered == nil { carousel.settle(on: carouselBots.first?.id) }
+            }
+            .coordinateSpace(name: "carousel")
+        }
+        .ignoresSafeArea()
+        .opacity(entry.isPlaced ? 0 : 1)
+        .allowsHitTesting(entry == .list)
+        .accessibilityHidden(entry != .list)
+    }
+
     private var botsList: some View {
         NavigationStack(path: $path) {
             ZStack {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(store.bots) { bot in
-                            Button { openChat(bot) } label: {
-                                WatchBotTile(
-                                    bot: bot,
-                                    portraitHidden: entry.showsChat && openRoute?.bot == bot.id
-                                ) { tileFrames[bot.id] = $0 }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(bot.unread > 0 ? "\(bot.name), \(bot.unread) unread" : bot.name)
-                            .accessibilityIdentifier("watch.bot.\(bot.id)")
-                        }
-                    }
-                }
-                .opacity(entry.isPlaced ? 0 : 1)
-                .allowsHitTesting(entry == .list)
-                .accessibilityHidden(entry != .list)
+                carouselList
                 if let route = openRoute, entry.showsChat {
                     WatchChatView(store: store, route: route, open: { path.append($0) }, stage: WatchChatStage(
                         placed: entry.isPlaced,
                         holdsFace: entry.isFlying,
-                        landing: { landing = $0 },
-                        back: closeChat
+                        landing: { barFrames[$0] = $1 },
+                        back: closeChat,
+                        launch: entry == .open ? launch : nil,
+                        consumeLaunch: { launch = nil }
                     ))
                     .transition(.opacity)
                 }
@@ -309,6 +494,18 @@ private struct WatchRootView: View {
             }
             #endif
         }
+    }
+}
+
+/// Where each carousel row is: changes every frame while scrolling, so not observed.
+private final class CarouselTracker {
+    var midYs: [String: CGFloat] = [:]
+    var frames: [String: CGRect] = [:]
+    var order: [String] = []
+    var viewportMid: CGFloat = 0
+
+    func centeredID() -> String? {
+        WatchCarousel.centeredID(order.compactMap { id in midYs[id].map { (id: id, midY: Double($0)) } }, viewportMid: Double(viewportMid))
     }
 }
 
@@ -521,6 +718,17 @@ private struct WatchChatView: View {
                             .opacity(barsOut && reduceMotion ? 0 : 1)
                             .allowsHitTesting(!barsOut)
                     }
+                }
+            }
+            // Asked for by the bots list's keyboard (the words) or microphone: once the chat has settled.
+            .task(id: stage.launch) {
+                guard let launch = stage.launch else { return }
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
+                stage.consumeLaunch()
+                switch launch {
+                case .send(let text): store.send(text, in: route.conversation); scrollRequest += 1
+                case .dictate: startDictation()
                 }
             }
             .onChange(of: chromeLocked) { _, locked in chromeEvent { $0.setLocked(locked) } }
@@ -819,19 +1027,19 @@ private struct WatchChatView: View {
                 scrollRequest += 1
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .offset(side(-1)).opacity(barFade).allowsHitTesting(!barsOut)
+            .barPart(.keyboard, stage).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
             .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
         } else {
             Button { dictation.cancel() } label: { corner("xmark") }
                 .buttonStyle(.plain)
-                .offset(side(-1)).opacity(barFade).allowsHitTesting(!barsOut)
+                .barPart(.keyboard, stage).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
         WatchAvatarView(bot: bot, name: route.title, size: face)
+            .barPart(.face, stage)
             .opacity(stage.holdsFace ? 0 : barFade)
             .offset(y: barsOut && !reduceMotion ? 90 : 0)
             .allowsHitTesting(!barsOut)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing($0) }
             .accessibilityIdentifier("watch.chat.avatar")
         if dictation.phase.showsComposer && store.dictation == .device {
             // Apple Watch dictation: the system's text input, which offers the microphone.
@@ -842,23 +1050,18 @@ private struct WatchChatView: View {
                 scrollRequest += 1
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .offset(side(1)).opacity(barFade).allowsHitTesting(!barsOut)
+            .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
             .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else if dictation.phase.showsComposer {
             // Hermes dictation: the watch records, Hermes transcribes, the words go as a message.
-            Button {
-                dictation.start(engine: store.dictationEngine(for: route.conversation)) { text in
-                    store.send(text, in: route.conversation)
-                    scrollRequest += 1
-                }
-            } label: { corner("mic.fill") }
+            Button { startDictation() } label: { corner("mic.fill") }
                 .buttonStyle(.plain).disabled(inputDisabled)
-                .offset(side(1)).opacity(barFade).allowsHitTesting(!barsOut)
+                .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
-                .offset(side(1)).opacity(barFade).allowsHitTesting(!barsOut)
+                .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .overlay {
                     Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
                         .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -878,6 +1081,15 @@ private struct WatchChatView: View {
     private var barsOut: Bool { !chrome.barsVisible }
     /// With Reduce Motion the controls fade instead of sliding.
     private var barFade: Double { barsOut && reduceMotion ? 0 : 1 }
+    /// The keyboard and microphone are the flying layer's while the portrait flies (they are the same buttons).
+    private var cornerFade: Double { stage.holdsFace ? 0 : barFade }
+
+    private func startDictation() {
+        dictation.start(engine: store.dictationEngine(for: route.conversation)) { text in
+            store.send(text, in: route.conversation)
+            scrollRequest += 1
+        }
+    }
 
     private func corner(_ symbol: String, prominent: Bool = false) -> some View {
         WatchCornerIcon(symbol: symbol, prominent: prominent)

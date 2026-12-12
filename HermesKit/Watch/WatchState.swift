@@ -274,3 +274,61 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
         }
     }
 }
+
+/// The bots list as a vertical carousel: one bot always rests in the centre, large, with its name; the others are
+/// small and dim at the edges. While the list moves every portrait is a little smaller and the two side buttons
+/// (keyboard, microphone) are out of the screen; when it rests the centred portrait grows and the buttons slide in.
+nonisolated struct WatchCarousel: Equatable, Sendable {
+    enum Phase: String, Sendable { case scrolling, settled, opening }
+    private(set) var phase: Phase = .settled
+    /// The bot nearest the centre (the one a tap opens).
+    private(set) var centered: String?
+
+    /// The side buttons are on screen only while the list rests.
+    var showsSideButtons: Bool { phase == .settled && centered != nil }
+
+    mutating func scrollingBegan() { if phase != .opening { phase = .scrolling } }
+
+    /// The centred bot's chat is opening (a tap on the portrait or a side button). Only a rest can open: a chat
+    /// is never opened while the list moves. The side buttons fly to the chat's bar, so they are not "away".
+    /// Returns the bot to open.
+    @discardableResult mutating func open() -> String? {
+        guard phase == .settled, let id = centered else { return nil }
+        phase = .opening
+        return id
+    }
+
+    /// The bot at the centre changed while the list moves. True when it really did (one haptic click each).
+    @discardableResult mutating func center(on id: String?) -> Bool {
+        guard id != centered else { return false }
+        centered = id
+        return true
+    }
+
+    /// The list came to rest on `id`.
+    mutating func settle(on id: String?) {
+        centered = id
+        phase = .settled
+    }
+
+    /// The bot whose middle is nearest `viewportMid`; on a tie the earlier one in the list.
+    static func centeredID(_ rows: [(id: String, midY: Double)], viewportMid: Double) -> String? {
+        var best: (id: String, distance: Double)?
+        for row in rows {
+            let distance = abs(row.midY - viewportMid)
+            if best == nil || distance < best!.distance { best = (row.id, distance) }
+        }
+        return best?.id
+    }
+
+    /// 0 at the centre, 1 one row (`pitch`) or more away: how far a row has fallen back from the centre.
+    static func falloff(distance: Double, pitch: Double) -> Double {
+        guard pitch > 0 else { return 0 }
+        return min(1, abs(distance) / pitch)
+    }
+
+    /// The centred portrait is as wide as the screen leaves room for the two side buttons next to it, at most `limit`.
+    static func portraitSize(screenWidth: Double, button: Double, limit: Double = 104) -> Double {
+        min(limit, screenWidth - 2 * (button + 8 + 2))
+    }
+}
