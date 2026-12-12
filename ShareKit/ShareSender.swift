@@ -655,3 +655,123 @@ nonisolated final class ShareSender: NSObject, URLSessionTaskDelegate, @unchecke
         completionHandler(nil)
     }
 }
+
+// MARK: - [watch] The bot menu's model and thinking level (#1149)
+
+/// A Bot Chat's model and thinking level, as the watch's bot menu reads and changes them.
+nonisolated struct ShareChatSettings: Equatable, Sendable {
+    var model: String
+    var provider: String
+    /// A level, "none" when thinking is off, "" for the provider's default.
+    var reasoning: String
+
+    init(model: String, provider: String, reasoning: String) {
+        self.model = model; self.provider = provider; self.reasoning = reasoning
+    }
+
+    /// From `session.resume`'s `info` (hermes-agent `_session_info`: `model`, `provider`, `reasoning_effort`).
+    init(info: [String: Any]) {
+        self.init(model: info["model"] as? String ?? "", provider: info["provider"] as? String ?? "",
+                  reasoning: info["reasoning_effort"] as? String ?? "")
+    }
+}
+
+extension ShareSender {
+    /// Reads, or changes, a Bot Chat's model and thinking level for the watch, the way the chat's model menu does
+    /// (`ModelSwitcher`): `session.resume`, then `config.set key=model` (`session.mutate` on a gateway-hosted Hermes,
+    /// as `ModelMutation`) and `config.set key=reasoning`, which sets this chat's level only. With no model and no
+    /// level it only reads. Answers the chat's model, provider and level afterwards.
+    @concurrent
+    func chatSettings(bot: ShareBot, model: String?, provider: String?, reasoning: String?,
+                      roster: ShareRoster?) async throws -> ShareChatSettings {
+        defer { finish() }
+        do {
+            return try await settingsRun(bot: bot, model: model, provider: provider, reasoning: reasoning, roster: roster)
+        } catch let failure as ShareFailure {
+            throw failure
+        } catch is CancellationError {
+            throw ShareFailure.cancelled
+        } catch {
+            throw ShareFailure.transport(error)
+        }
+    }
+
+    private func settingsRun(bot: ShareBot, model: String?, provider: String?, reasoning: String?,
+                             roster: ShareRoster?) async throws -> ShareChatSettings {
+        guard !bot.session.isEmpty else { throw ShareFailure.noChat }
+        let account = try Self.account(keychain: keychain, roster: roster)
+        try live()
+        self.account = account
+        persisted = account.cookies
+        nous = account.nous
+        guard ShareReach.reachable(url: account.url, interfaces: interfaces) else { throw ShareFailure.tailscaleOff }
+        if nous == nil { install(account.cookies) }
+        if nous?.needsRenewal() == true { try await renewNous() }
+        try await verifySession()
+        try live()
+        let socket = try await connect(session, try websocketURL(ticket: try await ticket()))
+        defer { socket.close() }
+        socket.notify("client.capabilities", ["server_requests": true])
+        let resumed = try await socket.call("session.resume", ["session_id": bot.session, "source": "desktop",
+                                                                "omit_messages": true, "profile": bot.profile], timeout: 60)
+        guard let runtime = resumed["session_id"] as? String, !runtime.isEmpty else {
+            throw ShareFailure.refused("Your gateway couldn’t open this bot’s chat.")
+        }
+        var state = ShareChatSettings(info: resumed["info"] as? [String: Any] ?? [:])
+        if let model, !model.isEmpty, model != state.model || (provider ?? "") != state.provider {
+            let provider = provider ?? ""
+            let answer = try await switchModel(socket, runtime: runtime, profile: bot.profile, model: model, provider: provider)
+            if answer["confirm_required"] as? Bool == true || answer["status"] as? String == "confirmation_required" {
+                throw ShareFailure.refused("This model asks you to confirm. Pick it on your iPhone.")
+            }
+            state.model = model
+            state.provider = provider
+        }
+        if let reasoning, !reasoning.isEmpty {
+            try live()
+            let answer = try await socket.call("config.set", ["session_id": runtime, "profile": bot.profile, "key": "reasoning",
+                                                              "value": reasoning], timeout: 15)
+            state.reasoning = (answer["value"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? reasoning
+        }
+        persistRenewed()
+        return state
+    }
+
+    /// `config.set key=model` as the chat's menu sends it; a gateway-hosted Hermes takes the pick only as its
+    /// `session.mutate`, fenced at the chat's revision (`GET /api/sessions/{id}/mutation-snapshot`).
+    private func switchModel(_ socket: any ShareRPC, runtime: String, profile: String, model: String,
+                             provider: String) async throws -> [String: Any] {
+        let refusal = "use_session_mutation_model"
+        if !socket.sessionAuthority {
+            let value = provider.isEmpty ? model : "\(model) --provider \(provider)" + (provider.lowercased() == "moa" ? " --session" : "")
+            do {
+                return try await socket.call("config.set", ["session_id": runtime, "profile": profile, "key": "model",
+                                                            "value": value], timeout: 45)
+            } catch ShareFailure.refused(let words) where words.contains(refusal) {
+                // A gateway-hosted Hermes that didn't say so on the socket: the same pick as its mutation.
+            }
+        }
+        var payload: [String: Any] = ["model": model]
+        if !provider.isEmpty { payload["provider"] = provider }
+        for attempt in 0..<2 {
+            try live()
+            let path = "/api/sessions/" + (runtime.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed
+                .subtracting(CharacterSet(charactersIn: "/"))) ?? runtime) + "/mutation-snapshot?" + ShareRules.query(["profile": profile])
+            let snapshot = try await json(path)
+            guard snapshot["exists"] as? Bool == true, let revision = (snapshot["runtime_revision"] as? NSNumber)?.intValue else {
+                throw ShareFailure.refused("This chat isn’t ready for a model change yet. Try again in a moment.")
+            }
+            var params: [String: Any] = ["session_id": runtime, "request_id": UUID().uuidString.lowercased(),
+                                         "expected_revision": revision, "operation": "model", "payload": payload,
+                                         "profile": profile]
+            if let generation = (snapshot["runtime_generation"] as? NSNumber)?.intValue { params["expected_generation"] = generation }
+            do {
+                return try await socket.call("session.mutate", params, timeout: 45)
+            } catch ShareFailure.refused(let words) where attempt == 0
+                        && (words.contains("revision_conflict") || words.contains("stale_generation")) {
+                continue   // another client moved the chat on: read its revision again
+            }
+        }
+        throw ShareFailure.refused("Another device changed this chat. Try again.")
+    }
+}
