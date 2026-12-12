@@ -396,6 +396,9 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
             let page = tokens.page.over(.white)
             let card = tokens.decisionCard.over(page)
             let edgeOnCard = tokens.decisionEdge.over(card)
+            let askFill = tokens.ask.fill.over(page)
+            let markContrast = tokens.askMark.over(askFill).contrast(with: askFill)
+            if markContrast < 3 { failures.append("\(tag) ask mark contrast=\(markContrast)") }
             let tagGround = tokens.decisionTagBg.over(card)
             let labelContrast = tokens.label.over(card).contrast(with: card)
             let tagContrast = tokens.decisionTagFg.over(tagGround).contrast(with: tagGround)
@@ -413,6 +416,28 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
         check("standard-increase-contrast light", ThemedColor.increasedLight)
         check("standard-increase-contrast dark", ThemedColor.increasedDark)
         #expect(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+    }
+
+    @Test func asksStandOutOnWhiteChatPages() {
+        let standard = ThemeResolver.resolve(.default)
+        let system = ThemeResolver.resolve(ThemeState(skinID: SkinCatalog.iosID))
+        let vercel = ThemeResolver.resolve(ThemeState(skinID: "vercel"))
+        // The card uses neutral ink on the default white canvas. The accent belongs to a choice.
+        let neutral = standard.light.ask.fill
+        #expect(neutral.r == neutral.g && neutral.g == neutral.b)
+        for (t, minimum) in [(standard.light, 3.0), (system.light, 3.0), (vercel.light, 3.0), (ThemedColor.increasedLight, 4.5)] {
+            let fill = t.ask.fill.over(t.page)
+            #expect(fill.labDistance(to: t.page) >= 5)
+            #expect(t.ask.edge.over(fill).contrast(with: fill) >= minimum)
+            #expect(t.ask.edge.over(t.page).contrast(with: t.page) >= minimum)
+            #expect(t.label.over(fill).contrast(with: fill) >= 4.5)
+            #expect(t.ask.detail.over(fill).contrast(with: fill) >= 4.5)
+            let badge = t.decisionTagBg.over(fill)
+            #expect(t.decisionTagFg.over(badge).contrast(with: badge) >= 4.5)
+        }
+        for t in [standard.dark, system.dark, vercel.dark, ThemeResolver.resolve(ThemeState(desktopLook: true)).light] {
+            #expect(t.ask.fill == t.decisionCard && t.ask.edge == t.decisionEdge)
+        }
     }
 
     /// Owner 2026-10-17: a mid blue bubble had dark text. In the iOS look your message is white unless the skin's accent
