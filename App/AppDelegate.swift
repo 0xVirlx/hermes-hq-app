@@ -331,12 +331,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, LaunchHost {
         launchedFromExternalSource = connectionOptions.notificationResponse != nil
             || !connectionOptions.urlContexts.isEmpty || connectionOptions.shortcutItem != nil
             || IntentsLaunch.claims(connectionOptions)
+            || connectionOptions.userActivities.contains { $0.activityType == WatchOpenTarget.activityType }   // [watch] Handoff
         StartupTimings.shared.markOnce(launchedFromExternalSource ? "launch.external" : "launch.automatic")
         MainTabController.launchRestorePending = !launchedFromExternalSource   // [intents] a shortcut, a quick action or a donated conversation
         restore()
         // [notifications] A hermes:// link that launched the app (a tapped alert arrives through NotificationHub).
         if let url = connectionOptions.urlContexts.first?.url { open(url) }
         IntentsLaunch.connected(connectionOptions, model: model)   // [intents] what launched the app, handed on
+        for activity in connectionOptions.userActivities { WatchOpenRouting.handle(activity, model: model) }   // [watch] a Handoff that launched the app
     }
 
     // [diagnostics] A window resize (the Mac's and the iPad's) relays out every pane: a span from the change to the
@@ -371,6 +373,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, LaunchHost {
 
     // [intents] A donated conversation the system hands back opens its chat (§10.3).
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        if WatchOpenRouting.handle(userActivity, model: model) { return }   // [watch] "Open on iPhone" (Handoff)
         if let id = IntentsRouting.conversation(userActivity.interaction) { model?.continueConversation(id) }
     }
 

@@ -27,7 +27,7 @@
 	<key>HQSignedOutKey</key><string>$(HQ_SIGNED_OUT_KEY)</string>
 	<key>HQAppGroup</key><string>$(HQ_APP_GROUP)</string>
 	<!-- Pushed alerts (and local ones) show as messages from the bot, with its face (Communication Notifications). -->
-	<key>NSUserActivityTypes</key><array><string>INSendMessageIntent</string></array>
+	<key>NSUserActivityTypes</key><array><string>INSendMessageIntent</string><string>ai.hermes.hq.watch.open-chat</string></array>
 	<!-- The push plugin silent "settled" update withdraws an approval answered elsewhere. -->
 	<!-- [talk-background] audio: a voice conversation goes on with the app away (docs/spec/3x-talk-background.md). -->
 	<key>UIBackgroundModes</key><array><string>audio</string><string>remote-notification</string><string>fetch</string></array>

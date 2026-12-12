@@ -5154,6 +5154,33 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// A tapped alert's chat, for whichever screen opens it next (Bots, Sessions, a task's page).
     static var landsNext: (stored: String, at: CFTimeInterval)?
 
+    /// [watch] "Open on iPhone" from the Apple Watch named a message: its chat (stored id) and its stored row. The screen of
+    /// that chat claims it (`claimReveal`) and brings the message's bubble on screen once the rows hold it, for as long as
+    /// the landing lasts; a message older than what the chat has loaded leaves the chat at its newest end.
+    static var revealsRow: (stored: String, row: Int, at: CFTimeInterval)?
+    private var revealRow: Int?
+
+    private func claimReveal() {
+        guard let want = Self.revealsRow else { return }
+        guard CACurrentMediaTime() - want.at < Self.landingSeconds else { Self.revealsRow = nil; return }
+        guard let live = session as? LiveChatSession, live.storedSessionId == want.stored || live.resolvedStoredId == want.stored else { return }
+        Self.revealsRow = nil
+        revealRow = want.row
+        opensAtReply()
+    }
+
+    /// True while a watch's message is being waited for (the reply landing leaves the scroll alone).
+    private func revealWatchRowIfPossible() -> Bool {
+        guard let row = revealRow else { return false }
+        guard isViewLoaded, !rows.isEmpty, !tableView.isTracking, !tableView.isDecelerating,
+              case .found(let id) = WatchRowAnchor.place(ofRow: row, in: session.messages),
+              let bubble = model.allRows.first(where: { $0.messageId == id }) else { return true }
+        revealRow = nil
+        endLanding()
+        revealFindMatch(ChatFindMatch(rowId: bubble.id, messageId: id, occurrence: 0))
+        return true
+    }
+
     /// Opens on the newest reply's top (not the task's top, nor the reply's end).
     func opensAtReply() {
         leadPinEnded = true
@@ -5162,6 +5189,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     /// Already on show: to the newest reply's top now, and again as the rows change.
     func landOnNewestReply() {
+        claimReveal()   // [watch]
         opensAtReply()
         landOnReplyIfAsked()
     }
@@ -5170,6 +5198,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     /// The screen for the chat a tapped alert named takes the landing (`landsNext`).
     private func claimLandsNext() {
+        claimReveal()   // [watch]
         guard let next = Self.landsNext else { return }
         guard CACurrentMediaTime() - next.at < Self.landingSeconds else { Self.landsNext = nil; return }
         guard let live = session as? LiveChatSession, live.storedSessionId == next.stored || live.resolvedStoredId == next.stored else { return }
@@ -5262,7 +5291,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private func landOnReplyIfAsked() {
         guard landingUntil > 0 else { return }
-        guard CACurrentMediaTime() < landingUntil else { endLanding(); return }
+        guard CACurrentMediaTime() < landingUntil else { endLanding(); revealRow = nil; return }
+        if revealWatchRowIfPossible() { return }   // [watch]
         guard isViewLoaded, !rows.isEmpty, glideLink == nil, lift == nil, !tableView.isTracking, !tableView.isDecelerating,
               let id = newestReplyStart(), rows.contains(where: { $0.messageId == id }) else { return }
         anchorMessageId = id
