@@ -213,6 +213,17 @@ private let flash = WatchModelChoice(id: "flash-1", name: "Flash", provider: "op
         #expect(WatchRelaySettings.state(in: WatchRelayMessage.reply(error: "Not changed.")) == nil)
         #expect(WatchRelaySettings.failure(words: "Not sent.") == .oldPhone)
     }
+
+    @Test func aSettingsMessageNamesItsGatewayAndAMessageKeepsBothItsGatewayAndItsDevice() throws {
+        let change = WatchRelaySettings(profile: "otto", name: "Otto", model: "gpt-5.4", provider: "openai", gateway: "b")
+        #expect(WatchRelaySettings(change.dictionary) == change)
+        #expect(WatchRelaySettings(change.dictionary)?.gateway == "b")
+        #expect(WatchRelaySettings(WatchRelaySettings(profile: "otto", name: "Otto").dictionary)?.gateway == nil)   // an older watch
+        let message = WatchRelayMessage(profile: "otto", name: "Otto", text: "Hi", deviceName: "Studio Watch", gateway: "b")
+        #expect(WatchRelayMessage(message.dictionary)?.gateway == "b")
+        #expect(WatchRelayMessage(message.dictionary)?.deviceName == "Studio Watch")
+        #expect(WatchRelayMessage.otherGatewaySettings.hasPrefix("Not changed."))
+    }
 }
 
 @Suite("Bot menu sources") @MainActor struct WatchBotMenuSourceTests {
