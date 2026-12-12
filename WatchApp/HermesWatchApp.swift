@@ -995,23 +995,9 @@ private struct WatchChatView: View {
     private func bubble(_ message: WatchMessage) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             // No author line: the bubble's side and tint say who wrote it; VoiceOver hears the name.
-            ForEach(Array(WatchMessageFormatter.blocks(message.text).enumerated()), id: \.offset) { index, block in
-                switch block {
-                case .text(let text):
-                    let shown = WatchMessageFormatter.displayMarkdown(text)
-                    Text((try? AttributedString(markdown: shown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(shown))
-                        .font(.footnote).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel(index == 0 ? "\(message.isUser ? "You" : route.title): \(shown)" : shown)
-                case .onPhone(let kind):
-                    Button { phoneHint = true } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Label(kind, systemImage: kind == "Code" ? "chevron.left.forwardslash.chevron.right" : "tablecells")
-                                .font(.caption2)
-                            Text("Show on iPhone").font(.system(.caption2).weight(.regular)).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 12)).controlSize(.small)
-                }
-            }
+            // Markdown, tables, code and cards as the watch draws them (WatchRichView); what it can't is "Open on iPhone".
+            WatchRichView(message: message, speaker: message.isUser ? "You" : route.title,
+                          chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread))
             ForEach(message.attachments, id: \.self) { attachment in
                 switch attachment {
                 case .image(let name):

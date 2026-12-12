@@ -30,6 +30,8 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var command: String? = nil
     /// A line from the watch itself, not the chat ("Not sent…"): small and grey, never sent anywhere.
     var note = false
+    /// Cards the bot's tool calls draw (an alert, a draft, a product, a flight, a hotel) and ones only the iPhone draws.
+    var cards: [WatchCard] = []
 
     /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
     var commandSummary: String {
