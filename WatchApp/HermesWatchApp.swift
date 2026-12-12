@@ -13,7 +13,7 @@ import WatchKit
     }
 }
 
-private enum WatchPalette {
+enum WatchPalette {
     /// A deeper blue than the app accent, so white text stays readable on prominent glass.
     static let strong = Color(red: 0.10, green: 0.42, blue: 0.92)
 }
@@ -477,20 +477,21 @@ private struct WatchChatView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
                     Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
-                    Button { decide(.runOnce) } label: { Text(WatchApprovalChoice.runOnce.buttonTitle).frame(maxWidth: .infinity) }
-                        .buttonStyle(.glassProminent).tint(WatchPalette.strong)
+                    // Small screen, small controls: compact glass capsules, not the system's full-height buttons.
+                    WatchSheetButton(title: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) { decide(.runOnce) }
                         .accessibilityIdentifier("watch.approval.run")
-                    Button(role: .destructive) { decide(.reject) } label: { Text(WatchApprovalChoice.reject.buttonTitle).frame(maxWidth: .infinity) }
-                        .buttonStyle(.glass).tint(.red)
+                    WatchSheetButton(title: WatchApprovalChoice.reject.buttonTitle, tint: .red.opacity(0.6)) { decide(.reject) }
                         .accessibilityIdentifier("watch.approval.reject")
-                    Button { presentation = .approvalOptions } label: { Text("More…").frame(maxWidth: .infinity) }
-                        .buttonStyle(.glass)
+                    WatchSheetButton(title: "More…") { presentation = .approvalOptions }
                         .accessibilityIdentifier("watch.approval.more")
                 }
-                .buttonBorderShape(.capsule)
-                .padding(.horizontal, 4).padding(.bottom, 6)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 6)
             }
-            .ignoresSafeArea(.container, edges: .bottom)
+            // The sheet's scroll view has uneven side insets (more on the trailing side, most on the 49 mm watch),
+            // which pushed the full-width buttons off centre: ignore them and set even margins on both sides.
+            .contentMargins(.horizontal, 10, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
         }
         .confirmationDialog("More…", isPresented: presenting(.approvalOptions), titleVisibility: .visible) {
             Button(WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
