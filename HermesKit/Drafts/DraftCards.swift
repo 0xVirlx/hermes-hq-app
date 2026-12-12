@@ -423,8 +423,8 @@ nonisolated enum DraftCards {
     }
 
     /// How every answer starts.
-    static let markLead = "[Hermes HQ draft "
-    private static let mark = TRx(#"^\s*\[Hermes HQ draft (d-[0-9a-f]{8}): (send|skip)\]"#)
+    static let markLead = VisibleText.draftLead
+    private static let mark = VisibleText.draftMark
 
     /// The draft a message of yours answers, and how.
     static func answer(in text: String) -> (id: String, answer: Answer)? {
@@ -437,16 +437,7 @@ nonisolated enum DraftCards {
     }
 
     /// Your bubble's words for an answer: the mark and the draft's text aren't repeated under the card that shows them.
-    static func bubbleWords(_ text: String) -> String? {
-        guard let found = answer(in: text) else { return nil }
-        switch found.answer {
-        case .skip: return "Don’t send it"
-        case .send:
-            let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
-            let second = lines.count > 1 ? String(lines[1]) : ""
-            return second.hasPrefix(editedLead) ? "Send it with my edits" : "Send it"
-        }
-    }
+    static func bubbleWords(_ text: String) -> String? { VisibleText.draftAnswerWords(text) }
 
     /// [drafts] Every draft card the chat's messages answer, by the card's row id (`rowId`); the newest answer wins.
     /// An id is made from a draft's words, so the same words drafted again (or redrafted with only a Cc added) share

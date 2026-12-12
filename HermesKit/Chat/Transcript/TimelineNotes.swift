@@ -23,20 +23,8 @@ nonisolated enum TimelineNotes {
     /// A reply's text longer than this (UTF-8 bytes, all text parts) can't be a padded "[SILENT]".
     static let silentScanLimit = 256
 
-    /// `tools/todo_tool.py` reinjects the agent's task list as a user-role row after compression. It is not a
-    /// message from the person, nor a progress update; the actual task list has its own activity UI.
-    private static let taskSnapshotHeader = "[Your active task list was preserved across context compression]"
-
-    static func isTaskSnapshot(_ text: String) -> Bool {
-        let trimmed = text.drop(while: \.isWhitespace)
-        guard trimmed.hasPrefix(taskSnapshotHeader) else { return false }
-        let rest = trimmed.dropFirst(taskSnapshotHeader.count)
-        guard rest.isEmpty || rest.first?.isWhitespace == true else { return false }
-        let body = rest.drop(while: \.isWhitespace)
-        // Also recognises a flattened, truncated Sessions preview saved by an older app. Quoted examples and a
-        // question after the header are not snapshots: a nonempty body must start with a runtime task marker.
-        return body.isEmpty || ["- [>] ", "- [ ] ", "- [x] ", "- [~] ", "- [?] "].contains { body.hasPrefix($0) }
-    }
+    /// `tools/todo_tool.py` reinjects the agent's task list as a user-role row after compression (`VisibleText`).
+    static func isTaskSnapshot(_ text: String) -> Bool { VisibleText.isTaskSnapshot(text) }
 
     /// "Model changed to Opus 5.5"; the id when it has no name; "Model changed" when the text names none.
     static func modelSwitchLabel(_ content: String, displayName: (String) -> String = { ModelNames.displayModelName($0) }) -> String {
@@ -48,9 +36,7 @@ nonisolated enum TimelineNotes {
         return "Model changed to \(name.isEmpty ? id : name)"
     }
 
-    static func isModelSwitch(_ text: String) -> Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[System: The active model for this chat has changed")
-    }
+    static func isModelSwitch(_ text: String) -> Bool { VisibleText.isModelSwitch(text) }
 
     /// Hermes closing a failed turn (`agent/turn_failure_copy.py`).
     static func isFailedTurnNote(_ text: String) -> Bool {
@@ -190,19 +176,11 @@ nonisolated enum TimelineNotes {
     /// [restated] The note's words for a request Hermes restated after compressing the chat.
     static let restatedTitle = "Chat compressed · still on your request"
 
-    /// [restated] Hermes's header on the unfinished request it restates past a compaction, so the model carries on
-    /// (H:agent/context_compressor.py `_INFLIGHT_TASK_REPLAY_HEADER`): "[STILL IN PROGRESS — this is the active
-    /// request, restated after the compaction boundary because it was not finished yet. Continue it; do not start
-    /// over.]". The row stands in for your message, which history still holds (and the chat draws) where you sent it.
-    private static let restatedHeader = TRx(#"(?m)^[ \t]*\[STILL IN PROGRESS\s*[—–-][^\]\n]*\bcompaction\b[^\]\n]*\][ \t]*\r?\n?"#)
-
     /// [restated] A message holding a restated request: the words before Hermes's header (a carrier that kept earlier
     /// words, else empty) and the request after it, in a line's words ("Voice Memo: …" for a memo). Nil for any other.
     static func restatedRequest(_ text: String) -> (before: String, request: String)? {
-        guard text.contains("[STILL IN PROGRESS"), let range = restatedHeader.firstRange(text) else { return nil }
-        let before = ChatText.trimmed(String(text[..<range.lowerBound]))
-        let after = ChatText.trimmed(String(text[range.upperBound...]))
-        return (before, VoiceMemo.parse(after)?.transcriptLine ?? after)
+        guard let split = VisibleText.restatedSplit(text) else { return nil }
+        return (split.before, VoiceMemo.parse(split.after)?.transcriptLine ?? split.after)
     }
 
     /// [helper-note] Hermes's own title for a helper's note, read from its text (the row's `display_text` when it has
@@ -290,64 +268,9 @@ nonisolated enum TimelineNotes {
 
     // MARK: Automated session wakes
 
-    private static let bracketedWake = TRx(
-        #"^\[(?:(Scheduled|Automatic)\s+(?:wake|wakeup|check|run|trigger)(?::\s*([^\]\n]{1,120}))?|Loop\s+wakeup(?:\s+#(\d+))?(?::\s*([^\]\n]{1,120}))?)\][ \t]*(?:\r?\n|$)"#,
-        [.caseInsensitive]
-    )
-    private static let selfDeclaredWake = TRx(
-        #"^(?:(Scheduled|Automatic)\s+)?([^\n(.]{2,80}?)(?:\s*\(([^)\n]{3,80})\))?[.:]?\s+This is an automatic (?:check|wake|wakeup|run|trigger)\b[^\n.]*\bnot a message from\b[^\n.]*[.!]?[ \t\r\n]*"#,
-        [.caseInsensitive]
-    )
-    private static let genericWakeNouns: Set<String> = ["check", "wake", "wakeup", "run", "trigger", "task", "job"]
-
     static func isScheduledWake(_ text: String) -> Bool { scheduledWake(text) != nil }
 
-    /// An automated session wake injected as a prompt (a bracketed `[Scheduled wake: …]` / `[Loop wakeup …]` header, or
-    /// a self-declared `"Scheduled <label> (<id>). This is an automatic check for this session, not a message from …."`
-    /// prompt): its short line title and the clean prompt body that opens under it. Nil for ordinary user messages.
-    static func scheduledWake(_ text: String) -> (title: String, detail: String)? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("["), let g = bracketedWake.groups(trimmed), let whole = g[0] {
-            let body = String(trimmed.dropFirst(whole.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let title: String
-            if let explicit = (g[2] ?? g[4])?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-                title = uppercaseFirst(explicit)
-            } else if let n = g[3], !n.isEmpty {
-                title = "Loop wakeup #\(n)"
-            } else if g[1] == nil {
-                title = "Loop wakeup"
-            } else {
-                title = "Scheduled check"
-            }
-            return (title, body.isEmpty ? trimmed : body)
-        }
-        guard trimmed.range(of: "not a message from", options: .caseInsensitive) != nil,
-              let g = selfDeclaredWake.groups(trimmed), let whole = g[0], let rawLabel = g[2] else { return nil }
-        let label = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !label.isEmpty else { return nil }
-        let prefix = g[1]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title: String
-        if let prefix, genericWakeNouns.contains(label.lowercased()) {
-            title = uppercaseFirst(prefix.lowercased()) + " " + label.lowercased()
-        } else {
-            title = uppercaseFirst(label)
-        }
-        let id = g[3]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = String(trimmed.dropFirst(whole.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        let detail: String
-        if !body.isEmpty {
-            detail = (id?.isEmpty == false) ? "\(body)\n\nID: \(id!)" : body
-        } else if let id, !id.isEmpty {
-            detail = "ID: \(id)"
-        } else {
-            detail = trimmed
-        }
-        return (title, detail)
-    }
-
-    private static func uppercaseFirst(_ s: String) -> String {
-        guard let first = s.first else { return s }
-        return first.uppercased() + s.dropFirst()
-    }
+    /// An automated session wake injected as a prompt (`VisibleText.scheduledWake`): its short line title and the clean
+    /// prompt body that opens under it. Nil for ordinary user messages.
+    static func scheduledWake(_ text: String) -> (title: String, detail: String)? { VisibleText.scheduledWake(text) }
 }

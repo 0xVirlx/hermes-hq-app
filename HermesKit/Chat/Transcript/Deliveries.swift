@@ -5,80 +5,19 @@
 
 import Foundation
 
-/// A tiny wrapper so the ports read like the web's regular expressions.
-nonisolated struct TRx: @unchecked Sendable {
-    let re: NSRegularExpression
-
-    init(_ pattern: String, _ options: NSRegularExpression.Options = []) {
-        // Patterns are literals in this folder; a bad one is a programming error caught by the unit tests.
-        re = (try? NSRegularExpression(pattern: pattern, options: options)) ?? NSRegularExpression()
-    }
-
-    func test(_ text: String) -> Bool {
-        re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
-    }
-
-    /// The groups of the first match (index 0 = the whole match); nil where a group did not take part.
-    func groups(_ text: String) -> [String?]? {
-        guard let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
-        return (0..<m.numberOfRanges).map { i in Range(m.range(at: i), in: text).map { String(text[$0]) } }
-    }
-
-    func firstRange(_ text: String) -> Range<String.Index>? {
-        guard let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
-        return Range(m.range, in: text)
-    }
-
-    func replace(_ text: String, with template: String) -> String {
-        re.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
-    }
-
-    func allMatches(_ text: String) -> [String] {
-        re.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { Range($0.range, in: text).map { String(text[$0]) } }
-    }
-}
-
 nonisolated enum CronDeliveries {
     struct Parsed: Hashable, Sendable {
         var job: String
         var body: String
     }
 
-    private static let cron = TRx(#"^(?:\[Cron delivery: ([^\]\n]{1,160})\]|Cronjob Response: ([^\n]{1,160})|\[Cronjob "([^"\n]{1,160})" output\b[^\]\n]*\])[ \t]*(?:\r?\n|$)"#)
-    private static let jobId = TRx(#"^\(job_id: [^)\n]*\)[ \t]*\n"#)
-    private static let rule = TRx(#"^-{3,}[ \t]*\n"#)
-    private static let footer = TRx(#"\n+(?:To stop or manage this job, send me a new message[^\n]*|Note: The agent cannot see this message[^\n]*)\s*$"#)
-    private static let importantNote = TRx(#"^\[IMPORTANT:\s*([\s\S]*?)\]?\s*$"#)
-    private static let questionJob = TRx(#"\bquestions?\b"#, [.caseInsensitive])
-    private static let numberedLine = TRx(#"^\s*\d+[.)]\s+"#)
-    private static let urlPattern = TRx(#"https?://\S+"#, [.caseInsensitive])
-
-    /// Strip URLs so query strings (`?id=1`) are never counted as user-facing questions.
-    private static func withoutURLs(_ text: String) -> String {
-        text.contains("://") ? urlPattern.replace(text, with: "") : text
-    }
-
-    /// True when a scheduled job's delivery directly asks the user questions (e.g. "Morning context questions" or a
-    /// numbered list of questions), rather than handing off a background status report for the bot to triage.
-    static func asksUserQuestions(job: String, body: String) -> Bool {
-        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "[SILENT]" else { return false }
-        let clean = withoutURLs(trimmed)
-        let questionMarks = clean.filter { $0 == "?" }.count
-        guard questionMarks >= 1 else { return false }
-        if questionJob.test(job) { return true }
-        let numberedQuestions = clean.split(separator: "\n", omittingEmptySubsequences: true).reduce(into: 0) { count, line in
-            let s = String(line)
-            if numberedLine.test(s), s.contains("?") { count += 1 }
-        }
-        return numberedQuestions >= 2
-    }
+    /// True when a scheduled job's delivery directly asks the user questions (`VisibleText.asksUserQuestions`).
+    static func asksUserQuestions(job: String, body: String) -> Bool { VisibleText.asksUserQuestions(job: job, body: body) }
 
     /// True when the assistant's immediate reply after `messages[index]` already repeats the questions in the chat,
     /// so showing the cron delivery as its own bubble would duplicate them.
     static func replyRepeatsQuestions(body: String, messages: [ChatMessage], after index: Int) -> Bool {
-        let bodyQ = withoutURLs(body).filter { $0 == "?" }.count
-        guard bodyQ >= 1 else { return false }
+        guard VisibleText.withoutURLs(body).contains("?") else { return false }
         var i = index + 1
         while i < messages.count {
             let next = messages[i]
@@ -94,8 +33,7 @@ nonisolated enum CronDeliveries {
                 let replyText = next.parts.compactMap { if case .text(let t) = $0 { return t } else { return nil } }.joined(separator: "\n")
                 let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.isEmpty || Hydration.isSilentWords(trimmed) { return false }
-                let replyQ = withoutURLs(trimmed).filter { $0 == "?" }.count
-                return replyQ >= min(bodyQ, 2) && (bodyQ == 1 ? replyQ >= 1 : replyQ >= 2)
+                return VisibleText.replyRepeatsQuestions(body: body, reply: trimmed)
             }
             i += 1
         }
@@ -154,26 +92,10 @@ nonisolated enum CronDeliveries {
     }
 
     /// Cheap test before the regular expression.
-    static func mayBeCron(_ text: String) -> Bool {
-        let head = text.drop { $0 == " " || $0 == "\n" || $0 == "\t" || $0 == "\r" }
-        return head.hasPrefix("[Cron delivery: ") || head.hasPrefix("Cronjob Response: ") || head.hasPrefix("[Cronjob \"")
-    }
+    static func mayBeCron(_ text: String) -> Bool { VisibleText.mayBeCron(text) }
 
     /// A cron delivery's job name and its text without the wrapper, or nil when the message isn't one.
-    static func parse(_ text: String) -> Parsed? {
-        guard mayBeCron(text) else { return nil }
-        let start = String(text.drop { $0.isWhitespace })
-        guard let groups = cron.groups(start), let whole = groups[0] else { return nil }
-        var body = String(start.dropFirst(whole.count))
-        // The wrapper's own lines: "(job_id: …)" and the rule under it. (A body that is only a footer has nothing left
-        // before it, so the footer is tried with a leading newline added.)
-        body = jobId.replace(body, with: "")
-        body = rule.replace(body, with: "")
-        body = footer.replace("\n" + body, with: "")
-        let job = (groups[1] ?? groups[2] ?? groups[3] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !job.isEmpty else { return nil }
-        return Parsed(job: job, body: body.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
+    static func parse(_ text: String) -> Parsed? { VisibleText.cronDelivery(text).map { Parsed(job: $0.job, body: $0.body) } }
 
     private static let cronHead = TRx(#"^\s*(?:\[Cron delivery: ([^\]\n]{1,160})(\])?|Cronjob Response: ([^\n]{1,160})|\[Cronjob "([^"\n]{1,160})"(?: output\b[^\]\n]*(\]))?)"#)
     private static let previewLead = TRx(#"^\s*(?:\(job_id: [^)\n]*\)\s*)?(?:-{3,}\s*)?"#)
@@ -215,12 +137,7 @@ nonisolated enum CronDeliveries {
     }
 
     /// The text inside an "[IMPORTANT: …]" process note, or nil.
-    static func processNote(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("[IMPORTANT:"), let groups = importantNote.groups(trimmed), let inside = groups[1] else { return nil }
-        let words = inside.trimmingCharacters(in: .whitespacesAndNewlines)
-        return words.isEmpty ? nil : words
-    }
+    static func processNote(_ text: String) -> String? { VisibleText.processNote(text) }
 
     /// `messages` with every cron delivery turned into its bot's message: the wrapper removed, the sender and job set.
     /// A wrapper around a silent body becomes the silent note, named by its job. Never touches a message that already

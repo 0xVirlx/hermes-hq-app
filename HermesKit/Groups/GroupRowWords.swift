@@ -176,9 +176,6 @@ nonisolated enum NameColor {
 /// A message another bot delivered into a chat (row L301; `S/ui-chat/run.ts:36, 78-83`). Cron prefixes are another
 /// stream's (parity L302).
 nonisolated enum DeliverySender {
-    private static let pattern = try! NSRegularExpression(
-        pattern: "^(?:Message from (?:🤖\\s*)?([^:\\n(]{1,64}?)(?:\\s*\\(@([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})(?:@[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})?\\))?:\\s*|\\[Message from agent '([^']{1,64})'\\]\\s*)")
-
     struct Parsed: Equatable, Sendable {
         var name: String
         var handle: String
@@ -186,17 +183,6 @@ nonisolated enum DeliverySender {
     }
 
     static func parse(_ text: String) -> Parsed? {
-        let source = text as NSString
-        guard let match = pattern.firstMatch(in: text, range: NSRange(location: 0, length: source.length)) else { return nil }
-        func group(_ index: Int) -> String? {
-            let range = match.range(at: index)
-            return range.location == NSNotFound ? nil : source.substring(with: range)
-        }
-        let agent = group(3)
-        let name = (group(1) ?? agent ?? "agent").trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return nil }
-        let handle = (group(2) ?? agent ?? name).trimmingCharacters(in: .whitespaces).lowercased()
-        let body = source.substring(from: match.range.location + match.range.length).trimmingCharacters(in: .whitespacesAndNewlines)
-        return Parsed(name: name, handle: handle, body: body)
+        VisibleText.botDelivery(text).map { Parsed(name: $0.name, handle: $0.handle, body: $0.body) }
     }
 }
