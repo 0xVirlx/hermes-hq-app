@@ -1,5 +1,6 @@
 import Foundation
 import WatchConnectivity
+import WatchKit
 
 /// The watch's end of WatchConnectivity: the iPhone's gateways (application context), the bots' faces (files) and the
 /// relay that asks the iPhone to send a message. Only works on a watch paired with an iPhone that has Hermes HQ.
@@ -73,7 +74,9 @@ nonisolated enum WatchRelayError: Error, Equatable, Sendable {
         guard WCSession.isSupported(), session.activationState == .activated, session.isReachable else {
             throw WatchRelayError.phoneAway
         }
-        let payload = message.dictionary
+        var stamped = message
+        if stamped.deviceName == nil { stamped.deviceName = WKInterfaceDevice.current().name }   // [1158] the origin note's name
+        let payload = stamped.dictionary
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             session.sendMessage(payload, replyHandler: { reply in
                 if let words = WatchRelayMessage.error(in: reply) {

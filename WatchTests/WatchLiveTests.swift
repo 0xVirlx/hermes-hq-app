@@ -53,6 +53,22 @@ private func pageData(_ rows: [[String: Any]], session: String = "20260101_09000
         #expect(WatchRelayMessage.error(in: WatchRelayMessage.reply(error: "Not sent.")) == "Not sent.")
         #expect(WatchRelayMessage.error(in: WatchRelayMessage.reply(error: nil)) == nil)
     }
+
+    @Test func aRelayMessageCarriesTheWatchsNameAndStaysCompatible() {
+        let named = WatchRelayMessage(profile: "otto", name: "Otto", text: "Hello", deviceName: "  Demo watch ")
+        #expect(named.deviceName == "Demo watch")
+        #expect(named.dictionary["deviceName"] as? String == "Demo watch")
+        #expect(WatchRelayMessage(named.dictionary) == named)
+        // An older watch sends no name; an empty one is the same as none.
+        let plain = WatchRelayMessage(profile: "otto", name: "Otto", text: "Hello")
+        #expect(plain.deviceName == nil)
+        #expect(plain.dictionary["deviceName"] == nil)
+        #expect(WatchRelayMessage(plain.dictionary)?.deviceName == nil)
+        #expect(WatchRelayMessage(["watchRelay": "send", "profile": "otto", "text": "Hi", "deviceName": "  "])?.deviceName == nil)
+        #expect(WatchRelayMessage(["watchRelay": "send", "profile": "otto", "text": "Hi", "deviceName": 7])?.deviceName == nil)
+        // An older iPhone reads the same dictionary by the keys it knows.
+        #expect(named.dictionary["profile"] as? String == "otto" && named.dictionary["text"] as? String == "Hello")
+    }
 }
 
 @Suite("Watch requests") struct WatchRequestTests {

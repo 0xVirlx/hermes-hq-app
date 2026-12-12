@@ -56,6 +56,13 @@ own port and key), not on the gateway the iPhone signs in to. So:
 - **Send**: the watch asks the iPhone (`WatchRelayMessage` through `WCSession.sendMessage`; it wakes the iPhone app in
   the background) and the iPhone sends it the way the Ask Bot shortcut does (`AskBotIntent.send`). With the iPhone out
   of reach the chat shows "Not sent. Keep your iPhone nearby and try again."
+- **Where it was written** (#1158): typed and dictated messages both end in `WatchStore.send`, so both take this road.
+  The watch adds `WKInterfaceDevice.current().name` to the relay message as the optional `deviceName` (an older iPhone
+  ignores the key; an older watch leaves it out). The iPhone passes `MessageOrigin(kind: .watch, name:)` to
+  `AskBotIntent.send(origin:)`, and `ShareSender` adds the model-only note to `api_text`, for example
+  `Hello\n\n[Sent from HQ on Apple Watch “Demo watch”]`. The name is cleaned like any device name, and a generic one
+  ("Apple Watch") is dropped, leaving `[Sent from HQ on Apple Watch]`. The Ask Bot shortcut and Quick Actions send no
+  origin, as before. The chat shows the typed text only; the note reaches the model alone.
 - **Reply**: the watch reads the chat every 1.5 s (`WatchReplyWatch`): "Working…" until the bot's answer after the
   message is in and no turn runs; a haptic when it ends. The answer appears whole, not word by word.
 - **Approvals**: requests reach clients over the WebSocket only, and the HTTP answer route

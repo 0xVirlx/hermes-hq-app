@@ -138,16 +138,29 @@ nonisolated struct WatchRelayMessage: Equatable, Sendable {
     var profile: String
     var name: String
     var text: String
+    /// [1158] The name the watch's owner gave it (`WKInterfaceDevice.name`), for the "Sent from HQ on Apple Watch" note.
+    /// Optional both ways: an older iPhone ignores the key, an older watch leaves it out. The iPhone sanitizes it
+    /// (`MessageOrigin`) and drops a generic one.
+    var deviceName: String?
 
-    var dictionary: [String: Any] { [Self.kindKey: Self.sendKind, "profile": profile, "name": name, "text": text] }
+    var dictionary: [String: Any] {
+        var value: [String: Any] = [Self.kindKey: Self.sendKind, "profile": profile, "name": name, "text": text]
+        if let deviceName { value["deviceName"] = deviceName }
+        return value
+    }
 
-    init(profile: String, name: String, text: String) { self.profile = profile; self.name = name; self.text = text }
+    init(profile: String, name: String, text: String, deviceName: String? = nil) {
+        self.profile = profile; self.name = name; self.text = text
+        let trimmed = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.deviceName = trimmed.isEmpty ? nil : String(trimmed.prefix(80))
+    }
 
     init?(_ dictionary: [String: Any]) {
         guard dictionary[Self.kindKey] as? String == Self.sendKind, let profile = dictionary["profile"] as? String,
               let text = dictionary["text"] as? String, !profile.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        self.init(profile: profile, name: dictionary["name"] as? String ?? profile, text: text)
+        self.init(profile: profile, name: dictionary["name"] as? String ?? profile, text: text,
+                  deviceName: dictionary["deviceName"] as? String)
     }
 
     /// The iPhone's answer: nothing on success, else `error` in words the watch shows as they are.
