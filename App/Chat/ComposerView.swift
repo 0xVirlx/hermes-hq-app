@@ -76,6 +76,23 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
     var macAvailableHeight: (() -> CGFloat)?
     /// [attachments] The field's text changed (typed or set): the chat's draft keeps it (docs/spec/1x-attachments.md §6.6).
     var onTextChange: ((String) -> Void)?
+    /// Unlike Send, a starter needs a completely untouched draft, including whitespace and attachments.
+    var canInsertStarter: Bool {
+        isEnabled && !isRunning && viewOnlyReason == nil && textView.textStorage.length == 0
+            && textView.markedTextRange == nil && attachmentCount == 0 && !attachmentsPreparing
+            && !editingQueued && editBanner == nil && !dictating && !memoActive && memoChip == nil && recorderContent == nil
+    }
+    var onStarterAvailabilityChange: (() -> Void)? {
+        didSet { starterAvailable = canInsertStarter }
+    }
+    private var starterAvailable = false
+    private func updateStarterAvailability() {
+        guard let onStarterAvailabilityChange else { return }
+        let available = canInsertStarter
+        guard starterAvailable != available else { return }
+        starterAvailable = available
+        onStarterAvailabilityChange()
+    }
     /// [composer-drawers] The text or the caret moved: the slash / @ drawer follows (docs/spec/3x-composer.md §9, §10).
     var onDrawerInput: (() -> Void)?
 
@@ -229,6 +246,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
             oldValue?.removeFromSuperview()
             if let editBanner { addSubview(editBanner) }
             reservedBannerHeight = editBannerHeight
+            updateStarterAvailability()
             invalidateIntrinsicContentSize(); onHeightChange?(); setNeedsLayout()
         }
     }
@@ -332,7 +350,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         }
     }
     /// A take runs in this chat: the mic gives way to the recorder.
-    var memoActive = false { didSet { if memoActive != oldValue { updateMic(); setNeedsLayout() } } }
+    var memoActive = false { didSet { if memoActive != oldValue { updateMic(); updateStarterAvailability(); setNeedsLayout() } } }
     var memoPrimary: MemoPrimary = .normal { didSet { if memoPrimary != oldValue { updatePrimary(animated: true) } } }
     /// Send while the recorder shows Send, or with a draft chip (the field's words go with the memo).
     var onMemoSend: (() -> Void)?
@@ -405,6 +423,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
     var recorderContent: UIView? {
         didSet {
             guard recorderContent !== oldValue else { return }
+            updateStarterAvailability()
             if recorderContent != nil, isMacExpanded { setMacExpanded(false, animated: false) }
             defer { if heard != nil { heardChanged() } }   // [live words] the words row comes and goes with the recorder
             oldValue?.removeFromSuperview()
@@ -1726,6 +1745,16 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
 
     /// The text width the field's height was last measured at.
     private var measuredWidth: CGFloat = -1
+    private var measuredFit: (width: CGFloat, font: UIFont?, inset: UIEdgeInsets, padding: CGFloat, height: CGFloat)?
+
+    private func fittedDraftHeight(width: CGFloat) -> CGFloat {
+        let inset = textView.textContainerInset, padding = textView.textContainer.lineFragmentPadding
+        if let fit = measuredFit, fit.width == width, fit.font == textView.font,
+           fit.inset == inset, fit.padding == padding, textView.markedTextRange == nil { return fit.height }
+        let height = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        measuredFit = textView.markedTextRange == nil ? (width, textView.font, inset, padding, height) : nil
+        return height
+    }
     private var measuredInlineTop: CGFloat = 0
     private var lastOverflowWidth: CGFloat = -1
     private var lastOverflowUTF16Count: Int = .max
@@ -1757,7 +1786,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         let line = textView.font?.lineHeight ?? 20
         let compactInset = compactTextInsets
         let compactMaxH = ceil(line * CGFloat(maxLines) + compactInset.top + compactInset.bottom)
-        let utf16Count = (textView.text as NSString?)?.length ?? 0
+        let utf16Count = textView.textStorage.length
         // Fast path: once a compact draft has already overflowed `compactMaxH` at this width and only grew, its
         // height stays capped at `compactMaxH`, avoiding full-document TextKit 2 layout on every keystroke.
         if !macBoxExpanded, textView.isScrollEnabled, style == .line,
@@ -1771,10 +1800,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
             setFieldHeight(h, notify: notify, fromLayout: fromLayout, style: style)
             return
         }
-        if let layoutManager = textView.textLayoutManager {
-            layoutManager.ensureLayout(for: layoutManager.documentRange)
-        }
-        let fitting = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let fitting = fittedDraftHeight(width: width)
         if macBoxExpanded {
             lastOverflowUTF16Count = .max
             let heightBounds = macHeightBounds(compactMaxH: compactMaxH + inlineTop)
@@ -2030,7 +2056,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         let side = window == nil ? ChatMetrics.composerSideDown : sideInset.rounded()
         let geometry = rowGeometry(width: rowWidth, side: side)
         let newTextW = rowWidth > 0 ? textWidth(fieldW: geometry.fieldW) : 280 - 2 * ChatMetrics.fieldPadH
-        let newContentH = textView.sizeThatFits(CGSize(width: newTextW, height: .greatestFiniteMagnitude)).height
+        let newContentH = fittedDraftHeight(width: newTextW)
         let newViewportH = max(1, fieldHeight - measuredInlineTop - max(toolbarHeight, macExpandedToolbarHeight))
         let newMaxOffset = max(0, newContentH - newViewportH)
         let caretRect = textView.selectedTextRange.map { textView.caretRect(for: $0.end) }
@@ -2092,7 +2118,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
             let fit = max(line, ceil(measured)) + compactInset.top + compactInset.bottom
             dragCompactHeight = measuredInlineTop + max(minFieldHeight, min(ceil(fit), compactMaxH))
             let geo = rowGeometry(width: rowWidth, side: side)
-            dragCachedExpandedFit = textView.sizeThatFits(CGSize(width: textWidth(fieldW: geo.fieldW), height: .greatestFiniteMagnitude)).height
+            dragCachedExpandedFit = fittedDraftHeight(width: textWidth(fieldW: geo.fieldW))
         } else {
             dragCompactHeight = fieldHeight
         }
@@ -2115,7 +2141,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
                 let rowWidth = bounds.width > 0 ? bounds.width : (superview?.bounds.width ?? window?.bounds.width ?? 0)
                 let side = window == nil ? ChatMetrics.composerSideDown : sideInset.rounded()
                 let geo = rowGeometry(width: rowWidth, side: side)
-                dragCachedExpandedFit = textView.sizeThatFits(CGSize(width: textWidth(fieldW: geo.fieldW), height: .greatestFiniteMagnitude)).height
+                dragCachedExpandedFit = fittedDraftHeight(width: textWidth(fieldW: geo.fieldW))
             } else {
                 let clamped = max(dragCompactHeight, min(dragCompactHeight + MacComposerExpandRules.dragEnterThreshold, desired))
                 setFieldHeight(clamped, notify: true, fromLayout: false, style: .interactive)
@@ -2133,7 +2159,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
             let rowWidth = bounds.width > 0 ? bounds.width : (superview?.bounds.width ?? window?.bounds.width ?? 0)
             let side = window == nil ? ChatMetrics.composerSideDown : sideInset.rounded()
             let geometry = rowGeometry(width: rowWidth, side: side)
-            fit = textView.sizeThatFits(CGSize(width: textWidth(fieldW: geometry.fieldW), height: .greatestFiniteMagnitude)).height
+            fit = fittedDraftHeight(width: textWidth(fieldW: geometry.fieldW))
             dragCachedExpandedFit = fit
         }
         let scrolls = fit > textArea + 0.5
@@ -2159,7 +2185,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         case .expand(let customHeight):
             if isMacExpanded {
                 let target = customHeight ?? MacComposerExpandRules.expandedFieldHeight(
-                    textFitting: textView.sizeThatFits(CGSize(width: max(40, textView.bounds.width), height: .greatestFiniteMagnitude)).height,
+                    textFitting: fittedDraftHeight(width: max(40, textView.bounds.width)),
                     toolbarHeight: macExpandedToolbarHeight + measuredInlineTop, customHeight: nil, bounds: heightBounds
                 ).height
                 macCustomExpandedHeight = customHeight
@@ -2201,6 +2227,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
     }
 
     private func textChanged(style: HeightChangeStyle = .line) {
+        measuredFit = nil
         // [m9/composer] A field holding nothing but leftover line breaks is blank again: the placeholder shows and Send
         // is off (web `return-line-break`; any number of stray Returns, docs/spec/3x-composer.md §2.2). Never while an
         // input method is composing.
@@ -2284,6 +2311,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
     }
 
     private func updatePrimary(animated: Bool) {
+        updateStarterAvailability()
         let textPresent = hasText
         let next: Primary
         // VOICE: the recorder hides the primary while held and shows Send when locked or in review; a draft chip sends.

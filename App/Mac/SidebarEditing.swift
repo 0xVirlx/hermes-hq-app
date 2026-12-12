@@ -34,15 +34,17 @@ import UIKit
     /// Bots in Sidebar decides where it is.
     private static var accountId: String? { MainTabController.current?.services.account?.id }
     private static var currentTabs: [TabChoice] {
-        get { TabOrder.tabs(for: accountId) }
+        get {
+            TabOrder.displayed(TabOrder.tabs(for: accountId), openClaw: MainTabController.current?.pages?.account?.isOpenClaw == true)
+        }
         set { TabOrder.setTabs(newValue, for: accountId) }
     }
 
     static func addable() -> [Place] {
         let shown = currentTabs
         let isOpenClaw = MainTabController.current?.pages?.account?.isOpenClaw == true
-        let mains = HQTab.movable.map(TabChoice.main).filter {
-            !shown.contains($0) && !($0 == .main(.bots) && isTool($0)) && !(isOpenClaw && $0 == .main(.workspace))
+        let mains = TabOrder.displayed(TabOrder.defaultTabs, openClaw: isOpenClaw).filter {
+            !shown.contains($0) && !($0 == .main(.bots) && isTool($0))
         }
         let pages = TabOrderPage.pageChoices().filter { !shown.contains(.page($0.id)) }
         let all = mains.map { Place(choice: $0, title: TabOrderPage.title($0), image: image($0, symbol: nil), fromTools: isTool($0)) }
@@ -63,7 +65,7 @@ import UIKit
     }
 
     /// The More row id `choice` would have among the Tools.
-    private static func toolID(_ choice: TabChoice) -> String? {
+    static func toolID(_ choice: TabChoice) -> String? {
         switch choice {
         case .page(let page): return page
         case .main(.jobs): return "jobs"
