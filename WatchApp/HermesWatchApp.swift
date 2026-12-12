@@ -312,15 +312,6 @@ private struct WatchChatView: View {
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle(route.title)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    open(.init(bot: route.bot, conversation: "demo-\(UUID().uuidString)", title: route.title))
-                } label: { Label("New Chat", systemImage: "square.and.pencil") }
-                    .foregroundStyle(.black)
-                    .accessibilityIdentifier("watch.newchat")
-            }
-        }
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
         } message: { Text("Open this chat in Hermes HQ on your iPhone. This demo does not transfer content.") }

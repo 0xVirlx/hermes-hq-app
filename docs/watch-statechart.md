@@ -28,8 +28,8 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Application | `.unreachable` | `unreachable.png`, `unreachable-40.png` | Same screen, `wifi.exclamationmark`, "Check your connection and try again." + Try Again; the symbol fits on 40 mm too; same exits |
 | Try Again | `WatchRetryPhase.idle` / `.trying` | `unreachable-trying.png` (spinner in the dimmed button) | `trying` → `idle` when `reconnect()` returns, answered or not |
 | Navigation | `WatchRoute.bots` | `bots.png`, `bots-scrolled.png` | Tap a bot; represented by `path.isEmpty`, projected by `WatchRootView.navigationState` |
-| Navigation | `.chat(bot:conversation:title:)` | `chat-reading.png`, `chat-bottom.png`, `chat-table.png`, `chat-code.png`, `media-thread-link.png`, `new-chat.png` | Back, thread, New Chat (toolbar), launcher URL |
-| Navigation | `.thread(bot:conversation:title:)` | `thread.png`, `thread-reply.png` | Back, New Chat (toolbar), launcher URL |
+| Navigation | `.chat(bot:conversation:title:)` | `chat-reading.png`, `chat-bottom.png`, `chat-table.png`, `chat-code.png`, `media-thread-link.png`, `chat-no-new-chat.png` | Back, thread, launcher URL. Always the bot's main chat (its Bot Chat on a live gateway); there is no New Chat |
+| Navigation | `.thread(bot:conversation:title:)` | `thread.png`, `thread-reply.png` | Back, launcher URL |
 | Chat | `WatchChatState.idle` | `chat-reading.png`, `dict-sent.png` | Send → working; no background timeout |
 | Chat | `.working` | `working.png` | First delta → streaming; task error/cancellation → idle |
 | Chat | `.streaming` | `streaming.png` | End → idle; error/cancellation → idle |
@@ -40,7 +40,7 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Dictation | `.transcribing` | `dict-transcribing.png` | Success → sent; Cancel / Back / error → cancelled |
 | Dictation | `.cancelled` | `dict-cancelled.png` | **Quiescent end of this take**, not absorbing: Mic starts another take; no message is added |
 | Dictation | `.sent` | `dict-sent.png` | **Quiescent end of this take**, not absorbing: after chat settles Mic starts another take |
-| Presentation | `WatchChatPresentation.none` | `chat-reading.png`, `approval-card.png` | Approval card, media / table / code control (Write and New Chat are not presentations: see below) |
+| Presentation | `WatchChatPresentation.none` | `chat-reading.png`, `approval-card.png` | Approval card, media / table / code control (Write is not a presentation: see below) |
 | Presentation | `.approvalSheet` | `approval-sheet.png` (top), `approval-sheet-buttons.png` (scrolled to Run / Reject / More…) | Run, Reject, More…, close (X) / system dismissal. Full-screen system `.sheet` without the chat bar |
 | Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet, which stays up |
 | Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet |
@@ -74,9 +74,8 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 | launch → DEBUG `bots` / any chat screen → `bots` + route `bots` | DEBUG seam — `WatchDemoScreen`; UI — `WatchRootView.botsList` | Demo source, empty path; the old `signin` value is unknown now and launches like a plain launch |
 | route `bots` → bot row tap → `chat(botID,title)` | UI — `WatchRootView.body` NavigationLink | Opens that bot's main fixture chat, not a thread or a new chat |
 | route `chat` → Thread line tap → `thread(threadID,title)` | UI — `WatchChatView.messageView(_:)`, root destination's `open` closure | Appends thread route; reuses renderer and its separate source conversation |
-| route `thread` → Back → previous `chat` | UI — `WatchRootView.body` NavigationStack binding | System pops path; `WatchChatView.onDisappear` cancels dictation |
-| route `chat` → Back → preceding route or `bots` | UI — `WatchRootView.body` NavigationStack binding | A New Chat can be stacked on another chat/thread; Back restores that predecessor |
-| route `chat` or `thread` → New Chat (top-right toolbar button, `topBarTrailing`) → new `chat` | UI — `WatchChatView.body` `.toolbar` item `watch.newchat`, root `open` closure | New UUID-qualified **in-memory** conversation; same bot (`WatchRoute.bot`) so the same avatar; no gateway session. There is no chat menu and no avatar action any more |
+| route `thread` → Back → previous `chat` | UI — `WatchRootView.body` NavigationStack binding | System pops path; `WatchChatView.onDisappear` cancels dictation and lets the chat's messages go (`WatchStore.close`) |
+| route `chat` → Back → `bots` | UI — `WatchRootView.body` NavigationStack binding | Only a thread can be stacked on a chat |
 | app / route `*` → valid launcher URL → route `bots` (app state unchanged) | UI — `WatchRootView.body.onOpenURL` | Requires scheme `hermeshq-watch`, host `bots`; empties the path |
 | app / route `*` → unrelated URL → same | UI — `WatchRootView.body.onOpenURL` | Guard rejects it |
 | app / route `*` → process relaunch → the last handoff in the watch's Keychain (`WatchVault`), else `noGateway` | UI — `HermesWatchApp`, `WatchStore.launch(arguments:)` | With a DEBUG screen argument the demo data resets; DEBUG `-WatchHandoff <base64>` stands in for the iPhone (fixture checks) |

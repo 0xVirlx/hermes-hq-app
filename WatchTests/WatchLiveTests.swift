@@ -281,6 +281,20 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         #expect(source.history(in: "otto") == .loading)
     }
 
+    @Test func onlyABotsOwnBotChatIsEverRead() async {
+        let gateway = StubGateway()
+        gateway.set(messagesPath, pageData([row(1, "assistant", "Main chat.")]))
+        let source = LiveWatchConversationSource(account: account(), relay: StubRelay(), fetch: gateway.fetch)
+        source.open("some-other-chat")
+        await eventually { source.history(in: "some-other-chat") != .loading }
+        #expect(source.messages(in: "some-other-chat").isEmpty)
+        #expect(!gateway.paths.contains { $0.hasPrefix("/api/sessions/") })
+        source.open("otto")
+        await eventually { source.history(in: "otto") != .loading }
+        #expect(gateway.paths.filter { $0.hasPrefix("/api/sessions/") }.allSatisfy { $0.hasPrefix(messagesPath) })
+        #expect(source.messages(in: "otto").map(\.text) == ["Main chat."])
+    }
+
     @Test func hermesRefusingTheSessionAsksForTheIPhone() async {
         let gateway = StubGateway()
         gateway.set("/api/auth/me", Data(#"{"detail":"Not authenticated"}"#.utf8), 401)
