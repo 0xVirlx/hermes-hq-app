@@ -726,6 +726,24 @@ final class SessionStripController: UIViewController, UIScrollViewDelegate {
     private let macDesktopFrost = DesktopFrostView()
     private var reloadScheduled = false
     private var reloadDeferredWhileHidden = false
+    #if targetEnvironment(macCatalyst)
+    // The project list beside this chat is already a switcher. Folding it or browsing elsewhere
+    // restores the bot's tabs without changing the user's Other Chats at the Top preference.
+    private(set) var besideOwnProject = false
+    private var projectPaneMatches: Bool {
+        guard let screen, let key = screen.sessionProject?.key,
+              let split = screen.navigationController?.parent as? RootSplitController,
+              split.detail.topViewController === screen, split.isDouble, !split.listFolded,
+              split.tabs.shownTab == .sessions else { return false }
+        let list = split.tabs.sessionsViewController
+        return list.navigationController?.topViewController === list && list.projectPageKey == key
+    }
+
+    func projectPaneChanged() {
+        guard viewIfLoaded?.window != nil, projectPaneMatches != besideOwnProject else { return }
+        scheduleReload()
+    }
+    #endif
     /// [bot-tabs-seamless] Whether this mobile strip currently has active chats to display, so `ChatViewController`
     /// keeps the unified translucent top banner across the navigation bar and strip in both Native and Hermes looks.
     private(set) var hasBanner = false
@@ -1166,6 +1184,13 @@ final class SessionStripController: UIViewController, UIScrollViewDelegate {
         NSLayoutConstraint.activate(constraints)
         applyLook()
         let center = NotificationCenter.default
+        #if targetEnvironment(macCatalyst)
+        for name in [DetailPlaceholderViewController.listStateChanged, MacSidebar.neighbourMayChange] {
+            watches.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.projectPaneChanged() }
+            })
+        }
+        #endif
         for name in [SessionStrip.listChanged, SessionStripPref.didChange, TileMaker.changed, ArtifactPins.didChange] {
             watches.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scheduleReload() }
@@ -1287,18 +1312,25 @@ final class SessionStripController: UIViewController, UIScrollViewDelegate {
     private func reload(animated: Bool = true) {
         guard let screen else { return }
         #if targetEnvironment(macCatalyst)
-        screen.updateBackToBotChatButton()
+        let besideProject = projectPaneMatches
+        if besideOwnProject != besideProject {
+            besideOwnProject = besideProject
+            screen.updateBackToBotChatButton()
+        }
+        let enabled = SessionStripPref.isOn && !besideOwnProject
+        #else
+        let enabled = SessionStripPref.isOn
         #endif
         let raw: [SessionStripEntry]
         let others: Int
         let onBotChat: Bool
         #if DEBUG
         if let demo {
-            raw = SessionStripPref.isOn ? demo.entries() : []
-            others = SessionStripPref.isOn ? demo.count() : 0
+            raw = enabled ? demo.entries() : []
+            others = enabled ? demo.count() : 0
             onBotChat = raw.first(where: \.isBotChat)?.current == true
         } else if let app {
-            if SessionStripPref.isOn {
+            if enabled {
                 let both = SessionStrip.entriesAndCount(app: app, model: screen.session)
                 raw = both.entries
                 others = both.count
@@ -1312,7 +1344,7 @@ final class SessionStripController: UIViewController, UIScrollViewDelegate {
         }
         #else
         guard let model = app else { return }   // not `app` itself: it stays optional below, as in the debug build
-        if SessionStripPref.isOn {
+        if enabled {
             let both = SessionStrip.entriesAndCount(app: model, model: screen.session)
             raw = both.entries
             others = both.count
@@ -1328,7 +1360,7 @@ final class SessionStripController: UIViewController, UIScrollViewDelegate {
         let drawn = DeviceWord.isMac
             ? SessionStripRules.macDrawsStrip(bot: botEntry, sessions: entries, otherCount: others, onBotChat: onBotChat)
             : !entries.isEmpty
-        let height: CGFloat = SessionStripPref.isOn && drawn ? stripHeight : 0
+        let height: CGFloat = enabled && drawn ? stripHeight : 0
         showAllCount(height > 0 ? others : 0, drawn: entries.count)
         app?.setChatList(self, shown: appeared && (DeviceWord.isMac ? height > 0 : SessionStripPref.isOn))
         hasBanner = !tabs && height > 0
@@ -1450,7 +1482,7 @@ final class SessionStripController: UIViewController, UIScrollViewDelegate {
         allChats.toolTip = "All Chats"
     }
 
-    private func showAll() {
+    func showAll() {
         guard let screen, let app else { return }
         if !DeviceWord.isMac {
             PhoneBotChats.present(from: screen, app: app)

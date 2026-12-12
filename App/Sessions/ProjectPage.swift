@@ -1,18 +1,5 @@
-// [project-pills] Owner 2026-11-15: a project pill opens its project as a page (`SessionListPipeline.projectPage`).
-// This is the page's header, the list's first row. [projects-switch] Owner 2026-11-15 ("maximizing screen real estate
-// and improving visual clarity … less visually stressful"): it is three short lines, not a block: the project's
-// name; one quiet line with its folder, the newest chat's branch and the bots that work in it; and
-// the three counts as small chips, always in the same places, a zero dimmed (Needs You, New, Working; a tap
-// filters the list). No faces here:
-// the rows under it carry them (Show › Bot Faces). The chats follow in the list's own rows, by section.
-// [project-header-card] Owner 2026-11-16 (a screenshot of a project's page, the header ringed): "This section up here
-// needs to have something behind it, like not that takes up any more room, but just kind of makes it feel like that's
-// more of its own space … like a card maybe. And it has to work for every theme properly and in every scenario." The
-// three lines stand on a card in the project cards' colour (`ProjectCard.fill`, the theme's `groupedCard`), in the same
-// height as before: the words keep their column (the rows' edge) and the card reaches out round them. On Soft Cards the
-// section already stands on its own soft card, so it draws none (never a card on a card). Where a theme's card is too
-// close to its page to part from it, the card steps toward the theme's ink until it does (`cardColour`); the Desktop
-// Look outlines it too, as every card there.
+// The first row of a project's chat list. The working folder is the stable identity used by the
+// directory, switcher, Files and New Chat. A separately linked repository is a review destination.
 
 import SwiftUI
 import UIKit
@@ -30,7 +17,7 @@ struct ProjectPageHeader: View {
     var total: Int
     /// A count tapped ("needs", "ready", "working"): the page narrows to those chats, or back to all of them.
     var onJump: (String) -> Void
-    /// [page-count-chips] The counts the page is narrowed to (lit): New's narrowing lights Needs You and New.
+    /// Keep the selected filter available even after its last chat changes status.
     var lit: Set<String> = []
     /// [project-header-card] The section stands on a soft card already (Soft Cards, the page's picture showing): no card
     /// of its own.
@@ -61,9 +48,26 @@ struct ProjectPageHeader: View {
     /// Quiet, actionable setup/error notice shown inside the header card only when something needs attention.
     var codingHealth: CodingHealth? = nil
     var onHealthAction: (() -> Void)? = nil
-    /// Option 3B compact `Switch ⌄` menu on Project Page so switching between projects takes 1 tap even without a rail.
     var switcherProjects: [SessionProjectPill] = []
     var onSwitchProject: ((String) -> Void)? = nil
+    var linkedRepository: String?
+    var verifiedEmpty = false
+    var actions: Actions?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    struct Actions {
+        var favorite: Bool
+        var onFavorite: (() -> Void)?
+        var onRestore: (() -> Void)?
+        var onArchive: (() -> Void)?
+        var onRename: (() -> Void)?
+        var onRemove: (() -> Void)?
+        var scope: String?
+        var onClearScope: () -> Void
+        var onFolder: () -> Void
+        var onFiles: (() -> Void)?
+        var online: Bool
+    }
 
     struct CodingHealth: Hashable {
         enum Kind: Hashable {
@@ -77,15 +81,21 @@ struct ProjectPageHeader: View {
         var actionTitle: String?
     }
 
-    /// [project-default-bot] Owner 2026-11-17: "a project should be able to have a default bot". The bar's Compose
-    /// starts the chat with it at once; this menu says which bot that is, changes it, and starts a chat with another.
+    /// Choosing a bot for one chat must never change the saved default.
     struct BotMenu {
         var bots: [(id: String, name: String)]
-        /// The default bot; nil asks.
         var usual: String?
-        /// A bot's profile, or `ProjectDefaultBot.ask`.
+        var active: String?
+        var activeName: String
+        var canStart: Bool
         var onPick: (String) -> Void
-        var onNewChatWith: () -> Void
+        var onStart: (String?) -> Void
+    }
+
+    /// Only a gateway path can be used as a working folder. Home and synthetic id: keys have no path.
+    nonisolated static func workingFolder(_ key: String) -> String? {
+        let path = SessionProjects.folderKey(key)
+        return path.hasPrefix("/") || path.hasPrefix("~/") ? path : nil
     }
 
     /// The folder as people write it: a home folder as "~".
@@ -107,10 +117,7 @@ struct ProjectPageHeader: View {
         return [shortFolder(folder), branch ?? "", who].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    /// [project-header-repo] Owner 2026-11-22 (the Repository page on hermes-hq-native, the header still on the folder
-    /// the project is named for): "This project folder showing on the project card doesn't match the folder that I'm
-    /// pointing the project to". With a repository linked, the header says that folder. The branch beside it is the
-    /// newest chat's in the folder it ran in, so it is said only when that is the linked folder.
+    /// A different review location gets a separate label. Its branch cannot be inferred from the latest chat.
     static func place(key: String, linked: String?, branch: String?) -> (folder: String, branch: String?) {
         guard let linked = linked.map(SessionStore.tidyFolder), linked.hasPrefix("/"),
               linked != SessionStore.tidyFolder(key) else { return (key, branch) }
@@ -137,8 +144,8 @@ struct ProjectPageHeader: View {
 
     // MARK: [project-header-card] The card
 
-    /// Draws a card: not on a soft card.
-    private var carded: Bool { !phone && !onSoftCard }
+    /// Only the iPad coding pipeline needs a separate grouping around the controls.
+    private var carded: Bool { coding && !phone && !DeviceWord.isMac && !onSoftCard }
     /// From the card's edge to the words: the words stay on the rows' edge (`lead`), so the card stands this much
     /// outside it.
     static var cardPad: CGFloat { Theme.isDesktop ? 10 : 12 }
@@ -202,92 +209,314 @@ struct ProjectPageHeader: View {
 
     private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
+    private var controlHeight: CGFloat { DeviceWord.isMac ? dp(30) : 44 }
     private var projectTitle: some View {
         Text(name)
             .font(Font.hq(.title3, weight: .bold))
             .foregroundStyle(Color.hqLabel)
-            .lineLimit(1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            .truncationMode(.middle)
+            .multilineTextAlignment(.leading)
             .accessibilityAddTraits(.isHeader)
     }
 
-    var body: some View {
-        let place = Self.meta(folder: folder, branch: branch, bots: bots)
-        let chatTotal = total > 0 ? "\(total) \(total == 1 ? "chat" : "chats")" : ""
-        let meta = [place, chatTotal].filter { !$0.isEmpty }.joined(separator: " · ")
-        let tileSize = HQFont.scaled(phone || carded ? 28 : 30)
-        return VStack(alignment: .leading, spacing: dp(6)) {
-            HStack(spacing: dp(8)) {
-                if let onLook {
-                    Button(action: onLook) {
-                        ProjectFolderTile(key: folder, look: look, home: folder == SessionProjects.homeKey,
-                                          size: tileSize, cornerRadius: dp(8))
-                    }
+    private var tile: some View {
+        ProjectFolderTile(key: folder, look: look, home: folder == SessionProjects.homeKey,
+                          size: HQFont.scaled(DeviceWord.isMac ? 34 : 40), cornerRadius: dp(10), projectName: name)
+            .frame(minWidth: controlHeight, minHeight: controlHeight)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var identity: some View {
+        HStack(spacing: dp(8)) {
+            if let onLook {
+                Button(action: onLook) { tile }
                     .buttonStyle(.plain)
                     .help("Change Icon & Color")
                     .accessibilityLabel("Change Icon and Color")
                     .accessibilityValue(look.summaryLabel)
                     .accessibilityIdentifier("sessions.projectPage.look")
-                } else {
-                    ProjectFolderTile(key: folder, look: look, home: folder == SessionProjects.homeKey,
-                                      size: tileSize, cornerRadius: dp(8))
-                        .accessibilityIdentifier("sessions.projectPage.look")
-                }
-                if phone {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if let onSwitchProject, switcherProjects.lazy.filter({ !$0.archived }).prefix(2).count > 1 {
-                            projectSwitcherMenu(onPick: onSwitchProject)
-                        } else {
-                            projectTitle
-                        }
-                        if coding, let selectedBucket {
-                            Button { onBucketPick(selectedBucket) } label: {
-                                Label(selectedBucket.label, systemImage: "xmark.circle.fill")
-                                    .font(Font.hq(.footnote))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityHint("Show all chats")
-                        } else if !chatTotal.isEmpty {
-                            Text(chatTotal)
-                                .font(Font.hq(.footnote))
-                                .foregroundStyle(Color.hqLabel2)
-                                .accessibilityIdentifier("sessions.projectPage.place")
-                        }
+            } else {
+                tile.accessibilityIdentifier("sessions.projectPage.look")
+            }
+            if let onSwitchProject, switcherProjects.contains(where: { !$0.archived && $0.key != folder }) {
+                projectSwitcherMenu(onPick: onSwitchProject)
+            } else {
+                projectTitle
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                if let actions, let onFavorite = actions.onFavorite {
+                    Button(action: onFavorite) {
+                        Image(systemName: actions.favorite ? "star.fill" : "star")
+                            .font(Font.hq(.body, weight: .medium))
+                            .foregroundStyle(Color.hqLabel2)
+                            .frame(minWidth: controlHeight, minHeight: controlHeight)
+                            .contentShape(Rectangle())
                     }
-                    Spacer(minLength: 0)
-                } else {
-                    projectTitle
-                    Spacer(minLength: 0)
-                    if !DeviceWord.isMac, let onSwitchProject, switcherProjects.count > 1 {
-                        projectSwitcherMenu(onPick: onSwitchProject)
-                    }
+                    .buttonStyle(.plain)
+                    .help(actions.favorite ? "Remove from Favorites" : "Add to Favorites")
+                    .accessibilityLabel(actions.favorite ? "Remove from Favorites" : "Add to Favorites")
+                    .accessibilityIdentifier("sessions.projectPage.favorite")
                 }
                 moreButton(menu)
             }
-            .frame(height: phone ? nil : tileSize)
-            if !phone, !meta.isEmpty {
-                Text(meta)
+        }
+    }
+
+    private func location(_ actions: Actions) -> some View {
+        let home = folder == SessionProjects.homeKey
+        let short = Self.workingFolder(folder).map { Self.shortFolder($0) } ?? ""
+        let suffix = switcherProjects.first { $0.key == folder }?.pathSuffix
+        let path = suffix.map { short.hasSuffix($0) ? short : $0 } ?? short
+        let working = path.isEmpty ? "Working folder unavailable" : path
+        let title = home ? Self.meta(folder: folder, branch: nil, bots: bots) : working
+        // Done stays available below, but the header counts only the open chats.
+        let chatTotal = "\(total) open \(total == 1 ? "chat" : "chats")"
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: dp(8)))
+        return layout {
+            Button(action: actions.onFolder) {
+                HStack(spacing: dp(6)) {
+                    Text(title)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
+                    if !DeviceWord.isMac { Image(systemName: "info.circle") }
+                }
+                .frame(minHeight: controlHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(home ? title : "Working folder, \(path.isEmpty ? working : folder)")
+            .accessibilityHint("Show folder details")
+            .accessibilityIdentifier("sessions.projectPage.workingFolder")
+            if !stacked { Spacer(minLength: 0) }
+            if !coding && (!lit.isEmpty || needs + ready + self.working > 0) {
+                statusMenu(chatTotal)
+            } else if total > 0 {
+                Text(chatTotal)
+                    .fixedSize(horizontal: !stacked, vertical: true)
+                    .accessibilityIdentifier("sessions.projectPage.place")
+            }
+        }
+        .font(Font.hq(.footnote))
+        .foregroundStyle(Color.hqLabel2)
+    }
+
+    /// The count doubles as a filter. Only a selected filter needs a label in the header.
+    private func statusMenu(_ chatTotal: String) -> some View {
+        let choices = [("needs", "Needs You", needs), ("ready", "New", ready), ("working", "Working", working)]
+        let selected = choices.first { lit.contains($0.0) }
+        let title = selected.map { "\($0.1) (\($0.2))" } ?? chatTotal
+        return Menu {
+            if let selected {
+                Button("Show All Chats") { onJump(selected.0) }
+                Divider()
+            }
+            ForEach(choices, id: \.0) { id, label, count in
+                Button { onJump(id) } label: {
+                    if lit.contains(id) { Label("\(label) (\(count))", systemImage: "checkmark") }
+                    else { Text("\(label) (\(count))") }
+                }
+                .disabled(count == 0 && !lit.contains(id))
+                .accessibilityIdentifier("sessions.projectPage.\(id)")
+            }
+        } label: {
+            HStack(spacing: dp(4)) {
+                Text(title)
+                Image(systemName: "chevron.down").font(Font.hq(.caption2))
+            }
+            .foregroundStyle(selected == nil ? Color.hqLabel2 : Color.hqTintText)
+            .frame(minHeight: controlHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+        .help("Filter chats by status")
+        .accessibilityLabel("Filter chats by status")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("sessions.projectPage.place")
+    }
+
+    private func botLabel(_ menu: BotMenu) -> some View {
+        HStack(spacing: dp(6)) {
+            Text(menu.activeName)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if menu.bots.count > 1 {
+                Image(systemName: "chevron.down").font(Font.hq(.caption2, weight: .bold))
+            }
+        }
+        .padding(.horizontal, dp(8))
+        .frame(minWidth: controlHeight, minHeight: controlHeight)
+        .contentShape(Rectangle())
+    }
+
+    /// The left side always starts the chat with the bot named on the right. Ask Every Time directs
+    /// the same action to the native chooser. The menu on the right overrides just this one chat.
+    private func newChat(_ menu: BotMenu) -> some View {
+        HStack(spacing: 0) {
+            Button { menu.onStart(menu.active) } label: {
+                HStack(spacing: dp(6)) {
+                    Text("New Chat").lineLimit(typeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                    if menu.bots.count < 2 {
+                        Text(menu.activeName).lineLimit(1).truncationMode(.middle).font(Font.hq(.footnote))
+                    }
+                }
+                .padding(.horizontal, dp(10))
+                .frame(minHeight: controlHeight)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(menu.active == nil ? "New Chat in \(name), choose a bot" : "New Chat in \(name) with \(menu.activeName)")
+            .accessibilityIdentifier("sessions.projectPage.newChat")
+            if menu.bots.count > 1 {
+                Color.hqLabel3.frame(width: 1, height: dp(18))
+                Menu {
+                    Section("New Chat With") {
+                        ForEach(menu.bots, id: \.id) { bot in
+                            Button { menu.onStart(bot.id) } label: {
+                                if bot.id == menu.active { Label(bot.name, systemImage: "checkmark") }
+                                else { Text(bot.name) }
+                            }
+                            .accessibilityIdentifier("sessions.projectPage.bot.\(bot.id)")
+                        }
+                    }
+                } label: { botLabel(menu) }
+                .tint(Color.hqLabel)
+                .accessibilityLabel("Choose a bot for this chat")
+                .accessibilityValue(menu.activeName)
+                .accessibilityIdentifier("sessions.projectPage.chooseBot")
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.hqLabel)
+        .background(chipFill, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
+        .disabled(!menu.canStart)
+        .opacity(menu.canStart ? 1 : 0.55)
+    }
+
+    @ViewBuilder private func tools(_ actions: Actions) -> some View {
+        if let onFiles = actions.onFiles {
+            Button(action: onFiles) {
+                Label("Files", systemImage: "folder")
+                    .labelStyle(.titleAndIcon)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .lineLimit(1)
+                    .padding(.horizontal, dp(10))
+                    .frame(minHeight: controlHeight)
+                    .background(chipFill, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
+            }
+            .disabled(!actions.online)
+            .accessibilityLabel("Files in \(name)")
+            .accessibilityIdentifier("sessions.projectPage.files")
+        }
+    }
+
+    @ViewBuilder private func commands(_ actions: Actions) -> some View {
+        if let onRestore = actions.onRestore {
+            Button(action: onRestore) {
+                Label("Restore Project", systemImage: "archivebox")
+                    .frame(minHeight: controlHeight)
+            }
+            .accessibilityIdentifier("sessions.projectPage.restore")
+        } else if DeviceWord.isMac, let menu {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: dp(6)) {
+                    newChat(menu)
+                    tools(actions)
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: dp(4)) {
+                    newChat(menu)
+                    tools(actions)
+                }
+            }
+            .buttonStyle(.plain)
+            .font(Font.hq(.subheadline, weight: .semibold))
+            .foregroundStyle(Color.hqLabel)
+        }
+        if let linkedRepository {
+            Button(action: actions.onFolder) {
+                Label("Linked repo · \(Self.shortFolder(linkedRepository))", systemImage: "arrow.triangle.branch")
+                    .font(Font.hq(.footnote))
+                    .foregroundStyle(Color.hqLabel2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .truncationMode(.middle)
+                    .frame(minHeight: controlHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Linked repository, \(linkedRepository)")
+            .accessibilityIdentifier("sessions.projectPage.linkedRepository")
+        }
+        if let scope = actions.scope {
+            Button(action: actions.onClearScope) {
+                Label("\(scope) only", systemImage: "xmark.circle.fill")
+                    .font(Font.hq(.footnote, weight: .semibold))
+                    .foregroundStyle(Color.hqTintText)
+                    .frame(minHeight: controlHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Show chats from all bots")
+            .accessibilityIdentifier("sessions.projectPage.clearScope")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: dp(4)) {
+            identity
+            if let actions {
+                location(actions)
+                commands(actions)
+                    .padding(.top, DeviceWord.isMac ? dp(4) : 0)
+            }
+            if coding, let branch, !branch.isEmpty {
+                Label(branch, systemImage: "arrow.triangle.branch")
                     .font(Font.hq(.footnote))
                     .foregroundStyle(Color.hqLabel2)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .accessibilityIdentifier("sessions.projectPage.place")
+                    .accessibilityLabel("Latest chat branch, \(branch)")
+            }
+            if phone, coding, let selectedBucket {
+                Button { onBucketPick(selectedBucket) } label: {
+                    Label(selectedBucket.label, systemImage: "xmark.circle.fill")
+                        .font(Font.hq(.footnote))
+                        .frame(minHeight: controlHeight)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Show all chats")
             }
             if !phone && coding {
                 codingPipelineBar
                     .padding(.top, carded ? dp(4) : dp(6))
-            } else if !phone {
-                // Owner 2026-11-15 (picked from four drawings): the three counts always, in the same places, a zero dimmed.
-                // [project-header-card] Where the three don't fit on one line (the largest text sizes: "0 Nee…", "1 N…") they
-                // keep their marks and numbers and drop their words, which VoiceOver still says.
-                ViewThatFits(in: .horizontal) {
-                    counts(words: true)
-                    if DeviceWord.isMac { counts(words: false, labelActive: true) }
-                    counts(words: false)
-                }
-                .padding(.top, carded ? dp(1) : dp(2))
             }
             if coding, let health = codingHealth {
                 codingHealthBanner(health)
+            }
+            if total == 0, actions?.onRestore == nil {
+                VStack(alignment: .leading, spacing: dp(4)) {
+                    Text(verifiedEmpty ? "No chats yet" : "No recent chats")
+                        .font(Font.hq(.subheadline, weight: .semibold))
+                        .foregroundStyle(Color.hqLabel)
+                    if verifiedEmpty, menu?.canStart == true {
+                        if DeviceWord.isMac {
+                            Text("Choose New Chat to start in this folder.")
+                        } else {
+                            Text("Tap \(Image(systemName: "square.and.pencil")) at the top right to start a chat.")
+                                .accessibilityLabel("Tap New Chat at the top right to start a chat.")
+                        }
+                    } else if !verifiedEmpty {
+                        Text("Search this project or check Done for older chats.")
+                    }
+                }
+                .font(Font.hq(.footnote))
+                .foregroundStyle(Color.hqLabel2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, dp(8))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("sessions.projectPage.empty")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,51 +528,32 @@ struct ProjectPageHeader: View {
         .padding(.bottom, carded ? Self.cardPadV - 1 : 0)
         .background { card }
         .padding(.horizontal, carded ? lead - Self.cardPad : 0)
-        .padding(.top, phone ? dp(4) : (carded ? dp(2) : dp(8)))   // [sessions-ux] the name stood 7 pt under the pills, closer than any heading under it
+        .padding(.top, phone ? dp(4) : (carded ? dp(2) : dp(8)))
         .padding(.bottom, phone || carded ? 0 : dp(6))
     }
 
-    /// The iPhone title and iPad switch button share the same project choices.
+    /// Keep the menu short for distinct names. Add the shortest distinguishing path when names collide.
     private func projectSwitcherMenu(onPick: @escaping (String) -> Void) -> some View {
         Menu {
             ForEach(switcherProjects.filter { !$0.archived }) { project in
-                Button {
-                    onPick(project.key)
-                } label: {
-                    if project.key == folder {
-                        Label(project.label, systemImage: "checkmark")
-                    } else {
-                        Text(project.label)
-                    }
+                let label = project.pathSuffix.map { "\(project.label) · \($0)" } ?? project.label
+                Button { onPick(project.key) } label: {
+                    if project.key == folder { Label(label, systemImage: "checkmark") }
+                    else { Text(label) }
                 }
             }
         } label: {
-            if phone {
-                HStack(spacing: dp(6)) {
-                    projectTitle
-                    Image(systemName: "chevron.down")
-                        .font(Font.hq(.caption2, weight: .semibold))
-                        .foregroundStyle(Color.hqLabel2)
-                }
-                .padding(.vertical, dp(10))
-                .contentShape(Rectangle())
-                .padding(.vertical, -dp(10))
-            } else {
-                HStack(spacing: dp(4)) {
-                    Text("Switch")
-                        .font(Font.hq(.caption, weight: .medium))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: dp(9), weight: .semibold))   // a11y-font-ok: compact chevron
-                }
-                .foregroundStyle(Color.hqLabel2)
-                .padding(.horizontal, dp(8))
-                .frame(minHeight: HQFont.scaled(24))
-                .background(Capsule().fill(chipFill))
-                .contentShape(Rectangle())
+            HStack(spacing: dp(6)) {
+                projectTitle
+                Image(systemName: "chevron.down")
+                    .font(Font.hq(.caption2, weight: .semibold))
+                    .foregroundStyle(Color.hqLabel2)
             }
+            .frame(minHeight: controlHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(phone ? "\(name), Switch Project" : "Switch Project")
+        .accessibilityLabel("\(name), Switch Project")
         .accessibilityIdentifier("sessions.projectPage.switch")
     }
 
@@ -354,6 +564,12 @@ struct ProjectPageHeader: View {
     private func moreButton(_ menu: BotMenu?) -> some View {
         HeaderMoreButton(label: "Actions for \(name)", identifier: "sessions.projectPage.more", glyph: Theme.isDesktop ? 14 : 17,
                          cap: 22, width: DeviceWord.isMac ? dp(28) : 44, height: DeviceWord.isMac ? dp(24) : 44) {
+            if !DeviceWord.isMac, let actions, actions.onRestore == nil, let onFiles = actions.onFiles {
+                Button(action: onFiles) { Label("Files", systemImage: "folder") }
+                    .disabled(!actions.online)
+                    .accessibilityIdentifier("sessions.projectPage.files")
+                Divider()
+            }
             Button(action: onSettings) { Label("Project Settings…", systemImage: "gearshape") }
                 .accessibilityIdentifier("sessions.projectPage.settings")
             if phone && coding {
@@ -388,8 +604,9 @@ struct ProjectPageHeader: View {
                 Button(action: onRepository) { Label("Repository…", systemImage: "arrow.triangle.branch") }
                     .accessibilityIdentifier("sessions.projectPage.repository")
             }
-            if let menu {
-                Button(action: menu.onNewChatWith) { Label("New Chat With…", systemImage: "square.and.pencil") }
+            if let menu, menu.bots.count > 1 {
+                Button { menu.onStart(nil) } label: { Label("New Chat With…", systemImage: "square.and.pencil") }
+                    .disabled(!menu.canStart)
                 Picker(selection: Binding(get: { menu.usual ?? ProjectDefaultBot.ask }, set: { menu.onPick($0) })) {
                     ForEach(menu.bots, id: \.id) { bot in Text(bot.name).tag(bot.id) }
                     Divider()
@@ -399,6 +616,19 @@ struct ProjectPageHeader: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("sessions.projectPage.defaultBot")
+            }
+            if let actions, actions.onArchive != nil || actions.onRename != nil || actions.onRemove != nil {
+                Divider()
+                if let rename = actions.onRename {
+                    Button(action: rename) { Label("Rename Project…", systemImage: "pencil") }
+                }
+                if let archive = actions.onArchive {
+                    Button(action: archive) { Label("Archive Project", systemImage: "archivebox") }
+                        .accessibilityIdentifier("sessions.projectPage.archive")
+                }
+                if let remove = actions.onRemove {
+                    Button(role: .destructive, action: remove) { Label("Remove Saved Project…", systemImage: "folder.badge.minus") }
+                }
             }
         }
         .padding(.trailing, DeviceWord.isMac ? dp(-6) : dp(-12))
@@ -453,7 +683,7 @@ struct ProjectPageHeader: View {
         .animation(HQMotion.swiftUI(.snappy(duration: 0.2)), value: selectedPR)
     }
 
-    /// Calm, lineless 4-bucket shipping pipeline bar for coding projects (Ready / Needs You / Active / Shipped).
+    /// The four coding stages share filters with the list below.
     private var codingPipelineBar: some View {
         HStack(spacing: dp(4)) {
             pipelineSegment(.ready, dot: Color.hqGreen)
@@ -545,79 +775,96 @@ struct ProjectPageHeader: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sessions.projectPage.codingHealth")
     }
+}
 
-    private func counts(words: Bool, labelActive: Bool = false) -> some View {
-        func showLabel(_ id: String, _ count: Int) -> Bool {
-            words || (labelActive && (count > 0 || isLit(id, count)))
+/// The compact header can shorten long paths. This sheet keeps the exact gateway values selectable.
+private struct ProjectFolderDetails: View {
+    var folder: String
+    var gateway: String
+    var linked: String?
+    var defaultBot: String
+    var bots: [String]
+
+    private func field(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: dp(4)) {
+            Text(label).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+            Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
-        return HStack(spacing: dp(6)) {
-            chip(needs, "Needs You", id: "needs", words: showLabel("needs", needs)) {
-                StatusDiamond(size: dp(6.5), color: Color.hqOrange)
-            }
-            chip(ready, "New", id: "ready", words: showLabel("ready", ready)) {
-                Circle().fill(Color.hqTint).frame(width: dp(7), height: dp(7))
-            }
-            chip(working, "Working", id: "working", words: showLabel("working", working)) {
-                if working > 0 {
-                    StatusWorkingRing(size: dp(10), lineWidth: dp(1.5), neutral: true)
-                } else {
-                    ZStack {
-                        Circle().stroke(Color.hqLabel.opacity(0.24), lineWidth: dp(1.5))
-                        Circle().trim(from: 0, to: 0.25).stroke(Color.hqLabel2, style: StrokeStyle(lineWidth: dp(1.5), lineCap: .round))
-                    }.frame(width: dp(10), height: dp(10))
-                }
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .combine)
     }
 
-    /// [page-count-chips] Each of the three chips (Needs You, New, Working) filters strictly and independently.
-    private func isLit(_ id: String, _ count: Int) -> Bool { lit.contains(id) }
-
-    /// One count: its mark, the number and the word, in a small capsule. A zero is dimmed and takes no tap.
-    private func chip<Mark: View>(_ count: Int, _ word: String, id: String, words: Bool = true,
-                                  @ViewBuilder mark: () -> Mark) -> some View {
-        let countLabel = "\(word), \(count) \(count == 1 ? "chat" : "chats")"
-        let litNow = isLit(id, count)
-        let filterHelp: String = switch id {
-        case "needs": litNow ? "Clear needs you filter" : "Show chats waiting for your input"
-        case "working": litNow ? "Clear working filter" : "Show working chats"
-        default: litNow ? "Clear new chats filter" : "Show unread chats"
-        }
-        let ringColor: Color = switch id {
-        case "needs": Color.hqOrange
-        case "working": Color.hqLabel
-        default: Color.hqTint
-        }
-        return Button {
-            onJump(id)
-        } label: {
-            HStack(spacing: dp(6)) {
-                mark()
-                Text(words ? "\(count) \(word)" : "\(count)")
-                    .font(Font.hq(.caption, weight: litNow ? .semibold : .medium)).monospacedDigit()
-                    .foregroundStyle(id == "needs" && (count > 0 || litNow) ? Color.hqOrange : Color.hqLabel)
-                    .lineLimit(1)
+    var body: some View {
+        List {
+            field("Gateway", gateway)
+            if folder == SessionProjects.homeKey {
+                field("Home", "Chats with no project")
+            } else {
+                field("Working folder", ProjectPageHeader.workingFolder(folder) ?? "Unavailable")
             }
-            .padding(.horizontal, dp(10))
-            .frame(minHeight: HQFont.scaled(24))
-            .background(Capsule().fill(id == "needs" && litNow ? Color.hqOrange.opacity(0.18) : chipFill))
-            .overlay { if litNow { Capsule().strokeBorder(ringColor, lineWidth: dp(1.5)) } }
-            .contentShape(Rectangle())
+            if let linked { field("Linked repository", linked) }
+            field("Default bot", defaultBot)
+            if !bots.isEmpty { field("Bots in this project", bots.joined(separator: ", ")) }
         }
-        .buttonStyle(.plain)
-        // A lit count takes the tap at zero too (its last chat read): the way back to every chat.
-        .disabled(count == 0 && !litNow)
-        .opacity(count == 0 && !litNow ? 0.40 : 1)
-        .accessibilityLabel(countLabel)
-        .accessibilityAddTraits(litNow ? .isSelected : [])
-        .accessibilityIdentifier("sessions.projectPage.\(id)")
-        .help(filterHelp)
-        .accessibilityHint(filterHelp)
+        .settingsList()
+        .hqMacSettingsRows()
+        .accessibilityIdentifier("sessions.projectPage.folderDetails")
     }
 }
 
 extension SessionsViewController {
+    func projectBotName(_ profile: String) -> String {
+        owners[profile]?.name ?? Self.readableProfileName(profile)
+    }
+
+    /// The mobile toolbar and the project menu must agree about when a chat can start.
+    func canStartProjectChat(_ key: String, hasBots: Bool) -> Bool {
+        guard let store, hasBots, !store.readOnlyGateway, !store.archivedProjects.contains(key),
+              store.client.connectionState == .ready, !store.client.isShutDown else { return false }
+        return key == SessionProjects.homeKey || ProjectPageHeader.workingFolder(key) != nil
+    }
+
+    func startProjectChat(_ key: String, profile: String?) {
+        guard let organizer, let store, !store.readOnlyGateway, !store.archivedProjects.contains(key) else { return }
+        if key == SessionProjects.homeKey {
+            // No project. Never try to register "home" as a folder on the gateway.
+            if let profile {
+                organizer.newChat(profile: profile)
+            } else {
+                organizer.chooseBot { [weak organizer] in organizer?.newChat(profile: $0) }
+            }
+        } else if ProjectPageHeader.workingFolder(key) != nil {
+            organizer.newChat(inProject: key, profile: profile, asks: profile == nil)
+        }
+    }
+
+    /// The same per-account route check as More → Files. Resolve the profile only among visible choices
+    /// that hold this folder, keeping the selected bot when possible. Never use a global last-visited folder.
+    func projectFilesProfile(key: String, preferred: String?, choices: [String]) -> String? {
+        guard let store, !store.account.isOpenClaw, store.client.capabilities.contains(.workspaceFiles),
+              !MoreAvailability.unavailable(store.account).contains("files"),
+              ProjectPageHeader.workingFolder(key) != nil else { return nil }
+        let holders = Set(store.projectHolders(key: key).map(\.profile))
+        if let preferred, holders.contains(preferred), choices.contains(preferred) { return preferred }
+        return choices.first { holders.contains($0) }
+    }
+
+    func presentProjectFiles(_ key: String, profile: String) {
+        guard let store, let folder = ProjectPageHeader.workingFolder(key),
+              projectFilesProfile(key: key, preferred: profile, choices: [profile]) == profile else { return }
+        let workspace = ChatWorkspace(client: store.client, profile: profile == "default" ? nil : profile)
+        let media = MediaContext(accountId: store.account.id, profile: profile)
+        presentProjectSheet(WorkspacePage.make(.files, workspace: workspace, directory: folder, media: media))
+    }
+
+    func presentProjectDetails(_ key: String, name: String, linked: String?, usual: String?, bots: [String]) {
+        guard let store else { return }
+        let repository = linked ?? store.prRepo(forProject: key)?.path
+        let details = ProjectFolderDetails(folder: key, gateway: store.account.label, linked: repository,
+                                           defaultBot: usual.map { projectBotName($0) } ?? "Ask Every Time", bots: bots)
+        let host = UIHostingController(rootView: HQScaledRoot(details))
+        presentProjectSheet(ChatSheet.wrap(host, title: name, detents: [.medium(), .large()]))
+    }
+
     /// Opens the project's Repository… sheet.
     func presentProjectRepository(_ key: String) {
         guard let store else { return }
@@ -775,7 +1022,18 @@ extension SessionsViewController {
     func projectSettingsSign(_ key: String) -> String {
         guard let store else { return "" }
         let look = store.projectLook(key)
-        return "\(look.emoji ?? "")/\(look.symbol ?? "")/\(look.color.map(String.init) ?? "")/\(store.isProjectBranchRows(key))"
+        var sign = Hasher()
+        sign.combine(look.emoji)
+        sign.combine(look.symbol)
+        sign.combine(look.color)
+        sign.combine(store.isProjectBranchRows(key))
+        sign.combine(store.archivedProjects.contains(key))
+        sign.combine(store.canDeleteProject(key: key))
+        sign.combine(store.readOnlyGateway)
+        sign.combine(store.client.capabilities.contains(.workspaceFiles))
+        sign.combine(store.client.connectionState == .ready && !store.client.isShutDown)
+        sign.combine(MoreAvailability.unavailable(store.account).contains("files"))
+        return String(sign.finalize())
     }
 
     /// All loaded rows that the project page can display for `key`, matching `SessionListPipeline.projectPage` 1-to-1
@@ -785,10 +1043,11 @@ extension SessionsViewController {
         var seen = Set<String>()
         var out: [SessionSummary] = []
         let pool = store.sessions + store.archivedSessions.filter { !ChatSource.hasFolder($0.source) }
+        let projects = store.displayProjectsByProfile
         for row in pool {
             if let bot = store.botFilter, row.profile != bot { continue }
             if !store.view.statusFilter.isEmpty, !store.view.statusFilter.contains(row.status) { continue }
-            guard SessionProjects.key(cwd: row.cwd, profile: row.profile, projectsByProfile: store.projectsByProfile) == key,
+            guard SessionProjects.key(cwd: row.cwd, profile: row.profile, projectsByProfile: projects) == key,
                   seen.insert(SessionListPipeline.key(row)).inserted else { continue }
             var copy = row
             copy.pullRequest = store.pullRequest(profile: row.profile, id: row.id) ?? row.pullRequest
@@ -799,7 +1058,7 @@ extension SessionsViewController {
 
     /// Count the entire loaded project by PR state.
     func projectPRCounts(_ key: String) -> [SessionPRStatus.State: Int] {
-        guard let store else { return [:] }
+        guard store != nil else { return [:] }
         var counts: [SessionPRStatus.State: Int] = [:]
         for row in projectCodingRows(key) {
             guard let states = row.pullRequest?.countedStates, !states.isEmpty else { continue }
@@ -808,7 +1067,7 @@ extension SessionsViewController {
         return counts
     }
 
-    /// Count the coding project's rows into the 4 shipping pipeline buckets, matching `SessionListPipeline.projectPage` 1-to-1.
+    /// Count the coding project's rows by review stage, matching `SessionListPipeline.projectPage` 1-to-1.
     func projectPipelineCounts(_ key: String) -> [CodingPipelineBucket: Int] {
         guard let store else { return [:] }
         let rows = projectCodingRows(key)

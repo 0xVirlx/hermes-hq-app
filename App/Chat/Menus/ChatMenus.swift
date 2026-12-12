@@ -143,6 +143,15 @@ final class ChatMenus: NSObject, ModelSwitchUI {
             case .tiles: out.append(tiles(state))
             case .model:
                 if let row = newChatRow() { out.append(row) }
+                #if targetEnvironment(macCatalyst)
+                if let screen, let strip = screen.topAccessory as? SessionStripController, strip.besideOwnProject {
+                    let chats = UIAction(title: "Chats with \(screen.botName)", image: UIImage(systemName: "bubble.left.and.bubble.right")) { [weak strip] _ in
+                        strip?.showAll()
+                    }
+                    chats.accessibilityIdentifier = "chat.more.bot-chats"
+                    out.append(chats)
+                }
+                #endif
                 if let row = modelRow() { out.append(row) }
             case .tools: out += toolRows()
             case .openClaw: out += openClawRows()

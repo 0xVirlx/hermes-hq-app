@@ -172,7 +172,7 @@ public class OpenQuicklyTests
     {
         Assert.Equal("openquickly.goTo.kanban", OpenQuickly.RowAutomationId(MoreSearch.Kind.GoTo, I("kanban", "Kanban")));
         Assert.Equal("openquickly.sessions.otto|s1", OpenQuickly.RowAutomationId(MoreSearch.Kind.Sessions, I("otto|s1", "Trip")));
-        Assert.Equal(["goTo", "bots", "sessions", "settings", "actions"], Enum.GetValues<MoreSearch.Kind>().Select(OpenQuickly.KindId));
+        Assert.Equal(["goTo", "bots", "sessions", "settings", "actions", "projects"], Enum.GetValues<MoreSearch.Kind>().Select(OpenQuickly.KindId));
         Assert.Equal("Trip notes, Otto · Today", OpenQuickly.SpokenName(I("otto|s1", "Trip notes", "Otto · Today")));
         Assert.Equal("New Chat", OpenQuickly.SpokenName(I("new-chat", "New Chat")));
     }

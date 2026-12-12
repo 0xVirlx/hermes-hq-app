@@ -75,7 +75,10 @@ nonisolated struct SessionSearchScope: Equatable, Sendable {
     func matches(_ session: SessionSummary, projectsByProfile: [String: [SessionProject]]) -> Bool {
         if let bot, bot != session.profile { return false }
         if session.archived && !showsArchived { return false }
-        if let chip, !SessionListPipeline.matches(chip, session, keep: keepNew, onProjectPage: onProjectPage) { return false }
+        if chip == .done && onProjectPage {
+            let pinned = session.projectPinned || projectPins.contains(SessionListPipeline.key(session))
+            if !SessionListPipeline.isDoneOnProject(session, rule: autoDone, pinnedHere: pinned, keepNew: keepNew, now: Date()) { return false }
+        } else if let chip, !SessionListPipeline.matches(chip, session, keep: keepNew, onProjectPage: onProjectPage) { return false }
         if !statuses.isEmpty, !statuses.contains(session.status) { return false }
         if let pullRequest, session.pullRequest?.countedStates.contains(pullRequest) != true { return false }
         if let pipelineBucket {

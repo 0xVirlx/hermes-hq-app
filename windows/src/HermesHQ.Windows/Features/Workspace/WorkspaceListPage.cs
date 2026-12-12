@@ -87,11 +87,11 @@ public abstract class WorkspaceListPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        await OpenPanelAsync();
+        await OpenPanelAsync((e.Parameter as PlaceArgs)?.Argument as WorkspaceVisit.ProjectFolder);
     }
 
     private bool _closed;
-    internal async Task OpenPanelAsync()
+    internal async Task OpenPanelAsync(WorkspaceVisit.ProjectFolder? project = null)
     {
         _closed = false;
         _ui = DispatcherQueue.GetForCurrentThread();
@@ -103,6 +103,12 @@ public abstract class WorkspaceListPage : Page
         var choices = bots.Where(b => !b.Hidden).ToList();
         _visit = new WorkspaceVisit(new SessionWorkspaceRest(client.Session), FilePreferences.Shared, client.AccountId, _kind, choices,
             () => ChatFolders.Current(client.AccountId));
+        if (project is not null && !_visit.OpenProject(project))
+        {
+            Show(new ListingContent.State(new("Project Folder Unavailable", "Check the bot and folder in Sessions."),
+                "exclamationmark.triangle", false, false));
+            return;
+        }
         FillBotPicker();
         _ = AskHomeAsync();
         Reload();

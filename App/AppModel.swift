@@ -898,6 +898,15 @@ final class AppModel: AppServices {
             sessions.resetOrders()                 // [manual-order]
             sessions.resetProjectBotChoices()      // [project-default-bot]
             sessions.resetProjectSettings()        // [project-settings]
+            // Reproducible project screenshots and UI tests using the same preferences as the picker.
+            if let data = ProcessInfo.processInfo.environment["HQN_PROJECT_PRESETS"]?.data(using: .utf8) {
+                struct Preset: Decodable { let key: String; let symbol: String?; let color: Int?; let favorite: Bool?; let bot: String? }
+                for preset in (try? JSONDecoder().decode([Preset].self, from: data)) ?? [] {
+                    sessions.setProjectLook(preset.key, ProjectLook(symbol: preset.symbol, color: preset.color))
+                    if preset.favorite == true { sessions.setFavoriteProject(preset.key, true) }
+                    if let bot = preset.bot { sessions.setProjectBotChoice(preset.key, bot) }
+                }
+            }
             LostSends.shared.purge(accountId: accountId)
             attachments.debugReset()
         }
@@ -1341,7 +1350,7 @@ final class AppModel: AppServices {
         }
         let look = store.projectLook(key)
         screen.sessionProject = ChatProjectBadge(name: trimmed, emoji: look.emoji,
-                                                 color: look.color.map { SessionsOrganizer.uiColor($0) })
+                                                 color: look.color.map { SessionsOrganizer.uiColor($0) }, key: key)
     }
 
     private static func displayNames(_ bots: [Bot]) -> [String: String] {

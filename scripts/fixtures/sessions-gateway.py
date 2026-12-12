@@ -313,6 +313,7 @@ def seed():
     BOTS[:] = DEFAULT_BOTS; BOT_NAMES.clear(); BOT_NAMES.update({name: title for name, title, _ in BOTS})
     if SEED == 'big': return seed_big()
     if SEED == 'everyday': return seed_everyday()
+    if SEED == 'folders': return seed_folders()
     if SEED == 'unread':
         base = int(now()) - 60
         BOTS[:] = [('default', 'Otto', 'Planning and notes')]
@@ -375,6 +376,53 @@ def seed():
     ]
     PROJECTS['research'] = [{'id': 'p_reading', 'label': 'Reading', 'path': f'{HOME}/reading', 'repos': [], 'sessionCount': 0}]
     PROJECTS['deploys'] = [{'id': 'p_app', 'label': 'App', 'path': f'{HOME}/app', 'repos': [{'path': f'{HOME}/app', 'groups': []}], 'sessionCount': 0}]
+
+def seed_folders():
+    """Project directory and page fixtures, including a shared root, matching names and an empty project."""
+    BOTS[:] = [('default', 'Ivy', 'Editor'), ('otto', 'Otto', 'Developer'), ('wren', 'Wren', 'Producer'),
+               ('juno', 'Juno', 'Illustrator')]
+    BOT_NAMES.clear(); BOT_NAMES.update({name: title for name, title, _ in BOTS})
+    for folder, label, profiles in [
+        ('Books/field-guide', 'Field Guide', ['default', 'otto', 'wren']),
+        ('Apps/relay', 'Relay iOS', ['otto', 'wren']),
+        ('Studio/audio', 'Studio Notes', ['wren']),
+        ('Studio/website', 'Website', ['otto']),
+        ('Personal/website', 'Website', ['default']),
+        ('Writing/letters', 'Sunday Letters', ['default']),
+        ('Art/sketchbook', 'Sketchbook', ['juno'])]:
+        for profile in profiles:
+            PROJECTS.setdefault(profile, []).append({'id': 'p_' + folder.replace('/', '_'), 'label': label,
+                'path': f'{HOME}/{folder}', 'repos': []})
+    base = int(now())
+    for profile, name, _ in BOTS:
+        PROJECTS[profile].append({'id': 'home', 'label': 'Home', 'path': None, 'isNoProject': True, 'repos': []})
+        add_session(bot_chat_id(profile), profile, 'Bot Chat', [
+            {'role': 'user', 'content': 'Hello'}, {'role': 'assistant', 'content': 'Ready to help.'}],
+            base - 7200, hidden=True)
+    for sid, bot, folder, title, reply, minutes in [
+        ('cover', 'default', 'Books/field-guide', 'Choose the cover design', 'Which cover should we use, Dawn or Dusk?', 8),
+        ('brief', 'default', 'Books/field-guide', 'Editorial brief', 'Keep each entry short enough to read on the trail.', 5600),
+        ('map', 'otto', 'Books/field-guide', 'Trail map revisions', 'Eight routes are ready to review.', 24),
+        ('index', 'default', 'Books/field-guide', 'Wildflower index', 'Checking the names in the field notes.', 46),
+        ('print', 'wren', 'Books/field-guide', 'Print specifications', 'The printer needs three millimeters of bleed.', 3500),
+        ('proof', 'default', 'Books/field-guide', 'First proof', 'The first proof is ready.', 9900),
+        ('order', 'otto', 'Books/field-guide', 'Chapter order', 'Routes, wildlife and glossary.', 11500),
+        ('search', 'otto', 'Apps/relay', 'Search refinements', 'Search preserves the selected filter.', 16),
+        ('widget', 'wren', 'Apps/relay', 'Widget layout', 'The compact layout fits two lines.', 31),
+        ('audio', 'wren', 'Studio/audio', 'Episode 12', 'Transcribing the interview.', 32),
+        ('studio', 'otto', 'Studio/website', 'Update the portfolio', 'The new gallery is ready.', 120),
+        ('journal', 'default', 'Personal/website', 'Garden journal', 'The spring entry is ready.', 1900),
+        ('reading', 'default', 'Writing/letters', 'Winter reading list', 'Three books for the next edition.', 4800),
+        ('notes', 'default', 'loose', 'Reading notes', 'A few ideas for the next book club meeting.', 90)]:
+        add_session(sid, bot, title, [{'role': 'user', 'content': title}, {'role': 'assistant', 'content': reply}],
+                    base - minutes * 60, cwd=f'{HOME}/{folder}', unread=sid in ('map', 'search', 'widget'),
+                    pinned=sid == 'brief', archived=sid in ('proof', 'order'))
+    for profile, projects in PROJECTS.items():
+        for project in projects:
+            if project.get('path'):
+                project['sessionCount'] = sum(s['profile'] == profile and s['cwd'] == project['path'] and not s['hidden']
+                                              for s in SESSIONS.values())
+    MODE.update(live={'cover': 'waiting'}, working=['index', 'audio'])
 
 def seed_everyday():
     """An everyday list, for looking at the page: 9 bots, 6 projects, about 45 chats over three weeks, 3 pinned,
@@ -904,7 +952,8 @@ def handler(gateway):
                 return 200, {'cwd': f'{HOME}/Projects'}
             if path == '/api/fs/list' and method == 'GET':          # [new-project-folder] the folder browser's rows
                 where = one('path').rstrip('/') or '/'
-                tree = {'/': ['home/'], '/home': ['hermes/'], HOME: ['Documents/', 'Projects/', '.config/'],
+                tree = {f'{HOME}/site': ['index.html'], f'{HOME}/Books/field-guide': ['Artwork/', 'Outline.md'],
+                        '/': ['home/'], '/home': ['hermes/'], HOME: ['Documents/', 'Projects/', '.config/'],
                         f'{HOME}/Projects': ['hermes-hq-native/', 'papers/', 'site/', 'notes.txt'],
                         f'{HOME}/Projects/hermes-hq-native': ['App/', 'Tests/', 'README.md'], f'{HOME}/Documents': []}
                 if where not in tree: return 200, {'entries': [], 'error': 'not-found'}
@@ -1197,7 +1246,7 @@ def main():
     parser.add_argument('--credentials', required=True)
     parser.add_argument('--keep-credentials', action='store_true')
     parser.add_argument('--unfenced', action='store_true', help='session edits as Hermes 0.22.2 (no revision fence)')
-    parser.add_argument('--seed', choices=['default', 'big', 'everyday', 'demo', 'unread'], default='default', help='big: 2,000 chats over 12 bots (load); demo: generic bots and chats for pictures to share')
+    parser.add_argument('--seed', choices=['default', 'big', 'everyday', 'demo', 'unread', 'folders'], default='default', help='big: 2,000 chats over 12 bots (load); demo: generic bots and chats; folders: project directory and page tour')
     args = parser.parse_args()
     global SEED
     SEED = args.seed

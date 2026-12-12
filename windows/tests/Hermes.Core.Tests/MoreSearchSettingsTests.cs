@@ -18,6 +18,17 @@ public class MoreSearchSettingsTests
         Find(query).SingleOrDefault(g => g.Kind == MoreSearch.Kind.Settings);
 
     [Fact]
+    public void DirectProjectsAreDistinctFromTheDefaultFolderPreference()
+    {
+        var groups = MoreSearch.Results("project", [], [], [], MoreSearch.SettingsShown(SettingsSearch.Index), [],
+            projects: [new("/studio/site", "Site"), new("/studio/site", "Site"), new("/personal/site", "Site"), new("home", "Home")]);
+        var projects = Assert.Single(groups, group => group.Kind == MoreSearch.Kind.Projects);
+        Assert.Equal(["studio/site", "personal/site"], projects.Rows.Select(row => row.Detail));
+        Assert.Equal(new OpenQuickly.OpenProject("/personal/site"), OpenQuickly.Route(projects.Kind, projects.Rows[1]));
+        Assert.Contains(groups, group => group.Kind == MoreSearch.Kind.Settings && group.Rows.Any(row => row.Id == "app:default-folder"));
+    }
+
+    [Fact]
     public void TheIndexWithoutItsFileActions()
     {
         var shown = MoreSearch.SettingsShown(SettingsSearch.Index);

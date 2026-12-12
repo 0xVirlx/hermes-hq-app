@@ -12,6 +12,8 @@ public sealed class SessionListInput
     public List<SessionSummary> Archived { get; init; } = [];
     public SessionsViewPrefs Prefs { get; init; } = new();
     public string? BotFilter { get; init; }
+    /// Saved folders without chats are only advertised for visible bots. Existing chats keep their folder mapping.
+    public IReadOnlySet<string>? VisibleBots { get; init; }
     public IReadOnlyDictionary<string, List<SessionProject>> ProjectsByProfile { get; init; } = new Dictionary<string, List<SessionProject>>();
     /// Filter › Project's list (Home last).
     public List<SessionProjectEntry> Projects { get; init; } = [];
@@ -185,7 +187,7 @@ public static class SessionListPipeline
             var run = Sort(rows.Where(s => Matches(chip, s, input.KeepNew)), SessionSortBy.Updated);
             return run.Count == 0 ? [] : [new SessionGroup { Id = ChipId, Sessions = run }];
         }
-        if (rows.Count == 0) return [];
+        if (rows.Count == 0 && prefs.GroupBy != SessionGroupBy.Project) return [];
 
         var sorted = Sort(rows, prefs.SortBy);
         var lifts = !IsFlat(prefs) && prefs.StatusFilter.Count == 0 && !IsFresh(prefs);
@@ -206,6 +208,18 @@ public static class SessionListPipeline
         {
             var labels = input.Projects.GroupBy(p => p.Key).ToDictionary(g => g.Key, g => g.First().Label);
             var groups = Bucketed(list, s => (ProjectPrefix + ProjectOf(s), labels.GetValueOrDefault(ProjectOf(s), SessionProjects.HomeLabel)));
+            // Seeing the first saved project cannot depend on any chat having been started.
+            if (prefs.GroupBy == SessionGroupBy.Project && prefs.StatusFilter.Count == 0 && picked.Count == 0)
+            {
+                var saved = input.ProjectsByProfile.Where(p => input.VisibleBots?.Contains(p.Key) != false &&
+                        (input.BotFilter == null || p.Key == input.BotFilter))
+                    .SelectMany(p => p.Value.Where(project => !project.IsAuto).Select(project => SessionProjects.KeyOf(project, p.Key)))
+                    .ToHashSet();
+                var present = groups.Select(g => g.Id).ToHashSet();
+                foreach (var entry in input.Projects)
+                    if (saved.Contains(entry.Key) && present.Add(ProjectPrefix + entry.Key))
+                        groups.Add(new SessionGroup { Id = ProjectPrefix + entry.Key, Title = entry.Label });
+            }
             var home = ProjectPrefix + SessionProjects.HomeKey;
             return groups.Select((g, i) => (g, i))
                 .OrderBy(x => x.g.Id == home ? 1 : 0)
@@ -403,6 +417,9 @@ public static class SessionListPipeline
     private static List<SessionGroup> Folded(List<SessionGroup> groups, SessionListInput input)
     {
         var filtered = input.Prefs.StatusFilter.Count > 0 || input.Prefs.ProjectFilter.Intersect(input.Projects.Select(p => p.Key)).Any();
+        var hasProjects = groups.Any(g => IsProject(g.Id));
+        var suffixes = hasProjects ? ProjectDirectory.Distinguish(input.Projects) : [];
+        var empty = hasProjects ? ProjectDirectory.VerifiedEmpty(input) : [];
         var olderStartsClosed = groups.Any(g => IsRecent(g.Id) && g.Id != RecentOlderId);
         return groups.Select(group =>
         {
@@ -410,10 +427,17 @@ public static class SessionListPipeline
             var g = group with { Total = group.Sessions.Count, Unread = group.Sessions.Count(s => s.Unread) };
             if (IsProject(g.Id))
             {
-                var newest = g.Sessions.MaxBy(Recency);
+                var key = ProjectKey(g.Id)!;
+                // The preview and its timestamp must describe the same chat, even after folding the rows.
+                var lead = Sort(g.Sessions, SessionSortBy.Updated).MinBy(SessionProjects.StateOf);
+                var states = g.Sessions.GroupBy(SessionProjects.StateOf).ToDictionary(s => s.Key, s => s.Count());
                 g = g with
                 {
-                    Newest = newest?.LastActive ?? newest?.StartedAt, LatestTitle = newest?.Title,
+                    Newest = lead?.LastActive ?? lead?.StartedAt, LatestTitle = lead?.Title,
+                    Needs = states.GetValueOrDefault(SessionProjectState.NeedsYou),
+                    Ready = states.GetValueOrDefault(SessionProjectState.Ready),
+                    Busy = states.GetValueOrDefault(SessionProjectState.Working),
+                    DistinguishingPath = suffixes.GetValueOrDefault(key), VerifiedEmpty = empty.Contains(key),
                     Profiles = g.Sessions.OrderByDescending(Recency).Select(s => s.Profile).Distinct().ToList(),
                     Working = g.Sessions.Any(s => s.IsRunning || s.Status == SessionStatus.Working),
                 };

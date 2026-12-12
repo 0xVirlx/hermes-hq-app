@@ -482,6 +482,7 @@ struct ChatProjectBadge: Equatable {
     var name: String
     var emoji: String? = nil
     var color: UIColor? = nil
+    var key: String? = nil   // A label alone cannot distinguish two folders with the same name.
 }
 
 /// [compact-composer] The active model shown under the bot name in the full-capsule header pill, paired with its

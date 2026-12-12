@@ -31,6 +31,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             guard isViewLoaded, sessionProject != oldValue else { return }
             updateSessionTitle()
             refreshChatStarters()
+            #if targetEnvironment(macCatalyst)
+            (topAccessory as? SessionStripController)?.projectPaneChanged()
+            #endif
         }
     }
     /// Called when this chat's working directory becomes known or changes, so the host can refresh project & PR chrome.
@@ -7368,7 +7371,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     func updateBackToBotChatButton() {
         let had = navigationItem.leftBarButtonItems?.filter { $0.accessibilityIdentifier != Self.backToBotChatID } ?? []
-        guard backToBotChat != nil, !SessionStripPref.isOn else {
+        let besideProject = (topAccessory as? SessionStripController)?.besideOwnProject == true
+        guard backToBotChat != nil, !SessionStripPref.isOn || besideProject else {
             navigationItem.leftBarButtonItems = had.isEmpty ? nil : had
             return
         }

@@ -662,6 +662,7 @@ extension SessionStore {
     /// Move to Project: `session.workspace.move {cwd, session_key, profile}`; the row takes the new folder.
     func move(_ session: SessionSummary, to project: SessionProject) async throws {
         try refuseWhenReadOnly()
+        let source = SessionProjects.key(cwd: session.cwd, profile: session.profile, projectsByProfile: displayProjectsByProfile)
         let tag = AppLog.tag(session.id)
         let started = ContinuousClock.now
         AppLog.trace("sessions", "move \(tag) to project \(AppLog.tag(project.id)): started")
@@ -674,6 +675,9 @@ extension SessionStore {
             throw error
         }
         let moved = RosterText.trimmed(answer["cwd"]) ?? project.root
+        if source != SessionProjects.key(cwd: moved, profile: session.profile, projectsByProfile: displayProjectsByProfile) {
+            setProjectPinned(session, project: source, false)
+        }
         update(session) { $0.cwd = moved }
         AppLog.trace("sessions", "move \(tag): succeeded in \(AppLog.ms(since: started)) ms")
     }

@@ -21,7 +21,11 @@ extension SessionStore {
     /// chip's bot; when set, only that bot's projects (a tester 2026-11-03: other bots' projects narrow nothing there).
     func projectEntries(order: [String] = [], bot: String? = nil) -> [SessionProjectEntry] {
         guard let bot else { return SessionProjects.menuEntries(projectsByProfile, order: order) }
-        return SessionProjects.menuEntries(projectsByProfile[bot].map { [bot: $0] } ?? [:], order: order)
+        guard let owned = projectsByProfile[bot], !owned.isEmpty else { return [] }
+        let keys = Set(owned.map { SessionProjects.key($0, profile: bot) })
+        // Compute duplicate-name hints against the whole account before narrowing to this bot.
+        let all = SessionProjects.menuEntries(projectsByProfile, order: [bot] + order.filter { $0 != bot })
+        return all.filter { $0.key == SessionProjects.homeKey || keys.contains($0.key) }
     }
 
     /// C-07: a project the list does not have narrows nothing.
@@ -58,7 +62,7 @@ extension SessionStore {
     /// Live counts per `SessionStatus` under the active scope, for Filter › Status.
     func statusCounts(projects: [SessionProjectEntry]? = nil) -> [SessionStatus: Int] {
         SessionListPipeline.statusCounts(SessionListInput(live: sessions, archived: archivedSessions, prefs: view, botFilter: botFilter,
-                                                          projectsByProfile: projectsByProfile,
+                                                          projectsByProfile: displayProjectsByProfile,
                                                           projects: projects ?? projectEntries(bot: botFilter),
                                                           archivedProjects: archivedProjects, keptProjects: keptProjects,
                                                           openClaw: account.isOpenClaw))
@@ -140,9 +144,11 @@ extension SessionStore {
     /// [sessions-fresh] The chips' counts under the bot chip.
     var chipCounts: [SessionStatusChip: Int] {
         SessionListPipeline.chipCounts(SessionListInput(live: sessions, archived: archivedSessions, prefs: view, botFilter: botFilter,
-                                                        projectsByProfile: projectsByProfile,
+                                                        projectsByProfile: displayProjectsByProfile,
                                                         projects: view.pills == .projects ? projectEntries(bot: botFilter) : [],
-                                                        archivedProjects: archivedProjects, keptProjects: keptProjects))
+                                                        keepNew: keepNew, archivedProjects: archivedProjects,
+                                                        projectPins: projectPinKeys, keptProjects: keptProjects,
+                                                        projectAutoDone: projectAutoDoneRules))
     }
 
     /// [project-pills] The project pills, in their order (`SessionProjects.pillEntries`): every bot's projects, Home
@@ -151,12 +157,12 @@ extension SessionStore {
         var newest: [String: Double] = [:]
         let mine = sessions.filter { botFilter == nil || $0.profile == botFilter }
         for session in mine {
-            let key = SessionProjects.key(cwd: session.cwd, profile: session.profile, projectsByProfile: projectsByProfile)
+            let key = SessionProjects.key(cwd: session.cwd, profile: session.profile, projectsByProfile: displayProjectsByProfile)
             newest[key] = max(newest[key] ?? -.infinity, SessionListPipeline.recency(session))
         }
         let defaults = SessionProjects.pillEntries(projectEntries(order: order, bot: botFilter), newest: newest,
                                            order: device.projectOrder, favorites: Set(device.favoriteProjects),
-                                           states: SessionProjects.states(mine, projectsByProfile: projectsByProfile),
+                                           states: SessionProjects.states(mine, projectsByProfile: displayProjectsByProfile),
                                            archived: archivedProjects, showArchived: view.showArchived)
         return SessionManualOrder.ordered(defaults, id: { $0.key }, by: device.projectPillOrder)
     }
@@ -234,7 +240,7 @@ extension SessionStore {
         let kept = keptProjects
         guard !kept.isEmpty else { return sessions }
         return sessions.filter {
-            $0.id == id || !SessionListPipeline.isKeptAway($0, kept: kept, projectsByProfile: projectsByProfile)
+            $0.id == id || !SessionListPipeline.isKeptAway($0, kept: kept, projectsByProfile: displayProjectsByProfile)
         }
     }
 
@@ -280,7 +286,7 @@ extension SessionStore {
         // The newest first, so the cap (`ProjectMutes.limit`) drops the chats least likely to speak again.
         let newestFirst = (sessions + archivedSessions).sorted { SessionListPipeline.recency($0) > SessionListPipeline.recency($1) }
         for session in newestFirst where out.count < ProjectMutes.limit {
-            let key = SessionProjects.key(cwd: session.cwd, profile: session.profile, projectsByProfile: projectsByProfile)
+            let key = SessionProjects.key(cwd: session.cwd, profile: session.profile, projectsByProfile: displayProjectsByProfile)
             if let level = quiet[key] { out[session.id] = level }
         }
         return out
@@ -398,12 +404,13 @@ extension SessionStore {
     func listGroups(order: [String] = [], botNames: [String: String] = [:], now: Date = Date(),
                     calendar: Calendar = .current) -> [SessionGroup] {
         SessionListPipeline.groups(SessionListInput(live: sessions, archived: archivedSessions, prefs: view, botFilter: botFilter,
-                                                    projectsByProfile: projectsByProfile, projects: projectEntries(order: order, bot: botFilter),
+                                                    projectsByProfile: displayProjectsByProfile, projects: projectEntries(order: order, bot: botFilter),
                                                     outside: outsideRows,
                                                     collapsedGroups: collapsedGroups, openGroups: shownOpenGroups, keepNew: keepNew,
                                                     expandedGroups: expandedGroups[groupScope] ?? [],
                                                     chatOrder: device.chatOrder, projectOrder: device.projectOrder,
                                                     botOrder: device.botGroupOrder, favoriteProjects: Set(device.favoriteProjects),
+                                                    favoriteOrder: device.favoriteProjects,
                                                     archivedProjects: archivedProjects, projectPins: projectPinKeys,
                                                     projectsByNewest: Set(device.projectSorts.filter { $0.value == ProjectPageSort.newest.rawValue }.keys),
                                                     projectsByStatus: Set(device.projectSorts.filter { $0.value == ProjectPageSort.byStatus.rawValue }.keys),
@@ -412,7 +419,7 @@ extension SessionStore {
                                                     codingProjects: Set(device.codingProjects.filter(\.value).keys),
                                                     projectPRState: projectPRFilter.flatMap { view.projectFilter == [$0.key] && isCodingProject($0.key) ? $0.state : nil },
                                                     projectPipelineBucket: projectPipelineFilter.flatMap { view.projectFilter == [$0.key] && isCodingProject($0.key) ? $0.bucket : nil },
-                                                    liveUnderProjects: false,
+                                                    liveUnderProjects: false, projectRowsOpenPages: projectRowsOpenPages,
                                                     openClaw: account.isOpenClaw, openClawGroups: openClawGroups,
                                                     automations: account.isOpenClaw ? cronSessions : [],
                                                     now: now, calendar: calendar))

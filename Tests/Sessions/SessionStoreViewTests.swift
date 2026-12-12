@@ -30,6 +30,31 @@ import Testing
 
     // MARK: Choices
 
+    @Test func displayLookupKeepsTheRootAndDistinguishingSuffixWhenNarrowed() throws {
+        let store = makeStore(BotsFakeGatewayClient(), autoStart: false)
+        defer { store.stop() }
+        store.projectsByProfile = [
+            "ivy": [SessionProject(id: "a", label: "Website", root: "/work/site", paths: ["/work/site"])],
+            "otto": [SessionProject(id: "b", label: "Website", root: "/home/site", paths: ["/home/site"])]
+        ]
+        #expect(store.projectEntries(bot: "ivy").first?.pathSuffix == "work/site")
+        #expect(store.projectEntries(bot: "otto").first?.pathSuffix == "home/site")
+        #expect(store.newChatEntries().first { $0.key == "/home/site" }?.pathSuffix == "home/site")
+        #expect(store.pillProjects().first { $0.key == "/work/site" }?.pathSuffix == "work/site")
+        func owner() -> String {
+            SessionProjects.key(cwd: "/repo/code", profile: "ivy", projectsByProfile: store.displayProjectsByProfile)
+        }
+        #expect(owner() == SessionProjects.homeKey)
+        store.prRepos = [try #require(SessionPRRepo(["project": "/work/site", "path": "/repo"]))]
+        #expect(owner() == "/work/site")
+        #expect(store.projectHolders(key: "/work/site").first?.project.paths == ["/work/site"])
+        store.projectsByProfile["ivy"]?.append(SessionProject(id: "c", label: "Repo", root: "/repo", paths: ["/repo"]))
+        #expect(owner() == "/repo")
+        store.projectsByProfile["ivy"]?.removeLast()
+        store.prRepos = nil
+        #expect(owner() == SessionProjects.homeKey)
+    }
+
     @Test func choicesAreKeptPerAccountAndTheChipIsNot() async throws {
         let dir = BotsTest.tempDirectory()
         let client = BotsFakeGatewayClient()
