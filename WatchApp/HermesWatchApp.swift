@@ -271,13 +271,14 @@ private struct WatchRootView: View {
                 if entry != .open, let bot = centeredBot ?? openRoute.flatMap({ store.bot($0.bot) }) {
                     ForEach([WatchBarPart.keyboard, .microphone], id: \.self) { part in
                         let rect = entry.isPlaced ? barFrame(part) : carouselFrame(part)
-                        let away = entry == .list && !carousel.showsSideButtons
+                        // Settings is pushed over the list: the carousel's buttons are not drawn above it.
+                        let away = entry == .list && (!carousel.showsSideButtons || !path.isEmpty)
                         sideButton(part, bot: bot)
                             .frame(width: side, height: side)
                             .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
                             .offset(x: away ? (part == .keyboard ? -170 : 170) : 0)
                             .opacity(reduceMotion && away ? 0 : 1)
-                            .allowsHitTesting(entry == .list && carousel.showsSideButtons)
+                            .allowsHitTesting(entry == .list && carousel.showsSideButtons && path.isEmpty)
                     }
                 }
             }

@@ -46,14 +46,18 @@ private struct WatchGatewaySwitcher: ViewModifier {
     }
 
     private func name(arrow: Bool) -> some View {
-        HStack(spacing: 3) {
+        // The clock sits between this and the gear; the system drops the time when a name runs into it (the narrow
+        // 40 mm case), so the name is small, shrinks and stops at a fixed width.
+        HStack(spacing: 2) {
             if arrow {
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 7, weight: .semibold))
                     .foregroundStyle(.gray).accessibilityHidden(true)
                     .accessibilityIdentifier("watch.gateway.arrow")
             }
-            Text(store.environmentName).font(.footnote).foregroundStyle(Color.white.opacity(0.6)).lineLimit(1)
+            Text(store.environmentName).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.6))
+                .lineLimit(1).minimumScaleFactor(0.7)
         }
+        .frame(maxWidth: 52, alignment: .leading)
         .offset(y: -10)
     }
 }
