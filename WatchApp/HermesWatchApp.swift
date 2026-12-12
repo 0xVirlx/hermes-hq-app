@@ -230,7 +230,15 @@ private struct WatchRootView: View {
     private var landingFrame: CGRect { barFrame(.face) }
 
     private func barFrame(_ part: WatchBarPart) -> CGRect {
-        if let frame = barFrames[part] { return frame }
+        // The corner buttons report their place with the slide-in offset still on them, so only the face (which has
+        // none) is trusted; the buttons sit beside it.
+        if let face = barFrames[.face] {
+            switch part {
+            case .face: return face
+            case .keyboard: return face.offsetBy(dx: -(side + WatchBarMetrics.gap), dy: 0)
+            case .microphone: return face.offsetBy(dx: side + WatchBarMetrics.gap, dy: 0)
+            }
+        }
         let screen = WatchScreen.bounds
         let x: CGFloat = switch part {
         case .keyboard: screen.midX - side - WatchBarMetrics.gap - side / 2
