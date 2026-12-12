@@ -16,7 +16,7 @@ struct OpenClawSearchTests {
         }
         #expect(disconnected.contains { $0.id == "app:theme" })
         #expect(!SettingsSearch.index(side: .hermes).contains { $0.id.hasPrefix("openclaw:") })
-        for query in ["update hermes", "hermes desktop", "dictate with hermes", "nous portal", "composio"] {
+        for query in ["update hermes", "hermes desktop", "dictate with hermes", "nous portal", "composio", "gbrain", "g brain"] {
             #expect(SettingsSearch.results(query, in: connected).isEmpty)
         }
     }

@@ -59,6 +59,20 @@ struct MoreSearchTests {
         #expect(goTo("logs") == "command-center")
     }
 
+    @MainActor @Test func gbrainSearchOpensTheSameDestinationBeforeAndAfterPinning() throws {
+        let page = try #require(MorePages.pages.first { $0.id == PluginCatalogEntry.gbrainRowID })
+        let row = Item(id: page.id, title: page.title, keywords: page.keywords)
+        let pin = Item(id: "tab-2", title: page.title, detail: "Tab", keywords: page.keywords, tabPageID: page.id)
+        for item in [row, pin] {
+            for query in ["GBrain", "g brain", "knowledge base", "backlinks", "hermes-hq-gbrain"] {
+                let results = find(query, pages: [item])
+                #expect(MoreSearch.first(results)?.kind == .goTo)
+                #expect(MoreSearch.first(results)?.item.id == item.id)
+                #expect(results.flatMap(\.rows).filter { $0.title == "GBrain" }.count == 1)
+            }
+        }
+    }
+
     @Test func anEmptyQueryFindsNothing() {
         #expect(find("").isEmpty)
         #expect(find("   ").isEmpty)

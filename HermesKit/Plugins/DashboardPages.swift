@@ -137,6 +137,11 @@ nonisolated enum PluginPageBridge {
 
     static let methods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
 
+    /// GBrain uses GET for reads. Other dashboards may use POST to run a query.
+    static func permits(method: String, plugin: String, readOnly: Bool) -> Bool {
+        !readOnly || plugin != PluginCatalogEntry.gbrainPluginName || method == "GET" || method == "HEAD"
+    }
+
     /// A 404 that means the server has no route for the plugin at all (FastAPI's bare "Not Found"), not a route of the
     /// plugin answering that something isn't there ("Subject not found").
     static func routeMissing(status: Int, body: String?) -> Bool {

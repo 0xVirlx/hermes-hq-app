@@ -231,11 +231,11 @@ extension CapabilitiesModel {
         let enabled = Set((plugins ?? []).filter(\.enabled).map(\.name))
         var rescanned = pagesRescanned[profile] ?? []
         do {
-            let pages = try await DashboardPagesAPI.pages(client, profile: profile, installed: enabled, rescanned: &rescanned)
+            let pages = try await DashboardPagesAPI.pages(client, profile: profile, installed: readOnly ? [] : enabled, rescanned: &rescanned)
             pagesRescanned[profile] = rescanned
             guard profile == self.profile else { return }
             dashboardPages = pages
-            PluginPagesMore.note(pages, profile: profile)   // [plugin-pages-more]
+            PluginPagesMore.note(pages, profile: profile, account: client.account.id)
             AppLog.trace("plugins", "plugin pages \(AppLog.tag(profile)): \(pages.count)")
         } catch {
             pagesRescanned[profile] = rescanned

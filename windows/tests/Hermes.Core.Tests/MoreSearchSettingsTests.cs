@@ -136,6 +136,23 @@ public class MoreSearchSettingsTests
     }
 
     [Fact]
+    public void GBrainOpensDirectlyWhileItsProactivitySettingStaysSeparate()
+    {
+        MoreSearch.Item[] pages = [new("gbrain", "GBrain"), new("plugin-page", "Plugin Page")];
+        var tools = new ToolLauncher(pages.Where(p => p.Id == "gbrain"));
+        foreach (var query in new[] { "GBrain", "g brain", "knowledge graph", "knowledge base", "backlinks", "saved facts", "recall" })
+        {
+            var groups = MoreSearch.Results(query, pages, [], [], MoreSearch.SettingsShown(SettingsSearch.Index), []);
+            var go = Assert.Single(groups, g => g.Kind == MoreSearch.Kind.GoTo);
+            Assert.Equal(new OpenQuickly.OpenPlace("gbrain"), OpenQuickly.Route(go.Kind, Assert.Single(go.Rows)));
+            tools.Filter(query);
+            Assert.Equal("gbrain", tools.OpenId);
+        }
+        var setting = Assert.Single(SettingsGroup("gbrain")!.Rows);
+        Assert.Equal(new OpenQuickly.OpenSettings(ProactivityBeta.SubpagePrefix + "sources"), OpenQuickly.Route(MoreSearch.Kind.Settings, setting));
+    }
+
+    [Fact]
     public void ThePluginHostNeedsAnArgumentAndIsNotASearchDestination()
     {
         Assert.Empty(MoreSearch.Results("plugin page", [new("plugin-page", "Plugin Page")], [], [], [], []));

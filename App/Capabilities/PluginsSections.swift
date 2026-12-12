@@ -658,20 +658,35 @@ final class PluginInstallState {
         (check == .ok || check == .insecure) && PluginRepo.refValid(ref) && !installing && !inspecting && !Self.running && (lockedUntil.map { $0 < Date() } ?? true)
     }
 
+    static func refusal(_ result: PluginResult) -> String? {
+        if result.consentRequired { return "Hermes needs your approval on the gateway before it can turn on this plugin." }
+        guard !result.ok || result.scanBlocked else { return nil }
+        let fallback = result.scanBlocked ? "The gateway’s security scan blocked this plugin." : "Hermes couldn’t complete this request. Try again."
+        return PageStates.scrubbed(result.error ?? result.warnings.first ?? fallback)
+    }
+
     func ask() {
-        guard canInstall else { return }
+        guard canInstall, !model.readOnly, let store = model.store else { return }
         let identifier = repo.trimmingCharacters(in: .whitespacesAndNewlines)
         let pin = ref.trimmingCharacters(in: .whitespaces)
         let pinOrNil = pin.isEmpty ? nil : pin
-        guard let store = model.store else {
-            presentConfirm(identifier: identifier, inspectedSha: nil, disclosure: nil, consent: nil)
-            return
-        }
         inspecting = true
         let profile = model.profile
         Task {
             defer { inspecting = false }
-            let inspected = try? await store.inspectPlugin(identifier: identifier, ref: pinOrNil, profile: profile)
+            let inspected: PluginResult?
+            do {
+                // An older gateway without inspection returns nil. A refused or failed check must stop here.
+                inspected = try await store.inspectPlugin(identifier: identifier, ref: pinOrNil, profile: profile)
+            } catch {
+                FailureAlert.present(title: "Couldn’t Check Plugin", reason: PageStates.scrubbed(CapabilitiesStore.detail(error)), from: presenter)
+                return
+            }
+            guard profile == model.profile, !model.readOnly, presenter?.viewIfLoaded?.window != nil else { return }
+            if let inspected, let reason = Self.refusal(inspected) {
+                FailureAlert.present(title: "Couldn’t Check Plugin", reason: reason, from: presenter)
+                return
+            }
             presentConfirm(
                 identifier: identifier,
                 inspectedSha: inspected?.sha,
@@ -682,6 +697,7 @@ final class PluginInstallState {
     }
 
     private func presentConfirm(identifier: String, inspectedSha: String?, disclosure: PluginCapabilityDisclosure?, consent: PluginCapabilityConsent?) {
+        let profile = model.profile
         var message = "Hermes will download \(identifier) and run its code on \(HostWord.phrase) for \(model.botName)."
         if let disclosure, !disclosure.isEmpty {
             let lines = disclosure.summaryLines().map { "• \($0)" }.joined(separator: "\n")
@@ -691,7 +707,8 @@ final class PluginInstallState {
                                 message: message,
                                 action: disclosure?.isEmpty == false ? "Grant & Install" : "Install",
                                 from: presenter) { [weak self] in
-            self?.run(identifier, inspectedSha: inspectedSha, capabilityConsent: consent)
+            guard let self, self.model.profile == profile, !self.model.readOnly else { return }
+            self.run(identifier, inspectedSha: inspectedSha, capabilityConsent: consent)
         }
     }
 
@@ -714,6 +731,10 @@ final class PluginInstallState {
             defer { installing = false; Self.running = false }
             do {
                 let result = try await store.plugin(action, profile: profile)
+                if let reason = Self.refusal(result) {
+                    FailureAlert.present(title: "Couldn’t Install Plugin", reason: reason, from: presenter)
+                    return
+                }
                 model.noteInstalled(result, name: result.name ?? identifier)
                 Haptics.play(.success)
                 await model.reloadPlugins()

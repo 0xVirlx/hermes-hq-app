@@ -46,6 +46,7 @@ public static class MoreSearch
         ["usage"] = ["usage", "tokens", "cost"],
         ["passwords"] = ["passwords", "logins", "cards", "addresses", "keys", "vault", "keychain", "1password", "bitwarden"],
         ["composio"] = ["composio", "connect apps", "api key", "gmail", "slack", "apps"],
+        ["gbrain"] = ["g brain", "knowledge base", "knowledge graph", "memory", "wiki", "pages", "backlinks", "saved facts", "recall", "hermes-hq-gbrain"],
         ["webhooks"] = ["webhooks", "hooks", "triggers"],
         ["import-sessions"] = ["import", "claude", "codex", "conversation", "sessions"],
     };

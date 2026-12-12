@@ -463,7 +463,7 @@ final class PagesTabs {
     /// [mac-layout] More's sections whose pages are the Mac sidebar's Tools.
     static let toolSections: Set<String> = ["workspace", "files", "insights"]
     /// The Marketplace and plugin pages follow the working pages in Tools.
-    static let toolPages = ["marketplace"]
+    static let toolPages = ["marketplace", PluginCatalogEntry.gbrainRowID]
     /// The page tabs that are Tools (not places from Settings › Tabs), in More's order.
     private(set) var toolIDs: [String] = []
     func isTool(_ controller: UIViewController) -> Bool {
@@ -621,7 +621,7 @@ final class PagesTabs {
 
     /// Hermes-only More row IDs that must never appear when connected to or disconnected from an OpenClaw gateway.
     private static let openClawExcludedMoreRowIDs: Set<String> = [
-        "marketplace", "capabilities", "connectors", ComposioRow.id, "passwords", "shopping",
+        "marketplace", "capabilities", "connectors", ComposioRow.id, "passwords", "shopping", PluginCatalogEntry.gbrainRowID,
         "kanban", "artifacts", "pinned", QuickTileStore.rowID,
     ]
 
@@ -737,6 +737,10 @@ final class PagesTabs {
 
     /// The link changed (Offline / Reconnecting… lead the switcher's subtitle, or stand alone with one gateway).
     func connectionChanged() {
+        if appServices.connection == .ready {
+            (pageNavs[PluginCatalogEntry.gbrainRowID]?.topViewController as? GBrainHomeController)?.reconnected()
+            (moreNav?.topViewController as? GBrainHomeController)?.reconnected()
+        }
         for switcher in titleSwitchers.values where switcher.isActive { switcher.apply() }
         for link in linkSubtitles.values { link.update() }
         // Verify round 3: More's gateway card says what the title says ("● Reconnecting…"), not what it said when More

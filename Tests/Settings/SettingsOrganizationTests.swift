@@ -17,7 +17,11 @@ import UIKit
         #expect(ordered("workspace") == ["tasks"])
         #expect(ordered("files") == ["files", "review", "terminal"])
         #expect(ordered("channels") == ["profiles", "messaging", "import-sessions"])
-        #expect(ordered("apps") == ["webhooks"])
+        #expect(ordered("apps") == [PluginCatalogEntry.gbrainRowID, "webhooks"])
+        #expect(!MorePages.openClawPageIDs.contains(PluginCatalogEntry.gbrainRowID))
+        #if targetEnvironment(macCatalyst)
+        #expect(PagesTabs.toolPages.contains(PluginCatalogEntry.gbrainRowID))
+        #endif
         #expect(ordered("insights") == ["command-center", "usage", "spawn-tree", "star-map"])
         for (id, group) in pages {
             #expect(PagesTabs.sectionOrder.contains(id))
