@@ -271,12 +271,16 @@ private struct WatchRootView: View {
                             .offset(y: -10)
                             .accessibilityIdentifier("watch.environment")
                     }
-                    // Settings: a small glass button in the bottom-trailing corner.
-                    ToolbarItemGroup(placement: .bottomBar) {
-                        Spacer()
-                        Button { path.append(.settings) } label: { WatchCornerIcon(symbol: "gearshape.fill") }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
+                    // Settings: a small gear at the top right, next to the clock.
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { path.append(.settings) } label: {
+                            Image(systemName: "gearshape.fill").font(.system(size: 13))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 30, height: 30)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
                     }
                 }
             }
