@@ -93,6 +93,35 @@ nonisolated enum WatchHistoryStatus: String, Sendable {
 
 nonisolated enum WatchScrollState: String, Sendable { case atEnd, moreBelow }
 
+/// The bots list → chat transition. The chat is mounted outside the screen, then the tapped portrait flies into the
+/// bar's centre while the transcript comes in from above and the side buttons from their sides; Back plays it in
+/// reverse. `mounting` and `leaving` have the pieces outside the screen (`isPlaced` false), `entering` and `open` at
+/// their place. A deep link or DEBUG screen goes straight to `open`.
+nonisolated enum WatchChatEntry: String, Sendable {
+    case list, mounting, entering, open, leaving
+
+    var showsChat: Bool { self != .list }
+    /// The chat's pieces are at their place (and the bots list is out of sight).
+    var isPlaced: Bool { self == .entering || self == .open }
+    /// The portrait is in the air, so neither the list's nor the bar's own copy is drawn.
+    var isFlying: Bool { self == .mounting || self == .entering || self == .leaving }
+
+    /// A tap on a bot's portrait.
+    func opening() -> WatchChatEntry { self == .list ? .mounting : self }
+    /// The chat is laid out and the bar has said where its face is.
+    func placed() -> WatchChatEntry { self == .mounting ? .entering : self }
+    /// Back, also while still coming in.
+    func closing() -> WatchChatEntry { self == .open || self == .entering ? .leaving : self }
+    /// The motion ended.
+    func settled() -> WatchChatEntry {
+        switch self {
+        case .entering: .open
+        case .leaving: .list
+        default: self
+        }
+    }
+}
+
 nonisolated enum WatchChatPresentation: String, Sendable {
     case none, approvalSheet, approvalOptions, alwaysAllowConfirmation, phoneHint
 

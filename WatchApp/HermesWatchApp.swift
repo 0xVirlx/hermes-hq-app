@@ -39,6 +39,23 @@ private enum WatchRoute: Hashable {
     var isThread: Bool { if case .thread = self { true } else { false } }
 }
 
+/// The screen, in points, for places that sit just outside it.
+private enum WatchScreen {
+    static var bounds: CGRect { WKInterfaceDevice.current().screenBounds }
+}
+
+/// The pieces of the bots-list → chat transition that the chat view animates, and what it reports back.
+private struct WatchChatStage {
+    /// The chat's pieces are at their place (false: waiting outside the screen, or on their way back out).
+    var placed = true
+    /// The flying portrait stands in for the face in the bar's centre, so the bar's own face stays invisible.
+    var holdsFace = false
+    /// Where the bar's face is, in screen coordinates: the flying portrait's landing place.
+    var landing: (CGRect) -> Void = { _ in }
+    /// Back to the bots list. Nil in a thread: the system's Back pops it.
+    var back: (() -> Void)?
+}
+
 /// The bot's image; the initial is only a fallback while there is no image.
 private struct WatchAvatarView: View {
     let bot: WatchBot?
@@ -73,10 +90,17 @@ private struct WatchAvatarView: View {
 
 private struct WatchBotTile: View {
     let bot: WatchBot
+    /// The portrait is flying (or has flown) into the chat: this one stays invisible so it is not drawn twice.
+    var portraitHidden = false
+    var onPortraitFrame: (CGRect) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 6) {
             WatchAvatarView(bot: bot, name: bot.name, size: 104)
+                .opacity(portraitHidden ? 0 : 1)
+                // Gone at once: the flying copy takes over from the first frame, a fading original would show twice.
+                .transaction(value: portraitHidden) { $0.animation = nil }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onPortraitFrame($0) }
                 .overlay(alignment: .topTrailing) {
                     if bot.unread > 0 {
                         Text("\(bot.unread)").font(.caption.bold())
@@ -97,7 +121,25 @@ private struct WatchBotTile: View {
 private struct WatchRootView: View {
     let store: WatchStore
     @State private var path: [WatchRoute] = []
-    private var navigationState: WatchRoute { path.last ?? .bots }
+    /// Bots list → chat. The chat is the stack's root content, not a pushed route, so the bot's portrait can fly
+    /// into the bar (a system push cannot carry one view across two screens). Threads and Settings still push.
+    @State private var entry: WatchChatEntry = .list
+    @State private var openRoute: WatchRoute?
+    @State private var tileFrames: [String: CGRect] = [:]
+    @State private var fromFrame: CGRect = .zero
+    @State private var landing: CGRect?
+    @State private var epoch = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var navigationState: WatchRoute { path.last ?? openRoute ?? .bots }
+    /// About 0.4 s, no overshoot worth seeing: the same curve for every piece, in and out.
+    private static var motion: Animation {
+        let spring = Animation.spring(duration: 0.42, bounce: 0.08)
+        #if DEBUG
+        // -WatchSlowMotion: four times slower, to look at the frames.
+        if ProcessInfo.processInfo.arguments.contains("-WatchSlowMotion") { return spring.speed(0.25) }
+        #endif
+        return spring
+    }
 
     var body: some View {
         Group {
@@ -105,41 +147,131 @@ private struct WatchRootView: View {
                 WatchNoticeView(notice: notice, retryPhase: store.retryPhase) { store.tryAgain() }
             } else {
                 botsList
+                    .overlay { flyingPortrait }
             }
         }
         .onOpenURL { url in
             guard url.scheme == "hermeshq-watch", url.host == "bots" else { return }
-            if navigationState != .bots { path = [] }
+            if navigationState != .bots { path = []; openRoute = nil; entry = .list }
         }
     }
 
+    /// The bar face's place; before the bar has reported it, a guess at the bottom centre.
+    private var landingFrame: CGRect {
+        if let landing { return landing }
+        let side = WatchCornerIcon.side, screen = WatchScreen.bounds
+        return CGRect(x: screen.midX - side / 2, y: screen.maxY - side - 4, width: side, height: side)
+    }
+
+    /// The tapped portrait on its way: the same image, resized and moved in one motion, in screen coordinates.
+    @ViewBuilder private var flyingPortrait: some View {
+        if entry.isFlying, !reduceMotion, let route = openRoute {
+            let rect = entry.isPlaced ? landingFrame : (tileFrames[route.bot] ?? fromFrame)
+            GeometryReader { proxy in
+                let origin = proxy.frame(in: .global).origin
+                WatchAvatarView(bot: store.bot(route.bot), name: route.title, size: rect.width)
+                    .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func openChat(_ bot: WatchBot) {
+        guard entry == .list else { return }
+        epoch += 1
+        fromFrame = tileFrames[bot.id] ?? .zero
+        landing = nil
+        openRoute = WatchRoute(bot: bot.id, conversation: bot.id, title: bot.name)
+        if reduceMotion {
+            withAnimation(.easeInOut(duration: 0.25)) { entry = .open }
+        } else {
+            entry = entry.opening()
+        }
+    }
+
+    /// Mounted outside the screen; once the bar has said where its face is, everything moves in together.
+    private func place() async {
+        guard entry == .mounting else { return }
+        for _ in 0..<20 where landing == nil { try? await Task.sleep(for: .milliseconds(15)) }
+        try? await Task.sleep(for: .milliseconds(30))
+        guard entry == .mounting else { return }
+        let mine = epoch
+        withAnimation(Self.motion, completionCriteria: .logicallyComplete) {
+            entry = entry.placed()
+        } completion: {
+            if mine == epoch { entry = entry.settled() }
+        }
+    }
+
+    private func closeChat() {
+        guard entry == .open || entry == .entering else { return }
+        epoch += 1
+        let mine = epoch
+        if reduceMotion {
+            withAnimation(.easeInOut(duration: 0.25)) { entry = .list; openRoute = nil }
+        } else {
+            withAnimation(Self.motion, completionCriteria: .logicallyComplete) {
+                entry = entry.closing()
+            } completion: {
+                if mine == epoch { entry = entry.settled(); openRoute = nil }
+            }
+        }
+    }
+
+    #if DEBUG
+    /// A DEBUG screen or a launcher URL: the chat stands there at once, no flight.
+    private func present(_ route: WatchRoute) { openRoute = route; entry = .open }
+    #endif
+
     private var botsList: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(store.bots) { bot in
-                        NavigationLink(value: WatchRoute(bot: bot.id, conversation: bot.id, title: bot.name)) {
-                            WatchBotTile(bot: bot)
+            ZStack {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(store.bots) { bot in
+                            Button { openChat(bot) } label: {
+                                WatchBotTile(
+                                    bot: bot,
+                                    portraitHidden: entry.showsChat && openRoute?.bot == bot.id
+                                ) { tileFrames[bot.id] = $0 }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(bot.unread > 0 ? "\(bot.name), \(bot.unread) unread" : bot.name)
+                            .accessibilityIdentifier("watch.bot.\(bot.id)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(bot.unread > 0 ? "\(bot.name), \(bot.unread) unread" : bot.name)
-                        .accessibilityIdentifier("watch.bot.\(bot.id)")
                     }
                 }
+                .opacity(entry.isPlaced ? 0 : 1)
+                .allowsHitTesting(entry == .list)
+                .accessibilityHidden(entry != .list)
+                if let route = openRoute, entry.showsChat {
+                    WatchChatView(store: store, route: route, open: { path.append($0) }, stage: WatchChatStage(
+                        placed: entry.isPlaced,
+                        holdsFace: entry.isFlying,
+                        landing: { landing = $0 },
+                        back: closeChat
+                    ))
+                    .transition(.opacity)
+                }
             }
+            .task(id: entry) { await place() }
             // The environment (account or gateway) sits on the clock's row, on the left.
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Text(store.environmentName).font(.footnote).foregroundStyle(Color.white.opacity(0.6))
-                        .offset(y: -10)
-                        .accessibilityIdentifier("watch.environment")
-                }
-                // Settings: a small glass button in the bottom-trailing corner.
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Spacer()
-                    Button { path.append(.settings) } label: { WatchCornerIcon(symbol: "gearshape.fill") }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
+                if entry == .list {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Text(store.environmentName).font(.footnote).foregroundStyle(Color.white.opacity(0.6))
+                            .offset(y: -10)
+                            .accessibilityIdentifier("watch.environment")
+                    }
+                    // Settings: a small glass button in the bottom-trailing corner.
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Spacer()
+                        Button { path.append(.settings) } label: { WatchCornerIcon(symbol: "gearshape.fill") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
+                    }
                 }
             }
             .navigationDestination(for: WatchRoute.self) { route in
@@ -151,14 +283,16 @@ private struct WatchRootView: View {
             }
             #if DEBUG
             .onAppear {
-                guard path.isEmpty, let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) else { return }
+                guard path.isEmpty, entry == .list, let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) else { return }
                 switch screen {
-                case .approval: path = [.init(bot: "nova", conversation: "nova", title: "Nova")]
-                case .thread: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas"), .init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
+                case .approval: present(.init(bot: "nova", conversation: "nova", title: "Nova"))
+                case .thread:
+                    present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
+                    path = [.init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
                 case .working, .streaming:
-                    path = [.init(bot: "scout", conversation: "scout", title: "Scout")]
+                    present(.init(bot: "scout", conversation: "scout", title: "Scout"))
                     store.startReply(to: "A short plan", in: "scout")
-                case .chat, .details, .history, .historyCap: path = [.init(bot: "atlas", conversation: "atlas", title: "Atlas")]
+                case .chat, .details, .history, .historyCap: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale: break
                 }
@@ -221,6 +355,8 @@ private struct WatchChatView: View {
     let store: WatchStore
     let route: WatchRoute
     let open: (WatchRoute) -> Void
+    /// How the chat comes in from the bots list (a thread, pushed by the system, keeps the defaults).
+    var stage = WatchChatStage()
     @State private var presentation: WatchChatPresentation = .none
     private var phoneHint: Bool {
         get { presentation == .phoneHint }
@@ -331,9 +467,19 @@ private struct WatchChatView: View {
                 LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 56).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
             }
+            // Comes in from above the screen with the portrait's flight (and goes back the same way).
+            .offset(y: stage.placed ? 0 : -WatchScreen.bounds.height)
             // The system bottom bar: toolbar-sized buttons in the display's corners, kept inside its rounded edge,
             // and the transcript ends above it.
             .toolbar {
+                if let back = stage.back {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { dictation.cancel(); back() } label: { corner("chevron.left") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Back").accessibilityIdentifier("watch.back")
+                            .offset(x: stage.placed ? 0 : -80)
+                    }
+                }
                 ToolbarItemGroup(placement: .bottomBar) {
                     composer { withAnimation { position.scrollTo(edge: .bottom) } }
                 }
@@ -371,6 +517,11 @@ private struct WatchChatView: View {
                 if scrollState == .atEnd { scrollRequest += 1 }
             }
         }
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            guard let back = stage.back, drag.startLocation.x < 30, drag.translation.width > 50,
+                  abs(drag.translation.height) < 40 else { return }
+            dictation.cancel(); back()
+        })
         // No navigation title: a bot's name can be long and the bar keeps only Back. The name stays for VoiceOver
         // (the portrait in the bar and the header line below).
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
@@ -588,14 +739,16 @@ private struct WatchChatView: View {
                 scrollRequest += 1
             }
             .buttonStyle(.plain).disabled(inputDisabled)
+            .offset(x: side(-1))
             .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
         } else {
             Button { dictation.cancel() } label: { corner("xmark") }
                 .buttonStyle(.plain)
+                .offset(x: side(-1))
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
         Spacer()
-        if scrollState == .moreBelow && dictation.phase.showsComposer {
+        if scrollState == .moreBelow && dictation.phase.showsComposer && !stage.holdsFace {
             // In the bar's centre, where the face was, so it never covers text or buttons.
             Button(action: scrollToBottom) {
                 Image(systemName: "arrow.down").font(.footnote.bold())
@@ -606,6 +759,8 @@ private struct WatchChatView: View {
             .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
         } else {
             WatchAvatarView(bot: bot, name: route.title, size: face)
+                .opacity(stage.holdsFace ? 0 : 1)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing($0) }
                 .accessibilityIdentifier("watch.chat.avatar")
         }
         Spacer()
@@ -618,6 +773,7 @@ private struct WatchChatView: View {
                 scrollRequest += 1
             }
             .buttonStyle(.plain).disabled(inputDisabled)
+            .offset(x: side(1))
             .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else if dictation.phase.showsComposer {
             // Hermes dictation: the watch records, Hermes transcribes, the words go as a message.
@@ -628,10 +784,12 @@ private struct WatchChatView: View {
                 }
             } label: { corner("mic.fill") }
                 .buttonStyle(.plain).disabled(inputDisabled)
+                .offset(x: side(1))
                 .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
+                .offset(x: side(1))
                 .overlay {
                     Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
                         .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -643,6 +801,9 @@ private struct WatchChatView: View {
                 .disabled(dictation.phase == .transcribing)
         }
     }
+
+    /// Where a corner button waits while the chat is not placed: outside the screen on its own side (-1 left, 1 right).
+    private func side(_ direction: CGFloat) -> CGFloat { stage.placed ? 0 : direction * 120 }
 
     private func corner(_ symbol: String, prominent: Bool = false) -> some View {
         WatchCornerIcon(symbol: symbol, prominent: prominent)
