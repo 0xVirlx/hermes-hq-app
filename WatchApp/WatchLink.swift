@@ -24,7 +24,7 @@ import WatchConnectivity
         guard let handoff = WatchHandoff.decode(data) else { return }
         guard handoff != vault.load() else { return }
         vault.save(handoff)
-        if handoff.accounts.isEmpty { WatchFaces.removeAll() }
+        if handoff.accounts.isEmpty { WatchFaces.removeAll() } else { WatchFaces.prune(keeping: Set(handoff.accounts.map(\.id))) }
         onHandoff?(handoff)
     }
 }
@@ -42,8 +42,9 @@ extension WatchLink: WCSessionDelegate {
 
     /// The file is removed when this returns, so it is copied here, off the main actor.
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
-        guard let profile = file.metadata?["face"] as? String, !profile.isEmpty else { return }
-        WatchFaces.store(file.fileURL, profile: profile)
+        // `face` for the iPhone's current gateway (as before), `gatewayFace` for the others', `gateway` says whose.
+        guard let profile = (file.metadata?["face"] ?? file.metadata?["gatewayFace"]) as? String, !profile.isEmpty else { return }
+        WatchFaces.store(file.fileURL, profile: profile, gateway: file.metadata?["gateway"] as? String)
         Task { @MainActor in WatchLink.shared.onFace?() }
     }
 }

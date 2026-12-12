@@ -1,0 +1,101 @@
+import SwiftUI
+
+/// The gateway's name in the clock's row (top leading). With more than one gateway on the iPhone, a small grey arrow
+/// sits on the name's left and a tap on the name opens a compact list of the iPhone's gateways; with one, it is only the
+/// name. Small things on a small screen: footnote text, an arrow of eight points, two-line rows at most.
+private struct WatchGatewaySwitcher: ViewModifier {
+    let store: WatchStore
+    /// The bots list always names its gateway; a notice screen only when there is a list to open from it.
+    let namesAlways: Bool
+    @State private var showing: Bool
+
+    init(store: WatchStore, namesAlways: Bool) {
+        self.store = store
+        self.namesAlways = namesAlways
+        #if DEBUG
+        _showing = State(initialValue: WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) == .gateways)
+        #else
+        _showing = State(initialValue: false)
+        #endif
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if namesAlways || store.showsGatewaySwitcher {
+                    ToolbarItem(placement: .topBarLeading) { label }
+                }
+            }
+            .sheet(isPresented: $showing) {
+                WatchGatewayList(store: store) { showing = false }
+            }
+    }
+
+    @ViewBuilder private var label: some View {
+        if store.showsGatewaySwitcher {
+            Button { showing = true } label: { name(arrow: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(store.environmentName), choose gateway")
+                .accessibilityIdentifier("watch.environment")
+        } else {
+            name(arrow: false).accessibilityIdentifier("watch.environment")
+        }
+    }
+
+    private func name(arrow: Bool) -> some View {
+        HStack(spacing: 3) {
+            if arrow {
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.gray).accessibilityHidden(true)
+                    .accessibilityIdentifier("watch.gateway.arrow")
+            }
+            Text(store.environmentName).font(.footnote).foregroundStyle(Color.white.opacity(0.6)).lineLimit(1)
+        }
+        .offset(y: -10)
+    }
+}
+
+extension View {
+    /// The gateway's name beside the clock, and the list of gateways behind it when there is more than one.
+    func watchGatewaySwitcher(_ store: WatchStore, namesAlways: Bool = true) -> some View {
+        modifier(WatchGatewaySwitcher(store: store, namesAlways: namesAlways))
+    }
+}
+
+/// The iPhone's gateways: the one in use ticked, one the watch can't use (SSH on the iPhone) grey, a tailnet address
+/// with a small "iPhone nearby" (only a hint: nothing is checked).
+private struct WatchGatewayList: View {
+    let store: WatchStore
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List(store.gatewayRows) { row in
+                Button {
+                    store.selectGateway(row.id)
+                    close()
+                } label: {
+                    HStack(spacing: 4) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.name).font(.footnote).lineLimit(1)
+                            if let note = row.note {
+                                Text(note).font(.system(size: 10)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if row.selected {
+                            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tint)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .disabled(!row.enabled)
+                .accessibilityAddTraits(row.selected ? .isSelected : [])
+                .accessibilityIdentifier("watch.gateway.\(row.id)")
+            }
+            .environment(\.defaultMinListRowHeight, 30)
+            .navigationTitle("Gateways")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}

@@ -21,6 +21,12 @@ enum WatchDemoScreen: String, CaseIterable {
     case historyCap
     /// The watch's Settings (Dictation), opened from the bots list.
     case settings
+    /// Three demo gateways (Demo, Studio, Lab over SSH) and the gateway list open.
+    case gateways
+    /// The same, with the list closed after picking Studio: its bots.
+    case gatewaySwitched
+
+    var isGatewayDemo: Bool { self == .gateways || self == .gatewaySwitched }
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var longHistory: Int? { self == .history || self == .historyCap ? 250 : nil }
@@ -50,7 +56,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .empty: .noGateway
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
-        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap, .settings: .bots
+        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap, .settings, .gateways, .gatewaySwitched: .bots
         }
     }
 }

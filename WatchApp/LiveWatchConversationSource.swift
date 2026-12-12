@@ -46,7 +46,7 @@ import Foundation
     func rebuildBots() {
         let count = account.bots.count
         bots = account.bots.enumerated().map { index, bot in
-            WatchBot(id: bot.profile, name: bot.name, avatar: WatchFaces.url(ifPresent: bot.profile).map(WatchAvatar.remote),
+            WatchBot(id: bot.profile, name: bot.name, avatar: WatchFaces.url(ifPresent: bot.profile, gateway: account.id).map(WatchAvatar.remote),
                      unread: bot.unread && !readBots.contains(bot.profile) ? 1 : 0, activity: count - index)
         }
     }
@@ -183,7 +183,7 @@ import Foundation
                 if known == nil { known = (try? await self.latestPage(conversation))?.rowIDs.max() }
                 let baseline = known ?? 0
                 do {
-                    try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text))
+                    try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id))
                 } catch {
                     let words = (error as? WatchRelayError)?.message ?? WatchRelayError.phoneAway.message
                     if self.openConversation == conversation {

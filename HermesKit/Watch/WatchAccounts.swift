@@ -11,7 +11,8 @@ nonisolated struct WatchHandoff: Codable, Hashable, Sendable {
     static let version = 1
 
     var version = WatchHandoff.version
-    /// `WatchAccount.id` of the gateway the iPhone is using now; the watch uses the same one.
+    /// `WatchAccount.id` of the gateway the iPhone is using now; the watch starts on it and follows it when it changes
+    /// (`WatchGatewayChoice`).
     var current: String?
     var accounts: [WatchAccount]
     /// The iPhone's dictation setting (`WatchDictationSource.phone`); nil from a build that didn't send it.
@@ -50,8 +51,16 @@ nonisolated struct WatchAccount: Codable, Hashable, Sendable {
     var access: CloudflareAccess? = nil
     /// Reached through the iPhone's own SSH tunnel: nothing the watch can call.
     var overSSH = false
-    /// The current gateway's bots, in the iPhone's Bots list order; empty for the others.
+    /// This gateway's bots, in the iPhone's Bots list order: its live Bots list for the current gateway, its last saved
+    /// roster for the others (the iPhone doesn't connect to a gateway just for the watch).
     var bots: [WatchRosterBot] = []
+    /// Whether `bots` is a roster the iPhone really has. false: it has none for this gateway yet (it was never opened
+    /// there), so the watch says to open it once on the iPhone. nil: an iPhone build that sent only the current
+    /// gateway's bots (`knowsRoster(phoneCurrent:)`).
+    var rosterKnown: Bool? = nil
+
+    /// An older iPhone sent bots for the current gateway only; a newer one says for each gateway.
+    func knowsRoster(phoneCurrent: Bool) -> Bool { rosterKnown ?? phoneCurrent }
 
     var host: String? { URL(string: url)?.host }
     var hasSession: Bool { !cookies.isEmpty || !(bearer ?? "").isEmpty }
@@ -138,19 +147,30 @@ nonisolated struct WatchRelayMessage: Equatable, Sendable {
     var profile: String
     var name: String
     var text: String
+    /// The gateway the bot is on (`WatchAccount.id`). The iPhone sends only to its own current gateway and says so
+    /// when the watch is on another one. nil from a watch that didn't say.
+    var gateway: String? = nil
 
-    var dictionary: [String: Any] { [Self.kindKey: Self.sendKind, "profile": profile, "name": name, "text": text] }
+    var dictionary: [String: Any] {
+        var message: [String: Any] = [Self.kindKey: Self.sendKind, "profile": profile, "name": name, "text": text]
+        if let gateway { message["gateway"] = gateway }
+        return message
+    }
 
-    init(profile: String, name: String, text: String) { self.profile = profile; self.name = name; self.text = text }
+    init(profile: String, name: String, text: String, gateway: String? = nil) {
+        self.profile = profile; self.name = name; self.text = text; self.gateway = gateway
+    }
 
     init?(_ dictionary: [String: Any]) {
         guard dictionary[Self.kindKey] as? String == Self.sendKind, let profile = dictionary["profile"] as? String,
               let text = dictionary["text"] as? String, !profile.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        self.init(profile: profile, name: dictionary["name"] as? String ?? profile, text: text)
+        self.init(profile: profile, name: dictionary["name"] as? String ?? profile, text: text,
+                  gateway: dictionary["gateway"] as? String)
     }
 
     /// The iPhone's answer: nothing on success, else `error` in words the watch shows as they are.
     static func reply(error: String?) -> [String: Any] { error.map { ["error": $0] } ?? ["ok": true] }
+    static let otherGateway = "Not sent. Switch to this gateway on your iPhone first."
     static func error(in reply: [String: Any]) -> String? { reply["error"] as? String }
 }

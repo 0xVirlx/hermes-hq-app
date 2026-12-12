@@ -335,7 +335,7 @@ nonisolated private final class StubGateway: @unchecked Sendable {
             for try await text in source.reply(to: "What's next?", in: "otto") { yielded.append(text) }
         }
         await eventually { !relay.sent.isEmpty }
-        #expect(relay.sent == [WatchRelayMessage(profile: "otto", name: "Otto", text: "What's next?")])
+        #expect(relay.sent == [WatchRelayMessage(profile: "otto", name: "Otto", text: "What's next?", gateway: "acct-1")])
         gateway.set(messagesPath, pageData([row(1, "assistant", "Earlier."), row(2, "user", "What's next?"), row(4, "assistant", "Lunch.")]))
         await eventually { yielded == ["Lunch."] }
         gateway.set("/api/plugins/hermes-hq-push/serve/working", Data(#"{"sessions":[]}"#.utf8))

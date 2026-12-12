@@ -1,7 +1,8 @@
 // [watch] The iPhone's side of the Apple Watch app (#1149): it hands the watch every saved Hermes gateway (address,
 // name, session cookies or a Nous access token, a Cloudflare Access pair, whether it needs this iPhone's SSH tunnel),
-// which one is current and the current gateway's bots with their Bot Chats, through WatchConnectivity's application
-// context; each bot's face follows as a small PNG file when it changes. Sent again when the saved gateways change (a
+// which one is current and each gateway's bots with their Bot Chats (the current one's from its live Bots list, the
+// others' from the roster each last left on disk), through WatchConnectivity's application context; each bot's face
+// follows as a small PNG file when it changes. Sent again when the saved gateways change (a
 // sign-in, a switch, a renewed cookie or token: `AccountVault.didChange`) and when the Bots list does. Only while a
 // paired watch has the app. The Nous refresh token never leaves the phone: it is single-use, so the watch gets only the
 // access token and the phone sends a new one after it renews. Nothing secret is logged.
@@ -20,8 +21,10 @@ import WatchConnectivity
 
     private var roster: WatchSyncRoster?
     private var lastSent: Data?
-    /// Face keys already handed to the watch, by profile.
+    /// Face keys already handed to the watch, by gateway and profile.
     private var sentFaces: [String: String] = [:]
+    /// The other gateways' saved rosters (`WatchParkedRosters`).
+    private let parkedRosters = WatchParkedRosters()
     private var pending: Task<Void, Never>?
     private var observer: NSObjectProtocol?
     private var defaultsObserver: NSObjectProtocol?
@@ -86,7 +89,10 @@ import WatchConnectivity
 
     private func send() {
         guard watchReady else { return }
-        let handoff = Self.handoff(saved: try? AccountVault.app.load(), roster: roster, dictation: Self.dictation)
+        let saved = try? AccountVault.app.load()
+        let parkedBots = saved.map { parkedRosters.bots(for: $0) } ?? [:]
+        let parked = parkedBots.mapValues { WatchParkedRoster.rows(bots: $0) }
+        let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, parked: parked)
         guard let data = try? handoff.encoded() else { return }
         if data != lastSent {
             do {
@@ -97,37 +103,60 @@ import WatchConnectivity
                 AppLog.note("watch", "handoff not sent (\((error as NSError).code))")
             }
         }
-        sendFaces()
+        let usable = Set(handoff.accounts.filter { !$0.overSSH }.map(\.id))
+        sendFaces(current: handoff.current, parked: parkedBots.filter { usable.contains($0.key) })
     }
 
-    /// The current gateway's faces the watch doesn't have yet, drawn off the main thread.
-    private func sendFaces() {
-        guard let roster else { return }
-        let due = roster.bots.filter { !$0.hidden && sentFaces[$0.id] != faceKey($0) }
+    /// The faces the watch doesn't have yet, drawn off the main thread: the current gateway's bots (with the photos
+    /// they wear) and the other gateways' saved bots (their heads; a photo is kept per bot name for the current
+    /// gateway only). File metadata: `gateway` is whose; `face` for the current gateway, `gatewayFace` for the others,
+    /// so a watch that predates the gateway list files only the current gateway's faces.
+    private func sendFaces(current: String?, parked: [String: [Bot]]) {
+        struct Due { let gateway: String; let bot: Bot; let photo: URL?; let isCurrent: Bool; let live: Bool }
+        var due: [Due] = []
+        if let roster {
+            for bot in roster.bots where !bot.hidden && sentFaces[roster.account + "|" + bot.id] != faceKey(bot, photo: true) {
+                due.append(Due(gateway: roster.account, bot: bot, photo: ShareRosterWriter.photo(for: bot)?.url, isCurrent: roster.account == current, live: true))
+            }
+        }
+        for (gateway, bots) in parked where gateway != roster?.account {
+            for bot in bots.filter({ !$0.hidden }).prefix(WatchParkedRoster.maxBots)
+            where sentFaces[gateway + "|" + bot.id] != faceKey(bot, photo: false) {
+                due.append(Due(gateway: gateway, bot: bot, photo: nil, isCurrent: gateway == current, live: false))
+            }
+        }
         guard !due.isEmpty else { return }
-        for bot in due { sentFaces[bot.id] = faceKey(bot) }
-        let photos = Dictionary(uniqueKeysWithValues: due.compactMap { bot in ShareRosterWriter.photo(for: bot).map { (bot.id, $0.url) } })
+        for item in due { sentFaces[item.gateway + "|" + item.bot.id] = faceKey(item.bot, photo: item.live) }
         Task.detached(priority: .utility) {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WatchFaces", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for bot in due {
-                let png = photos[bot.id].flatMap { ShareRosterWriter.photoPNG(at: $0) } ?? ShareRosterWriter.face(for: bot)
+            for item in due {
+                let png = item.photo.flatMap { ShareRosterWriter.photoPNG(at: $0) } ?? ShareRosterWriter.face(for: item.bot)
                 guard let png else { continue }
                 let file = folder.appendingPathComponent(UUID().uuidString + ".png")
                 guard (try? png.write(to: file)) != nil else { continue }
-                await MainActor.run { _ = WCSession.default.transferFile(file, metadata: ["face": bot.id]) }
+                let metadata = [item.isCurrent ? "face" : "gatewayFace": item.bot.id, "gateway": item.gateway]
+                await MainActor.run { _ = WCSession.default.transferFile(file, metadata: metadata) }
             }
         }
     }
 
     /// Changes exactly when the face would: its head (`ShareRosterRows.imageKey`) or the photo it wears.
-    private func faceKey(_ bot: Bot) -> String {
-        ShareRosterRows.imageKey(head: bot.head, profile: bot.id) + "|" + (ShareRosterWriter.photo(for: bot)?.fingerprint ?? "")
+    private func faceKey(_ bot: Bot, photo: Bool) -> String {
+        ShareRosterRows.imageKey(head: bot.head, profile: bot.id) + "|" + (photo ? ShareRosterWriter.photo(for: bot)?.fingerprint ?? "" : "")
     }
 
-    /// What the watch gets: Hermes gateways only (an OpenClaw gateway speaks another protocol), the current one's bots.
+    /// The most the application context carries. It is a property list the system keeps small; a handoff over this
+    /// loses the other gateways' bots (largest first) before anything else, and the watch then says to open them on
+    /// the iPhone. Not measured against the system's own limit on a device.
+    nonisolated static let contextBudget = 100_000
+
+    /// What the watch gets: Hermes gateways only (an OpenClaw gateway speaks another protocol); bots for the current
+    /// gateway (its live Bots list, else its saved one) and for each other gateway that has a saved roster (`parked`, by
+    /// `StoredAccount.key`; `WatchParkedRoster`); one without says so (`rosterKnown` false).
     nonisolated static func handoff(saved: SavedAccounts?, roster: WatchSyncRoster?,
-                                    dictation: WatchDictationSource? = nil) -> WatchHandoff {
+                                    dictation: WatchDictationSource? = nil,
+                                    parked: [String: [WatchRosterBot]] = [:]) -> WatchHandoff {
         guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation) }
         let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
             guard (stored.engine ?? .hermes) == .hermes else { return nil }
@@ -140,10 +169,23 @@ import WatchConnectivity
                 } : [],
                 bearer: stored.nous?.accessToken, bearerExpiresAt: stored.nous?.expiresAt,
                 access: stored.access, overSSH: stored.ssh != nil,
-                bots: roster?.account == key ? roster?.rows ?? [] : [])
+                bots: roster?.account == key ? roster?.rows ?? [] : parked[key] ?? [],
+                rosterKnown: stored.ssh == nil && (roster?.account == key || parked[key] != nil))
         }
         let current = accounts.contains { $0.id == saved.current } ? saved.current : nil
-        return WatchHandoff(current: current, accounts: accounts, dictation: dictation)
+        return fit(WatchHandoff(current: current, accounts: accounts, dictation: dictation))
+    }
+
+    /// Keeps the handoff inside `contextBudget`: the other gateways' rosters go first, the biggest one first.
+    nonisolated static func fit(_ handoff: WatchHandoff, budget: Int = contextBudget) -> WatchHandoff {
+        var handoff = handoff
+        while ((try? handoff.encoded().count) ?? 0) > budget,
+              let index = handoff.accounts.indices.filter({ handoff.accounts[$0].id != handoff.current && !handoff.accounts[$0].bots.isEmpty })
+                  .max(by: { handoff.accounts[$0].bots.count < handoff.accounts[$1].bots.count }) {
+            handoff.accounts[index].bots = []
+            handoff.accounts[index].rosterKnown = false
+        }
+        return handoff
     }
 }
 
@@ -188,6 +230,11 @@ extension WatchSync: WCSessionDelegate {
         guard let relay = WatchRelayMessage(message) else { replyHandler(WatchRelayMessage.reply(error: "Not sent.")); return }
         let reply = UncheckedReply(replyHandler)
         Task { @MainActor in
+            // The iPhone sends on its own current gateway only; the watch may be looking at another one.
+            if let gateway = relay.gateway, let current = (try? AccountVault.app.load())?.current, gateway != current {
+                reply.call(WatchRelayMessage.reply(error: WatchRelayMessage.otherGateway))
+                return
+            }
             do {
                 _ = try await AskBotIntent.send(profile: relay.profile, name: relay.name, message: relay.text, wait: false)
                 reply.call(WatchRelayMessage.reply(error: nil))
