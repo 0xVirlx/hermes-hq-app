@@ -72,10 +72,12 @@ struct LiveTilesLifecycleTests {
         #expect(web.loads == 1)
         let recovered = fixture.live.catchUp(olderThan: 600)
         #expect(recovered, "file age is not proof that its WebKit load completed")
+        await fixture.waitForLoads(web, 2)
         #expect(web.loads == 2)
         #expect(fixture.reads == 1, "reuse the local file instead of another network read")
         fixture.live.webView(web, didFinish: nil)
         _ = fixture.live.catchUp(olderThan: 600)
+        await fixture.settle()
         #expect(web.loads == 2, "a successfully loaded tile is not reloaded on every catch-up")
         #expect(web.alpha == 1)
     }
@@ -86,10 +88,12 @@ struct LiveTilesLifecycleTests {
         fixture.live.webView(web, didFinish: nil)
         fixture.live.webView(web, didFailProvisionalNavigation: nil, withError: URLError(.networkConnectionLost))
         fixture.live.recoverVisible()
+        await fixture.waitForLoads(web, 2)
         #expect(web.loads == 2)
         fixture.live.webView(web, didFinish: nil)
         fixture.live.webView(web, didFail: nil, withError: URLError(.cannotLoadFromNetwork))
         fixture.live.recoverVisible()
+        await fixture.waitForLoads(web, 3)
         #expect(web.loads == 3)
         fixture.active = false
         fixture.live.dropAll()
@@ -144,7 +148,7 @@ struct LiveTilesLifecycleTests {
         fixture.live.recoverVisible()
         await fixture.waitForRead()
         fixture.finishRead()
-        await fixture.settle()
+        await fixture.waitForLoads(web, 2)
         #expect(web.loads == 2)
     }
 
@@ -227,6 +231,10 @@ struct LiveTilesLifecycleTests {
             pending.remove(at: index).resume(returning: URL(fileURLWithPath: "/demo/tile.html"))
         }
         func settle() async { for _ in 0..<30 { await Task.yield() } }
+        /// A page's bytes are prepared off the main actor before the load starts, so wait for it to be issued.
+        func waitForLoads(_ web: FakeWeb, _ count: Int) async {
+            for _ in 0..<500 where web.loads < count { try? await Task.sleep(for: .milliseconds(10)) }
+        }
         func loadedFile() async throws -> FakeWeb {
             start()
             await waitForRead()
