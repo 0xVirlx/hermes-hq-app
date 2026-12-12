@@ -62,7 +62,7 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | History | `.loadingOlder` | — (a spinner above the oldest message, about 0.4 s in the demo) | The page arrives → `more`, `complete` or `capped`; a failed read → `more` |
 | History | `.complete` | `chat-entry-49.png` (short demo chat) | Self-loop; the gateway has nothing older |
 | History | `.capped` | `history-cap.png`, `history-cap-40.png` | Grey note "Showing the latest 200 messages. Older ones are on your iPhone."; nothing older is read |
-| Scroll | `.moreBelow` | `chat-reading.png` | Scroll / down-arrow to the end; the arrow takes the bar's centre slot (in place of the bot avatar) and is hidden while dictation has a bubble |
+| Scroll | `.moreBelow` | `chat-reading.png` | More than 24 pt below the end; informational (the arrow is now driven by `WatchChromeVisibility`, below) |
 | System input | Outside the app's enums (OS-owned `TextFieldLink` input) | `write.png` | Done sends once; Cancel sends nothing |
 | Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network |
 
@@ -173,9 +173,9 @@ The presentation enum prevents independent booleans from showing competing sheet
 | `phoneHint` → system dismissal → `none` | UI — `presenting(_:)` | Outgoing dismissal cannot clear a different current presentation (`dismissing(_:)` ignores it) |
 | presentation `none` → normal transcript scroll / reply delta → `none` | UI — `WatchChatView.body` | No modal side effect |
 | scroll uninitialized → view init → `atEnd` | UI — `scrollState` | Re-evaluated by actual geometry on first layout |
-| `atEnd` → scroll up / content grows more than 24 pt beyond the end (`endSlack`) → `moreBelow` | UI — `onScrollGeometryChange` | Swaps the bar's avatar for the down-arrow, only when the normal composer is visible |
-| `moreBelow` → geometry within 24 pt of the end → `atEnd` | UI — `onScrollGeometryChange` | Avatar returns |
-| `moreBelow` → down-arrow → `atEnd` once scroll settles | UI — down-arrow in `composer(scrollToBottom:)`, geometry callback | `ScrollPosition.scrollTo(edge: .bottom)`; the transcript's 14 pt bottom padding keeps the last message fully above the bar (`chat-49.png`, `chat-40.png`); the arrow, as big as the avatar, sits in the bar's centre, so it never covers text or buttons (`chat-scrolled-49.png`) |
+| `atEnd` → scroll up / content grows more than 24 pt beyond the end (`endSlack`) → `moreBelow` | UI — `onScrollGeometryChange` | Informational |
+| `moreBelow` → geometry within 24 pt of the end → `atEnd` | UI — `onScrollGeometryChange` | Informational |
+| arrow tap → scroll to the end | UI — arrow overlay in `WatchChatView.body`, `ScrollPosition.scrollTo(edge: .bottom)` | The transcript's 14 pt bottom padding keeps the last message above the bar; arriving at the end brings the controls back (`WatchChromeVisibility.reachedBottom()`) |
 | chat `working` / `streaming` → reply grows → geometry-derived state | UI — `onChange` of the last message text, `.defaultScrollAnchor(.bottom, for: .sizeChanges)` | Follows the reply to the end while it is being written |
 | route `chat` appears → `atEnd` | UI — `ScrollPosition(edge: .bottom)`, `.defaultScrollAnchor(.bottom, for: .initialOffset)`, `onAppear` → `scrollRequest` | The end once rows have their real heights (150 ms); DEBUG `details` / `historyCap` place the chat themselves (`demoScroll()`) |
 | history `loading` → first page → `more` / `complete` + `atEnd` | Live — `LiveWatchConversationSource.loadLatest`; UI — `onChange` of `history == .loading` | A live chat opens empty and is placed at its end when the page arrives |
@@ -190,6 +190,20 @@ The presentation enum prevents independent booleans from showing competing sheet
 | either scroll state → typed / transcribed Send → geometry-derived state | UI — `TextFieldLink` `onSubmit`, dictation callback, `scrollRequest.onChange` | Requests end scroll after 150 ms |
 | either scroll state → active dictation phase change → geometry-derived state | UI — `dictation.phase.onChange` | Keeps full waveform/countdown/transcribing bubble above composer |
 | either scroll state → DEBUG details → geometry-derived state | UI — `WatchChatView.demoScroll()` | The table/code message at the top after 500 ms |
+
+## Chat controls while scrolling (`WatchChromeVisibility`)
+
+`HermesKit/Watch/WatchState.swift` — `WatchChromeVisibility` (phases `shown`, `hiding`, `hidden`, `arrow`, `arrowLeaving`; `locked`) and `WatchScrollDirectionDetector` (8 pt hysteresis); UI — `WatchChatView.scrolled(_:_:)`, `chromeEvent(_:)`. A chat opens `shown`. The clock is the system's and cannot be hidden: it stays. In a thread the system's Back stays too (only the bottom bar slides). With Reduce Motion the controls fade (0.2 s) instead of sliding (spring, 0.3 s).
+
+| State → event → state | Code | Effect / guard |
+| --- | --- | --- |
+| `shown` → the person scrolls up ≥ 8 pt → `hiding` | `scrolledUp()` | Bottom bar slides down, Back (and the gradient-free top) slides up. Only the person's movement counts: not `.animating` scrolls, an older page arriving, content growth, the chat being placed, a rubber-band bounce past the end |
+| `hiding` → 0.32 s → `hidden`, or `shown` if the end is under it | `settled(atBottom:)` | The arrow may not come before this: bar and arrow are never visible together |
+| `hidden` → scroll down ≥ 8 pt (not at the end) / tap on text or empty space → `arrow` | `scrolledDown()`, `tapped()` | A small glass arrow rises from the bottom edge, alone. A tap on a button, card or thread link goes to that control, not here |
+| `arrow` → tap again / scroll up → `hidden` | `tapped()`, `scrolledUp()` | The arrow slides down |
+| `arrow` → arrow tap or scrolling reaches the end (< 4 pt) → `arrowLeaving` → 0.32 s → `shown` | `reachedBottom()`, `settled(atBottom:)` | The arrow leaves first, then the bar and Back return (`scroll-49.mp4`: no frame has both) |
+| `hidden` → reaches the end → `shown` | `reachedBottom()` | Bar returns at once |
+| any → dictation active / any presentation (approval sheet, alert) / failure alert → `locked` | `setLocked(_:)` | Hidden controls come back (via `arrowLeaving` if the arrow is up); scrolling no longer hides them until unlocked |
 
 ## Pure projections, external states and deliberate gaps
 

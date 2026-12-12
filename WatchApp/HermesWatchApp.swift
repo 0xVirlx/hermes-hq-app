@@ -377,6 +377,12 @@ private struct WatchChatView: View {
     @State private var settled = false
     /// While an older page is on its way, what is on screen stays put (not observed: it changes every frame).
     @State private var olderPage = OlderPageHold()
+    /// The controls (bottom bar, Back) slide out while the person reads toward older messages (see `WatchChromeVisibility`).
+    @State private var chrome = WatchChromeVisibility()
+    @State private var chromeTask: Task<Void, Never>?
+    /// Scroll direction bookkeeping: changes every frame, so not observed.
+    @State private var tracker = ScrollTracker()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var bot: WatchBot? { store.bot(route.bot) }
 
     /// The bot's face in the bottom bar's centre, and the down arrow that takes its place: as small as the corner
@@ -428,6 +434,10 @@ private struct WatchChatView: View {
                 }
                 .scrollTargetLayout()
                 .padding(.horizontal, 6)
+                // A tap on text or empty space brings the arrow (or takes it away). Buttons, cards and thread links
+                // take their own taps first, so those never reach this.
+                .contentShape(Rectangle())
+                .onTapGesture { chromeEvent { $0.tapped() } }
             }
             .scrollPosition($position)
             .alert(dictation.failure?.title ?? "", isPresented: Binding(
@@ -458,6 +468,16 @@ private struct WatchChatView: View {
             .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
                 if !loading { position.scrollTo(edge: .bottom) }
             }
+            // Which way the person scrolls (hysteresis in the detector) and whether the very end is reached.
+            .onScrollGeometryChange(for: WatchScrollSample.self) { (geometry: ScrollGeometry) -> WatchScrollSample in
+                WatchScrollSample(
+                    y: geometry.visibleRect.minY,
+                    remaining: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY,
+                    contentHeight: geometry.contentSize.height)
+            } action: { (old: WatchScrollSample, new: WatchScrollSample) in
+                scrolled(old, new)
+            }
+            .onScrollPhaseChange { _, phase in tracker.programmatic = phase == .animating }
             .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
                 let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
                 return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
@@ -466,6 +486,23 @@ private struct WatchChatView: View {
             .overlay(alignment: .bottom) {
                 LinearGradient(colors: [.clear, .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 56).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+                    .opacity(chrome.barsVisible ? 1 : 0)
+            }
+            // The down-arrow: small, alone at the bottom edge, only while the bar is out (never together with it).
+            .overlay(alignment: .bottom) {
+                if chrome.arrowVisible {
+                    Button { withAnimation { position.scrollTo(edge: .bottom) } } label: {
+                        Image(systemName: "arrow.down").font(.footnote.bold())
+                            .frame(width: face, height: face)
+                            .glassEffect(.regular.interactive(), in: Circle())
+                            .contentShape(Circle().inset(by: -6))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 2)
+                    .ignoresSafeArea(edges: .bottom)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                    .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
+                }
             }
             // Comes in from above the screen with the portrait's flight (and goes back the same way).
             .offset(y: stage.placed ? 0 : -WatchScreen.bounds.height)
@@ -477,13 +514,16 @@ private struct WatchChatView: View {
                         Button { dictation.cancel(); back() } label: { corner("chevron.left") }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Back").accessibilityIdentifier("watch.back")
-                            .offset(x: stage.placed ? 0 : -80)
+                            .offset(x: stage.placed ? 0 : -80, y: barsOut && !reduceMotion ? -90 : 0)
+                            .opacity(barsOut && reduceMotion ? 0 : 1)
+                            .allowsHitTesting(!barsOut)
                     }
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
-                    composer { withAnimation { position.scrollTo(edge: .bottom) } }
+                    composer
                 }
             }
+            .onChange(of: chromeLocked) { _, locked in chromeEvent { $0.setLocked(locked) } }
             .onChange(of: scrollRequest) {
                 Task {
                     try? await Task.sleep(for: .milliseconds(150))
@@ -532,6 +572,43 @@ private struct WatchChatView: View {
             set: { if !$0 && presentation.isApprovalSheet { presentation = .none } }
         )) {
             if let message = store.pendingApproval(in: route.conversation) { approvalSheet(message) }
+        }
+    }
+
+    private static let chromeSpring = Animation.spring(duration: 0.3, bounce: 0)
+
+    /// Runs one event of the controls' state machine inside the slide animation (a fade with Reduce Motion), and
+    /// schedules the end of a slide: the next step waits for it, so bar and arrow are never on screen together.
+    private func chromeEvent(_ event: (inout WatchChromeVisibility) -> Void) {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Self.chromeSpring) { event(&chrome) }
+        guard chrome.needsSettling else { return }
+        chromeTask?.cancel()
+        chromeTask = Task {
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 220 : 320))
+            guard !Task.isCancelled else { return }
+            chromeEvent { $0.settled(atBottom: tracker.atBottom) }
+        }
+    }
+
+    /// Dictation in progress, the approval sheet or an alert: the controls stay where they are.
+    private var chromeLocked: Bool { !dictation.phase.showsComposer || presentation != .none || dictation.failure != nil }
+
+    private func scrolled(_ old: WatchScrollSample, _ new: WatchScrollSample) {
+        let atBottom = new.remaining < 4
+        if atBottom != tracker.atBottom {
+            tracker.atBottom = atBottom
+            if atBottom { chromeEvent { $0.reachedBottom() } }
+        }
+        // Only the person's movement counts: not the chat being placed, an older page arriving, our own scrollTo,
+        // nor the content growing under a reply.
+        guard stage.placed, settled, !tracker.programmatic, !olderPage.waiting,
+              new.contentHeight == old.contentHeight else { tracker.detector.reset(); return }
+        // A rubber-band bounce past the end is not a scroll back.
+        let y = new.y + min(0, new.remaining)
+        switch tracker.detector.feed(y) {
+        case .up: chromeEvent { $0.scrolledUp() }
+        case .down: if !atBottom { chromeEvent { $0.scrolledDown() } }
+        case nil: break
         }
     }
 
@@ -730,7 +807,7 @@ private struct WatchChatView: View {
 
     /// Keyboard (opens the system text input at once) in the leading corner, the bot's face in the centre, the
     /// microphone in the trailing corner. The system bottom bar places them inside the display's rounded corners.
-    @ViewBuilder private func composer(scrollToBottom: @escaping () -> Void) -> some View {
+    @ViewBuilder private var composer: some View {
         if dictation.phase.showsComposer {
             TextFieldLink(prompt: Text("Message")) {
                 corner("keyboard")
@@ -739,30 +816,21 @@ private struct WatchChatView: View {
                 scrollRequest += 1
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .offset(x: side(-1))
+            .offset(side(-1)).opacity(barFade).allowsHitTesting(!barsOut)
             .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
         } else {
             Button { dictation.cancel() } label: { corner("xmark") }
                 .buttonStyle(.plain)
-                .offset(x: side(-1))
+                .offset(side(-1)).opacity(barFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
         Spacer()
-        if scrollState == .moreBelow && dictation.phase.showsComposer && !stage.holdsFace {
-            // In the bar's centre, where the face was, so it never covers text or buttons.
-            Button(action: scrollToBottom) {
-                Image(systemName: "arrow.down").font(.footnote.bold())
-                    .frame(width: face, height: face)
-                    .glassEffect(.regular.interactive(), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
-        } else {
-            WatchAvatarView(bot: bot, name: route.title, size: face)
-                .opacity(stage.holdsFace ? 0 : 1)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing($0) }
-                .accessibilityIdentifier("watch.chat.avatar")
-        }
+        WatchAvatarView(bot: bot, name: route.title, size: face)
+            .opacity(stage.holdsFace ? 0 : barFade)
+            .offset(y: barsOut && !reduceMotion ? 90 : 0)
+            .allowsHitTesting(!barsOut)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing($0) }
+            .accessibilityIdentifier("watch.chat.avatar")
         Spacer()
         if dictation.phase.showsComposer && store.dictation == .device {
             // Apple Watch dictation: the system's text input, which offers the microphone.
@@ -773,7 +841,7 @@ private struct WatchChatView: View {
                 scrollRequest += 1
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .offset(x: side(1))
+            .offset(side(1)).opacity(barFade).allowsHitTesting(!barsOut)
             .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else if dictation.phase.showsComposer {
             // Hermes dictation: the watch records, Hermes transcribes, the words go as a message.
@@ -784,12 +852,12 @@ private struct WatchChatView: View {
                 }
             } label: { corner("mic.fill") }
                 .buttonStyle(.plain).disabled(inputDisabled)
-                .offset(x: side(1))
+                .offset(side(1)).opacity(barFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
-                .offset(x: side(1))
+                .offset(side(1)).opacity(barFade).allowsHitTesting(!barsOut)
                 .overlay {
                     Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
                         .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -803,7 +871,12 @@ private struct WatchChatView: View {
     }
 
     /// Where a corner button waits while the chat is not placed: outside the screen on its own side (-1 left, 1 right).
-    private func side(_ direction: CGFloat) -> CGFloat { stage.placed ? 0 : direction * 120 }
+    private func side(_ direction: CGFloat) -> CGSize {
+        CGSize(width: stage.placed ? 0 : direction * 120, height: barsOut && !reduceMotion ? 90 : 0)
+    }
+    private var barsOut: Bool { !chrome.barsVisible }
+    /// With Reduce Motion the controls fade instead of sliding.
+    private var barFade: Double { barsOut && reduceMotion ? 0 : 1 }
 
     private func corner(_ symbol: String, prominent: Bool = false) -> some View {
         WatchCornerIcon(symbol: symbol, prominent: prominent)
@@ -815,6 +888,21 @@ private struct WatchChatView: View {
 private struct WatchScrollSpot: Equatable {
     var height: CGFloat
     var offset: CGFloat
+}
+
+/// What the scroll view reports for the controls: where it is, how far from the end, how tall the content is.
+private struct WatchScrollSample: Equatable {
+    var y: CGFloat
+    var remaining: CGFloat
+    var contentHeight: CGFloat
+}
+
+/// Direction detection and its flags. A plain class: it changes every frame and must not redraw the chat.
+private final class ScrollTracker {
+    var detector = WatchScrollDirectionDetector(threshold: 8)
+    var atBottom = true
+    /// A scroll we started (the arrow, the end after a send): not the person's.
+    var programmatic = false
 }
 
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.

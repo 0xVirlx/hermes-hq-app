@@ -160,3 +160,117 @@ nonisolated enum WatchApprovalChoice: String, CaseIterable, Sendable {
         }
     }
 }
+
+/// Which way the person is scrolling, read from the scroll offset with hysteresis: a few points of drift in the other
+/// direction (a finger's tremor, a rubber-band bounce at the end) never flips it, and a direction is reported once
+/// per run, when the movement in it first adds up to `threshold`.
+nonisolated struct WatchScrollDirectionDetector: Sendable {
+    enum Direction: Sendable { case up, down }
+    var threshold: Double = 8
+    private var last: Double?
+    private var run: Double = 0
+    private var reported: Direction?
+
+    init(threshold: Double = 8) { self.threshold = threshold }
+
+    /// `offset` grows when the content moves up, that is when the person reads toward the newest message ("down").
+    mutating func feed(_ offset: Double) -> Direction? {
+        defer { last = offset }
+        guard let last else { return nil }
+        let delta = offset - last
+        guard delta != 0 else { return nil }
+        // A change of direction starts a new run.
+        if (delta > 0) != (run > 0), run != 0 { run = 0; reported = nil }
+        run += delta
+        let direction: Direction = run > 0 ? .down : .up
+        guard abs(run) >= threshold, reported != direction else { return nil }
+        reported = direction
+        return direction
+    }
+
+    /// Scrolling began or the offset moved by something other than the person: forget the run.
+    mutating func reset() { last = nil; run = 0; reported = nil }
+}
+
+/// The chat's controls while the transcript scrolls: the bottom bar (keyboard, portrait, microphone) and the top
+/// elements (Back) slide out when the person scrolls up toward older messages; a down-arrow comes up from the
+/// bottom edge when they scroll back down (or tap the screen) without being at the end; at the end everything is
+/// back. The arrow and the bar are never on screen together: the arrow leaves (`arrowLeaving`) before the bar
+/// returns, and the bar has left (`hiding`) before the arrow may come. The clock is the system's and stays.
+nonisolated struct WatchChromeVisibility: Equatable, Sendable {
+    enum Phase: String, Sendable {
+        /// Bar and top controls in place; no arrow. How a chat opens.
+        case shown
+        /// Sliding out (about 0.3 s); the arrow may not come yet.
+        case hiding
+        /// Out, no arrow.
+        case hidden
+        /// Out, the down-arrow at the bottom edge.
+        case arrow
+        /// The arrow is sliding away; the bar returns when this has finished.
+        case arrowLeaving
+    }
+    private(set) var phase: Phase = .shown
+    /// Dictation, the approval sheet or similar is on: the controls stay.
+    private(set) var locked = false
+
+    var barsVisible: Bool { phase == .shown }
+    var arrowVisible: Bool { phase == .arrow }
+    /// True while a slide is running and `settled(atBottom:)` is due after it.
+    var needsSettling: Bool { phase == .hiding || phase == .arrowLeaving }
+
+    /// Scrolling toward older messages (past the hysteresis).
+    mutating func scrolledUp() {
+        guard !locked else { return }
+        switch phase {
+        case .shown: phase = .hiding
+        case .arrow: phase = .hidden
+        default: break
+        }
+    }
+
+    /// Scrolling toward newer messages (past the hysteresis) while not at the end.
+    mutating func scrolledDown() {
+        guard !locked else { return }
+        if phase == .hidden { phase = .arrow }
+    }
+
+    /// A tap on the transcript's text or empty space (never on a link, card or button): the arrow comes or goes.
+    mutating func tapped() {
+        guard !locked else { return }
+        switch phase {
+        case .hidden: phase = .arrow
+        case .arrow: phase = .hidden
+        default: break
+        }
+    }
+
+    /// The end of the chat was reached, by scrolling or by the arrow.
+    mutating func reachedBottom() {
+        switch phase {
+        case .hidden: phase = .shown
+        case .arrow: phase = .arrowLeaving
+        default: break  // `hiding` settles into `shown` when it finds the end under it
+        }
+    }
+
+    /// A slide finished.
+    mutating func settled(atBottom: Bool) {
+        switch phase {
+        case .hiding: phase = atBottom ? .shown : .hidden
+        case .arrowLeaving: phase = .shown
+        default: break
+        }
+    }
+
+    /// Dictation or a sheet began (true) or ended (false). Starting one brings the controls back.
+    mutating func setLocked(_ value: Bool) {
+        locked = value
+        guard value else { return }
+        switch phase {
+        case .arrow: phase = .arrowLeaving
+        case .hidden, .hiding: phase = .shown
+        default: break
+        }
+    }
+}
