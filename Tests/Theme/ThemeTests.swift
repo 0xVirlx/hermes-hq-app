@@ -788,8 +788,9 @@ private let allStates: [ThemeState] = SkinCatalog.all.flatMap { skin in
                         \.sidebar, \.botBubble, \.tint, \.tintText, \.onTint, \.red, \.green] {
             #expect(strong[keyPath: surface] == plain[keyPath: surface], "\(tag): surfaces and brand do not move")
         }
-        // The readable waiting ink is used at rest as well as under High Contrast.
-        #expect(strong.orange == plain.orange, "\(tag) orange")
+        // Light uses the desktop's waiting ink even at rest so both contrast modes clear 4.5:1.
+        let pending = dark ? RGBA(hex: 0xF27900) : RGBA(hex: 0x8A4B00)
+        #expect(plain.orange == pending && strong.orange == pending, "\(tag) orange")
         let card = strong.groupedCard.over(strong.grouped.over(.white))
         #expect(strong.orange.over(card).contrast(with: card) >= 4.5, "\(tag): orange on a Settings card")
         // --portal-tab-ink-active (color.css:348), --portal-settings-section-ink (:197), --portal-page-description-ink (:57).

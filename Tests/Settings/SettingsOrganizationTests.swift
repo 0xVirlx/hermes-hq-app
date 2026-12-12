@@ -107,6 +107,59 @@ import UIKit
     }
 
     #if DEBUG
+    @Test func chatBackgroundSearchOpensAppearance() throws {
+        let services = FakeAppServices()
+        services.account = FakeOpenClawNativeClient().account
+        let root = SettingsRootController(services: services)
+        let navigation = UINavigationController(rootViewController: root)
+        root.router.navigation = navigation
+        let look = SettingsSearch.openClawIndex(connected: false, openClawLook: true)
+        let target = try #require(SettingsSearch.results("Contour Lines", in: look).first?.target)
+        #expect(target == .root(AppearanceRows.chatBackground))
+        root.open(target: target)
+        #expect(navigation.viewControllers.count == 2)
+        #expect(navigation.topViewController?.title == AppearancePage.title)
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController === root)
+    }
+
+    @Test func nativeChatBackgroundSearchKeepsBackgroundsAsParent() async throws {
+        let services = FakeAppServices()
+        services.account = FakeOpenClawNativeClient().account
+        let root = SettingsRootController(services: services)
+        let navigation = UINavigationController(rootViewController: root)
+        root.router.navigation = navigation
+        navigation.loadViewIfNeeded()
+        let native = SettingsSearch.openClawIndex(connected: false, openClawLook: false)
+        let target = try #require(SettingsSearch.results("Chat Background", in: native).first?.target)
+        #expect(target == .root("background:chats"))
+        root.open(target: target)
+        // UIKit can install a batch of view controllers on the next run loop turn.
+        for _ in 0..<50 where navigation.viewControllers.count < 3 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(navigation.viewControllers.map(\.title) == [root.title, "Backgrounds", "Chat Background"])
+        #expect(navigation.topViewController?.title == "Chat Background")
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController?.title == "Backgrounds")
+    }
+
+    @Test func taskProgressSearchOpensChatAndBackReturnsToSettings() throws {
+        let services = FakeAppServices()
+        services.account = FakeOpenClawNativeClient().account
+        let root = SettingsRootController(services: services)
+        let navigation = UINavigationController(rootViewController: root)
+        root.router.navigation = navigation
+        let entries = SettingsRootModel.searchEntries(services: services, kanbanTabShown: false)
+        let target = try #require(SettingsSearch.results("Show Task Progress", in: entries).first?.target)
+        #expect(target == .root(ChatSettingsRows.showTaskProgress))
+        root.open(target: target)
+        #expect(navigation.viewControllers.count == 2)
+        #expect(navigation.topViewController?.title == ChatSettingsPage.title)
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController === root)
+    }
+
     @Test func searchUsesTheSameHeadingsAndAvailabilityAsTheList() {
         let services = FakeAppServices()
         let entries = SettingsRootModel.searchEntries(services: services, kanbanTabShown: false)
@@ -135,6 +188,26 @@ import UIKit
         }
     }
     #endif
+
+    @Test func taskProgressDefaultsOnAndNotifiesOpenChatsOncePerChange() {
+        let key = ChatProgressPreference.key
+        let defaults = UserDefaults.standard
+        let before = defaults.object(forKey: key)
+        defer { defaults.set(before, forKey: key) }
+        defaults.removeObject(forKey: key)
+        #expect(ChatProgressPreference.isEnabled)
+        var changes: [Bool] = []
+        let observer = NotificationCenter.default.addObserver(forName: ChatProgressPreference.didChange,
+                                                               object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { changes.append(ChatProgressPreference.isEnabled) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        ChatProgressPreference.isEnabled = false
+        ChatProgressPreference.isEnabled = false
+        #expect(defaults.object(forKey: key) as? Bool == false)
+        ChatProgressPreference.isEnabled = true
+        #expect(changes == [false, true])
+    }
 
     @Test func macSettingsCategoriesAreBalanced() {
         #expect(SettingsCategory.allCases == [.general, .appearance, .chat, .gateway, .accounts, .tools, .about])
@@ -186,6 +259,7 @@ import UIKit
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.resumeLastChat) == .general)
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.tips) == .general)
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.showFileChanges) == .chat)
+        #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.showTaskProgress) == .chat)
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.sendWhileBusy) == .chat)
         #expect(SettingsRootModel.category(ofRow: "row:tasks") == .gateway)
         #expect(SettingsRootModel.category(ofRow: "row:plugin-update-checks") == .tools)
@@ -251,7 +325,9 @@ import UIKit
         #expect(MacSettingsSection.section(forRootID: "diagnostics") == .about)
         // Row IDs land on their owning section
         #expect(MacSettingsSection.section(forRowID: AppearanceRows.thinkingBar) == .appearance)
+        #expect(MacSettingsSection.section(forRowID: AppearanceRows.chatBackground) == .appearance)
         #expect(MacSettingsSection.section(forRowID: ChatSettingsRows.showFileChanges) == .chat)
+        #expect(MacSettingsSection.section(forRowID: ChatSettingsRows.showTaskProgress) == .chat)
         #expect(MacSettingsSection.section(forRowID: "row:share-menu") == .chat)
         #expect(MacSettingsSection.section(forRowID: SoundsHapticsRows.completionSound) == .sounds)
         #expect(MacSettingsSection.section(forRowID: "row:plugin-update-checks") == .capabilities)

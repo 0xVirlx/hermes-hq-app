@@ -78,7 +78,7 @@ import UIKit
             }
             config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small))
             config.imagePadding = dp(7)
-            config.contentInsets = NSDirectionalEdgeInsets(top: dp(3), leading: dp(12), bottom: dp(3), trailing: dp(4))
+            config.contentInsets = NSDirectionalEdgeInsets(top: dp(4), leading: dp(12), bottom: dp(4), trailing: dp(4))
             config.titleLineBreakMode = .byTruncatingMiddle
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
                 var output = input

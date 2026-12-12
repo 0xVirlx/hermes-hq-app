@@ -254,7 +254,7 @@ final class SettingsRootModel {
         let hasProjects = DeviceWord.isMac && (NewChatKeyBot.project != nil ||
             app?.sessionStore?.projectEntries().contains { $0.key != SessionProjects.homeKey } == true)
         let source = openClaw
-            ? SettingsSearch.openClawIndex(connected: app?.gateway != nil)
+            ? SettingsSearch.openClawIndex(connected: app?.gateway != nil, openClawLook: BackdropLines.offered)
             : SettingsSearch.index(schema: store?.schema ?? [:], side: .current,
                                    tasks: MorePages.context != nil, calls: app?.client != nil)
         var entries = source.filter { entry in

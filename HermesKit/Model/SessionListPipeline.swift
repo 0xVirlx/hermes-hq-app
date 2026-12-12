@@ -616,7 +616,6 @@ nonisolated enum SessionListPipeline {
             // row counts its new replies, the New pill lists them all, and a pinned chat is on its project's page).
             // Home's pinned chats are in Home, as any project's.
             // A pinned chat from another app is no project's: it is on the Other Apps page (and in the Bots side's Pinned).
-            out = []
             let outsideKeys = Set(input.outside.map(key))
             let groups = projectGroups(outsideKeys.isEmpty ? sorted : sorted.filter { !outsideKeys.contains(key($0)) })
             // Keep favorites in a single stable block, then lift questions and approvals (Home included).
@@ -884,7 +883,9 @@ nonisolated enum SessionListPipeline {
                 group.newest = newest?.lastActive ?? newest?.startedAt
                 group.latestTitle = newest.map(title)
                 var seen = Set<String>()
-                group.profiles = group.sessions.sorted { recency($0) > recency($1) }.map(\.profile).filter { seen.insert($0).inserted }
+                // Stable recency order preserves the first profile on ties without moving whole chats.
+                group.profiles = group.sessions.map { (profile: $0.profile, time: recency($0)) }
+                    .sorted { $0.time > $1.time }.compactMap { seen.insert($0.profile).inserted ? $0.profile : nil }
                 var needsCount = 0, busyCount = 0, readyCount = 0
                 for s in group.sessions {
                     switch projectState(s) {
@@ -1299,9 +1300,11 @@ nonisolated enum SessionListPipeline {
         nonisolated struct Keyed {
             var primary: Double       // smaller first
             var recency: Double       // larger first
-            var session: SessionSummary
+            var index: Int
         }
-        let keyed = rows.map { session -> Keyed in
+        // Move only keys and indices during the sort; read the full rows for ties and final output.
+        var keyed = rows.indices.map { index -> Keyed in
+            let session = rows[index]
             let primary: Double
             switch sortBy {
             case .updated, .manual: primary = 0
@@ -1310,14 +1313,16 @@ nonisolated enum SessionListPipeline {
             case .tokens: primary = -Double(session.tokens)
             case .cost: primary = -(session.cost.isFinite ? session.cost : 0)
             }
-            return Keyed(primary: primary.isNaN ? 0 : primary, recency: recency(session), session: session)
+            return Keyed(primary: primary.isNaN ? 0 : primary, recency: recency(session), index: index)
         }
-        return keyed.sorted { a, b in
+        keyed.sort { a, b in
             if a.primary != b.primary { return a.primary < b.primary }
             if a.recency != b.recency { return a.recency > b.recency }
-            if a.session.id != b.session.id { return a.session.id < b.session.id }
-            return a.session.profile < b.session.profile
-        }.map(\.session)
+            let lhs = rows[a.index], rhs = rows[b.index]
+            if lhs.id != rhs.id { return lhs.id < rhs.id }
+            return lhs.profile < rhs.profile
+        }
+        return keyed.map { rows[$0.index] }
     }
 }
 

@@ -231,7 +231,8 @@ public class OpenQuicklyTests
                      "equalToConstant: dp(640)", "min(max(view.bounds.height - chrome, 100), 460)", "groups.isEmpty ? dp(80)" })
             Assert.Contains(s, swift);
         var ui = File.ReadAllText(Path.Combine(RepoRoot(), "App", "Pages", "More", "MoreSearchUI.swift"));
-        Assert.Contains("func recent(limit: Int = 8)", ui);
+        Assert.Contains("let latest = items.sorted", ui);
+        Assert.Contains($".prefix({OpenQuickly.RecentLimit})", ui);
     }
 
     private static string RepoRoot()

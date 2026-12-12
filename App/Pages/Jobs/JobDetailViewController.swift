@@ -144,7 +144,6 @@ final class JobDetailViewController: UIHostingController<HQScaledRoot<JobDetailV
     private var seenChangeTick = 0
     private var changeTask: Task<Void, Never>?
     private var changeAgain = false
-    private var readingRuns = false
     private var watchingList = false
     private var watchingRun = false
 
@@ -268,14 +267,13 @@ final class JobDetailViewController: UIHostingController<HQScaledRoot<JobDetailV
         changeTask?.cancel()
         changeTask = nil
         changeAgain = false
-        readingRuns = false
     }
 
     /// [jobs] The run history is read again when the gateway says a job changed and when the app comes back to the
     /// front; nothing is read while the app is in the background or the page is not showing. Every read goes through
     /// `JobsStore.loadRuns` (`SharedReads`), so triggers that land together make one request.
     private func watchChanges() {
-        seenChangeTick = model.store.changeTick
+        seenChangeTick = model.store.detailRevision(model.jobKey)
         model.onLastRunChanged = { [weak self] in
             guard let self, self.observing, self.refreshTask != nil else { return }
             self.readAfterChange()
@@ -289,6 +287,8 @@ final class JobDetailViewController: UIHostingController<HQScaledRoot<JobDetailV
                 MainActor.assumeIsolated {
                     self?.refreshTask?.cancel()
                     self?.refreshTask = nil
+                    self?.changeTask?.cancel()
+                    self?.changeTask = nil
                 }
             },
             center.addObserver(forName: UIScene.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -320,11 +320,11 @@ final class JobDetailViewController: UIHostingController<HQScaledRoot<JobDetailV
 
     private func observeChangeTick() {
         withObservationTracking {
-            _ = model.store.changeTick
+            _ = model.store.detailRevision(model.jobKey)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, self.observing else { return }
-                let tick = self.model.store.changeTick
+                let tick = self.model.store.detailRevision(self.model.jobKey)
                 if tick != self.seenChangeTick, self.refreshTask != nil {
                     self.seenChangeTick = tick
                     self.readAfterChange()
@@ -338,23 +338,21 @@ final class JobDetailViewController: UIHostingController<HQScaledRoot<JobDetailV
     /// it), then its runs. Events that arrive meanwhile make one more round, never one each.
     private func readAfterChange() {
         if changeTask != nil {
-            // A round that has not started its runs read yet covers this event too.
-            if readingRuns { changeAgain = true }
+            // A write can land after the job GET began. Keep one trailing pass.
+            changeAgain = true
             return
         }
         changeTask = Task { [weak self] in
             repeat {
-                guard let self, self.observing, let job = self.model.job else { break }
-                self.changeAgain = false
-                self.readingRuns = false
+                guard let self, self.observing, self.refreshTask != nil, let job = self.model.job else { break }
                 try? await Task.sleep(for: .milliseconds(150))
                 if Task.isCancelled { break }
+                self.changeAgain = false
                 if case .some(.none) = await self.model.store.reload(job) { break }
-                self.readingRuns = true
+                guard !Task.isCancelled else { break }
                 await self.model.loadRuns()
             } while self?.changeAgain == true && !Task.isCancelled
-            self?.readingRuns = false
-            self?.changeTask = nil
+            if !Task.isCancelled { self?.changeTask = nil }
         }
     }
 
@@ -370,10 +368,17 @@ final class JobDetailViewController: UIHostingController<HQScaledRoot<JobDetailV
                         self.jobRemoved()
                         return
                     }
+                    guard !Task.isCancelled else { return }
                     await self.model.loadRuns()
                 }
-                let gap: Duration = self.model.store.changeEvents ? .seconds(60) : .seconds(8)
-                await PowerPolls.wait(gap, floor: .zero)                  // [offline] §6.9
+                // Recheck delivery while waiting: a stream that went silent should not
+                // retain the entire healthy-stream delay. No network work on healthy ticks.
+                let deadline = ContinuousClock.now + .seconds(60)
+                repeat {
+                    let remaining = ContinuousClock.now.duration(to: deadline)
+                    guard remaining > .zero else { break }
+                    await PowerPolls.wait(min(.seconds(8), remaining), floor: .zero)
+                } while !Task.isCancelled && self.model.store.eventsHealthy
             }
         }
     }

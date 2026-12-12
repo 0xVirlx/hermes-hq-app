@@ -494,6 +494,14 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
         var observers: [NSKeyValueObservation] = []
         /// Incremented on every committed navigation/reload so pinned vault bindings never fill a different page.
         var documentGeneration: Int = 0
+        var pendingNavigation: NavigationWait?
+
+        func checkHistory() {
+            guard let webView, let wait = pendingNavigation, documentGeneration == wait.generation,
+                  PreviewTabController.matchesHistoryChange(webView.url, wait.target?.url, webView.isLoading,
+                                                            webView.backForwardList.currentItem === wait.target) else { return }
+            wait.resolve(.history, in: self)
+        }
         /// Most recent provisional/navigation load failure for this tab, if any.
         var loadError: String?
 
@@ -891,6 +899,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
     }
 
     private func load(_ url: URL, in tab: BrowserTab) {
+        tab.pendingNavigation?.invalidate()
         tab.loadTask?.cancel()
         tab.webView?.stopLoading()
         tab.url = url
@@ -1007,6 +1016,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
             },
             web.observe(\.isLoading) { [weak self, weak tab] web, _ in
                 Task { @MainActor in
+                    tab?.checkHistory()
                     guard let self, tab === self.activeTab else { return }
                     self.showProgress(web.estimatedProgress, loading: web.isLoading)
                     self.syncChrome()
@@ -1021,6 +1031,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
             },
             web.observe(\.url) { [weak self, weak tab] _, _ in
                 Task { @MainActor in
+                    tab?.checkHistory()
                     guard let self else { return }
                     self.rebuildTabStrip()
                     if tab === self.activeTab { self.syncChrome() }
@@ -1038,6 +1049,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
     private func selectTab(at index: Int) {
         guard tabs.indices.contains(index) else { return }
         if editingAddress { addressField.resignFirstResponder(); editingAddress = false }
+        if selectedIndex != index { activeTab?.pendingNavigation?.invalidate() }
         selectedIndex = index
         revealSelectedTab = true
         chromeNotice?.removeFromSuperview()
@@ -1057,6 +1069,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
     }
 
     private func releasePage(_ tab: BrowserTab) {
+        tab.pendingNavigation?.invalidate()
         tab.loadTask?.cancel()
         tab.reach.shutdown()
         tab.observers.removeAll()
@@ -2071,6 +2084,76 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
                     text: value["text"] as? String ?? "")
     }
 
+    @MainActor final class NavigationWait {
+        enum Outcome: Sendable { case committed, history, pending }
+        struct Resolution: Sendable {
+            let outcome: Outcome
+            let url: URL?
+            let title: String
+            let generation: Int
+        }
+
+        let navigation: WKNavigation?
+        let target: WKBackForwardListItem?
+        let generation: Int
+        private let result = AsyncStream<Resolution>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        private var resolution: Resolution?
+        private var resolvedItem: WKBackForwardListItem?
+        private var invalidated = false
+
+        init(_ navigation: WKNavigation?, target: WKBackForwardListItem?, generation: Int) {
+            self.navigation = navigation
+            self.target = target
+            self.generation = generation
+        }
+
+        func invalidate() {
+            // A second provisional load can start after yield but before the consumer resumes.
+            invalidated = true
+            result.continuation.finish()
+        }
+
+        func resolve(_ outcome: Outcome, in tab: BrowserTab) {
+            guard !invalidated, resolution == nil else { return }
+            guard let web = tab.webView else { invalidate(); return }
+            let snapshot = Resolution(outcome: outcome, url: web.url,
+                                      title: outcome == .history ? web.title ?? "" : "",
+                                      generation: tab.documentGeneration)
+            resolvedItem = web.backForwardList.currentItem
+            resolution = snapshot
+            result.continuation.yield(snapshot)
+            result.continuation.finish()
+        }
+
+        func isCurrent(in tab: BrowserTab) -> Bool {
+            guard !invalidated, tab.pendingNavigation === self, let web = tab.webView, let resolution else { return false }
+            return resolution.generation == tab.documentGeneration && resolution.url == web.url
+                && resolvedItem === web.backForwardList.currentItem
+        }
+
+        func value(in tab: BrowserTab) async -> Resolution? {
+            let deadline = ContinuousClock.now + .seconds(5)
+            let monitor = Task {
+                // Same-URL pushState entries need not change URL, loading, or either canGo flag.
+                // Sample the native item only while a traversal is outstanding. Time never proves success.
+                while !Task.isCancelled, resolution == nil, !invalidated {
+                    if target != nil { tab.checkHistory() }
+                    guard resolution == nil else { return }
+                    guard ContinuousClock.now < deadline else { resolve(.pending, in: tab); return }
+                    let next = target == nil ? deadline : min(deadline, ContinuousClock.now + .milliseconds(50))
+                    try? await Task.sleep(until: next, clock: .continuous)
+                }
+            }
+            defer { monitor.cancel() }
+            var iterator = result.stream.makeAsyncIterator()
+            return await iterator.next()
+        }
+    }
+
+    static func matchesHistoryChange(_ url: URL?, _ target: URL?, _ loading: Bool, _ current: Bool) -> Bool {
+        target != nil && url == target && current && !loading
+    }
+
     /// Execute one `preview.act` request (`drive_preview` / `annotate_preview`) on the active page.
     func performAct(_ params: JSONValue) async -> String {
         guard let web = activeWeb, let tab = activeTab, tab.currentURL != nil, tab.pending == nil, tab.loadError == nil else {
@@ -2084,29 +2167,40 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
 
         // Navigation verbs are owned by the WKWebView directly.
         if action == "back" || action == "forward" || action == "reload" {
-            switch action {
-            case "back":
-                if !web.canGoBack {
-                    return PreviewActEngine.errorJSON("Can’t go back: already at the first page.",
-                                                      url: tab.currentURL?.absoluteString ?? "", title: web.title ?? "")
-                }
-                web.goBack()
-            case "forward":
-                if !web.canGoForward {
-                    return PreviewActEngine.errorJSON("Can’t go forward: already at the latest page.",
-                                                      url: tab.currentURL?.absoluteString ?? "", title: web.title ?? "")
-                }
-                web.goForward()
-            case "reload":
-                reloadPageCommand()
-            default: break
+            guard tab.pendingNavigation == nil else {
+                return PreviewActEngine.errorJSON("A navigation is already pending.")
             }
-            try? await Task.sleep(for: .milliseconds(350))
+            let target = action == "back" ? web.backForwardList.backItem
+                : action == "forward" ? web.backForwardList.forwardItem : nil
+            if action != "reload", target == nil {
+                return PreviewActEngine.errorJSON("Can’t go \(action): no history item.",
+                                                  url: tab.currentURL?.absoluteString ?? "", title: web.title ?? "")
+            }
+            let generation = tab.documentGeneration
+            // Traverse the exact item we will verify. goBack/goForward may skip entries
+            // created without a user gesture. Same-document traversal can lack a load token.
+            let navigation: WKNavigation?
+            if let target {
+                navigation = web.go(to: target)
+            } else {
+                guard let reload = web.reload() else { return PreviewActEngine.errorJSON("Navigation did not start.") }
+                navigation = reload
+            }
+            let wait = NavigationWait(navigation, target: target, generation: generation)
+            tab.pendingNavigation = wait
+            defer { tab.pendingNavigation = nil }
+            guard let result = await wait.value(in: tab), !Task.isCancelled,
+                  tab === activeTab, wait.isCurrent(in: tab) else {
+                return PreviewActEngine.errorJSON("Navigation failed or was interrupted.")
+            }
+            if result.outcome == .pending {
+                return PreviewActEngine.encode(["success": false, "pending": true, "status": "pending", "action": action])
+            }
             return PreviewActEngine.encode([
                 "success": true,
                 "acted": action == "reload" ? "reloaded the page" : "navigated \(action)",
-                "url": tab.currentURL?.absoluteString ?? "",
-                "title": web.title ?? "",
+                "url": result.url.map { tab.reach.originalURL(for: $0).absoluteString } ?? "",
+                "title": result.title,
             ])
         }
 
@@ -2161,6 +2255,7 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         if let tab = tabs.first(where: { $0.webView === webView }) {
+            if let wait = tab.pendingNavigation, navigation == nil || navigation !== wait.navigation { wait.invalidate() }
             tab.loadError = nil
         }
         if webView === activeWeb { syncChrome() }
@@ -2171,6 +2266,13 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
             tab.documentGeneration += 1
             tab.pending = nil
             tab.committed = webView.url.map { tab.reach.originalURL(for: $0) }
+            if let wait = tab.pendingNavigation {
+                if let navigation, navigation === wait.navigation, tab.documentGeneration == wait.generation + 1 {
+                    wait.resolve(.committed, in: tab)
+                } else {
+                    wait.invalidate()
+                }
+            }
             tab.loadError = nil
             saveWorkspace()
         }
@@ -2182,10 +2284,16 @@ final class PreviewTabController: UIViewController, WKNavigationDelegate, WKUIDe
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if let wait = tabs.first(where: { $0.webView === webView })?.pendingNavigation, navigation === wait.navigation {
+            wait.invalidate()
+        }
         recordLoadError(error, for: webView)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if let wait = tabs.first(where: { $0.webView === webView })?.pendingNavigation, navigation === wait.navigation {
+            wait.invalidate()
+        }
         recordLoadError(error, for: webView)
     }
 

@@ -51,6 +51,20 @@ struct ServerQueueTests {
         #expect(h.client.calls("session.redirect").count == 1)
     }
 
+    @Test func rebindingKeepsHelperProtectionAndCursorsOnlyForTheSameRuntime() async throws {
+        let (_, s) = try await busy(reportingHelper: true)
+        let runtime = try #require(s.runtimeSessionId)
+        s.turnCursor = (runtime, 7)
+        s.previousTurnCursor = (runtime, 6)
+        s.bindRuntime(["session_id": .string(runtime)])
+        #expect(s.turn.reportingHelper && s.activeAdmissionId == "running")
+        #expect(s.turnCursor?.generation == 7 && s.previousTurnCursor?.generation == 6)
+
+        s.bindRuntime(["session_id": "replacement-runtime"])
+        #expect(!s.turn.reportingHelper && s.activeAdmissionId == nil)
+        #expect(s.turnCursor == nil && s.previousTurnCursor == nil)
+    }
+
     @Test func onlyAStartedHelperReportIsProtectedOnResume() async throws {
         let (h, s) = try await busy()
         let producer: JSONValue = .string(#"["async_delegation","example",1]"#)
@@ -373,6 +387,31 @@ struct ServerQueueTests {
         #expect(s.isRunning && s.serverQueuedMessages.isEmpty)
         #expect(h.client.calls("session.interrupt").count == 1)
         #expect(h.client.calls("prompt.submit").isEmpty)
+    }
+
+    @Test func protectedHandoffConsumesQueueReceiptsWithoutSettlingTheNewTurn() async throws {
+        let (h, s) = try await busy(holdSupport: false)
+        // An idle heartbeat ahead of the old final hands the queue to a protected turn.
+        s.send("Follow up", mode: .queue)
+        await h.emit([h.event("session.info", ["running": false])])
+        try #require(await waitUntil { h.client.calls("prompt.submit").count == 1 })
+        let anchor = try #require(s.turn.userAnchorId)
+        try #require(s.protectedAnchor == anchor)
+        await h.emit([h.event("message.start", ["admission_id": "current"])])
+        s.applyServerQueue(from: ["pending": [
+            ["admission_id": "first", "text": "One"], ["admission_id": "second", "text": "Two"]
+        ]])
+        let rid = try #require(s.runtimeSessionId)
+        s.receive(GatewayEvent(type: "message.complete", sessionId: rid, seq: 40,
+                               payload: ["outcome": "steered"], admissionId: "first"))
+        s.receive(GatewayEvent(type: "message.complete", sessionId: rid, seq: 39,
+                               payload: ["admission_id": "second", "outcome": "cancelled"]))
+        #expect(s.serverQueuedMessages.map(\.id) == ["second"])
+        s.receive(GatewayEvent(type: "message.complete", sessionId: rid, seq: 41,
+                               payload: ["admission_id": "second", "outcome": "cancelled"]))
+        #expect(s.serverQueuedMessages.isEmpty && s.idleProbe == nil)
+        #expect(s.isRunning && s.activeAdmissionId == "current" && s.turn.userAnchorId == anchor)
+        #expect(h.client.calls("prompt.submit").count == 1)
     }
 
     @Test func serverSteerAndDeleteTargetTheOriginalAdmissionAndNeverStopTheLiveTurn() async throws {

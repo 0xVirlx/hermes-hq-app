@@ -370,6 +370,50 @@ struct AttachmentReviewTransferTests {
         #expect(FileManager.default.fileExists(atPath: young.path))
     }
 
+    @Test func coldPhotoShowsFeedbackAndReuseCancelsIt() async throws {
+        let client = FakeTransferClient()
+        AttachmentCenter.debugRegister(AttachmentCenter(account: client.account, client: client))
+        let gate = Latch()
+        let png = reviewPNG(20, 10)
+        client.onDownload { _, _, file, _ in
+            try await gate.wait()
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try png.write(to: file)
+        }
+        let context = MediaContext(accountId: client.account.id, profile: "default")
+        let photo = MessageAttachment(kind: .image, source: .gateway(path: "/x/\(UUID().uuidString).png"), name: "slow.png")
+        let tile = MediaTileView(frame: .zero)
+        let frame = CGRect(x: 0, y: 0, width: 160, height: 80)
+        tile.configure(MediaItem(attachment: photo, index: 0, context: context, label: "Slow"), frame: frame)
+        let spinner = try #require(tile.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+        #expect(tile.phase == .loading && !spinner.isAnimating)
+        #expect(tile.subviews.compactMap { $0 as? UIImageView }.contains { !$0.isHidden && $0.image != nil })
+        #expect(await waitUntil { spinner.isAnimating && client.downloadCount == 1 })
+        tile.prepareForReuse()
+        #expect(!spinner.isAnimating && tile.imageView.image == nil)
+        gate.open()
+        let loaded = try await MediaLoader.shared.image(photo, context: context, maxPixel: 256)
+        #expect(loaded.pixelWidth == 20)
+        #expect(tile.phase == .idle && tile.imageView.image == nil && !spinner.isAnimating)
+    }
+
+    @Test func removedTrayRejectsLateThumbnail() async throws {
+        let client = FakeTransferClient()
+        let staging = AttachmentStaging(accountId: client.account.id)
+        let id = UUID().uuidString
+        let png = reviewPNG(20, 10)
+        _ = try staging.write(png, id: id, name: "p.png")
+        let photo = DraftAttachment(id: id, kind: .image, name: "p.png", localFile: "\(id)/p.png", byteSize: Int64(png.count),
+                                    pixelWidth: 20, pixelHeight: 10, typeIdentifier: "public.png", upload: .waiting)
+        let tray = AttachmentTrayView(frame: CGRect(x: 0, y: 0, width: 320, height: 64))
+        tray.update([photo], staging: staging, animated: false)
+        staging.remove(id)
+        #expect(staging.exists(photo)) // the thumbnail already holds its read lease
+        tray.update([], staging: staging, animated: false)
+        #expect(await waitUntil { !staging.exists(photo) })
+        #expect(MediaMemoryCache.shared.exact("l|" + id, bucket: 256) == nil)
+    }
+
     /// A tile that stops waiting (reused, scrolled away) cancels a download nobody else wants, once its grace period
     /// is over; a second waiter keeps it.
     @Test func downloadsStopWhenNobodyWaits() async throws {

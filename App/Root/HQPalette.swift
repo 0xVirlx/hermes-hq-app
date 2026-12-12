@@ -13,6 +13,10 @@ nonisolated struct MacGlassCanvasTrait: UITraitDefinition {
 }
 
 nonisolated enum HQPalette {
+    /// Fixed black overlays for white indicators and controls over arbitrary attachment thumbnails.
+    static let attachmentScrim = UIColor(white: 0, alpha: 0.32)
+    static let attachmentBadge = UIColor(white: 0, alpha: 0.68)
+
     // [desktoplook] Every colour reads the live theme (App/Theme): the Nous values below are the defaults the resolver
     // returns with no skin picked and the Desktop Look off (HermesKit/Theme/ThemeTokens.swift `base`), so nothing
     // changes for someone who never opens Settings > Theme. The providers are `@Sendable` and nonisolated: SwiftUI
@@ -217,10 +221,6 @@ nonisolated enum HQPalette {
         }
         return UIColor.secondarySystemGroupedBackground.resolvedColor(with: plain)
     }
-    /// Over arbitrary media, both looks need a stable backing for transfer progress and white action icons.
-    static let mediaProgressScrim = UIColor.black.withAlphaComponent(0.32)
-    static let mediaActionDisc = UIColor.black.withAlphaComponent(0.68)
-
     /// [glass-design] Secondary words standing on a sheet's glass itself (an empty state's line): the primary label
     /// while the sheet sits on glass, where label 2 measured 3.2:1 over the blurred chat; label 2 off the glass.
     static let glassInk2 = UIColor { @Sendable traits in

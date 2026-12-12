@@ -137,6 +137,27 @@ struct VideoCardTests {
         #expect((videoBlock?.frame.height ?? 0) > 150)
     }
 
+    @MainActor @Test func accessiblePlayAndCancelActWithoutWaitingForStageGestures() throws {
+        let card = VideoCardView(frame: CGRect(x: 0, y: 0, width: 340, height: 240))
+        defer { card.reset() }
+        let ref = try #require(videoCards("/tmp/clip.mp4").first)
+        card.configure(ref, context: MediaContext(accountId: UUID().uuidString, profile: "default"), style: style)
+        card.layoutIfNeeded()
+        func findAction(_ view: UIView) -> UIButton? {
+            if view.accessibilityIdentifier == "chat.video.action" { return view as? UIButton }
+            for child in view.subviews { if let button = findAction(child) { return button } }
+            return nil
+        }
+        let button = try #require(findAction(card))
+        #expect(button.isAccessibilityElement && button.accessibilityTraits.contains(.button))
+        #expect(button.accessibilityLabel == "Play video")
+        // No touch event or run-loop turn: exercise the same target as assistive activation.
+        button.sendActions(for: .touchUpInside)
+        #expect(button.accessibilityLabel == "Cancel video download")
+        button.sendActions(for: .touchUpInside)
+        #expect(button.accessibilityLabel == "Download and play video")
+    }
+
     @Test func videoCardUsesPadBehavioralStyleForCustomControls() {
         let card = VideoCardView(frame: CGRect(x: 0, y: 0, width: 340, height: 240))
         card.layoutIfNeeded()
@@ -152,7 +173,10 @@ struct VideoCardTests {
         for slider in sliders {
             #expect(slider.preferredBehavioralStyle == .pad)
         }
-        #expect(buttons.count == 3)
+        #expect(buttons.count == 4)
+        let action = buttons.first { $0.accessibilityIdentifier == "chat.video.action" }
+        #expect(action?.accessibilityLabel == "Play video")
+        #expect(action?.bounds.width == 54)
         for button in buttons {
             #expect(button.preferredBehavioralStyle == .pad)
         }

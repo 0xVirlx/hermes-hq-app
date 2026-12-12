@@ -1988,11 +1988,13 @@ final class AppModel: AppServices {
         screen.onSignInAgain = { [weak self] in self?.offlineHub.signInAgain() }   // UX study #121
         openChatScreens.removeAll { $0.screen.value == nil }
         openChatScreens.append((WeakBox(screen), WeakBox(head)))
+        // A new chat may gain its session key after Info opens. Follow its own progress store as that happens.
+        let progress = { [weak screen] in screen?.taskProgressStore }
         screen.makeInfoContent = { [weak self, weak model] in   // [mac-layout] the same rows, in the Mac's inspector
             guard let self, let model else { return nil }
             return ChatInfoSheet.makeContent(model: model, account: self.account,
                                              modelName: self.botStore?.profile(named: model.profile)?.model,
-                                             store: self.sessionStore,
+                                             store: self.sessionStore, progress: progress,
                                              profileName: { [weak self] id in
                                                  self?.botStore?.bot(named: id)?.name ?? SessionsViewController.readableProfileName(id)
                                              })
@@ -2003,7 +2005,7 @@ final class AppModel: AppServices {
             PanePopover.hangNext(on: screen.navigationItem.titleView, arrow: .up, from: screen, size: CGSize(width: dp(340), height: dp(680)), bar: false)   // [ipad-polish] under the title in two panes
             screen.present(ChatInfoSheet.make(model: model, account: self.account,
                                               modelName: self.botStore?.profile(named: model.profile)?.model,
-                                              store: self.sessionStore,
+                                              store: self.sessionStore, progress: progress,
                                               profileName: { [weak self] id in
                                                   self?.botStore?.bot(named: id)?.name ?? SessionsViewController.readableProfileName(id)
                                               }), animated: true)

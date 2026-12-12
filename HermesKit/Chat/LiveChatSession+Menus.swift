@@ -183,6 +183,15 @@ extension LiveChatSession {
         return cached ?? CommandsCatalogCache.shared.latest(account: account.id, profile: profile)
     }
 
+    /// Read from the active gateway without cache fallbacks. The drawer verifies access
+    /// again before publishing the result, including after a session switch.
+    func requestCommandsCatalog() async throws -> CommandsCatalog {
+        if account.isOpenClaw { return try await openClawCommands() }
+        let result = try await sessionCall("commands.catalog", timeout: .seconds(30), runtime: .optional) { _ in [:] }
+        guard result.object != nil else { throw MenusError("Hermes sent its list of commands in a shape this app doesn't read.") }
+        return CommandsCatalog(json: result)
+    }
+
     /// `commands.catalog`, from the 1 h cache unless `fresh` (Try Again). Offline, or when the read fails, this
     /// profile's newest list answers if there is one (spec 1x §7.1: offline ☰ still opens with the cached list; a
     /// resumed chat's new runtime id or an hour-old entry doesn't empty it).
@@ -192,15 +201,8 @@ extension LiveChatSession {
         let fallback = latestCommandsCatalog
         if connection != .ready, let fallback { return fallback }
         do {
-            if account.isOpenClaw {
-                let catalog = try await openClawCommands()
-                CommandsCatalogCache.shared.store(catalog, for: key, profile: profile)
-                return catalog
-            }
-            let result = try await sessionCall("commands.catalog", timeout: .seconds(30), runtime: .optional) { _ in [:] }
-            guard result.object != nil else { throw MenusError("Hermes sent its list of commands in a shape this app doesn't read.") }
-            let catalog = CommandsCatalog(json: result)
-            CommandsCatalogCache.shared.store(catalog, for: commandsCatalogKey, profile: profile)
+            let catalog = try await requestCommandsCatalog()
+            CommandsCatalogCache.shared.store(catalog, for: account.isOpenClaw ? key : commandsCatalogKey, profile: profile)
             return catalog
         } catch {
             if error is CancellationError { throw error }

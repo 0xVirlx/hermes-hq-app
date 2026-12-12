@@ -72,6 +72,7 @@ final class AttachmentTrayView: UIView {
         let removed = order.filter { !ids.contains($0) }
         for id in removed {
             guard let tile = tiles.removeValue(forKey: id) else { continue }
+            tile.cancelThumbnail()
             if animated && !HQMotion.reduced {
                 UIView.animate(withDuration: HQMotion.pane, animations: { tile.alpha = 0; tile.transform = CGAffineTransform(scaleX: 0.6, y: 0.6) },
                                completion: { _ in tile.removeFromSuperview() })
@@ -211,7 +212,7 @@ final class TrayTileView: UIView {
         detail.adjustsFontForContentSizeCategory = true   // [a11y] follows a live text-size change, as the name does
         detail.textColor = ChatPalette.label2
         card.addSubview(detail)
-        scrim.backgroundColor = HQPalette.mediaProgressScrim
+        scrim.backgroundColor = HQPalette.attachmentScrim
         scrim.isUserInteractionEnabled = false
         card.addSubview(scrim)
         card.addSubview(ring)
@@ -242,7 +243,7 @@ final class TrayTileView: UIView {
         removeButton.setImage(x, for: .normal)
         removeButton.tintColor = .white
         removeButton.addTarget(self, action: #selector(removeTapped), for: .touchUpInside)
-        removeDisc.backgroundColor = HQPalette.mediaActionDisc
+        removeDisc.backgroundColor = HQPalette.attachmentBadge
         removeDisc.layer.borderWidth = HQShape.line(0.5)
         removeDisc.layer.borderColor = UIColor.white.withAlphaComponent(HQAlpha.borderStrong).cgColor
         removeDisc.isUserInteractionEnabled = false
@@ -296,7 +297,7 @@ final class TrayTileView: UIView {
         directPhoto = directPhotosReady && a.kind == .image
         let firstTime = attachment?.id != a.id
         let finishedPreparing = attachment?.isPreparing == true && !a.isPreparing
-        if firstTime { thumb.image = nil }
+        if firstTime { cancelThumbnail(); thumb.image = nil }
         if let preview { thumb.image = preview }
         attachment = a
         let isPhoto = a.kind == .image
@@ -325,16 +326,25 @@ final class TrayTileView: UIView {
         setNeedsLayout()
     }
 
+    func cancelThumbnail() {
+        thumbTask?.cancel()
+        thumbTask = nil
+    }
+
     private func loadThumb(_ a: DraftAttachment, staging: AttachmentStaging?) {
         if let hit = MediaMemoryCache.shared.image("l|" + a.id, bucket: 256) { thumb.image = hit; return }
-        guard !a.isPreparing, let staging else { return }
+        guard !a.isPreparing, thumbTask == nil, let staging, let lease = staging.lease(a.id) else { return }
         let scale = window?.windowScene?.screen.scale ?? 3
-        thumbTask?.cancel()
         thumbTask = Task { [weak self] in
+            defer {
+                lease.end()
+                if !Task.isCancelled { self?.thumbTask = nil }
+            }
+            guard !Task.isCancelled else { return }
             let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
                 AttachmentImporter.thumbnail(a, staging: staging, scale: scale).map { UIImage(cgImage: $0) }
             }.value
-            guard let self, let image, !Task.isCancelled, self.attachment?.id == a.id else { return }
+            guard let self, let image, !Task.isCancelled, lease.canPublish, self.attachment?.id == a.id else { return }
             MediaMemoryCache.shared.set(image, key: "l|" + a.id, bucket: 256)
             self.thumb.image = image
         }

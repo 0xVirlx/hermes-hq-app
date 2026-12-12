@@ -82,7 +82,7 @@ final class MoreLauncherUITests: MorePagesCase {
         search.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.typeText("Files")
-        let result = app.cells["more.result.goTo.tab-2"]
+        let result = app.cells["more.result.goTo.tab-page-files"]
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertFalse(app.cells["more.result.goTo.files"].exists)
         result.tap()

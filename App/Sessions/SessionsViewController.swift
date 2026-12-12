@@ -7,6 +7,33 @@
 import SwiftUI
 import UIKit
 
+/// A pull owns its reads and any delayed gesture release. No minimum display time.
+nonisolated struct SessionsPull {
+    private(set) var generation = 0
+    private var reads = 0
+    private var waitingForRelease = false
+
+    mutating func start(includingArchived: Bool) -> Int {
+        generation += 1
+        reads = includingArchived ? 2 : 1
+        waitingForRelease = false
+        return generation
+    }
+
+    mutating func finish(_ id: Int, dragging: Bool, timedOut: Bool = false) -> Bool {
+        guard id == generation, reads > 0 else { return false }
+        reads = timedOut ? 0 : reads - 1
+        guard reads == 0 else { return false }
+        waitingForRelease = dragging
+        return !dragging
+    }
+
+    mutating func release() -> Bool {
+        defer { waitingForRelease = false }
+        return waitingForRelease
+    }
+}
+
 final class SessionsViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating {
     /// [portal] The row's words follow the chosen state (`RowSelectedTrait`). Read through the cell's traits: asking
     /// `traitOverrides` for a trait it has no override for raises.
@@ -61,11 +88,9 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
     /// The rows wearing the working ring, whose hairlines the list hides.
     private var ringedKeys: Set<String> = []
     private var didRequestFirstLoad = false
-    private var refreshStarted: Date?
+    private var pull = SessionsPull()
     /// Try Again under "Couldn’t Load Chats" is waiting on its read: the list says Loading meanwhile.
     private var retryingLoad = false
-    /// Which pull the 8 s fallback belongs to (a second pull must not be ended by the first pull's timer).
-    private var refreshGeneration = 0
     /// A pull that failed while chats are shown says so for a moment (the Jobs page's line).
     private lazy var notices = PageNoticeHost(in: view)
     private var reloadPending = false
@@ -88,6 +113,11 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
     /// The search field's text (trimmed) and the gateway's hits for it.
     private(set) var query = ""
     private var searchHits: [SessionSearchHit] = []
+    private var pendingSearch: (() -> Void)?
+    private var rawSnippets: [String: String] = [:]
+    // Cleared on every query or scope change. Only cells UIKit requests pay for formatting.
+    private var snippetCache: [String: String] = [:]
+    private var fallbackTitles: [String: String] = [:]
     private static let projectMatchPrefix = "\u{1F}project-result\u{1F}"
     private var matchingProjects: [String: SessionProjectEntry] = [:]
     private var directoryOffset: CGFloat?
@@ -299,6 +329,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
         self.makeChat = makeChat
         super.init(nibName: nil, bundle: nil)
         services.onSessionsChange = { [weak self] in
+            if let self, self.isViewLoaded, self.store == nil { self.finishPull(self.pull.generation) }
             self?.onDataChange?()
             self?.setNeedsReload()
         }
@@ -334,6 +365,11 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             // stays folded away until the magnifier opens it.
             let search = UISearchController(searchResultsController: nil)
             search.searchResultsUpdater = self
+            search.searchBar.searchTextField.addAction(UIAction { [weak self, weak search] _ in
+                guard let self, let search else { return }
+                self.updateSearchResults(for: search)
+                self.pendingSearch?()
+            }, for: .primaryActionTriggered)
             search.scopeBarActivation = .onSearchActivation
             search.obscuresBackgroundDuringPresentation = false
             search.searchBar.placeholder = SessionsSearchWords.placeholder(botName: nil)
@@ -683,7 +719,8 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
 
     private func configureDataSource() {
         let rowRegistration = UICollectionView.CellRegistration<SessionListCell, String> { [weak self] cell, _, id in
-            guard let self, let session = self.sessionsByID[id] else { return }
+            guard let self, let source = self.sessionsByID[id] else { return }
+            let session = self.withSearchSnippet(source)
             let owner = self.owner(of: session)
             let busy = self.busy.contains(Self.realKey(id))
             let coding = self.codingProjectPage
@@ -1968,7 +2005,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
 
     func isBusy(_ key: String) -> Bool { busy.contains(key) }
 
-    static func readableProfileName(_ profile: String) -> String {
+    nonisolated static func readableProfileName(_ profile: String) -> String {
         let name = profile.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || name == "default" { return "Hermes" }
         return name.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
@@ -2254,6 +2291,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             guard let session = sessionsByID[id] else { continue }
             var hasher = Hasher()
             hasher.combine(session)
+            if searching { hasher.combine(query); hasher.combine(rawSnippets[SessionStore.writeKey(id: session.id, profile: session.profile)]) }
             hasher.combine(ListTime.string(session.lastActive))
             let owner = owner(of: session)
             hasher.combine(owner.name)
@@ -2436,10 +2474,6 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             schedulePeek()
         }
         slowClock.update(loading: listEmpty && !searching && loadEmptyState == .loading)   // UX study #206
-        if let started = refreshStarted {
-            let wait = max(0, 0.6 - Date().timeIntervalSince(started))
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.endRefreshing() }
-        }
         scheduleRollover()
     }
 
@@ -2493,23 +2527,23 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private func pulledToRefresh() {
-        refreshStarted = Date()
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        if showArchived || isProjectPage, let store {   // [three-piles] a project's page: its Done pile too
+        let archived = (showArchived || isProjectPage) && store != nil
+        let generation = pull.start(includingArchived: archived)
+        if archived, let store {
             Task { [weak self] in
                 let failed = await store.loadArchived()
-                self?.endRefreshing()
+                self?.finishPull(generation)
                 // UX study #205: a failed read that kept the archived rows says so, as the main list's pull does.
-                guard let self, failed, self.refreshGeneration == generation, self.showArchived else { return }
+                guard let self, failed, self.pull.generation == generation, self.showArchived else { return }
                 self.notices.show("Couldn’t refresh. Showing what was saved.")
             }
         }
         if let store {
             Task { [weak self] in
                 await store.refresh()
+                self?.finishPull(generation)
                 // The list stays as saved; without a word the pull looked like it worked.
-                guard let self, self.refreshGeneration == generation,
+                guard let self, self.pull.generation == generation,
                       case .failed = store.loadState, store.holdsRows else { return }
                 self.notices.show("Couldn’t refresh. Showing what was saved.")
             }
@@ -2518,13 +2552,20 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
         }
         // Never spin forever if the list doesn't answer.
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.refreshGeneration == generation else { return }
-            self.endRefreshing()
+            guard let self, self.pull.generation == generation else { return }
+            self.finishPull(generation, timedOut: true)
         }
     }
 
+    private func finishPull(_ generation: Int, timedOut: Bool = false) {
+        if pull.finish(generation, dragging: collectionView.isDragging, timedOut: timedOut) { endRefreshing() }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === collectionView, pull.release() { endRefreshing() }
+    }
+
     private func endRefreshing() {
-        refreshStarted = nil
         if collectionView.refreshControl?.isRefreshing == true { collectionView.refreshControl?.endRefreshing() }
     }
 
@@ -2837,7 +2878,11 @@ extension SessionsViewController {
         guard text != query else { return }
         let wasSearching = searching
         query = text
+        pendingSearch = nil
         searchHits = []
+        rawSnippets = [:]
+        snippetCache = [:]
+        fallbackTitles = [:]
         searchDetails = [:]
         searchFailed = false
         searchTask?.cancel()
@@ -2850,35 +2895,42 @@ extension SessionsViewController {
                     self?.reload(animated: false)
                 }
             }
-            // The gateway's full-text search, once typing pauses; the loaded rows match at once.
-            // [sessions-m9] With a chip picked the hits come from that bot only (§7.4).
-            let scope = searchScope()
-            let profiles = scope.bot.map { [$0] } ?? Array(Set(services.bots.map(\.id) + store.sessions.map(\.profile)))
+            // Return consumes the same pending request as the typing timer, never a second read.
+            pendingSearch = { [weak self] in self?.startFullTextSearch() }
             searchTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled else { return }
-                let result = await store.searchReporting(text, profiles: profiles) { [weak self] hits in
-                    guard !Task.isCancelled, let self, self.query == text else { return }
-                    self.searchHits = hits
-                    self.reload(animated: false)
-                }
-                guard !Task.isCancelled, let self, self.query == text else { return }
-                self.searchHits = result.hits
-                self.searchFailed = result.failed
-                if scope.isScoped {
-                    self.reload(animated: false)
-                    let known = Set((store.liveRows + store.archivedSessions).map { SessionStore.writeKey(id: $0.id, profile: $0.profile) })
-                    let extra = await store.searchDetails(for: result.hits, excluding: known)
-                    guard !Task.isCancelled, self.query == text else { return }
-                    self.searchDetails = extra.rows
-                    self.searchFailed = result.failed || extra.failed
-                }
-                self.searchTask = nil
-                self.reload(animated: false)
+                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                self?.pendingSearch?()
             }
         }
         if wasSearching != searching { collectionView.collectionViewLayout.invalidateLayout() }
         reload(animated: false)
+    }
+
+    private func startFullTextSearch() {
+        guard pendingSearch != nil, searching, let store else { return }
+        pendingSearch = nil
+        searchTask?.cancel()
+        let text = query
+        let scope = searchScope()
+        let profiles = scope.bot.map { [$0] } ?? Array(Set(services.bots.map(\.id) + store.sessions.map(\.profile)))
+        let known: Set<String>? = scope.isScoped ? Set((store.liveRows + store.archivedSessions).map {
+            SessionStore.writeKey(id: $0.id, profile: $0.profile)
+        }) : nil
+        let accountID = services.account?.id
+        searchTask = Task { [weak self] in
+            let receive: @MainActor (SessionStore.SearchBatch) -> Void = { [weak self] batch in
+                guard !Task.isCancelled, let self, self.query == text, self.store === store,
+                      self.services.account?.id == accountID else { return }
+                self.searchHits = batch.hits
+                self.searchDetails = batch.details
+                self.searchFailed = batch.failed
+                self.reload(animated: false)
+            }
+            let final = await store.progressiveSearch(text, profiles: profiles, known: known, publish: receive)
+            guard !Task.isCancelled else { return }
+            self?.searchTask = nil
+            receive(final)
+        }
     }
 
     /// [sessions-m9] The chip changed under a typed query: the gateway is asked again, for that bot.
@@ -2899,8 +2951,8 @@ extension SessionsViewController {
 
     /// The loaded rows that match (with the gateway's snippet when it found them too), then its other hits.
     private func searchResults(in listed: [SessionSummary], scope: SessionSearchScope) -> [SessionSummary] {
-        let hits = Dictionary(searchHits.map { (SessionStore.writeKey(id: $0.sessionId, profile: $0.profile), $0) },
-                              uniquingKeysWith: { first, _ in first })
+        rawSnippets = Dictionary(searchHits.map { (SessionStore.writeKey(id: $0.sessionId, profile: $0.profile), $0.snippet) },
+                                 uniquingKeysWith: { first, _ in first })
         var known = Dictionary(((store?.sessions ?? []) + (store?.archivedSessions ?? []) + listed).map { (SessionStore.writeKey(id: $0.id, profile: $0.profile), $0) },
                                uniquingKeysWith: { first, _ in first })
         known.merge(searchDetails) { current, _ in current }
@@ -2908,35 +2960,41 @@ extension SessionsViewController {
         func included(_ session: SessionSummary) -> Bool {
             !scope.isScoped || scope.matches(session, projectsByProfile: projects)
         }
-        func withSnippet(_ session: SessionSummary, _ hit: SessionSearchHit?) -> SessionSummary {
-            guard let hit else { return session }
-            let snippet = SessionSearch.matchSnippet(hit.snippet, query: query)
-            let shown = SessionSearch.plain(snippet)
-            var copy = session
-            // The snippet is left out only when the row already says those words: with Row Detail's Preview off the
-            // row shows the metadata ("main · hermes-4 · 2 messages"), so a match only in the preview showed no reason.
-            let lineShown = SessionRowWords.detailText(session, detail: rowDetail)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !shown.isEmpty, shown != session.title, shown != lineShown { copy.searchSnippet = snippet }
-            return copy
-        }
         let local = listed.filter { session in
             guard included(session) else { return false }
             let row = store?.storedRow(session)
             return SessionSearch.matches(session, query: query, cwd: row?.cwd, lineageRoot: row?.lineageRootId)
-        }.map { withSnippet($0, hits[SessionStore.writeKey(id: $0.id, profile: $0.profile)]) }
+        }
         let server = searchHits.compactMap { hit -> SessionSummary? in
             if let loaded = known[SessionStore.writeKey(id: hit.sessionId, profile: hit.profile)] {
-                return included(loaded) ? withSnippet(loaded, hit) : nil
+                return included(loaded) ? loaded : nil
             }
             guard !scope.isScoped else { return nil }
-            let cleaned = SessionSearch.cleanSnippet(hit.snippet.replacingOccurrences(of: ">>>", with: "").replacingOccurrences(of: "<<<", with: ""))
-            let name = SessionSearch.resultName(title: hit.title, firstMessage: hit.firstMessage, source: hit.source)
+            let name = SessionSearch.resultName(title: hit.title, firstMessage: hit.firstMessage, source: hit.source) ?? {
+                if let cached = fallbackTitles[hit.snippet] { return cached }
+                let cleaned = SessionSearch.cleanSnippet(hit.snippet.replacingOccurrences(of: ">>>", with: "").replacingOccurrences(of: "<<<", with: ""))
+                let title = cleaned.isEmpty ? "Untitled Chat" : cleaned
+                fallbackTitles[hit.snippet] = title
+                return title
+            }()
             let when = (hit.lastActive ?? hit.started).map { Date(timeIntervalSince1970: $0) }
-            let made = SessionSummary(id: hit.sessionId, profile: hit.profile, title: name ?? (cleaned.isEmpty ? "Untitled Chat" : cleaned),
+            let made = SessionSummary(id: hit.sessionId, profile: hit.profile, title: name,
                                       preview: nil, lastActive: when, source: hit.source, unread: false, isRunning: false)
-            return withSnippet(made, hit)
+            return made
         }
         return SessionSearch.order(local: local, server: server, id: Self.key)
+    }
+
+    private func withSearchSnippet(_ session: SessionSummary) -> SessionSummary {
+        guard searching, let raw = rawSnippets[SessionStore.writeKey(id: session.id, profile: session.profile)] else { return session }
+        let snippet = snippetCache[raw] ?? SessionSearch.matchSnippet(raw, query: query)
+        snippetCache[raw] = snippet
+        let shown = SessionSearch.plain(snippet)
+        let line = SessionRowWords.detailText(session, detail: rowDetail)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !shown.isEmpty, shown != session.title, shown != line else { return session }
+        var copy = session
+        copy.searchSnippet = snippet
+        return copy
     }
 
     // MARK: Filter and Sort [sessions-m9] (docs/spec/3x-sessions.md §5, §6, §7)

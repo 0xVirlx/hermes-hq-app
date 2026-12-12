@@ -13,6 +13,16 @@
 
 import UIKit
 
+/// Hold the *selection*, not the pressed appearance. Keyboard/accessibility activations
+/// have no tap count and must never pay the double-click delay.
+nonisolated enum TasksClick {
+    enum Action { case activate, waitForSecondClick, handledByDoubleClick }
+    static func action(count: Int, changesPlace: Bool) -> Action {
+        if count >= 2 { return .handledByDoubleClick }
+        return count == 1 && changesPlace ? .waitForSecondClick : .activate
+    }
+}
+
 #if targetEnvironment(macCatalyst)
 final class MacSidebar: UIView {
     /// In the iPad points the Mac draws at 77 %: 228 at 100 % is about 176 pt on the screen, Mail's sidebar. It grows
@@ -3134,7 +3144,9 @@ private final class Row: UIControl {
     #endif
     private var labelBeforeCount: NSLayoutConstraint?
     private var labelBeforeEdge: NSLayoutConstraint?
-    private var pendingSingleTap: DispatchWorkItem?
+    private var pendingSingleTap: DispatchWorkItem? {
+        didSet { if (oldValue == nil) != (pendingSingleTap == nil) { recolor() } }
+    }
     private var doubleClickActivate: (() -> Void)?
     private var doubleClickAction: (() -> Void)?
     private var deferSingleClick: (() -> Bool)?
@@ -3264,6 +3276,7 @@ private final class Row: UIControl {
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(rowDoubleTapped(_:)))
         doubleTap.numberOfTapsRequired = 2
         doubleTap.delaysTouchesBegan = false
+        doubleTap.delaysTouchesEnded = false
         addGestureRecognizer(doubleTap)
     }
 
@@ -3275,18 +3288,26 @@ private final class Row: UIControl {
     @objc private func rowTouchDown(_ sender: Row, forEvent event: UIEvent?) {
         if (event?.allTouches?.first?.tapCount ?? 1) >= 2 {
             cancelPendingTap()
+            return
+        }
+        // Press now, keep the fill through click arbitration, and warm only the detached destination.
+        isHighlighted = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isHighlighted || self.pendingSingleTap != nil,
+                  let controller = self.controller, self.deferSingleClick?() == true else { return }
+            controller.loadViewIfNeeded()
+            (controller as? UINavigationController)?.topViewController?.loadViewIfNeeded()
         }
     }
 
     @objc private func rowTouchUpInside(_ sender: Row, forEvent event: UIEvent?) {
         let tapCount = event?.allTouches?.first?.tapCount ?? 0
-        if tapCount >= 2 { return }
-        if tapCount == 0 || deferSingleClick?() != true {
-            cancelPendingTap()
-            doubleClickActivate?()
-            return
-        }
         cancelPendingTap()
+        switch TasksClick.action(count: tapCount, changesPlace: deferSingleClick?() == true) {
+        case .handledByDoubleClick: return
+        case .activate: doubleClickActivate?(); return
+        case .waitForSecondClick: break
+        }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingSingleTap = nil
@@ -3401,10 +3422,10 @@ private final class Row: UIControl {
         // [mac] Stress test 2026-10-28 #54: the window's one source-list mark (`MacSelection`), its corners too.
         if tiled {
             // [rail-tile] The heads' tile and its three states (`MacRailHead.recolor`).
-            tile.backgroundColor = isMarked ? MacBotsRail.tileFill : isHighlighted ? MacSelection.grey : hovered ? MacSidebar.rowHover : .clear
+            tile.backgroundColor = isMarked ? MacBotsRail.tileFill : (isHighlighted || pendingSingleTap != nil) ? MacSelection.grey : hovered ? MacSidebar.rowHover : .clear
             backgroundColor = .clear
         } else {
-            backgroundColor = MacSelection.fill(selected: isMarked, pressed: isHighlighted, in: .sidebar) ?? (hovered ? MacSidebar.rowHover : .clear)   // [Mac AAA 2026-11-16] one hover fill (four copies of it before)
+            backgroundColor = MacSelection.fill(selected: isMarked, pressed: isHighlighted || pendingSingleTap != nil, in: .sidebar) ?? (hovered ? MacSidebar.rowHover : .clear)
         }
         layer.cornerRadius = MacSelection.radius
         accessibilityTraits = isMarked ? [.button, .selected] : .button

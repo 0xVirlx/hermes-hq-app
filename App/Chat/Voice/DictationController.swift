@@ -10,6 +10,44 @@
 import AVFoundation
 import UIKit
 
+/// A character edit invalidates even a pending Send, including edit-then-undo. Attribute-only
+/// TextKit passes (theme, autocorrect highlighting) do not change the draft revision.
+@MainActor final class DictationDraft: NSObject {
+    private let matches: @MainActor () -> Bool
+    private var edited = false
+    private var trayObservation: AttachmentCenter.Observation?
+
+    init(_ field: UITextView? = nil, isCurrent: @escaping @MainActor () -> Bool = { true }) {
+        if let field {
+            let original = field.text ?? ""
+            matches = { [weak field] in field?.text == original && isCurrent() }
+        } else {
+            matches = isCurrent
+        }
+        super.init()
+        guard let field else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(changed(_:)),
+            name: NSTextStorage.didProcessEditingNotification, object: field.textStorage)
+    }
+
+    @objc func invalidate() { edited = true }
+
+    @objc private func changed(_ note: Notification) {
+        if let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) { edited = true }
+    }
+
+    /// Remember membership changes even if the user removes the new chip again.
+    /// Upload progress alone does not change the draft.
+    func observeTray(_ center: AttachmentCenter, scope: String) {
+        let ids = center.draft(scope).attachments.map(\.id)
+        trayObservation = center.observeDraft(scope) { [weak self, weak center] in
+            if center?.draft(scope).attachments.map(\.id) != ids { self?.edited = true }
+        }
+    }
+
+    var unchanged: Bool { !edited && matches() }
+}
+
 @MainActor final class DictationController {
     static let shared = DictationController()
     /// Started, stopped, or moved between phases (object: the controller).
@@ -68,7 +106,7 @@ import UIKit
     /// Seconds counted per real second (the stress runs shorten the limit with it).
     var clockScale = 1.0
 
-    private final class Take {
+    @MainActor private final class Take {
         let source: any DictationSource
         /// [question-dictate] What the words are for: nil, the chat's composer; else the question card's or Kanban
         /// comment's dictation host.
@@ -80,6 +118,15 @@ import UIKit
         let deliver: @MainActor (String) -> Void
         var phase = Phase.starting
         var wantsSend = false
+        var draft: DictationDraft?
+        let scope: String
+        let profile: String
+        let sessionID: String?
+        var canDeliver: Bool {
+            source.memoScope == scope && source.profile == profile &&
+                (source as? any ChatVoiceTurns)?.storedSessionId == sessionID && draft?.unchanged != false
+        }
+        var finishing: Task<Void, Never>?
         var skippedConfigCheck = false
         var heldBackground = false
         var limit = Double(TalkConfig().maxRecordingSeconds)
@@ -100,6 +147,9 @@ import UIKit
              onNotice: (@MainActor (MemoNotice) -> Void)?, onSend: (@MainActor (String) -> Void)?,
              onLimit: (@MainActor () -> Void)?, deliver: @escaping @MainActor (String) -> Void) {
             self.source = source
+            scope = source.memoScope
+            profile = source.profile
+            sessionID = (source as? any ChatVoiceTurns)?.storedSessionId
             self.owner = owner
             self.recorder = recorder
             self.onNotice = onNotice
@@ -116,7 +166,7 @@ import UIKit
     private(set) var started = 0
     private(set) var delivered = 0
     private(set) var lastWords = ""
-    /// [live words] The words heard so far, shown above the dictation row; once it stops, the words it will type.
+    /// [live words] Preview only, including while the gateway settles after Stop.
     private(set) var words = LiveWordsText()
     /// Dictations whose words came from this device, not the gateway (tests read them).
     private(set) var heardHere = 0
@@ -124,8 +174,7 @@ import UIKit
     private(set) var levels: [Double] = []
     private var levelSamples = 0
 
-    init() {
-        let center = NotificationCenter.default
+    init(eventCenter center: NotificationCenter = .default) {
         // [#602] Keep an active recording running when switching to another app (UIBackgroundModes includes audio).
         // Only cancel if the app left the screen before recording actually started (iOS won't start new mic input in background).
         observers.append(center.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -181,7 +230,8 @@ import UIKit
             let listening = hearsWords
             return listening || !words.isEmpty ? (words, listening) : nil
         case .transcribing:
-            return words.isEmpty ? nil : (words, false)
+            // The entire preview is provisional. Only finish() or file STT may supply a Send.
+            return words.isEmpty ? nil : (LiveWordsText(pending: words.whole), false)
         case .idle, .starting:
             return nil
         }
@@ -195,7 +245,7 @@ import UIKit
 
     /// What VoiceOver reads for the row.
     nonisolated static func spoken(phase: Phase, elapsed: TimeInterval, limit: Double = 0) -> String {
-        if phase == .transcribing { return "Transcribing" }
+        if phase == .transcribing { return "Finishing" }
         if phase == .starting { return "Starting dictation" }
         guard let left = secondsLeft(elapsed: elapsed, limit: limit) else { return "Dictating, \(clock(elapsed))" }
         return "Dictating, \(clock(elapsed)), \(left) \(left == 1 ? "second" : "seconds") left"
@@ -218,6 +268,7 @@ import UIKit
     /// their own host). `onNotice`: non-chat surfaces handle failure/warning cards themselves; nil posts through
     /// `self.onNotice`.
     func start(in source: any DictationSource, for owner: AnyObject? = nil,
+               draft: DictationDraft? = nil,
                onNotice: (@MainActor (MemoNotice) -> Void)? = nil,
                onSend: (@MainActor (String) -> Void)? = nil,
                onLimit: (@MainActor () -> Void)? = nil,
@@ -231,6 +282,7 @@ import UIKit
         levels = []
         levelSamples = 0
         let take = Take(source: source, owner: owner, recorder: makeRecorder(), onNotice: onNotice, onSend: onSend, onLimit: onLimit, deliver: deliver)
+        take.draft = draft
         self.take = take
         started += 1
         KeepAwake.hold(.dictation)
@@ -326,7 +378,8 @@ import UIKit
             take.stoppedAt = now()
             stopTicker()
             publish()
-            Task { [weak self] in await self?.finish(take) }
+            guard self.take === take else { return }
+            take.finishing = Task { [weak self] in await self?.finish(take) }
         case .transcribing, .idle:
             break
         }
@@ -384,6 +437,7 @@ import UIKit
         close(take)
         switch result {
         case .success(let words):
+            guard take.canDeliver else { return }
             let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 VoiceEvents.note("dictation: no speech detected")
@@ -464,6 +518,7 @@ import UIKit
                 AppLog.trace("talk", "dictation \(AppLog.tag(take.source.memoScope)) interrupted (\(AppLog.scrub(why))): keeping \(heard.count) heard characters")
                 take.recorder.cancel()
                 close(take)
+                guard take.canDeliver else { return }
                 delivered += 1
                 heardHere += 1
                 lastWords = heard
@@ -478,6 +533,7 @@ import UIKit
         guard let take else { return }
         VoiceEvents.note("dictation cancelled: \(why)")
         AppLog.trace("talk", "dictation \(AppLog.tag(take.source.memoScope)) cancelled: \(AppLog.scrub(why))")
+        take.finishing?.cancel()
         take.recorder.cancel()
         close(take)
     }
@@ -492,13 +548,14 @@ import UIKit
     }
 
     private func postNotice(for take: Take, _ notice: MemoNotice) {
-        if let custom = take.onNotice { custom(notice) } else { onNotice(take.source.memoScope, notice) }
+        if let custom = take.onNotice { custom(notice) } else { onNotice(take.scope, notice) }
     }
 
     /// Always at the end: the lease, the background socket hold, the screen lock, the ticker and the take's file.
     private func close(_ take: Take) {
         guard self.take === take else { return }
         self.take = nil
+        take.finishing = nil
         stopTicker()
         levels = []
         levelSamples = 0
@@ -523,6 +580,7 @@ import UIKit
         let make = makeWords ?? { LiveWords.listen(hermes: GatewayWordsLink.forTake(client: source.voiceClient, profile: source.profile), onText: $0) }
         guard let listener = make({ [weak self, weak take] text in
             guard let self, let take, self.take === take, take.listener != nil else { return }
+            if take.phase == .transcribing && text.isEmpty { return }
             self.words = text
             NotificationCenter.default.post(name: Self.wordsChanged, object: self)
         }) else { return }

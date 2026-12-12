@@ -4,9 +4,8 @@ import SwiftUI
 /// The chat screen. An inverted table (row 0 = newest, at the bottom) with exact precomputed heights, a glass composer
 /// pinned to the keyboard layout guide, and a jump-to-latest button (docs/ARCHITECTURE.md "Feel rules", spec 06).
 ///
-/// Built before the push: `init` lays out the newest screenful synchronously so the first frame of the push already
-/// shows the chat. After the push, older rows are measured off the main thread; the table holds only the newest
-/// few screens (plus whatever the reader scrolls back to), so every update costs O(shown), not O(chat).
+/// Before the push, install cached or inexpensive rows and stable estimates for cold heavy content.
+/// The viewport queue corrects estimates around the reader; the utility fill handles hidden history.
 final class ChatViewController: UIViewController, UITableViewDataSource, UITableViewDelegate,
     UITableViewDataSourcePrefetching, ChatCellDelegate {
 
@@ -168,6 +167,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// dock: `promptQueueGap`). `syncDockGaps` keeps the three constants.
     private let progressCard = ChatProgressCard()
     private var progressStore: ChatProgressStore?
+    private var progressIsHeld = false
+    var taskProgressStore: ChatProgressStore? {
+        startProgressStoreIfNeeded()
+        return progressStore
+    }
     private var progressGap: NSLayoutConstraint!
     private var progressCollapsed: NSLayoutConstraint!
     /// [openclaw-look] The live approval, docked over the queue card on an OpenClaw gateway (App/Questions/ApprovalDockCard.swift).
@@ -413,7 +417,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     static let syncBuildMessages = 64
     static let chunkMessages = 120
     static let fillBatch = 64
-    private var deferredOpeningRow = false
 
     nonisolated static func openingMessageCount(_ messages: [ChatMessage], height: CGFloat) -> Int {
         let count = min(messages.count, min(64, max(24, Int(height / 24) + 4)))
@@ -436,7 +439,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     // MARK: Pending changes (one apply per delivery)
 
     private var pendingReset = false
-    /// A send's own apply: measure here, never on the layout queue (its bubble lands in the frame the field clears).
+    /// A send installs its row immediately; an expensive bubble may start with an estimated height.
     private var syncApply = false
     private var pendingTouched: [String] = []
     /// [drafts] The draft answers the rows were last built with (ChatViewController+Drafts.swift).
@@ -873,6 +876,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         return out
     }
 
+    private var retiredRestore = false
+    private var chatUnavailable: Bool { retiredRestore || (session as? LiveChatSession)?.chatGone == true }
+    private static let goneReason = "This chat is no longer on your gateway."
+
+    /// Lock before starting the pop: queued actions may outlive the transition.
+    func retireRestoredChat() {
+        retiredRestore = true
+        (session as? LiveChatSession)?.chatGone = true
+        composer.viewOnlyReason = Self.goneReason
+    }
+
     func input() -> ChatRowBuilder.Input {
         // [groups] A delivery from another bot draws as that bot's incoming bubble (docs/spec/3x-groups.md §7.12).
         var messages = session.messages
@@ -882,20 +896,23 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         #endif
         if !(session is ChatRoomSurface) {
             let roster = DeliveryRoster.seats
-            if let cached = resolvedCache,
-               cached.count == messages.count,
-               cached.rosterCount == roster.count,
+            if resolvedCache?.count == messages.count,
+               resolvedCache?.rosterCount == roster.count,
                let last = messages.last,
-               last.id == cached.lastId,
+               last.id == resolvedCache?.lastId,
                last.role == .assistant,
                last.isStreaming,
                last.error == nil,
                last.sender == nil {
                 // [perf] Streaming update to the active assistant message: none of DeliveryMessages, BotDMs,
                 // CronDeliveries, TimelineNotes or TurnErrors modify a live streaming assistant bubble or earlier rows.
+                // Mutate the cache directly; a local copy forces a transcript-wide
+                // copy-on-write on every delta even when no fill holds a snapshot.
                 resolvedCache?.messages[messages.count - 1] = last
-                messages = resolvedCache?.messages ?? messages
-                showsDeliveries = cached.found
+                if let cached = resolvedCache {
+                    messages = cached.messages
+                    showsDeliveries = cached.found
+                }
             } else {
                 let resolved = DeliveryMessages.resolve(messages, roster: roster)
                 messages = resolved.messages
@@ -924,7 +941,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         // action row under a reply that isn't finished (docs/spec/03-chat-history.md §4.8).
         let externalWorking = (session as? ChatExternalWork)?.externalWorking == true
         // [v0.23.6] Running Cron Inbox runs stay view-only while active, then unlock in place once finished.
-        if let live = session as? LiveChatSession, live.sessionSource == CronInboxAPI.sessionSource {
+        if chatUnavailable {
+            composer.viewOnlyReason = Self.goneReason
+        } else if let live = session as? LiveChatSession, live.sessionSource == CronInboxAPI.sessionSource {
             let stillActive = session.isRunning || externalWorking
             if live.openedAsRunningInbox && !stillActive && !messages.isEmpty {
                 live.openedAsRunningInbox = false
@@ -1034,58 +1053,149 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         return input
     }
 
-    /// Lays out the newest rows until they fill 1.5 screens, synchronously, and shows them; the rest wait hidden.
-    /// [perf] On a cold cache, uncached text past `initialMeasureBudget` stops it as soon as the screen itself is
-    /// covered (a chat whose newest replies are big code dumps would measure all of them before the push); the fill
-    /// measures the rest off the main thread after the push.
-    /// [mac-feel] `whole`: every row the model already shows is laid out too (a relayout that keeps the reading place
-    /// built the rows down to it: `relayoutEverything`).
+    /// A cold first row is subject to the same hard limit as the rest of the viewport.
+    /// Estimates live only in this controller, never in the shared layout cache.
     private func layoutInitialScreen(height: CGFloat, whole: Bool = false) {
-        var total: CGFloat = 0
-        var made: [RowLayout] = []
-        var uncachedCost = 0
         let all = model.allRows
-        let budget = height * 1.5
-        let started = CACurrentMediaTime()
-        deferredOpeningRow = false
+        var made: [RowLayout] = []
+        var total: CGFloat = 0
+        var cost = 0
+        let start = CACurrentMediaTime()
         let floor = whole ? model.shownCount : 0
-        while made.count < all.count
-                && (made.count < floor || total < budget || (made.count < 12 && uncachedCost < Self.initialMeasureBudget)) {
+        pendingLayouts = []
+        while made.count < all.count {
+            let overscan = pendingLayouts.isEmpty && (total < height * 1.5 || made.count < 12)
+            if made.count >= floor && (made.count >= 64 || (total >= height && !overscan)) { break }
             let row = all[made.count]
-            if TextLayout.cached(row, width: layoutWidth, style: style) == nil {
-                let cost = Self.measureCost(row)
-                uncachedCost += cost
-                if made.count >= floor {
-                    if cost > 64_000 {
-                        deferredOpeningRow = total < height
-                        break
-                    }
-                    if !made.isEmpty && total >= height &&
-                        (uncachedCost > Self.initialMeasureBudget || CACurrentMediaTime() - started > 0.008) { break }
+            let layout: RowLayout
+            if let hit = TextLayout.cached(row, width: layoutWidth, style: style) {
+                layout = hit
+            } else {
+                let next = cost + Self.measureCost(row)
+                if next <= Self.initialMeasureBudget && Self.lightweight(row) && CACurrentMediaTime() - start < 0.006 {
+                    cost = next
+                    layout = TextLayout.layout(row, width: layoutWidth, style: style, keep: true)
+                } else {
+                    pendingLayouts.insert(made.count)
+                    layout = Self.estimate(row)
                 }
             }
-            let l = TextLayout.layout(row, width: layoutWidth, style: style, keep: true)
-            made.append(l)
-            total += l.height
+            made.append(layout)
+            total += layout.height
+        }
+        if made.count < model.shownCount {
+            model.hide(keeping: made.count)
+            model.invalidateHiddenMeasurements()
         }
         model.reveal(made.count - model.shownCount)
         rows = Array(model.shown)
+        model.markShownSnapshot()
         layouts = made
-        // [perf] A cache hit offers nothing to the draw pool (only measuring does), so after a background trim the
-        // first screen's cells would build their TextKit on main during the push: build it on the warm queue now.
-        warm(rows: Array(made.indices))
-        if isViewLoaded { measureDeferredOpeningRow() }
+        warm(rows: Array(made.indices.prefix(64)))
     }
 
-    private func measureDeferredOpeningRow() {
-        guard deferredOpeningRow else { return }
-        deferredOpeningRow = false
-        model.reveal(1)
-        requestApply(urgent: true)
+    static let initialMeasureBudget = 4_800
+
+    private static func lightweight(_ row: ChatRow) -> Bool {
+        guard measureCost(row) < 1_200 else { return false }
+        switch row.kind {
+        case .bubble(let b):
+            return b.media.isEmpty && b.files.isEmpty && (!b.markdown ||
+                (!b.text.contains("```") && !b.text.contains("~~~") && !b.text.contains("|")))
+        case .day, .caption, .stoppedEarly, .waiting, .actions, .sendState: return true
+        default: return false
+        }
     }
 
-    /// Uncached text (in `measureCost` units) the opening screen measures synchronously past the visible height.
-    static let initialMeasureBudget = 24_000
+    private static func estimate(_ row: ChatRow) -> RowLayout {
+        let height: CGFloat = row.isBubble ? (measureCost(row) >= 1200 ? 180 : 72) : 48
+        return RowLayout(height: row.gapAbove + height, content: .pending)
+    }
+
+    private var pendingLayouts = IndexSet()
+    private var repairingLayouts = false
+
+    /// Nearest outstanding indices, without walking the gap left by previous batches.
+    nonisolated static func layoutBatch(_ pending: IndexSet, around center: Int, limit: Int) -> [Int] {
+        var left = pending.integerLessThan(center)
+        var right = pending.integerGreaterThanOrEqualTo(center)
+        var batch: [Int] = []
+        while batch.count < limit {
+            if let i = left, center - i <= (right.map { $0 - center } ?? Int.max) {
+                batch.append(i)
+                left = pending.integerLessThan(i)
+            } else if let i = right {
+                batch.append(i)
+                right = pending.integerGreaterThan(i)
+            } else { break }
+        }
+        return batch
+    }
+
+    /// Old geometry remains readable during a resize. Sample the current reading position
+    /// for every batch, not the position when the user started dragging the window.
+    private func repairLayouts() {
+        guard isViewLoaded, viewOnScreen, !repairingLayouts, !pendingLayouts.isEmpty else { return }
+        let center = following ? 0 : (readingPlace()?.index ?? tableView.indexPathsForVisibleRows?.max()?.row ?? 0)
+        let saving = PowerState.shared.isWarmOrSaving
+        let indices = Self.layoutBatch(pendingLayouts, around: center, limit: saving ? 12 : 96)
+        let width = layoutWidth, style = style, generation = fillGeneration
+        let work = UncheckedSendable(indices.map { ($0, rows[$0]) })
+        repairingLayouts = true
+        layoutQueue.async { [weak self] in
+            var ready: [(Int, RowLayout)] = []
+            let start = CACurrentMediaTime()
+            for (i, row) in work.value {
+                ready.append((i, TextLayout.layout(row, width: width, style: style, keep: abs(i - center) < 16)))
+                if CACurrentMediaTime() - start >= 0.008 { break }
+            }
+            let result = ready
+            DispatchQueue.main.async {
+                guard let self else { return }
+                defer {
+                    // Yield between batches, especially during an extended resize. A live delta
+                    // can use the layout queue before another history batch is submitted.
+                    if self.pendingLayouts.isEmpty { self.repairingLayouts = false }
+                    else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + (saving ? 0.04 : 0.008)) { [weak self] in
+                            self?.repairingLayouts = false
+                            self?.repairLayouts()
+                        }
+                    }
+                }
+                guard self.viewOnScreen, generation == self.fillGeneration, width == self.layoutWidth else { return }
+                let valid = result.filter { i, layout in
+                    self.pendingLayouts.contains(i) && self.rows.indices.contains(i) &&
+                        layout.key == TextLayoutKey(row: self.rows[i], width: width, category: self.style.category)
+                }
+                guard !valid.isEmpty else { return }
+                let place = self.readingPlace()
+                let anchor = self.captureAnchor()
+                let changedHeight = valid.contains { abs(self.layouts[$0.0].height - $0.1.height) > 0.01 }
+                UIView.performWithoutAnimation {
+                    let commit = {
+                        for (i, layout) in valid {
+                            self.layouts[i] = layout
+                            self.pendingLayouts.remove(i)
+                        }
+                    }
+                    if changedHeight { self.tableView.performBatchUpdates(commit) } else { commit() }
+                    self.reconfigure(valid.map { $0.0 })
+                    if !self.firstContentLogged { self.view.setNeedsLayout() }
+                    let reflowed = place.map { p in valid.contains { $0.0 == p.index } } ?? false
+                    if changedHeight || reflowed {
+                        if place.map(self.restore) != true && changedHeight { self.restore(anchor) }
+                        if ThemeTable.portalDesktop || self.portalTopSlack > 0 { self.updateInsets() }
+                        self.landOnReplyIfAsked()
+                    }
+                }
+                if let id = self.pendingFindRow, valid.contains(where: { self.rows[$0.0].id == id }) {
+                    self.scrollToPendingFind()
+                }
+                self.revealIfNeeded()
+            }
+        }
+    }
 
     // MARK: View
 
@@ -1266,11 +1376,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         // The model panel, left open from before the message, closes on its send (tester, 2026-11-06).
         composer.onSend = { [weak self] text in
+            // submit() clears before calling us. Preserve a draft if a shortcut or
+            // already queued tap races definitive deletion.
+            if let self, self.chatUnavailable {
+                if self.composer.text.isEmpty { self.composer.text = text }
+                return
+            }
             self?.menus?.closeModelPanel()
             self?.send(text)
         }
         composer.onStop = { [weak self] in
-            guard let self else { return }
+            guard let self, !self.chatUnavailable else { return }
             AppLog.trace("composer", "stop tapped \((self.logTag))")
             if let roomChrome = self.roomChrome { roomChrome.stop(); return }   // [groups] Stop All, with its alert
             self.session.stop()
@@ -1310,28 +1426,35 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         queueCard.isHidden = true
         queueCard.canSendNow = { [weak self] item in
-            guard let q = self?.session as? ChatQueueing else { return false }
+            guard self?.chatUnavailable == false, let q = self?.session as? ChatQueueing, !q.serverQueueHeld else { return false }
             return !q.isReplyRunning || q.canSteer(item.id)
         }
         queueCard.canDelete = { [weak self] item in (self?.session as? ChatQueueing)?.canDiscardQueued(item.id) == true }
         // A send from the card closes the model panel as the composer's Send does (the card sits above the panel).
         queueCard.onSendNow = { [weak self] id in
-            guard let q = self?.session as? ChatQueueing, !q.serverQueueHeld else { return }
+            guard self?.chatUnavailable == false, let q = self?.session as? ChatQueueing, !q.serverQueueHeld else { return }
             if q.isReplyRunning {
                 // Busy: only a steerable row, once (a second tap while the first is out must not become Stop and Send).
                 guard q.canSteer(id) else { return }
                 self?.menus?.closeModelPanel()
-                Task { @MainActor in _ = await q.steerQueued(id) }
+                Task { @MainActor [weak self] in
+                    guard self?.chatUnavailable == false else { return }
+                    _ = await q.steerQueued(id)
+                }
             } else {
                 self?.menus?.closeModelPanel()
                 q.sendQueuedNow(id)
             }
         }
-        queueCard.canSendInThread = { [weak self] _ in self?.threadsHost != nil }
+        queueCard.canSendInThread = { [weak self] _ in self?.chatUnavailable == false && self?.threadsHost != nil }
         queueCard.onSendInThread = { [weak self] id in
-            Task { @MainActor [weak self] in await self?.sendQueuedInThread(id) }
+            Task { @MainActor [weak self] in
+                guard self?.chatUnavailable == false else { return }
+                await self?.sendQueuedInThread(id)
+            }
         }
         queueCard.onStopAndSend = { [weak self] id in
+            guard self?.chatUnavailable == false else { return }
             self?.menus?.closeModelPanel()
             (self?.session as? ChatQueueing)?.sendQueuedNow(id)
         }
@@ -1629,7 +1752,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         tableView.reloadData()
         if lead != nil { installLead() }   // [tasks]
         attach()
-        measureDeferredOpeningRow()
+        repairLayouts()
         updatePlaceholder(animated: false)
         syncKeyboardGuideConstraints()
         ChatPerf.mark("chat.viewDidLoad.end")
@@ -1961,7 +2084,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 flush()
                 syncApply = false
             } else {
-                let pendingDiff = ChatRowDiff.make(old: rows, new: model.shown)
+                let pendingDiff = ChatRowDiff.make(old: rows, new: model.shown, unchangedSuffix: model.unchangedSuffix)
                 if !pendingDiff.isEmpty {
                     syncApply = true
                     requestApply(urgent: true)
@@ -2298,7 +2421,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             updateMacTranscriptClip()
             syncDockGaps()   // [openclaw-look] the box's rise changed: the cards above it follow
         }
-        if progressStore != nil, progressCard.held != progressHeld { DispatchQueue.main.async { [weak self] in self?.syncProgressHeld() } }
+        if progressStore != nil, progressIsHeld != progressHeld { DispatchQueue.main.async { [weak self] in self?.syncProgressHeld() } }
         if edgeHost.contentSize != edgeHost.bounds.size { edgeHost.contentSize = edgeHost.bounds.size }
         #if targetEnvironment(macCatalyst)
         keepHeaderTips()   // [Mac UI check 2026-11-13] V24
@@ -2320,6 +2443,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let safe = view.safeAreaInsets
         let tableHost: UIView = DeviceWord.isMac ? transcriptClipView : edgeHost
         let target = view.convert(view.bounds.inset(by: UIEdgeInsets(top: 0, left: safe.left, bottom: 0, right: safe.right)), to: tableHost)
+        // In an inverted table a taller viewport otherwise moves the reading line before
+        // the first width-correction batch even starts. Keep the old visual top through rotation.
+        let beforeResize = tableView.bounds.height != target.height ? readingPlace() : nil
         if tableView.bounds.size != target.size {
             tableView.bounds = CGRect(origin: tableView.bounds.origin, size: target.size)
         }
@@ -2368,7 +2494,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let was = layoutWidth
             layoutWidth = column.width
             relayoutEverything(reason: "column width changed \(Int(was.rounded())) → \(Int(column.width.rounded()))"
-                               + (view.window == nil ? ", off screen" : ""))
+                               + (view.window == nil ? ", off screen" : ""), widthOnly: true)
         }
         // Apply any composer/keyboard inset change before `activity.layoutChanged()` adjusts the shelf cap:
         // `activity.layoutChanged()` sets `shelfChanging = true` while re-entering layout, which must only hold rows
@@ -2376,6 +2502,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         updateInsets()
         activity.layoutChanged()         // [activity] an opened card's cap follows the keyboard in this same pass
         updateInsets()
+        if let beforeResize { _ = restore(beforeResize) }
+        repairLayouts()   // first pass now knows the actual column width
         updateBottomEdge()
         if promptDock != nil { updateJumpButton() }   // [questions] a dock that grew may leave it no room
         voice.layout()   // VOICE: the recorder's circle rides the keyboard
@@ -2386,7 +2514,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         if !placeholder.isHidden { updatePlaceholderFrame() }
         roomChrome?.layoutEmpty(in: transcriptRoom)   // [groups] the empty room keeps to the same room, above the keys
         if lead != nil { layoutLead() }   // [tasks]
-        if !firstContentLogged && !tableView.visibleCells.isEmpty {
+        if !firstContentLogged && tableView.visibleCells.contains(where: { !$0.contentView.isHidden }) {
             firstContentLogged = true
             ChatPerf.firstContentLaidOut()
         }
@@ -2421,6 +2549,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         claimLandsNext()   // [notify] a kept screen, shown again for a tapped alert
         applyChatColour()   // [bot-colour] the face may have changed while this chat was covered
         viewOnScreen = true
+        repairLayouts()
         (session as? LiveChatSession)?.covered = false   // [784] uncovered: read again
         if attached { activity.setAttached(true) }     // [activity] uncovered by a pop: this chat's polls run again
         if deferredApplyWhileHidden {
@@ -3248,14 +3377,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     /// Something else is up over the message box (a question or an approval in the dock, the reply or edit banner, a
     /// memo recording):
-    /// Task progress keeps to its one line, as drawn on the mockup's three iPhones.
+    /// leave the space above the composer to that interaction until it finishes.
     private var progressHeld: Bool {
         promptDock != nil || composer.editBanner != nil || composer.replyBanner != nil || composer.recorderContent != nil || approvalCard.hasContent
     }
 
     private func syncProgressHeld() {
-        guard progressCard.held != progressHeld else { return }
-        progressCard.held = progressHeld
+        guard progressIsHeld != progressHeld else { return }
+        updateProgressCard()
     }
 
     // MARK: The live approval [openclaw-look]
@@ -3282,8 +3411,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         view.addSubview(approvalCard)
     }
 
-    /// The approval that waits now (nil: none). The card comes in over the queue card, Task progress folds to its
-    /// line, and the transcript's bottom follows; answered, it goes and its one line stays in the chat.
+    /// The approval takes priority over the progress pill. Once answered, it stays in the transcript.
     func setLiveApproval(_ row: ApprovalCardRow?) {
         guard isViewLoaded, approvalCollapsed != nil else { return }
         let changed = approvalCard.update(row)
@@ -3319,20 +3447,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private func installProgressCard() {
         progressCard.isHidden = true
-        progressCard.onRefresh = { [weak self] in
-            guard let store = self?.progressStore else { return }
-            Task { @MainActor in await store.refresh() }
-        }
-        progressCard.onDismiss = { [weak self] in self?.progressStore?.dismiss() }
-        // Opened or folded: the card grows or shrinks in place; the queue card above it and the insets follow.
-        progressCard.onResize = { [weak self] in
-            guard let self else { return }
-            let apply = { self.view.layoutIfNeeded() }
-            if self.view.window != nil && !HQMotion.reduced {
-                UIView.animate(withDuration: HQMotion.pane, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply) { _ in self.updateInsets() }   // motion-ok: off under Reduce Motion
-            } else {
-                apply(); self.updateInsets()
-            }
+        progressCard.onOpen = { [weak self] in
+            guard let self, let store = self.progressStore,
+                  store.shownCard != nil, self.presentedViewController == nil else { return }
+            Haptics.play(.selection)
+            self.present(ChatProgressDetails.make(store: store), animated: true)
         }
         view.addSubview(progressCard)
     }
@@ -3340,27 +3459,30 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// Starts reading the chat's progress card once the chat has its session key. Only an OpenClaw gateway keeps one:
     /// a Hermes chat never makes the store, so its card stays away.
     private func startProgressStoreIfNeeded() {
-        guard progressStore == nil, let live = session as? LiveChatSession else { return }
+        guard let live = session as? LiveChatSession else { return }
         var wanted = live.client.account.isOpenClaw
         #if DEBUG
         if ChatProgressStore.debugOn { wanted = true }
         #endif
-        guard wanted, let key = live.storedSessionId ?? live.runtimeSessionId, !key.isEmpty else { return }
+        guard wanted else { return }
+        let key = live.storedSessionId ?? live.runtimeSessionId
+        guard progressStore?.sessionKey != key else { return }
+        progressStore?.stop()
+        progressStore = nil
+        guard let key, !key.isEmpty else { return }
         let store = ChatProgressStore(client: live.client, sessionKey: key, agentId: live.profileParam)
         store.onChange = { [weak self] in self?.updateProgressCard() }
-        store.onError = { [weak self] words in self?.showNotice(words) }
         progressStore = store
         store.start()
     }
 
     private func updateProgressCard() {
-        guard isViewLoaded else { return }
-        startProgressStoreIfNeeded()
-        let store = progressStore
-        let changed = progressCard.update(store?.shownCard, refreshing: store?.refreshing ?? false, canRefresh: store?.canRefresh ?? false)
-        let show = progressCard.hasContent
-        guard changed || show == progressCard.isHidden else { return }
-        progressCard.held = progressHeld
+        guard isViewLoaded, progressCollapsed != nil else { return }
+        let store = taskProgressStore
+        progressIsHeld = progressHeld
+        let visible = DeviceWord.isMac || progressIsHeld ? nil : store?.shownCard
+        guard progressCard.update(visible) else { return }
+        let show = visible != nil
         let animate = view.window != nil && !HQMotion.reduced && UIView.areAnimationsEnabled
         if show && progressCard.isHidden { progressCard.alpha = 0; progressCard.isHidden = false }
         progressCollapsed.isActive = !show
@@ -3738,7 +3860,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         #if DEBUG
-        noteFirstCell()
+        if layouts[indexPath.row].key != nil { noteFirstCell() }
         #endif
         let row = rows[indexPath.row]
         var reuse: String
@@ -3758,7 +3880,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         if case .activity(let kind) = row.kind { reuse = ActivityCells.reuse(for: kind) }    // [activity]
         let cell = tableView.dequeueReusableCell(withIdentifier: reuse, for: indexPath)
-        if cell.alpha < 1 { cell.alpha = 1 }      // a cell hidden as its row was deleted (`apply`)
+        if cell.alpha < 1 { cell.alpha = 1 }
+        let pending = layouts[indexPath.row].key == nil
+        cell.contentView.isHidden = pending
+        cell.accessibilityElementsHidden = pending
+        cell.isUserInteractionEnabled = !pending
+        if pending {
+            (cell as? ChatBaseCell)?.rowId = row.id
+            return cell
+        }
         if let chat = cell as? ChatBaseCell {
             chat.delegate = self
             chat.configure(row, layout: layouts[indexPath.row])
@@ -4103,6 +4233,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     private func applyState() {
+        if chatUnavailable { composer.viewOnlyReason = Self.goneReason }
         let wasRunning = composer.isRunning && roomChrome == nil
         // An ordinary send can wait while a prompt is open or Hermes has paused the queue. Steer cannot.
         composer.offersAuto = session is LiveChatSession && !isOpenClawChat
@@ -4373,6 +4504,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.throttledApply = nil
+                guard self.viewOnScreen else { self.deferredApplyWhileHidden = true; return }
                 if self.pendingReset || !self.pendingTouched.isEmpty || self.pendingNewest { self.flush(force: true) }
                 else { self.requestApply(urgent: true) }
             }
@@ -4381,11 +4513,18 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         throttledApply = timer
     }
 
+    static func streamEdge(from old: ChatRow?, to row: ChatRow, visible: Bool) -> Bool {
+        guard visible, case .bubble(let b) = row.kind, !b.mine else { return false }
+        if let old, old.id == row.id, case .bubble(let before) = old.kind {
+            if before.streaming && !b.streaming { return true }
+            if !before.text.isEmpty { return false }
+        }
+        return b.streaming && !b.text.isEmpty
+    }
+
     private func requestApply(urgent: Bool = false) {
         guard isViewLoaded else {
-            // Before the view exists (changes between init and viewDidLoad): just take the rows.
-            rows = Array(model.shown)
-            layouts = rows.map { TextLayout.layout($0, width: layoutWidth, style: style, keep: true) }
+            layoutInitialScreen(height: TextLayout.screenHeight)
             return
         }
         if !viewOnScreen && didAppear && !syncApply {
@@ -4393,7 +4532,31 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             return
         }
         if layoutInFlight { return }   // the measure in flight applies when it lands
+        let target = model.shown
+        // Keep the deep-history throttle ahead of the O(shown) diff. A visible row
+        // matching the live tail is the only exception when not following.
+        let visiblePaths = tableView.indexPathsForVisibleRows ?? []
         if !urgent && !following && rows.count > Self.heavyTableRows {
+            let wait = lastApplyTime + 0.2 - CACurrentMediaTime()
+            if wait > 0 && !visiblePaths.contains(where: { path in
+                rows.indices.contains(path.row) && target.prefix(8).contains { $0.id == rows[path.row].id }
+            }) {
+                scheduleThrottledApply(after: wait)
+                return
+            }
+        }
+        let d = ChatRowDiff.make(old: rows, new: target, unchangedSuffix: model.unchangedSuffix)
+        guard !d.isEmpty else { model.markShownSnapshot(); return }
+        let edge = viewOnScreen && (d.inserts + d.changed).contains { i in
+            guard case .bubble(let b) = target[i].kind, !b.mine else { return false }
+            let old = i < d.front ? i : rows.count - (target.count - i)
+            let index = rows.indices.contains(old) && rows[old].id == target[i].id ? old :
+                visiblePaths.first(where: { rows.indices.contains($0.row) && rows[$0.row].id == target[i].id })?.row
+            let visible = index.map { visiblePaths.contains(IndexPath(row: $0, section: 0)) }
+                ?? (following && i <= (visiblePaths.max()?.row ?? 0) + 1)
+            return Self.streamEdge(from: index.map { rows[$0] }, to: target[i], visible: visible)
+        }
+        if !urgent && !edge && !following && rows.count > Self.heavyTableRows {
             let wait = lastApplyTime + 0.2 - CACurrentMediaTime()
             if wait > 0 {
                 scheduleThrottledApply(after: wait)
@@ -4404,9 +4567,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         throttledApply = nil
         // [perf] The rows this round shows, kept as they are now: a measure off-main applies exactly what it measured
         // when it lands, even if the reply has moved on since (it would otherwise start over on every delta).
-        let target = model.shown
-        let d = ChatRowDiff.make(old: rows, new: target)
-        guard !d.isEmpty else { return }
         var missing: [ChatRow] = []
         var cost = 0
         for i in d.inserts + d.changed {
@@ -4416,7 +4576,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 cost += Self.measureCost(row)
             }
         }
-        if !urgent && !syncApply && session.isRunning && !missing.isEmpty {
+        if !urgent && !edge && !syncApply && session.isRunning && !missing.isEmpty {
             let interval = Self.streamApplyInterval(cost: cost, warmOrSaving: PowerState.shared.isWarmOrSaving)
             let wait = lastApplyTime + interval - CACurrentMediaTime()
             if wait > 0 {
@@ -4424,27 +4584,30 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 return
             }
         }
-        if missing.isEmpty || (cost < 1200 && missing.count <= 4) || (syncApply && (!rows.isEmpty || cost <= 64_000)) {
+        // From here on every path submits this snapshot. Later deltas track their
+        // own dirty prefix relative to it, including while the measure is in flight.
+        let previousSuffix = model.unchangedSuffix
+        model.markShownSnapshot()
+        if missing.isEmpty || (cost < 1200 && missing.count <= 4 && missing.allSatisfy({ Self.lightweight($0) })) {
             for row in missing { _ = TextLayout.layout(row, width: layoutWidth, style: style, keep: true) }
             apply(d, shown: target)
             return
         }
+        // A reset or synchronous send must not wait for every cold row. Install estimates
+        // and let the viewport queue correct them in order of proximity to the reader.
+        if missing.count > 4 || syncApply || rows.isEmpty {
+            apply(d, shown: target)
+            return
+        }
         layoutInFlight = true
-        // Retain only the visible rows while layout runs, not the slice's full history buffer.
-        let width = layoutWidth, style = style, box = UncheckedSendable(missing), measured = UncheckedSendable(Array(target)[...])
+        let width = layoutWidth, style = style, box = UncheckedSendable(missing)
+        // Don't retain an ArraySlice of the transcript: it would force a copy on
+        // every overlapping delta. No other row apply runs while layoutInFlight.
+        let end = max(target.count - d.back, (d.changed.max() ?? -1) + 1)
+        let measured = UncheckedSendable(Array(target.prefix(end)))
         let generation = fillGeneration
         layoutQueue.async { [weak self] in
-            let rowsToMeasure = box.value
-            if rowsToMeasure.count > 64 {
-                // Many rows at once (a reset): two workers, not every core.
-                let half = rowsToMeasure.count / 2
-                DispatchQueue.concurrentPerform(iterations: 2) { part in
-                    let slice = part == 0 ? rowsToMeasure[..<half] : rowsToMeasure[half...]
-                    for row in slice { _ = TextLayout.layout(row, width: width, style: style) }
-                }
-            } else {
-                for row in rowsToMeasure { _ = TextLayout.layout(row, width: width, style: style, keep: true) }
-            }
+            for row in box.value { _ = TextLayout.layout(row, width: width, style: style, keep: true) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.layoutInFlight = false
@@ -4452,8 +4615,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 // with the model (and measures again if the reply grew meanwhile). After a reset or relayout the
                 // snapshot is stale: skip it.
                 if generation == self.fillGeneration {
-                    let d = ChatRowDiff.make(old: self.rows, new: measured.value)
-                    if !d.isEmpty { self.apply(d, shown: measured.value) }
+                    self.apply(d, shown: measured.value[...])
+                } else {
+                    self.model.invalidateSnapshot(keepingAtMost: previousSuffix)
                 }
                 if self.pendingReset || !self.pendingTouched.isEmpty || self.pendingNewest {
                     self.scheduleFlush()
@@ -4477,7 +4641,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     private func layoutFor(_ index: Int, in shown: ArraySlice<ChatRow>) -> RowLayout {
-        TextLayout.layout(shown[index], width: layoutWidth, style: style, keep: true)
+        let row = shown[index]
+        // Even a measured snapshot can have been evicted by a trim or a newer stream slot.
+        if let hit = TextLayout.cached(row, width: layoutWidth, style: style) {
+            pendingLayouts.remove(index)
+            return hit
+        }
+        pendingLayouts.insert(index)
+        return Self.estimate(row)
     }
 
     /// Updates the cells of rows that changed in place. `reconfigureRows` also reaches cells the table prepared
@@ -4495,6 +4666,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// `shown`: the rows `d` was made against (`model.shown` then); every row and layout here comes from it.
     private func apply(_ d: ChatRowDiff, shown: ArraySlice<ChatRow>) {
         if d.isEmpty { return }
+        defer { repairLayouts() }
         let span = MainTrail.begin("chat.apply")          // [diagnostics] build 292
         defer {
             MainTrail.end(span)
@@ -4512,12 +4684,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         #endif
         let oldCount = rows.count
-        let targetCount = shown.count
+        // An async snapshot contains only the prefix referenced by this diff.
+        let targetCount = oldCount + d.inserts.count - d.deletes.count
         // UIKit validates index paths against its own last snapshot, not the data source. After a
         // reconnect those differed in build 1169 (38 vs 13). No indexed update is safe in that case.
         let tableCount = tableView.numberOfSections == 1 ? tableView.numberOfRows(inSection: 0) : nil
         let staleTable = tableCount != oldCount
 
+        let reading = staleTable ? nil : readingPlace()
         // Rows that changed in place and kept their heights need no table update at all: only their cells.
         if !staleTable && d.inserts.isEmpty && d.deletes.isEmpty && oldCount == targetCount && d.front + d.back >= oldCount {
             var fresh: [(Int, RowLayout)] = []
@@ -4529,7 +4703,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             }
             if keepsHeights {
                 for (i, l) in fresh { rows[i] = shown[i]; layouts[i] = l }
-                UIView.performWithoutAnimation { reconfigure(d.changed) }
+                UIView.performWithoutAnimation {
+                    reconfigure(d.changed)
+                    if let reading, d.changed.contains(reading.index) { _ = restore(reading) }
+                }
                 if Self.traceRows { print("[Rows] reconfigure chg=\(d.changed)") }
                 AppLog.trace("chatui", "apply \(logTag): 0 inserted, 0 removed, \(d.changed.count) updated, cells only (heights unchanged)")
                 return
@@ -4564,9 +4741,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         var oldIndexById: [String: Int] = [:]
         for i in windowOld { oldIndexById[rows[i].id] = i }
         let changedSet = Set(d.changed)
+        let pendingWindow = pendingLayouts.intersection(IndexSet(integersIn: windowOld))
+        ChatRowDiff.splicePending(&pendingLayouts, replacing: windowOld, withCount: windowNew.count)
         for i in windowNew {
             if let oi = oldIndexById[shown[i].id], !changedSet.contains(i) {
                 windowLayouts.append(layouts[oi])
+                if pendingWindow.contains(oi) { pendingLayouts.insert(i) }
             } else {
                 windowLayouts.append(layoutFor(i, in: shown))
             }
@@ -4624,7 +4804,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 reconfigure(d.changed)
                 arrived = d.inserts
             }
-            growth = restore(anchor, carry: glideCarry)
+            if let reading, reading.text != nil, !holdingAnchor, restore(reading) {
+                growth = 0
+            } else {
+                growth = restore(anchor, carry: glideCarry)
+            }
             if ThemeTable.portalDesktop || portalTopSlack > 0 { updateInsets() }
             landOnReplyIfAsked()   // [notify] a reply's alert: its top, as the rows come
         }
@@ -5441,7 +5625,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     func debugRelayout() { relayoutEverything(reason: "debug") }
     #endif
 
-    private func relayoutEverything(reason: String) {
+    private func relayoutEverything(reason: String, widthOnly: Bool = false) {
         #if DEBUG
         Self.debugRelayouts += 1
         #endif
@@ -5452,9 +5636,19 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         fillGeneration += 1
         let height = view.bounds.height > 0 ? view.bounds.height : 874
         TextLayout.screenHeight = view.window?.bounds.height ?? TextLayout.screenHeight   // [m9/ipad] the window's, not the screen's
+        if widthOnly {
+            // Width doesn't change row identities. Keep the existing table and its exact
+            // heights as estimates instead of rebuilding down to a distant reading place.
+            model.invalidateHiddenMeasurements()
+            pendingLayouts = IndexSet(rows.indices)
+            repairLayouts()
+            startFill()
+            return
+        }
         model.rebuildAll(input(), syncMessages: Self.openingMessageCount(session.messages, height: height), oldestShown: place?.messageId)
         layoutInitialScreen(height: height, whole: place != nil)
         UIView.performWithoutAnimation { tableView.reloadData(); tableView.layoutIfNeeded() }
+        repairLayouts()
         let kept = place.map(restore) ?? false
         if !kept {
             following = true
@@ -5470,47 +5664,90 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private struct ReadingPlace {
         let rowId: String
         let messageId: String
+        let index: Int
         let fraction: CGFloat
+        let text: ReadingLine?
     }
 
-    /// Rows and text a relayout lays out at once to keep the reading place; deeper in than this it goes to the newest
-    /// message as before (laying out more would stall the window).
-    private static let readingPlaceRows = 800
-    private static let readingPlaceCost = 400_000
+    /// Use the measured line map, not TextKit's opportunistic draw pool. A table's
+    /// padding belongs to its row, and a code header belongs to the block itself.
+    struct ReadingLine {
+        let block: Int
+        enum Point {
+            case line(piece: Int, character: Int)
+            case tableRow(Int)
+            case blockTop
+        }
+        let point: Point
+        let offset: CGFloat
 
-    /// A window attaching, rotating or resizing can change the column width after a reader has already
-    /// scrolled. Preserve the visible line on every platform within the synchronous layout budget.
+        static func capture(_ layout: RowLayout, y: CGFloat) -> ReadingLine? {
+            guard case .bubble(let bubble) = layout.content else { return nil }
+            for (i, block) in bubble.blocks.enumerated() {
+                let inside = y - bubble.frame.minY - block.frame.minY
+                guard inside >= 0, inside < block.frame.height else { continue }
+                let local = inside - block.textFrame.minY
+                if local >= 0, local < block.textFrame.height {
+                    for (j, piece) in block.pieces.enumerated() where piece.frame.minY <= local && local < piece.frame.maxY {
+                        let dy = local - piece.frame.minY
+                        if let line = piece.lines.last(where: { $0.y <= dy }) ?? piece.lines.first {
+                            return ReadingLine(block: i, point: .line(piece: j, character: line.character), offset: dy - line.y)
+                        }
+                    }
+                    if let grid = block.grid, let row = grid.rows.lastIndex(where: { $0 <= local }) {
+                        return ReadingLine(block: i, point: .tableRow(row), offset: local - grid.rows[row])
+                    }
+                }
+                return ReadingLine(block: i, point: .blockTop, offset: inside)
+            }
+            return nil
+        }
+
+        func position(in layout: RowLayout) -> CGFloat? {
+            guard case .bubble(let bubble) = layout.content, bubble.blocks.indices.contains(block) else { return nil }
+            let placed = bubble.blocks[block]
+            let top = bubble.frame.minY + placed.frame.minY
+            switch point {
+            case .blockTop: return top + min(offset, placed.frame.height)
+            case .tableRow(let row):
+                guard let grid = placed.grid, grid.rows.indices.contains(row) else { return nil }
+                return top + placed.textFrame.minY + grid.rows[row] + offset
+            case .line(let piece, let character):
+                guard placed.pieces.indices.contains(piece) else { return nil }
+                let part = placed.pieces[piece]
+                guard let line = part.lines.last(where: { $0.character <= character }) else { return nil }
+                return top + placed.textFrame.minY + min(placed.textFrame.height, part.frame.minY + line.y + offset)
+            }
+        }
+    }
+
+    /// Both iPad and Mac can be deep in history. Capturing the anchor must never scan the prefix.
     private func readingPlace() -> ReadingPlace? {
         guard !following, !isAtBottom, isViewLoaded, tableView.window != nil, tableView.bounds.height > 0, !rows.isEmpty else { return nil }
         // The table is inverted: its far end is the top of the screen.
         let line = tableView.contentOffset.y + tableView.bounds.height - topInset
         let under = tableView.indexPathForRow(at: CGPoint(x: tableView.bounds.midX, y: line - 1))
-        guard let path = under ?? tableView.indexPathsForVisibleRows?.max(), path.row < rows.count,
-              path.row < Self.readingPlaceRows else { return nil }
-        var cost = 0
-        for row in rows[...path.row] {
-            cost += Self.measureCost(row)
-            if cost > Self.readingPlaceCost { return nil }
-        }
+        guard let path = under ?? tableView.indexPathsForVisibleRows?.max(), path.row < rows.count else { return nil }
         let rect = tableView.rectForRow(at: path)
         let fraction = rect.height > 0 ? min(1, max(0, (line - rect.minY) / rect.height)) : 1
-        return ReadingPlace(rowId: rows[path.row].id, messageId: rows[path.row].messageId, fraction: fraction)
+        let text = ReadingLine.capture(layouts[path.row], y: rect.maxY - line)
+        return ReadingPlace(rowId: rows[path.row].id, messageId: rows[path.row].messageId,
+                            index: path.row, fraction: fraction, text: text)
     }
 
     /// Puts the same line of the same row back under the top of the room. False when the row is gone or the place
     /// comes out at the newest end: the caller follows the newest message.
     private func restore(_ place: ReadingPlace) -> Bool {
-        guard let index = rows.firstIndex(where: { $0.id == place.rowId }) else { return false }
+        guard let index = findRow(place.rowId, near: place.index) else { return false }
         let rect = tableView.rectForRow(at: IndexPath(row: index, section: 0))
-        let target = rect.minY + place.fraction * rect.height - tableView.bounds.height + topInset
+        let line = place.text?.position(in: layouts[index]).map { rect.maxY - $0 } ?? (rect.minY + place.fraction * rect.height)
+        let target = line - tableView.bounds.height + topInset
         let maxOffset = max(minOffset, tableView.contentSize.height + topInset - tableView.bounds.height)
         guard target > minOffset + 2 else { return false }
         following = false
         tableView.contentOffset.y = min(maxOffset, target)
-        tableView.layoutIfNeeded()
         updateJumpButton()
         updateBottomEdge()
-        revealIfNeeded()
         return true
     }
 
@@ -6041,7 +6278,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// sent or queued.
     @discardableResult
     func sendFromCard(_ text: String, display: String, engage: Bool = true, holding rowId: String? = nil) -> Bool {
-        if composer.viewOnlyReason != nil { return false }
+        if chatUnavailable || composer.viewOnlyReason != nil { return false }
         if let roomChrome, roomChrome.refuses(text) { return false }
         let shouldScroll = !Self.cardSendHolds(rowId: rowId, atBottom: isAtBottom)
         if !shouldScroll, let rowId { holdRowIfNeeded(rowId) }
@@ -6075,7 +6312,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     private func send(_ text: String) {
-        if composer.viewOnlyReason != nil { return }
+        if chatUnavailable || composer.viewOnlyReason != nil { return }
         // [groups] A room refuses slash commands and a send with no member to take it (the words go back to the field).
         if let roomChrome, roomChrome.refuses(text) { return }
         // MENUS: Edit's resend (the message is sent again as typed, truncating the chat before it).
@@ -7281,7 +7518,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 return
             }
         }
-        pendingFindRow = nil
+        // Move to the estimate so the layout queue prioritizes this row. Refine the exact
+        // occurrence, including any expansion, when that measurement reaches the table.
+        if !pendingLayouts.contains(index) { pendingFindRow = nil }
         leadPinEnded = true   // [tasks]
         stopGlide()
         stopStreamGlide()
@@ -7591,6 +7830,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     #if DEBUG
     /// Tests: the layouts of the rows the table holds.
     var debugLayouts: [RowLayout] { layouts }
+    var debugLayoutCorrectionPending: Bool { repairingLayouts || !pendingLayouts.isEmpty }
 
     /// Tests: holds the layout queue until the returned closure runs, so a measure lands after newer deltas.
     func debugHoldLayoutQueue() -> () -> Void {

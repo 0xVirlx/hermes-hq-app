@@ -86,19 +86,26 @@ final class ThemePickerTests: XCTestCase {
         let look = app.buttons["theme.desktopLook.desktop"]
         XCTAssertTrue(look.waitForExistence(timeout: 12))
         XCTAssertEqual(look.label, "OpenClaw Look")
-        XCTAssertFalse(app.switches["theme.backgroundLines"].exists)
+        XCTAssertFalse(app.buttons["theme.backgroundLines"].exists)
         look.tap()
         XCTAssertTrue(look.wait(for: \.isSelected, toEqual: true, timeout: 5))
-        let lines = app.hqAppearance(app.switches["theme.backgroundLines"])
-        XCTAssertTrue(lines.isHittable)
-        let before = lines.value as? String
-        let inner = lines.switches.firstMatch
-        if inner.exists {
-            inner.tap()
-        } else {
-            lines.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        }
-        XCTAssertEqual(lines.value as? String, before == "1" ? "0" : "1")
+        let lines = app.hqAppearance(app.buttons["theme.backgroundLines"])
+        let plain = app.buttons["theme.backgroundPlain"]
+        XCTAssertTrue(lines.isHittable && plain.isHittable)
+        XCTAssertTrue(lines.isSelected)
+        plain.tap()
+        XCTAssertTrue(plain.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(lines.isSelected)
+        app.terminate()
+
+        let again = open("openclaw", look: true, scale: 150, reset: false, appearance: true)
+        let saved = again.hqAppearance(again.buttons["theme.backgroundPlain"])
+        XCTAssertTrue(saved.isSelected)
+        let restore = again.buttons["theme.backgroundLines"]
+        XCTAssertTrue(restore.isHittable)
+        restore.tap()
+        XCTAssertTrue(restore.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertFalse(saved.isSelected)
     }
 
     /// Set TEST_RUNNER_HQN_OC_URL to the loopback OpenClaw fixture with --pages.

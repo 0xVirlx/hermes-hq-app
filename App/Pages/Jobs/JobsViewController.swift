@@ -39,9 +39,9 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
     private var sections: [(JobWords.Section, [String])] = []
     private var query = ""
     private var completedOpen = false
-    private lazy var skeleton = HQDelayedShow(after: HQMotion.loadingRevealDelay, while: { [weak self] in self.map { !$0.store.hasList && $0.store.loading } ?? false },
+    private lazy var skeleton = HQDelayedShow(after: RosterStateCopy.indicatorAfter, while: { [weak self] in self.map { !$0.store.hasList && $0.store.loading } ?? false },
                                               onShow: { [weak self] in self?.reload(animated: false) })
-    /// UX study #206: the skeleton still up after 15 s says the gateway is slow, with Try Again.
+    /// UX study #206: a stalled first load says the gateway is slow, with Try Again.
     private let slowClock = SlowLoadClock()
     private var minuteTimer: Timer?
     private var notices: PageNoticeHost!
@@ -50,7 +50,7 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
     private var searchCapsule: PageBarCapsule?
     private var scopeObserver: UUID?
     private var observing = false
-    private var refreshStarted: Date?
+    private let pull = ListPullCycle()
     // [jobs] New Job (docs/spec/3x-jobs.md §4.5) and the blueprints the list offers.
     private lazy var addItem: UIBarButtonItem = {
         // A symbol image, not `systemItem: .add`: the Desktop Look's quiet grey glyph needs an image to work on (#124).
@@ -267,7 +267,7 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
             cell.backgroundConfiguration = .clear()
         }
         let skeletonCell = UICollectionView.CellRegistration<SoftCardListCell, Int> { cell, _, _ in
-            cell.contentConfiguration = UIHostingConfiguration { PageSkeletonRow() }.hqMargins().margins(.all, 0)
+            cell.contentConfiguration = UIHostingConfiguration { ProgressView().padding().accessibilityLabel("Loading") }.hqMargins().margins(.all, 0)
             cell.backgroundConfiguration = .clear()
         }
         let slowCell = UICollectionView.CellRegistration<SoftCardListCell, Item> { [weak self] cell, _, _ in
@@ -379,11 +379,9 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
         if !store.hasList && store.loading && skeleton.isShown {
             snapshot.appendSections([.skeleton])
-            // UX study #206: after 15 s the slow line stands over a shorter skeleton (MoreSkeleton's).
-            if slowClock.slow { snapshot.appendItems([.slow], toSection: .skeleton) }
-            snapshot.appendItems((0..<(slowClock.slow ? RosterStateCopy.slowSkeletonRows : 8)).map { .skeleton($0) }, toSection: .skeleton)
+            snapshot.appendItems([slowClock.slow ? .slow : .skeleton(0)], toSection: .skeleton)
         }
-        slowClock.update(loading: !store.hasList && store.loading && skeleton.isShown)
+        slowClock.update(loading: !store.hasList && store.loading)
         let open = completedOpen || !words.isEmpty
         for (section, keys) in sections {
             snapshot.appendSections([.group(section)])
@@ -441,13 +439,6 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
             if navigationItem.rightBarButtonItems ?? [] != items { navigationItem.rightBarButtonItems = items }
         }
         skeleton.update(waiting: !store.hasList && store.loading)
-        if let started = refreshStarted, !store.loading {
-            let wait = max(0, 0.5 - Date().timeIntervalSince(started))
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                self?.refreshStarted = nil
-                self?.collectionView.refreshControl?.endRefreshing()
-            }
-        }
     }
 
     /// Section headers carry counts (and Completed's Hide): a snapshot never reconfigures them, so they are set again.
@@ -561,12 +552,11 @@ final class JobsViewController: UIViewController, UICollectionViewDelegate, UISe
     }
 
     private func pulledToRefresh() {
-        refreshStarted = Date()
-        Task { await store.refresh() }
-        refreshInbox()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            self?.refreshStarted = nil
-            self?.collectionView.refreshControl?.endRefreshing()
+        let inbox = ensureInboxStore(), profile = currentInboxProfile()
+        pull.refresh(collectionView) { [store] in
+            await store.refresh()
+        } companion: {
+            await inbox?.refresh(profile: profile)
         }
     }
 

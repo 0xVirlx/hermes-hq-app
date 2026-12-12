@@ -290,6 +290,8 @@ final class BotStore {
     @ObservationIgnored private var statesTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var slimTask: Task<Void, Never>?
+    /// One speculative registry hit per slim roster, never one per cell or redraw.
+    @ObservationIgnored private var visibleLookup: Task<Void, Never>?
     @ObservationIgnored private var fullTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// Bumped by every start/stop and by each new load or full read: a task's completion only touches the store's
@@ -362,6 +364,8 @@ final class BotStore {
         lifecycle &+= 1
         fullToken &+= 1
         for task in [eventsTask, statesTask, loadTask, slimTask, fullTask, pollTask, readLearnTask, readSweepTask, botSaidFlushTask] { task?.cancel() }
+        visibleLookup?.cancel()
+        visibleLookup = nil
         eventsTask = nil; statesTask = nil; loadTask = nil; slimTask = nil; fullTask = nil; pollTask = nil
         readLearnTask = nil; readSweepTask = nil; botSaidFlushTask = nil; readLearnQueue = []       // [read-sync]
         changeThrottle?.cancel()
@@ -1014,6 +1018,29 @@ final class BotStore {
         await Self.wait(for: slim, atMost: timing.slimWait)
     }
 
+    /// The full roster still yields to chat. Ask only for the first missing visible
+    /// Bot Chat; absence here is never authority to create a session.
+    func prioritizeVisibleDetails(_ ids: [String]) {
+        guard started, appActive, listVisible, phase == .slim, visibleLookup == nil, !client.isGatewayDown,
+              let name = ids.first(where: { id in
+                  guard let profile = profile(named: id), mintedChats[id] == nil else { return false }
+                  return profile.canonicalSession == nil
+              }) else { return }
+        let generation = lifecycle, client = self.client, timeout = min(timing.lookupTimeout, .seconds(3))
+        visibleLookup = Task { [weak self] in
+            guard self?.listVisible == true, self?.appActive == true, !Task.isCancelled,
+                  let result = try? await client.call("session.list", ["profile": .string(name),
+                      "title": .string(RosterRules.botChatTitle), "limit": 1, "include_hidden": true], timeout: timeout),
+                  let match = RosterSessionRef(json: result["sessions"]?.array?.first), match.isBotChat, !match.id.isEmpty,
+                  let self, !Task.isCancelled, generation == self.lifecycle, self.phase == .slim,
+                  self.appActive, self.listVisible, self.mintedChats[name] == nil,
+                  let index = self.profiles.firstIndex(where: { $0.name == name }),
+                  self.profiles[index].canonicalSession == nil else { return }
+            self.profiles[index].canonicalSession = match
+            self.rebuild()
+        }
+    }
+
     private func applySlim(_ rows: [JSONValue], issuedAt: Date = .distantPast) {
         rawRows = RosterSnapshot.mergeSlim(rows.map(RosterText.cleanRow), over: rawRows)
         profiles = Self.decodeRows(rawRows)
@@ -1149,6 +1176,8 @@ final class BotStore {
         noteRosterMarks(snapshot.profiles)                    // [botsaid] before the activity times are moved up
         profiles = withChatActivity(snapshot.profiles)
         rawRows = snapshot.profiles.map(\.raw)
+        visibleLookup?.cancel()
+        visibleLookup = nil
         phase = .full
         lastUpdated = Date()
         lastSuccess = .now

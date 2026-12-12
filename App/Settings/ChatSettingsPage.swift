@@ -1,5 +1,5 @@
 // Settings › Chat, grouped by what each control changes (matching AppearancePage):
-//   Conversation Display  Tool Calls, File Changes, Message Reactions, Greeting on Empty Chats
+//   Conversation Display  Tool Calls, File Changes, Message Reactions, Show Task Progress, Greeting on Empty Chats
 //   Toolbar & Navigation  Files Button in Chats, Other Chats at the Top, Open Links In
 //   Send While Replying   Auto (Hermes), Steer, Queue
 //   Sending & New Chats   New Chat Asks for a Project, (offline Largest Attachment), (Mac ⌘N)
@@ -14,6 +14,7 @@ import UIKit
 enum ChatSettingsRows {
     static let dictationShortcut = "row:dictation-shortcut"
     static let showFileChanges = "row:show-file-changes"
+    static let showTaskProgress = "row:show-task-progress"
     static let newChatAsksProject = "row:new-chat-asks-project"
     static let waitForModels = "row:wait-for-models"
     static let desktopModelSync = "row:desktop-model-sync"
@@ -35,7 +36,7 @@ enum ChatSettingsRows {
 
     static func contains(_ row: String) -> Bool {
         switch row {
-        case dictationShortcut, showFileChanges, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
+        case dictationShortcut, showFileChanges, showTaskProgress, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
              sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, shortcutDefaultBot,
              resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, composerStyle, swipeLeft:
             true
@@ -104,6 +105,7 @@ struct ChatSections: View {
     var includeAppStartup = true
 
     @AppStorage(CameraPreferences.rememberFlashKey) private var rememberFlash = false
+    @AppStorage(ChatProgressPreference.key) private var showTaskProgress = true
 
     private var notes: Bool { DeviceWord.isMac }
 
@@ -128,7 +130,16 @@ struct ChatSections: View {
                     router.push(screen())
                 }
             }
-            if !model.isOpenClaw {
+            if model.isOpenClaw {
+                let hint = DeviceWord.isMac ? "Show the task plan in the Info panel." : "Show active task progress above the message bar."
+                Toggle(isOn: Binding(get: { showTaskProgress }, set: { ChatProgressPreference.isEnabled = $0 })) {
+                    SettingsRowLabel(title: SettingsSearch.showTaskProgressLabel, systemImage: "checklist")
+                }
+                .help(hint)
+                .accessibilityHint(Text(hint))
+                .accessibilityIdentifier("settings.show-task-progress")
+                .revealRow(ChatSettingsRows.showTaskProgress, revealed)
+            } else {
                 let fileChanges = Binding(get: { model.fileChanges }, set: { (value: FileChangesLook) in
                     Haptics.play(.selection)
                     model.fileChanges = value

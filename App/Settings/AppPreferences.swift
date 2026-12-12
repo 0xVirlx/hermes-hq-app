@@ -4,6 +4,21 @@
 
 import Foundation
 
+/// A local display choice. Saved progress stays available in the conversation's info.
+enum ChatProgressPreference {
+    static let key = "hqn.showTaskProgress"
+    static let didChange = Notification.Name("hqn.showTaskProgress.changed")
+
+    static var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        set {
+            guard newValue != isEnabled else { return }
+            UserDefaults.standard.set(newValue, forKey: key)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+}
+
 enum InAppTips {
     static let key = "hqn.inAppTips"
 
