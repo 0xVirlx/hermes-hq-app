@@ -123,6 +123,7 @@ private struct WatchRootView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Text(store.environmentName).font(.footnote).foregroundStyle(Color.white.opacity(0.6))
+                        .offset(y: -10)
                         .accessibilityIdentifier("watch.environment")
                 }
             }
