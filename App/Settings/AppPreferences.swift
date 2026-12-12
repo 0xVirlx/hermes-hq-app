@@ -253,31 +253,66 @@ enum NewChatKeyBot {
     }
 }
 
-/// [send-while-busy] Tester 2026-11-08 (Discord): "How do I make the default chat send mode queue and not steer".
-/// What Send (and Return) does with typed words while a reply runs: Steer (the default) adds them to that reply, Queue
-/// sends them when it finishes. Send's hold menu offers both either way, and ⌘Return does the other one. The gateway's
-/// own `display.busy_input_mode` doesn't reach this app: it asks for the steer or the queue itself.
+/// The saved choice governs a normal send. A held Send or ⌘Return overrides just that message.
 enum SendWhileBusy: String, CaseIterable, Identifiable {
-    case steer, queue
+    case auto, steer, queue
     var id: String { rawValue }
-    var title: String { self == .steer ? "Steer" : "Queue" }
+    var title: String {
+        switch self {
+        case .auto: "Auto"
+        case .steer: "Steer"
+        case .queue: "Queue"
+        }
+    }
+    var pickerTitle: String { self == .auto ? "Auto (recommended)" : title }
+    var explanation: String {
+        switch self {
+        case .auto: "Hermes can work in the background while you keep chatting."
+        case .steer: "Add follow-ups to the current reply."
+        case .queue: "Send follow-ups when the current reply finishes."
+        }
+    }
 
     static let key = "hqn.sendWhileBusy"
+    private static let installKey = "hqn.sendWhileBusy.installDefault"
+
+    /// Capture this before onboarding marks a new user as returning. Implicit defaults stay
+    /// local so signing in on a new device cannot overwrite a choice from another device.
+    static func prepareForLaunch(returningUser: Bool, defaults: UserDefaults = .standard) {
+        guard defaults.object(forKey: installKey) == nil else { return }
+        defaults.set((returningUser ? Self.steer : .auto).rawValue, forKey: installKey)
+    }
+
+    static func chosen(in defaults: UserDefaults) -> SendWhileBusy {
+        defaults.string(forKey: key).flatMap(Self.init(rawValue:))
+            ?? defaults.string(forKey: installKey).flatMap(Self.init(rawValue:)) ?? .auto
+    }
 
     static var chosen: SendWhileBusy {
-        get { UserDefaults.standard.string(forKey: key).flatMap(SendWhileBusy.init(rawValue:)) ?? .steer }
+        get { chosen(in: .standard) }
         set {
-            guard newValue != chosen else { return }
+            guard UserDefaults.standard.string(forKey: key) != newValue.rawValue else { return }
             UserDefaults.standard.set(newValue.rawValue, forKey: key)
             AppLog.note("settings", "Send While Replying set to \(newValue.rawValue)")
         }
     }
 
-    /// Whether a send while a reply runs waits in the queue: `picked` from Send's hold menu (nil: a tap on Send or
-    /// Return); `command`, ⌘Return, the one not chosen.
+    /// Only a Hermes chat can request background work. Leave the saved choice intact on OpenClaw.
+    nonisolated func available(allowAuto: Bool) -> Self { self == .auto && !allowAuto ? .steer : self }
+
+    nonisolated static func options(running: Bool, allowAuto: Bool) -> [Self] {
+        if running { return allowAuto ? [.auto, .steer, .queue] : [.steer, .queue] }
+        return allowAuto ? [.auto, .steer] : []
+    }
+
+    nonisolated static func mode(picked: Self? = nil, command: Bool = false, chosen: Self) -> Self {
+        if let picked { return picked }
+        if command { return chosen == .queue ? .steer : .queue }
+        return chosen
+    }
+
     nonisolated static func queues(picked: SendWhileBusy? = nil, command: Bool = false, chosen: SendWhileBusy) -> Bool {
-        if let picked { return picked == .queue }
-        return command ? chosen == .steer : chosen == .queue
+        mode(picked: picked, command: command, chosen: chosen) == .queue
     }
 }
 
@@ -378,5 +413,116 @@ enum ChatSwipeLeft: String, CaseIterable, Identifiable {
             AppLog.note("settings", "Swipe Left set to \(newValue.rawValue)")
             NotificationCenter.default.post(name: didChange, object: nil)
         }
+    }
+}
+
+/// [all-gateways] Optional unified view across all saved gateways (Settings › Gateways › Show All Gateways Together,
+/// and "All Gateways" in the gateway switcher menu). Off by default so single-gateway behavior and resource usage
+/// stay completely unchanged unless opted in; only active when at least two gateways are saved.
+enum AllGatewaysMode {
+    static let key = "hqn.allGateways"
+    static let didChange = Notification.Name("hqn.allGateways.didChange")
+
+    static var isOn: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+        set {
+            guard newValue != isOn else { return }
+            UserDefaults.standard.set(newValue, forKey: key)
+            AppLog.note("settings", "All Gateways Together set to \(newValue)")
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    /// [all-gateways] Gateways eligible to combine in All Gateways Together.
+    /// Scoped to Hermes gateways so OpenClaw keeps its own dedicated Chats-first layout, tools, and theme.
+    nonisolated static func eligibleAccounts(_ accounts: [GatewayAccount]) -> [GatewayAccount] {
+        accounts.filter { !$0.isOpenClaw }
+    }
+
+    /// True when at least two eligible (Hermes) gateways are saved on this device.
+    nonisolated static func canEnable(accounts: [GatewayAccount]) -> Bool {
+        eligibleAccounts(accounts).count > 1
+    }
+
+    /// Whether the multi-gateway view is actually in effect for a device with `accountCount` eligible saved gateways.
+    nonisolated static func effective(isOn: Bool, accountCount: Int) -> Bool {
+        isOn && accountCount > 1
+    }
+
+    /// Whether the multi-gateway view is in effect for `accounts` and the currently focused `activeAccount`.
+    /// Focusing an OpenClaw gateway suspends unified Hermes mode so OpenClaw renders its full native experience.
+    nonisolated static func effective(isOn: Bool, accounts: [GatewayAccount], activeAccount: GatewayAccount?) -> Bool {
+        guard isOn, activeAccount?.isOpenClaw != true else { return false }
+        return eligibleAccounts(accounts).count > 1
+    }
+
+    static func effective(accountCount: Int) -> Bool {
+        effective(isOn: isOn, accountCount: accountCount)
+    }
+
+    static func effective(accounts: [GatewayAccount], activeAccount: GatewayAccount?) -> Bool {
+        effective(isOn: isOn, accounts: accounts, activeAccount: activeAccount)
+    }
+}
+
+/// [all-gateways] Device-local display order and collapse state for gateway groups when All Gateways Together is on.
+/// Stored separately from the active gateway so clicking a bot on another gateway never shifts gateways under the pointer.
+enum GatewayGroupPrefs {
+    static let orderKey = "hqn.gatewayGroups.order"
+    static let collapsedKey = "hqn.gatewayGroups.collapsed"
+    static let didChange = Notification.Name("hqn.gatewayGroups.didChange")
+
+    static var order: [String] {
+        get { UserDefaults.standard.stringArray(forKey: orderKey) ?? [] }
+        set {
+            guard newValue != order else { return }
+            UserDefaults.standard.set(newValue, forKey: orderKey)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    static var collapsed: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: collapsedKey) ?? []) }
+        set {
+            let sorted = newValue.sorted()
+            guard sorted != (UserDefaults.standard.stringArray(forKey: collapsedKey) ?? []) else { return }
+            UserDefaults.standard.set(sorted, forKey: collapsedKey)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    static func isCollapsed(_ accountId: String) -> Bool {
+        collapsed.contains(accountId)
+    }
+
+    static func setCollapsed(_ accountId: String, _ isCollapsed: Bool) {
+        var next = collapsed
+        if isCollapsed { next.insert(accountId) } else { next.remove(accountId) }
+        collapsed = next
+    }
+
+    static func toggleCollapsed(_ accountId: String) {
+        setCollapsed(accountId, !isCollapsed(accountId))
+    }
+
+    /// Orders `items` according to the persisted gateway order, appending any new gateways in their incoming order.
+    static func ordered<T>(_ items: [T], id: (T) -> String) -> [T] {
+        let byId = Dictionary(items.map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
+        let ids = GatewayDisambiguation.mergedOrder(saved: order, current: items.map(id))
+        return ids.compactMap { byId[$0] }
+    }
+
+    static func move(_ accountId: String, by delta: Int, among visible: [String]) {
+        order = GatewayDisambiguation.reordered(saved: order, visible: visible, moving: accountId, by: delta)
+    }
+
+    static func move(_ accountId: String, to targetId: String, among visible: [String]) {
+        order = GatewayDisambiguation.reordered(saved: order, visible: visible, moving: accountId, to: targetId)
+    }
+
+    /// Drops state for gateways that are no longer saved on this device.
+    static func prune(keeping accountIds: Set<String>) {
+        order = order.filter { accountIds.contains($0) }
+        collapsed = collapsed.filter { accountIds.contains($0) }
     }
 }
