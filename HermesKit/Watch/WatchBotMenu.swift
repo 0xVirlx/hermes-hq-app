@@ -247,16 +247,22 @@ nonisolated struct WatchRelaySettings: Equatable, Sendable {
     var model: String? = nil
     var provider: String? = nil
     var reasoning: String? = nil
+    /// The gateway the bot is on (`WatchAccount.id`): the iPhone changes a chat's model only on its own current
+    /// gateway and says so when the watch is on another one. nil from a watch that didn't say.
+    var gateway: String? = nil
 
     var dictionary: [String: Any] {
         var out: [String: Any] = [WatchRelayMessage.kindKey: Self.kind, "profile": profile, "name": name]
+        if let gateway { out["gateway"] = gateway }
         if let model, let provider { out["model"] = model; out["provider"] = provider }
         if let reasoning { out["reasoning"] = reasoning }
         return out
     }
 
-    init(profile: String, name: String, model: String? = nil, provider: String? = nil, reasoning: String? = nil) {
+    init(profile: String, name: String, model: String? = nil, provider: String? = nil, reasoning: String? = nil,
+         gateway: String? = nil) {
         self.profile = profile; self.name = name; self.model = model; self.provider = provider; self.reasoning = reasoning
+        self.gateway = gateway
     }
 
     init?(_ dictionary: [String: Any]) {
@@ -267,7 +273,8 @@ nonisolated struct WatchRelaySettings: Equatable, Sendable {
         let reasoning = (dictionary["reasoning"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if let reasoning, WatchThinking.rank(reasoning) == nil, reasoning.contains(where: { $0.isWhitespace }) { return nil }
         self.init(profile: profile, name: dictionary["name"] as? String ?? profile, model: model,
-                  provider: model == nil ? nil : (provider ?? ""), reasoning: reasoning)
+                  provider: model == nil ? nil : (provider ?? ""), reasoning: reasoning,
+                  gateway: dictionary["gateway"] as? String)
     }
 
     var reads: Bool { model == nil && reasoning == nil }

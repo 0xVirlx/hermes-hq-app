@@ -11,9 +11,14 @@ WatchConnectivity's application context, only while a paired watch has the app (
 - every saved Hermes gateway (OpenClaw gateways are left out): its id (`StoredAccount.key`), its name as Settings shows
   it, its address, its session cookies, a Nous **access** token and its expiry, a Cloudflare Access pair, and whether
   it is reached through the iPhone's SSH tunnel;
-- which gateway is current (the watch uses the same one; there is no switcher on the watch);
-- the current gateway's bots in Bots list order, without hidden bots: profile, name, the stored id of its Bot Chat,
-  the unread dot;
+- which gateway is current (the watch starts on it and follows it when it changes);
+- the starred models (`models`) of every gateway, each gateway's own;
+- the bots of **every** gateway, in Bots list order, without hidden bots: profile, name, the stored id of its Bot Chat,
+  the unread dot, and `rosterKnown`. The current gateway sends its live Bots list. The others send the roster the Bots
+  list last saved to disk for that gateway (`RosterDisk` files, read by `WatchParkedRoster`, laid out by the same
+  `RosterBuilder`); the iPhone never connects to a gateway just for the watch. A gateway never opened on the iPhone has
+  no roster and is sent with `rosterKnown: false`. An older iPhone sends bots for the current gateway only
+  (`rosterKnown` nil), and the watch copes with that;
 - the iPhone's dictation setting (`dictation`: `hermes` or `device`), worked out the way the iPhone's own dictation
   picks who hears the words (`DictationController.canListenLocally`): `device` only with Settings › Voice › Live Words
   on and Words From set to this device, otherwise `hermes` (Words From Hermes, or Live Words off, when the recording
@@ -69,6 +74,20 @@ own port and key), not on the gateway the iPhone signs in to. So:
   (`POST /api/plugins/hermes-hq-push/approvals/{id}`) needs the action token that comes in a push. The live watch
   shows no approval cards yet; the demo keeps its card and sheet.
 
+## Gateway list on the watch
+
+With more than one gateway, the name on the clock's row (top leading, the gear is top trailing) has a small grey arrow on its left. Tapping the
+name opens a compact list of the iPhone's gateways, the one in use ticked. An SSH gateway is grey and says "Not available
+on Apple Watch"; a tailnet address says "iPhone nearby" (a hint, nothing is checked). One gateway: no arrow, no list.
+Picking one shows that gateway's bots and uses its own session (`WatchStore.selectGateway`): running replies stop, chat
+memory and chat states are cleared, and errors (unreachable, sign-in expired, no roster) are the chosen gateway's.
+Messages the watch relays through the iPhone carry the gateway id; the iPhone sends only for its own current gateway.
+
+The pick is the watch's own and is kept in its defaults (`WatchGatewayChoice`) until the iPhone's current gateway
+changes; then the watch follows the iPhone. The last real change wins; the same handoff sent again is not a change, and
+a pick made before the iPhone ever named a current gateway survives its first word. A gateway the iPhone removed falls
+back to its current one. No saved roster: "No bots yet · Open this gateway once on your iPhone."
+
 ## Screens
 
 | Gateway state | Watch |
@@ -76,6 +95,7 @@ own port and key), not on the gateway the iPhone signs in to. So:
 | No handoff, or no gateways | "Add a gateway on iPhone" |
 | Current gateway uses SSH | the SSH sentence |
 | No cookie and no token, Hermes refused the session (401/403 with Hermes's JSON), or the Nous token expired | "Sign-in expired" · "Open Hermes HQ on your iPhone to refresh." |
+| The chosen gateway has no saved roster on the iPhone | "No bots yet" · "Open this gateway once on your iPhone." |
 | No answer, a proxy's or Cloudflare's refusal, a redirect, 502–504 | "Can't reach this gateway" (Tailscale words for a tailnet address) + Try Again |
 
 ## Checking it without a phone
@@ -104,12 +124,15 @@ has no gauge ("Not on this model"). Changing the model keeps the level when the 
 The watch doesn't write to the gateway itself: model and level go to the iPhone in a WatchConnectivity message
 (`WatchRelaySettings`), the iPhone changes the bot's chat the way its own model menu does (`ShareSender`) and answers
 with the state. When the iPhone is out of reach, the chat isn't known on the iPhone yet, or the gateway is slow, the
-menu says so in a sentence and nothing changes. DEBUG: `-WatchDemoScreen botMenu|thinkingGauge`, `-WatchThinking
+menu says so in a sentence and nothing changes. The message carries the gateway id like a sent message does: the iPhone
+changes a chat on its own current gateway only and otherwise answers "Not changed. Switch to this gateway on your
+iPhone first." Starred models are sent for every gateway (each has its own), so the menu lists them on whichever
+gateway the watch is looking at. DEBUG: `-WatchDemoScreen botMenu|thinkingGauge`, `-WatchThinking
 <level>`, `-WatchGaugeDemo` (the simulator can't turn the Crown, so the demo calls the same `select(_:)` the Crown does).
 
 ## Dictation setting on the watch
 
-The watch's Settings (a small glass gear in the bots list's bottom-trailing corner) has one row, Dictation: Hermes or
+The watch's Settings (a small gear at the top right of the bots list, beside the clock) has one row, Dictation: Hermes or
 Apple Watch. It starts with the iPhone's value. A pick on the watch wins until the iPhone's setting changes again: the
 same value arriving with every handoff is not a change, a different one takes over (`WatchDictationChoice`, kept in
 the watch's defaults with which side won; the footer says "From your iPhone…" or "Chosen on this watch…"). With

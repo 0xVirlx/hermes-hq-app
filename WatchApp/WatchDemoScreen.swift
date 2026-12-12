@@ -25,6 +25,12 @@ enum WatchDemoScreen: String, CaseIterable {
     case botMenu
     /// Atlas's thinking gauge, opened from its menu; `-WatchThinking <level>` sets the level it starts at.
     case thinkingGauge
+    /// Three demo gateways (Demo, Studio, Lab over SSH) and the gateway list open.
+    case gateways
+    /// The same, with the list closed after picking Studio: its bots.
+    case gatewaySwitched
+
+    var isGatewayDemo: Bool { self == .gateways || self == .gatewaySwitched }
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var longHistory: Int? { self == .history || self == .historyCap ? 250 : nil }
@@ -62,7 +68,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
         case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap, .settings, .botMenu,
-             .thinkingGauge: .bots
+             .thinkingGauge, .gateways, .gatewaySwitched: .bots
         }
     }
 }

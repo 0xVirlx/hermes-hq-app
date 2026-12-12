@@ -77,7 +77,7 @@ struct WatchSyncTests {
         #expect(WatchHandoff.decode(try handoff.encoded())?.dictation == .hermes)
     }
 
-    @Test func theStarredModelsGoWithTheCurrentGatewayAndTheirLevels() throws {
+    @Test func theStarredModelsGoWithEachGatewayAndTheirLevels() throws {
         let password = StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])
         let other = StoredAccount(url: "https://other.example.com", username: "me", cookies: [cookie])
         let saved = SavedAccounts(current: password.key, accounts: [password, other])
@@ -96,9 +96,11 @@ struct WatchSyncTests {
         #expect(models[1].efforts == ["low", "medium", "high"])
         #expect(!models[1].canTurnOff)
         #expect(models[2].efforts == [])                      // doesn't think
-        let handoff = WatchSync.handoff(saved: saved, roster: roster, models: models)
+        let handoff = WatchSync.handoff(saved: saved, roster: roster, models: [password.key: models])
         #expect(handoff.active?.models == models)
-        #expect(handoff.accounts[1].models == nil)            // only the current gateway's stars
+        #expect(handoff.accounts[1].models == nil)            // the other gateway had none sent (each has its own stars)
+        let both = WatchSync.handoff(saved: saved, roster: roster, models: [password.key: models, other.key: [models[2]]])
+        #expect(both.accounts[1].models == [models[2]])       // stars are per gateway: the watch's pick has its own
         let decoded = try #require(WatchHandoff.decode(try handoff.encoded()))
         #expect(decoded.active?.models?.map(\.key) == ["anthropic::claude-opus-5-5", "openai::gpt-5.4", "openrouter::flash-1"])
         #expect(WatchSync.handoff(saved: saved, roster: roster).active?.models == nil)
@@ -116,5 +118,75 @@ struct WatchSyncTests {
         let saved = SavedAccounts(current: nil, accounts: [StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])])
         let handoff = WatchSync.handoff(saved: saved, roster: nil)
         #expect(WatchHandoff.decode(try handoff.encoded()) == handoff)
+    }
+
+    // MARK: Several gateways
+
+    private func rosterFile(_ rows: [JSONValue]) -> RosterCacheFile { RosterCacheFile(at: 1_900_000_000_000, profiles: rows) }
+
+    private func row(_ name: String, session: String?, hidden: Bool = false) -> JSONValue {
+        var object: [String: JSONValue] = ["name": .string(name), "display_name": .string(name.capitalized)]
+        if let session { object["canonical_session"] = ["id": .string(session), "message_count": 4] }
+        if hidden { object["ui_meta"] = ["hermes-bots": ["hidden": true]] }
+        return .object(object)
+    }
+
+    @Test func aGatewayThatIsNotInUseSendsItsLastSavedRoster() throws {
+        let rows = WatchParkedRoster.rows(bots: try #require(WatchParkedRoster.bots(roster: rosterFile([
+            row("juno", session: "20260101_090000_bb0001"), row("wren", session: nil, hidden: true),
+            row("ivy", session: "20260101_090000_bb0003")
+        ]), state: nil)))
+        #expect(Set(rows.map(\.profile)) == ["juno", "ivy"])                    // hidden bots stay off the watch
+        #expect(rows.first { $0.profile == "juno" }?.session == "20260101_090000_bb0001")
+        #expect(rows.first { $0.profile == "juno" }?.name == "Juno")
+        #expect(WatchParkedRoster.bots(roster: nil, state: nil) == nil)           // never opened here
+        #expect(WatchParkedRoster.bots(roster: rosterFile([]), state: nil) == nil)
+    }
+
+    @Test func theHandoffCarriesEachGatewaysBotsAndSaysWhichHaveNone() throws {
+        let one = StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie], label: "Demo")
+        let two = StoredAccount(url: "https://studio.example.com", username: "me", cookies: [cookie], label: "Studio")
+        let never = StoredAccount(url: "https://lab.example.com", username: "me", cookies: [cookie], label: "Lab")
+        let tunnel = SSHTunnel(host: "ssh.example.com", port: 22, user: "me", remotePort: 9119, localPort: 19119,
+                               privateKey: Data(repeating: 1, count: 32), hostKey: "ssh-ed25519 AAAAexample")
+        let ssh = StoredAccount(url: "http://127.0.0.1:19119", username: "me", cookies: [cookie], label: "Tunnel", ssh: tunnel)
+        let saved = SavedAccounts(current: one.key, accounts: [one, two, never, ssh])
+        let live = WatchSyncRoster(account: one.key, bots: [bot("otto", "Otto", session: "20260101_090000_aa0001")])
+        let parked = [two.key: [WatchRosterBot(profile: "juno", name: "Juno", session: "20260101_090000_bb0001")]]
+        let handoff = WatchSync.handoff(saved: saved, roster: live, parked: parked)
+
+        #expect(handoff.accounts.map(\.label) == ["Demo", "Studio", "Lab", "Tunnel"])
+        #expect(handoff.accounts.map { $0.bots.map(\.profile) } == [["otto"], ["juno"], [], []])
+        #expect(handoff.accounts.map(\.rosterKnown) == [true, true, false, false])
+        #expect(handoff.accounts[3].overSSH)
+        #expect(WatchHandoff.decode(try handoff.encoded()) == handoff)
+    }
+
+    @Test func theCurrentGatewayFallsBackToItsSavedRosterUntilTheBotsListIsLoaded() {
+        let one = StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])
+        let saved = SavedAccounts(current: one.key, accounts: [one])
+        let handoff = WatchSync.handoff(saved: saved, roster: nil,
+                                        parked: [one.key: [WatchRosterBot(profile: "otto", name: "Otto")]])
+        #expect(handoff.active?.bots.map(\.profile) == ["otto"])
+        #expect(handoff.active?.rosterKnown == true)
+    }
+
+    @Test func aHandoffOverTheBudgetDropsTheOtherGatewaysBiggestRosterFirst() {
+        let one = StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])
+        let two = StoredAccount(url: "https://studio.example.com", username: "me", cookies: [cookie])
+        let three = StoredAccount(url: "https://lab.example.com", username: "me", cookies: [cookie])
+        func bots(_ count: Int) -> [WatchRosterBot] {
+            (0..<count).map { WatchRosterBot(profile: "bot\($0)", name: "Bot \($0)", session: "20260101_090000_\(String(format: "%06d", $0))") }
+        }
+        let saved = SavedAccounts(current: one.key, accounts: [one, two, three])
+        let parked = [one.key: bots(40), two.key: bots(40), three.key: bots(5)]
+        let full = WatchSync.handoff(saved: saved, roster: nil, parked: parked)
+        #expect(full.accounts.allSatisfy { $0.rosterKnown == true })
+        let size = (try? full.encoded().count) ?? 0
+        let fitted = WatchSync.fit(full, budget: size - 1)
+        #expect(fitted.accounts[1].bots.isEmpty && fitted.accounts[1].rosterKnown == false)   // the biggest other one
+        #expect(fitted.accounts[0].bots.count == 40)                                          // the current one stays
+        #expect(fitted.accounts[2].bots.count == 5)
+        #expect(WatchSync.fit(full, budget: 1).accounts[0].bots.count == 40)                  // never the current one's
     }
 }

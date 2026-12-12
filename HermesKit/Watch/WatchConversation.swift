@@ -226,7 +226,7 @@ extension WatchConversationSource {
 }
 
 @MainActor final class DemoWatchConversationSource: WatchConversationSource {
-    let environmentName = "Demo"
+    private(set) var environmentName = "Demo"
     private(set) var bots: [WatchBot] = [
         .init(id: "atlas", name: "Atlas", avatar: .asset("AvatarAtlas"), unread: 2, activity: 3),
         .init(id: "nova", name: "Nova", avatar: .asset("AvatarNova"), unread: 1, activity: 2),
@@ -273,6 +273,15 @@ extension WatchConversationSource {
     ]
 
     init() {}
+
+    /// Another demo gateway (`-WatchDemoScreen gateways`): its own name and bots, one greeting in each bot's chat.
+    init(gateway name: String, bots: [WatchBot]) {
+        environmentName = name
+        self.bots = bots
+        conversations = Dictionary(uniqueKeysWithValues: bots.map {
+            ($0.id, [WatchMessage(id: "hello-\($0.id)", isUser: false, text: "Hi, this is \($0.name) on \(name).")])
+        })
+    }
 
     /// Atlas's chat holds `longHistory` made-up messages and is read like a gateway's: the newest 30 when it opens,
     /// 30 older ones each time the person scrolls to the top, never more than 200 (`WatchHistory`), let go on close.

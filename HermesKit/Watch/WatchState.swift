@@ -12,6 +12,8 @@ nonisolated enum WatchAppState: String, Sendable {
     case unreachableTailscale
     /// Hermes refused the session the iPhone handed over (or its Nous token ran out): the iPhone has to renew it.
     case signInExpired
+    /// The iPhone has no saved bots for the chosen gateway yet: it has to be opened there once.
+    case rosterMissing
     case bots
 
     var isUnreachable: Bool { self == .unreachable || self == .unreachableTailscale }
@@ -32,6 +34,9 @@ nonisolated enum WatchAppState: String, Sendable {
         case .signInExpired:
             WatchNotice(symbol: "iphone", title: "Sign-in expired",
                         message: "Open Hermes HQ on your iPhone to refresh.")
+        case .rosterMissing:
+            WatchNotice(symbol: "iphone", title: "No bots yet",
+                        message: "Open this gateway once on your iPhone.")
         case .bots: nil
         }
     }

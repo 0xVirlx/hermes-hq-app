@@ -21,15 +21,21 @@ import WatchKit
     /// Which dictation the chat's microphone uses (the iPhone's setting, or the pick in the watch's Settings).
     private(set) var dictationChoice: WatchDictationChoice
     private let defaults: UserDefaults
+    /// What the iPhone last handed over, and which of its gateways the watch is on (`WatchGatewayChoice`).
+    private(set) var handoff: WatchHandoff?
+    private(set) var gatewayChoice: WatchGatewayChoice
 
     init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots,
-         defaults: UserDefaults = .standard,
+         defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil,
          live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) }) {
         self.source = source
         self.appState = appState
         self.defaults = defaults
         self.dictationChoice = WatchDictationChoice.load(defaults)
+        self.gatewayChoice = WatchGatewayChoice.load(defaults)
+        self.handoff = handoff
         self.live = live
+        if let handoff { gatewayChoice.phoneSent(current: handoff.active?.id) }
         watch(source)
     }
 
@@ -47,6 +53,7 @@ import WatchKit
             var choice = WatchDictationChoice()
             choice.phoneSent(WatchDemoScreen.dictation(arguments) ?? .hermes)
             choice.save(defaults)
+            if screen.isGatewayDemo { return WatchDemoGateways.store(screen: screen, defaults: defaults) }
             return WatchStore(source: demo, appState: screen.appState, defaults: defaults)
         }
         #endif
@@ -89,11 +96,41 @@ import WatchKit
     }
 
     func take(_ handoff: WatchHandoff?) {
+        self.handoff = handoff
         if let handoff {
             dictationChoice.phoneSent(handoff.dictation)
             dictationChoice.save(defaults)
+            // The iPhone's current gateway changing is a real change: the watch follows it (docs/watch-live.md).
+            gatewayChoice.phoneSent(current: handoff.active?.id)
+            gatewayChoice.save(defaults)
         }
-        guard let handoff, let account = handoff.active else {
+        useSelectedGateway()
+    }
+
+    /// The gateway the watch is on: its own pick, else the iPhone's current one.
+    var selectedGateway: WatchAccount? { handoff.flatMap { gatewayChoice.selected(in: $0) } }
+
+    /// The arrow beside the name and the list behind it: only with more than one gateway to choose from.
+    var showsGatewaySwitcher: Bool { WatchGateways.showsSwitcher(handoff) }
+
+    var gatewayRows: [WatchGatewayRow] {
+        guard let handoff else { return [] }
+        return WatchGateways.rows(handoff, selected: selectedGateway?.id)
+    }
+
+    /// Picked in the gateway list. The other gateway's own session reads it from now on, and nothing of the last one
+    /// stays: running replies stop, chats and chat states are cleared, errors are the new gateway's.
+    func selectGateway(_ id: String) {
+        guard let handoff, let account = handoff.accounts.first(where: { $0.id == id }), !account.overSSH,
+              account.id != selectedGateway?.id else { return }
+        gatewayChoice.choose(id, in: handoff)
+        gatewayChoice.save(defaults)
+        useSelectedGateway()
+    }
+
+    private func useSelectedGateway() {
+        retryPhase = .idle
+        guard let handoff, let account = selectedGateway else {
             replace(NoGatewayWatchConversationSource(), state: .noGateway)
             return
         }
@@ -103,6 +140,10 @@ import WatchKit
         }
         guard account.hasSession else {
             replace(NoGatewayWatchConversationSource(), state: .signInExpired)
+            return
+        }
+        guard account.knowsRoster(phoneCurrent: account.id == handoff.active?.id) else {
+            replace(NoGatewayWatchConversationSource(), state: .rosterMissing)
             return
         }
         replace(live(account), state: .bots)
@@ -142,7 +183,11 @@ import WatchKit
         }
     }
 
-    var environmentName: String { source.environmentName }
+    /// The gateway's name beside the clock; a notice screen has no source of its own, so the chosen gateway names it.
+    var environmentName: String {
+        let name = source.environmentName
+        return name.isEmpty ? selectedGateway?.label ?? "" : name
+    }
 
     /// Try Again on an unreachable screen.
     private(set) var retryPhase: WatchRetryPhase = .idle
@@ -160,7 +205,10 @@ import WatchKit
         retryPhase = .trying
         Task { [weak self] in
             guard let self else { return }
-            let answered = await self.source.reconnect()
+            let asked = self.source
+            let answered = await asked.reconnect()
+            // Another gateway was picked while it asked: that one's screen is not this answer's to change.
+            guard asked === self.source else { return }
             self.retryPhase = .idle
             if answered, self.appState.isUnreachable { self.appState = .bots }
         }

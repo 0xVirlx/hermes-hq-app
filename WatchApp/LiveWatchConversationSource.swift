@@ -48,7 +48,7 @@ import Foundation
     func rebuildBots() {
         let count = account.bots.count
         bots = account.bots.enumerated().map { index, bot in
-            WatchBot(id: bot.profile, name: bot.name, avatar: WatchFaces.url(ifPresent: bot.profile).map(WatchAvatar.remote),
+            WatchBot(id: bot.profile, name: bot.name, avatar: WatchFaces.url(ifPresent: bot.profile, gateway: account.id).map(WatchAvatar.remote),
                      unread: bot.unread && !readBots.contains(bot.profile) ? 1 : 0, activity: count - index)
         }
     }
@@ -197,7 +197,7 @@ import Foundation
                 if known == nil { known = (try? await self.latestPage(conversation))?.rowIDs.max() }
                 let baseline = known ?? 0
                 do {
-                    try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text))
+                    try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id))
                 } catch {
                     let words = (error as? WatchRelayError)?.message ?? WatchRelayError.phoneAway.message
                     if self.openConversation == conversation {
@@ -289,7 +289,7 @@ import Foundation
             }
             read = WatchRelaySettingsState(model: stored.model, provider: stored.provider, reasoning: level ?? "")
                 .settings(favorites: favoriteModels)
-        } else if let state = try? await relay.settings(WatchRelaySettings(profile: bot, name: roster.name)) {
+        } else if let state = try? await relay.settings(WatchRelaySettings(profile: bot, name: roster.name, gateway: account.id)) {
             read = state.settings(favorites: favoriteModels)
         }
         guard let read else { return }
@@ -306,7 +306,7 @@ import Foundation
         let level = settings.levels.isEmpty || settings.level == before?.level && model == nil ? nil : settings.level
         guard model != nil || level != nil else { return before ?? settings }
         let state = try await relay.settings(WatchRelaySettings(profile: bot, name: roster.name, model: model?.id,
-                                                                provider: model?.provider, reasoning: level))
+                                                                provider: model?.provider, reasoning: level, gateway: account.id))
         var after = state.settings(favorites: favoriteModels)
         if state.reasoning.isEmpty { after.level = settings.level }
         chatSettingsRead[bot] = after

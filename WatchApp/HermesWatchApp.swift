@@ -212,7 +212,7 @@ private struct WatchRootView: View {
     var body: some View {
         Group {
             if let notice = store.appState.notice {
-                WatchNoticeView(notice: notice, retryPhase: store.retryPhase) { store.tryAgain() }
+                WatchNoticeView(notice: notice, retryPhase: store.retryPhase, store: store) { store.tryAgain() }
             } else {
                 botsList
                     .overlay { flyingLayer }
@@ -459,12 +459,8 @@ private struct WatchRootView: View {
             // The environment (account or gateway) sits on the clock's row, on the left.
             .toolbar {
                 if entry == .list {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Text(store.environmentName).font(.footnote).foregroundStyle(Color.white.opacity(0.6))
-                            .offset(y: -10)
-                            .accessibilityIdentifier("watch.environment")
-                    }
-                    // Settings: a small gear at the top right, next to the clock.
+                    // Settings: a small gear at the top right, next to the clock. The gateway's name (and, with
+                    // several gateways, the arrow that opens their list) is the top left (`watchGatewaySwitcher`).
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { path.append(.settings) } label: {
                             Image(systemName: "gearshape.fill").font(.system(size: 13))
@@ -477,6 +473,7 @@ private struct WatchRootView: View {
                     }
                 }
             }
+            .watchGatewaySwitcher(store, shown: entry == .list)
             .navigationDestination(for: WatchRoute.self) { route in
                 if route == .settings {
                     WatchSettingsView(store: store)
@@ -497,7 +494,7 @@ private struct WatchRootView: View {
                     store.startReply(to: "A short plan", in: "scout")
                 case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
-                case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale: break
+                case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched: break
                 }
             }
             #endif
@@ -521,9 +518,18 @@ private final class CarouselTracker {
 /// sheet and no title. Its one button (Try Again) sits in the bottom toolbar, in the space the rounded corners leave.
 /// If symbol, title and sentence don't fit above it (a long sentence on the smallest watch), the symbol goes first;
 /// only a large text size falls back to a scrolling column.
+private struct OptionalGatewaySwitcher: ViewModifier {
+    let store: WatchStore?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let store { content.watchGatewaySwitcher(store, namesAlways: false) } else { content }
+    }
+}
+
 private struct WatchNoticeView: View {
     let notice: WatchNotice
     var retryPhase: WatchRetryPhase = .idle
+    /// With more than one gateway, a notice still names its gateway and lets the person pick another.
+    var store: WatchStore? = nil
     var act: () -> Void = {}
 
     var body: some View {
@@ -533,6 +539,7 @@ private struct WatchNoticeView: View {
                 content(showsSymbol: false)
                 ScrollView { content(showsSymbol: true) }
             }
+            .modifier(OptionalGatewaySwitcher(store: store))
             .toolbar {
                 if let action = notice.action {
                     ToolbarItem(placement: .bottomBar) {
