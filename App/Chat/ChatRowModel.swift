@@ -10,7 +10,8 @@ import Foundation
 /// - Messages older than `builtFrom` have no rows yet; they are built off the main thread in chunks.
 struct ChatRowModel {
     /// Every built row, newest first.
-    private(set) var allRows: [ChatRow] = []
+    private(set) var allRows: [ChatRow] = [] { didSet { rowRevision &+= 1 } }
+    private(set) var rowRevision = 0
     /// Rows at the old end of `allRows` that are not in the table.
     private(set) var hiddenOlder = 0
     /// Hidden rows, counted from the shown boundary, that the background fill has measured (a lower bound).
@@ -118,6 +119,7 @@ struct ChatRowModel {
         let fresh = ChatRowBuilder.build(input, range: lo..<messages.count, rows: sharedRows)
         var ids = Set(messages[lo...].map(\.id))
         ids.insert("waiting")
+        ids.insert(ChatRowBuilder.inlineTailMessageId)
         ids.insert(PromptRows.tailMessageId)   // [questions] the approval card / question note after the newest message
         var prefix = 0
         while prefix < allRows.count && ids.contains(allRows[prefix].messageId) { prefix += 1 }
@@ -213,6 +215,7 @@ struct ChatRowModel {
         var ids = Set(messages[boundary...hi].map(\.id))
         if hi == messages.count - 1 {
             ids.insert("waiting")
+            ids.insert(ChatRowBuilder.inlineTailMessageId)
             ids.insert(PromptRows.tailMessageId)
         }
         var suffix = 0

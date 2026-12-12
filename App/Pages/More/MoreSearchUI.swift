@@ -1,28 +1,30 @@
-// More search, the phone's command palette (docs/spec/3x-morepages.md §18): More's bar magnifier unfolds a search
-// field (`PageBarCapsule`); while something is typed the grouped rows give way to results in Go To, Bots, Sessions,
-// Settings and Actions (`MoreSearch`); emptying the field or Cancel brings More back. A result opens on More's own
-// stack and the query stays, so Back returns to the same results. Return opens the first result.
+// The magnifier in More's navigation bar opens the same folding search as Bots and Sessions.
+// Clearing search brings More back. Opening a result keeps the query so Back restores the results.
+// Return opens the first result.
 
 import UIKit
 
 @MainActor
-final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate, UICollectionViewDelegate {
+final class MoreSearchUI: NSObject, UISearchResultsUpdating, UICollectionViewDelegate {
     private weak var host: UIViewController?
     private let sections: () -> [MoreSection]
     private(set) var capsule: PageBarCapsule?
+    private weak var menu: UICollectionView?
     private var list: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
     private var groups: [MoreSearch.Group] = []
     private var rows: [String: MoreRow] = [:]          // the More rows on show, by id
     private var allSessions = false
+    private var index = MoreSearch.Index()
     private var query = ""
     private var queryTerms: [String] = []
     private static let showAll = "sessions/__show-all"
 
-    init(host: UIViewController, sections: @escaping () -> [MoreSection]) {
+    init(host: UIViewController, menu: UICollectionView, sections: @escaping () -> [MoreSection]) {
         self.host = host
         self.sections = sections
         super.init()
+        if MoreLauncher.phone { self.menu = menu }
         let capsule = PageBarCapsule.search(on: host, page: "more", placeholder: MoreSearch.fieldPlaceholder, updater: self)
         capsule.searchItem?.accessibilityLabel = MoreSearch.placeholder
         capsule.searchController?.searchBar.searchTextField.accessibilityLabel = MoreSearch.placeholder
@@ -36,6 +38,13 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
 
     /// The page shows again: a typed query unfolds the field with its results.
     func restore() { capsule?.restoreIfTyped() }
+
+    func openSearch() { capsule?.openSearch() }
+
+    func refreshIfNeeded() {
+        guard MoreLauncher.phone, !query.isEmpty else { return }
+        refresh()
+    }
 
     static func emphasized(_ words: String, terms: [String], font: UIFont, weight: UIFont.Weight) -> NSAttributedString {
         let result = NSMutableAttributedString(string: words, attributes: [.font: font])
@@ -168,12 +177,26 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     func quickPicture(_ kind: MoreSearch.Kind, _ item: MoreSearch.Item, side: CGFloat, traits: UITraitCollection) -> (image: UIImage?, glyph: Bool) {
         switch kind {
         case .bots, .sessions:
-            // A chat's id is "profile|session".
-            let profile = kind == .bots ? item.id : String(item.id.prefix { $0 != "|" })
+            // A chat's id is "profile|session"; a cross-gateway bot carries `item.profile` + `item.accountId`.
+            let profile: String
+            if kind == .bots {
+                profile = item.profile ?? ScopedBotKey(wireKey: item.id)?.profile ?? item.id
+            } else {
+                profile = String(item.id.prefix { $0 != "|" })
+            }
             let id = profile.isEmpty ? "default" : profile
-            let head = MorePages.context?.bots.first { $0.id == id }?.head
+            let accountId = item.accountId
+            let head: JSONValue?
+            if let accountId, let appModel = MorePages.context?.services as? AppModel,
+               accountId != appModel.account?.id,
+               let ctx = appModel.gatewayPool.context(for: accountId) {
+                head = ctx.bots.first { $0.id == id }?.head
+            } else {
+                head = MorePages.context?.bots.first { $0.id == id }?.head
+            }
             return (BotFaces.shared.faceImage(profile: id, raw: head, side: side, scale: traits.displayScale,
-                                              dark: traits.userInterfaceStyle == .dark, shape: .appIcon), false)
+                                              dark: traits.userInterfaceStyle == .dark, shape: .appIcon,
+                                              accountId: accountId), false)
         case .goTo, .settings, .actions, .commands:
             guard Theme.isDesktop else { return (tile(kind, item), false) }
             return (MoreViewController.macGlyph(row(kind, item)), true)
@@ -185,8 +208,8 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
 
     func updateSearchResults(for searchController: UISearchController) {
         capsule?.updateSearchState()
-        let text = searchController.searchBar.text ?? ""
         returnKey(searchController.searchBar)
+        let text = searchController.searchBar.text ?? ""
         if text != query { allSessions = false }
         query = text
         refresh()
@@ -209,7 +232,9 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, MorePages.context != nil else {
             groups = []
+            index = MoreSearch.Index()
             list.isHidden = true
+            menu?.isHidden = false
             list.backgroundView = nil
             return
         }
@@ -224,6 +249,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         snapshot.reconfigureItems(snapshot.itemIdentifiers)
         dataSource.apply(snapshot, animatingDifferences: false)
         list.isHidden = false
+        menu?.isHidden = true
         if groups.isEmpty {
             let miss = UIContentUnavailableView(configuration: PageStates.searchMiss(trimmed))
             miss.accessibilityIdentifier = "more.results.miss"
@@ -236,6 +262,10 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     /// What `query` finds, grouped; also what Open Quickly shows on the Mac (`MacOpenQuickly`).
     func results(for trimmed: String, allSessions: Bool = false) -> [MoreSearch.Group] {
         guard let context = MorePages.context else { return [] }
+        let isOpenClaw = context.account.isOpenClaw
+        func pageKeywords(_ id: String) -> [String] {
+            MorePages.keywords(for: id) + (isOpenClaw ? SettingsSearch.openClawMoreKeywords[id] ?? [] : [])
+        }
         let shown = sections().flatMap { $0.rows() }.filter { $0.card == nil }
         rows = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let tabs = MainTabController.current?.placedTabs ?? []   // [mac-sidebar] every sidebar place
@@ -250,40 +280,75 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
             let pageID = tag.hasPrefix("tab-page-") ? String(tag.dropFirst("tab-page-".count)) : nil
             if let pageID { placedPageIDs.insert(pageID) }
             let symbol = Self.tabSymbols[title] ?? pageID.flatMap { pageRows[$0]?.symbol }.map(PagesTabs.outlineSymbol)
-            let keywords = pageID.map { MorePages.keywords(for: $0) + (MoreSearch.pageKeywords[$0] ?? []) } ?? []
+            let keywords = pageID.map { pageKeywords($0) + (MoreSearch.pageKeywords[$0] ?? []) } ?? []
             // On the Mac a place is a sidebar row, not a tab (Mac polish: no iPhone words on the Mac).
             return MoreSearch.Item(id: "tab-\(index)", title: title, detail: DeviceWord.isMac ? "Sidebar" : "Tab",
-                                   keywords: keywords, symbol: symbol)
+                                   keywords: keywords, symbol: symbol, tabPageID: pageID)
         }
         // Audit 863 (08d-4): each page's own search words ("telegram" finds Messaging, "memory" Star Map).
-        pages += shown.map { MoreSearch.Item(id: $0.id, title: $0.title, keywords: MorePages.keywords(for: $0.id)) }
-        let bots = context.botChoices.map { bot in
-            MoreSearch.Item(id: bot.id, title: bot.name, detail: bot.id == "default" || bot.id == bot.name ? "Bot" : "Bot · \(bot.id)",
-                            keywords: [bot.id, bot.role ?? ""])
+        pages += shown.filter { !placedPageIDs.contains($0.id) }.map {
+            MoreSearch.Item(id: $0.id, title: $0.title, keywords: pageKeywords($0.id))
+        }
+        let bots: [MoreSearch.Item]
+        if let appModel = context.services as? AppModel, appModel.isAllGatewaysActive {
+            // [all-gateways] Include bots across every saved gateway (pinned + gateway groups), qualified by gateway title
+            // and searchable by gateway name or host.
+            let unified = appModel.unifiedRoster()
+            var items: [MoreSearch.Item] = []
+            func appendBot(_ scoped: ScopedBotItem, meta: GatewaySectionMeta?) {
+                let bot = scoped.bot
+                guard !bot.hidden else { return }
+                let gwTitle = meta?.title ?? scoped.gatewayTitle
+                let gwHost = meta?.hostAndPort ?? ""
+                let base = bot.id == "default" || bot.id == bot.name ? "Bot" : "Bot · \(bot.id)"
+                let detail = gwTitle.isEmpty ? base : "\(base) · \(gwTitle)"
+                items.append(MoreSearch.Item(
+                    id: scoped.key.wireKey,
+                    title: bot.name,
+                    detail: detail,
+                    keywords: [bot.id, bot.role ?? "", gwTitle, gwHost],
+                    accountId: scoped.accountId,
+                    profile: bot.id
+                ))
+            }
+            for scoped in unified.pinnedBots {
+                appendBot(scoped, meta: unified.metaByAccountId[scoped.accountId])
+            }
+            for group in unified.gateways {
+                for scoped in group.bots {
+                    appendBot(scoped, meta: group.meta)
+                }
+            }
+            bots = items
+        } else {
+            bots = context.botChoices.map { bot in
+                MoreSearch.Item(id: bot.id, title: bot.name, detail: bot.id == "default" || bot.id == bot.name ? "Bot" : "Bot · \(bot.id)",
+                                keywords: [bot.id, bot.role ?? ""])
+            }
         }
         let sessions = context.services.sessions.filter { !Self.hiddenSession($0) }.map { session in
             MoreSearch.Item(id: session.profile + "|" + session.id, title: Self.sessionTitle(session),
                             detail: Self.sessionDetail(session, context: context), keywords: [session.preview ?? ""])
         }
         let hasKanban = Self.kanbanTab() != nil
-        // Kanban Tab only shows once the board is known, as Settings' own search filters it. [kanban-tab-one] It lives on
-        // Settings › Appearance › Tabs now, and is found while Artifacts has the tab too (it was hidden then, when
-        // turning Kanban on is what it's for). [mac] Nor Thinking Bar where the Desktop Look hides it (Mac polish #37).
-        let isOpenClaw = context.account.isOpenClaw
-        let kanbanTabShown = !isOpenClaw && TabOrderPage.kanbanChoice(context.services.account) != nil
-        let settings = SettingsSearch.index(side: isOpenClaw ? .openClaw : .current).filter {
-            if case .action = $0.target { return false }
-            if isOpenClaw && !SettingsSearch.isAvailableOnOpenClaw($0) { return false }
-            return ($0.target != .root(SettingsSearch.kanbanTabTarget) || kanbanTabShown) && SettingsRootModel.searchRowShown($0)
-        }
         let facts = MoreSearch.ActionFacts(writable: !context.readOnly, kanban: !isOpenClaw && hasKanban,
                                            // [macpass r4 tools] On the Mac Status & Maintenance is a sidebar Tool, not a
                                            // More row: Restart Gateway and Update Hermes went missing from Open Quickly.
                                            commandCenter: rows["command-center"] != nil || placedPageIDs.contains("command-center"),
                                            version: (context.services as? SettingsServices)?.gatewayVersion,
                                            openClaw: isOpenClaw)
-        return MoreSearch.results(query: trimmed, pages: pages, bots: bots, sessions: sessions, settings: settings,
-                                  actions: MoreSearch.actions(facts), allSessions: allSessions)
+        return MoreSearch.results(query: trimmed, pages: pages, bots: bots, sessions: sessions, settings: Self.settingsEntries(for: context),
+                                  actions: MoreSearch.actions(facts), allSessions: allSessions, index: index)
+    }
+
+    /// Resolve again on selection in case a feature or gateway changed while the results were up.
+    /// File actions are only offered within Settings itself.
+    static func settingsEntries(for context: MorePages.Context) -> [SettingsSearchEntry] {
+        let kanban = !context.account.isOpenClaw && TabOrderPage.kanbanChoice(context.services.account) != nil
+        return SettingsRootModel.searchEntries(services: context.services, kanbanTabShown: kanban).filter {
+            if case .action = $0.target { return false }
+            return true
+        }
     }
 
     /// [mac] Stress test 2026-10-28 #61: what Open Quickly offers before anything is typed, the latest chats first.
@@ -381,7 +446,16 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
                 navigation.pushViewController(page, animated: true)
             }
         case .bots:
-            guard let bot = context.bots.first(where: { $0.id == item.id }) else { return }
+            let profile = item.profile ?? ScopedBotKey(wireKey: item.id)?.profile ?? item.id
+            if let accountId = item.accountId, let appModel = context.services as? AppModel, accountId != appModel.account?.id {
+                appModel.focusGatewayForUnifiedOpen(accountId: accountId, from: host) {
+                    guard let root = MainTabController.current else { return }
+                    root.select(.bots)
+                    root.botsViewController.open(profile)
+                }
+                return
+            }
+            guard let bot = context.bots.first(where: { $0.id == profile }) else { return }
             Haptics.play(.soft)
             let chat = context.makeChat(context.services.chat(for: bot))
             chat.hidesBottomBarWhenPushed = true
@@ -391,13 +465,8 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
             guard let session = context.services.sessions.first(where: { $0.profile + "|" + $0.id == item.id }) else { return }
             MorePages.openChat(session, on: navigation)
         case .settings:
-            guard let entry = SettingsSearch.index().first(where: { $0.id == item.id }) else { return }
-            let root = openSettings(on: navigation, services: context.services) { router in
-                // A row on Settings' first page is scrolled to and marked there, as Settings' own search does.
-                if case .root(let id) = entry.target, id.hasPrefix("row:") { return }
-                SettingsNavigator.open(entry.target, router: router, actions: SettingsFileActions(router: router))
-            }
-            if case .root(let id) = entry.target, id.hasPrefix("row:") { root.reveal(id) }
+            guard let entry = Self.settingsEntries(for: context).first(where: { $0.id == item.id }) else { return }
+            openSettings(on: navigation, services: context.services, target: entry.target)
         case .actions:
             run(item.id, context: context, navigation: navigation)
         case .commands:
@@ -411,19 +480,16 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     }
 
     /// Settings' root goes on More's stack first, so Back from the setting reads "Settings" as it does from More.
-    @discardableResult
-    private func openSettings(on navigation: UINavigationController, services: any AppServices,
-                              then: (SettingsRouter) -> Void) -> SettingsRootController {
+    private func openSettings(on navigation: UINavigationController, services: any AppServices, target: SettingsSearchEntry.Target) {
         let root = SettingsRootController(services: services)
         root.router.navigation = navigation
         let before = navigation.viewControllers.count
         navigation.setViewControllers(navigation.viewControllers + [root], animated: false)
-        then(root.router)
+        root.open(target: target)
         if navigation.viewControllers.count == before + 1 {
             // The setting lives on Settings' own first page: nothing more to push.
             root.loadViewIfNeeded()
         }
-        return root
     }
 
     private func run(_ action: String, context: MorePages.Context, navigation: UINavigationController) {
@@ -444,9 +510,17 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
             kanban.page.navigationController?.popToRootViewController(animated: false)
             DispatchQueue.main.async { kanban.page.newTask() }
         case "restart-gateway", "update-hermes":
-            if let page = rows["command-center"]?.make() { navigation.pushViewController(page, animated: true) }
+            // A promoted Status & Maintenance page lives on its own stack and has no More row.
+            if let root = MainTabController.current, let tab = root.placedTabs.first(where: {
+                $0.tabBarItem.accessibilityIdentifier == "tab-page-command-center"
+            }) {
+                root.show(tab)
+                (tab as? UINavigationController)?.popToRootViewController(animated: false)
+            } else if let page = rows["command-center"]?.make() {
+                navigation.pushViewController(page, animated: true)
+            }
         case "perf-logs":
-            openSettings(on: navigation, services: context.services) { router in SettingsNavigator.openRoot("about", router: router) }
+            openSettings(on: navigation, services: context.services, target: .root("about:perf-log"))
         default:
             break
         }

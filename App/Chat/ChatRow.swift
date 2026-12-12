@@ -356,8 +356,11 @@ nonisolated enum TurnClock {
 }
 
 nonisolated enum ChatRowBuilder {
+    static let inlineTailMessageId = "waiting-followups"
+
     struct Input {
         var messages: [ChatMessage]
+        var inlineFollowUps: [QueuedMessage] = []
         var isRunning: Bool
         var botName: String
         /// [external-turn] Another Hermes process runs this turn (`isRunning` is set too): the newest reply's step line
@@ -375,6 +378,9 @@ nonisolated enum ChatRowBuilder {
         var media: ChatMediaSnapshot = .empty
         /// [activity] Tool Call Style, After Reply › Hide, reasoning flags and timing, live subagents (ActivityRows.swift).
         var activity = ActivityRowsInput()
+        // A live screen supplies an immutable plan while only the final assistant's prose is changing.
+        var streamingHelpers: HelperStatusRows.Plan?
+        var streamingVoiceFold: Set<Int>?
         /// [groups] Set for a room: typing rows, "Not Delivered".
         var room: RoomRowsInput? = nil
         /// The chat's own bot as a sender, for the face before its name when other senders have spoken.
@@ -553,7 +559,8 @@ nonisolated enum ChatRowBuilder {
             owners.append(-1)
         }
         let unanchoredThreads = upper == messages.count ? ThreadRows.unanchoredRows(input: input) : []
-        if upper == lower && !(upper == messages.count && (input.isRunning || !typing.isEmpty || !unanchoredThreads.isEmpty)) { return [] }
+        if upper == lower && !(upper == messages.count && (input.isRunning || !typing.isEmpty || !unanchoredThreads.isEmpty
+            || !input.inlineFollowUps.isEmpty)) { return [] }
         applyRunsAndGaps(&rows, messages: messages, from: contextStart, ownName: input.speakerName,
                          ownFace: input.ownFace)
         // [updates] No action row under the newest reply any more (owner, 2026-10-27): Copy is in its hold menu and the
@@ -561,6 +568,17 @@ nonisolated enum ChatRowBuilder {
         // [threads] Unanchored threads (started in an empty chat) stand at the foot so they never vanish.
         // [questions] The approval card (and a question note with no running part) at the newest end.
         if upper == messages.count {
+            // Pending follow-ups are ordinary outgoing bubbles. Build them separately so an
+            // unsent message can never become the anchor for the currently streaming reply.
+            for item in input.inlineFollowUps {
+                rows.append(userTextRow(id: "\(item.bubbleID)|b0", messageId: inlineTailMessageId, text: item.text,
+                                        pending: true, input: input))
+                let words = "Waiting…"
+                rows.append(ChatRow(id: "\(item.bubbleID)|send", messageId: inlineTailMessageId, scope: input.scope,
+                                    fingerprint: RowHash.of(words), kind: .sendState(SendStateRow(text: words, actionable: false)),
+                                    gapAbove: 2, variant: 0))
+                owners.append(contentsOf: [-1, -1])
+            }
             for row in unanchoredThreads {
                 rows.append(row)
                 owners.append(-1)
@@ -576,6 +594,15 @@ nonisolated enum ChatRowBuilder {
             out.append(row)
         }
         return out
+    }
+
+    private static func userTextRow(id: String, messageId: String, text: String, pending: Bool, input: Input) -> ChatRow {
+        let waiting = messageId == inlineTailMessageId
+        let bubble = BubbleRow(mine: true, text: text, markdown: true, partIndex: 0, joinsAbove: false,
+                               joinsBelow: false, tail: waiting, time: nil, pending: pending,
+                               streaming: false, speaker: "You", expanded: input.expanded.contains(id))
+        return ChatRow(id: id, messageId: messageId, scope: input.scope, fingerprint: bubbleFingerprint(text, mine: true, speaker: "You"),
+                       kind: .bubble(bubble), gapAbove: ChatMetrics.turnGap, variant: waiting ? bubble.expanded.hashValue : 0)
     }
 
     private static func waitingRow(input: Input) -> ChatRow {
@@ -927,12 +954,7 @@ nonisolated enum ChatRowBuilder {
                     ?? MessageAlertCards.bubbleWords(text)   // [alerts]
                     ?? ProactiveDeckCards.bubbleWords(text)   // [proactive-deck]
                     ?? ClarifyLate.bubbleWords(text) ?? text
-                rows.append(ChatRow(id: id, messageId: m.id, scope: input.scope, fingerprint: bubbleFingerprint(text, mine: true, speaker: "You"),
-                                    kind: .bubble(BubbleRow(mine: true, text: text, markdown: true, partIndex: 0, joinsAbove: false,
-                                                            joinsBelow: false, tail: false, time: nil, pending: m.isPending,
-                                                            streaming: false, speaker: "You",
-                                                            expanded: input.expanded.contains(id))),
-                                    gapAbove: ChatMetrics.turnGap, variant: 0))
+                rows.append(userTextRow(id: id, messageId: m.id, text: text, pending: m.isPending, input: input))
             }
             appendReactions(m, mine: true, input: input, into: &rows)
             if let room = input.room, room.undelivered[m.id] != nil || room.retrying.contains(m.id) {
@@ -1046,7 +1068,7 @@ nonisolated enum ChatRowBuilder {
         var runStart = 0
         var spoke = false
         /// A real step (one the bot went off to do, drawn, folded or hidden) since the last words: the next words are a
-        /// new message, as on Telegram (kwojt 2026-11-14: a long turn's progress notes read as one long bubble).
+        /// new message, as on Telegram (a tester, 2026-11-14: a long turn's progress notes read as one long bubble).
         var workedSinceWords = false
         // [transcript] Every edit call this reply made, however its step draws (or doesn't): the files card reads
         // these once the reply has settled, regardless of Tool Call Style or After Reply › Hide (§12, n20 F10).
