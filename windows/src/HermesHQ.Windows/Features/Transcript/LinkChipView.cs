@@ -287,7 +287,7 @@ public static class ReplyWords
     /// [page-cards] `page`: the reply's chat and message, when its lone pages draw as page cards (a bot's reply, settled
     /// or still arriving: the card is the same size either way, "Building page…" until it settles).
     public static void Render(string markdown, Panel into, string? trailing, bool settled,
-        (HermesHQ.ViewModels.ChatViewModel? Owner, string MessageId)? page = null)
+        (HermesHQ.ViewModels.ChatViewModel? Owner, string MessageId)? page = null, Hermes.Core.Chat.ChatSession? phoneChat = null)
     {
         if (page is { } chat && PageCards.Split(markdown) is var pieces && pieces.Any(p => p is PageSegment))
         {
@@ -300,7 +300,7 @@ public static class ReplyWords
                     if (last && trailing != null)
                         into.Children.Add(Clock(trailing));
                 }
-                else if (pieces[i] is WordsSegment words) Render(words.Markdown, into, last ? trailing : null, settled);
+                else if (pieces[i] is WordsSegment words) Render(words.Markdown, into, last ? trailing : null, settled, phoneChat: phoneChat);
             }
             return;
         }
@@ -313,7 +313,7 @@ public static class ReplyWords
                 case WordsSegment words:
                     MarkdownRenderer.Render(words.Markdown, into, foreground: ThemeBrushes.Get("HQReplyTextBrush"),
                         emphasisInk: ThemeBrushes.Get("HQLabelBrush"),
-                        trailing: last ? trailing : null, chatType: Type);
+                        trailing: last ? trailing : null, chatType: Type, phoneChat: settled ? phoneChat : null);
                     break;
                 case ChipSegment chip:
                     into.Children.Add(new LinkChipView(chip));

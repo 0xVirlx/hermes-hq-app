@@ -211,6 +211,13 @@ struct MoreSearchTests {
         #expect(MoreSearch.rank(same, query: "sta").map(\.id) == ["a", "b"])
     }
 
+    @Test func samplehostSearchOpensTheSinglePhoneSettingsPage() {
+        for query in ["samplehost", "samplehst API key", "voice connection", "caller ID", "call history"] {
+            let settings = find(query).first { $0.kind == .settings }
+            #expect(settings?.rows.filter { $0.id == "page:phone-calls" }.count == 1, "\(query)")
+        }
+    }
+
     @Test func settingsAreFoundAndSayWhereTheyLive() {
         let group = find("about").first { $0.kind == .settings }
         #expect(group != nil)

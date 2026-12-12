@@ -27,6 +27,22 @@ public class MoreSearchSettingsTests
         Assert.Contains(shown, e => e.Id == "app:ui-scale");
     }
 
+    [Theory]
+    [InlineData("samplehost API key")]
+    [InlineData("samplehst")]
+    [InlineData("Caller ID")]
+    [InlineData("Voice connection")]
+    [InlineData("Phone Calls Setup")]
+    public void CallingSetupHasOneDirectResultInsideVoice(string query)
+    {
+        var row = Assert.Single(SettingsGroup(query)!.Rows);
+        Assert.Equal(new MoreSearch.Item("app:phone-calls", "Phone Calls Setup", "Settings › Voice"), row);
+        var entry = Assert.Single(SettingsSearch.Index, e => e.Id == row.Id);
+        Assert.Equal("voice:phone-calls", entry.Target);
+        Assert.Equal(SettingsCategory.Gateway, SettingsSearch.Category(entry.Target));
+        Assert.Null(SettingsSearch.SidebarPlace(entry.Target));
+    }
+
     [Fact]
     public void ARowIsItsLabelUnderSettingsAndItsPlace()
     {

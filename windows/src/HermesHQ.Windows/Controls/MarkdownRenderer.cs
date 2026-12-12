@@ -27,12 +27,14 @@ public static class MarkdownRenderer
     /// `onLink`: [artifacts] every link in the text goes here as written (a note's links to other notes, its `#fragment`
     /// headings and web links: Artifacts' linked notes). Null: web links open as before, others are plain words.
     public static void Render(string markdown, Panel into, Brush? foreground = null, string? trailing = null, Action<string>? onLink = null,
-        ChatVisualTokens.TypeRamp? chatType = null, bool streaming = false, Brush? emphasisInk = null)
+        ChatVisualTokens.TypeRamp? chatType = null, bool streaming = false, Brush? emphasisInk = null,
+        Hermes.Core.Chat.ChatSession? phoneChat = null)
     {
-        var previous = (_onLink, _chatType, _formulas, _size, _lineHeight, _inLink, _streaming, _emphasisInk);
+        var previous = (_onLink, _chatType, _formulas, _size, _lineHeight, _inLink, _streaming, _emphasisInk, _phoneChat);
         (_onLink, _chatType, _streaming, _emphasisInk) = (onLink, chatType, streaming || StreamingContext, emphasisInk);
+        _phoneChat = onLink == null && !_streaming ? phoneChat : null;
         try { RenderBlocks(markdown, into, foreground); }
-        finally { (_onLink, _chatType, _formulas, _size, _lineHeight, _inLink, _streaming, _emphasisInk) = previous; }
+        finally { (_onLink, _chatType, _formulas, _size, _lineHeight, _inLink, _streaming, _emphasisInk, _phoneChat) = previous; }
         if (trailing == null) return;
         var time = new Run
         {
@@ -49,6 +51,8 @@ public static class MarkdownRenderer
     /// Ambient streaming flag set by `MessageView.Rebuild` while rendering an in-flight assistant turn so Mermaid
     /// fences stay as code cards until the turn settles, even when routed through `ReplyWords.Render`.
     [ThreadStatic] internal static bool StreamingContext;
+    // Only a settled assistant reply can propose a call. Capture its exact chat for review and results.
+    [ThreadStatic] private static Hermes.Core.Chat.ChatSession? _phoneChat;
 
     // Keep completed, context-free prose blocks in the same message view. Markdig
     // still parses the full source, so new syntax can reclassify a previous block.
@@ -122,6 +126,14 @@ public static class MarkdownRenderer
     private static readonly Hermes.Core.Transcripts.MathMeasure Measure = Hermes.Typeset.MathEngine.Measurer;
     private static readonly Hermes.Core.Transcripts.MathMeasure NoPicture = (_, _, _) => null;
 
+    private static Hermes.Core.PhoneCalls.PhoneProposal? LonePhoneLink(ContainerInline inline)
+    {
+        // Only the entire paragraph can become a card. Keep surrounding text and other links intact.
+        while (inline.FirstChild is EmphasisInline emphasis && emphasis.NextSibling == null) inline = emphasis;
+        return inline.FirstChild is LinkInline { IsImage: false, NextSibling: null } link
+            ? Hermes.Core.PhoneCalls.PhoneProposal.TryParse(link.Url, fromChat: true) : null;
+    }
+
     private static void RenderBlocks(string markdown, Panel into, Brush? foreground)
     {
         // H5: oversized replies bypass math extraction and Markdig entirely (App/Chat/Render/MarkdownComplexity.swift).
@@ -163,6 +175,12 @@ public static class MarkdownRenderer
 
         foreach (var block in doc)
         {
+            if (_phoneChat is { } chat && block is ParagraphBlock { Inline: { } content } && LonePhoneLink(content) is { } proposal)
+            {
+                prose = null;
+                into.Children.Add(HermesHQ.Features.PhoneCalls.PhoneCallsFeature.BuildProposalCard(proposal, chat));
+                continue;
+            }
             // [WIN-MATH-UI] A display formula nothing can draw (no picture, no readable text): its source as a code
             // card, which scrolls sideways (the Mac's `appendCodeText`).
             if (block is ParagraphBlock { Inline: { } only } && DisplayFormula(only) is { Kind: Hermes.Core.Transcripts.MathRunKind.Source } card)
@@ -381,16 +399,11 @@ public static class MarkdownRenderer
                 if (!anyWords) fh.Inlines.Add(new Run { Text = destination });
                 yield return fh;
                 break;
-            case LinkInline { IsImage: false } phoneLink when Uri.TryCreate(phoneLink.Url, UriKind.Absolute, out var phoneUri)
-                                                            && phoneUri.Scheme.Equals("hermes", StringComparison.OrdinalIgnoreCase):
+            case LinkInline { IsImage: false } phoneLink when _phoneChat is { } phoneChat
+                && Hermes.Core.PhoneCalls.PhoneProposal.TryParse(phoneLink.Url, fromChat: true) is { } phone:
                 var ph = new Hyperlink();
-                var rawPhoneUrl = phoneLink.Url ?? "";
-                ph.Click += (_, _) => HermesHQ.Features.PhoneCalls.PhoneCallsFeature.TryHandleProposalUri(rawPhoneUrl);
-                var anyPhone = false;
-                _inLink = true;
-                foreach (var x in Inlines(phoneLink)) { ph.Inlines.Add(x); anyPhone = true; }
-                _inLink = false;
-                if (!anyPhone) ph.Inlines.Add(new Run { Text = rawPhoneUrl });
+                ph.Click += (_, _) => HermesHQ.Features.PhoneCalls.PhoneCallsFeature.ReviewProposal(phone, phoneChat);
+                ph.Inlines.Add(new Run { Text = "Review call to " + Hermes.Core.PhoneCalls.PhoneFormatting.FormatShown(phone.To) });
                 yield return ph;
                 break;
             case Markdig.Extensions.TaskLists.TaskList task:

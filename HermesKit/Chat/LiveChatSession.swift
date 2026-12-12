@@ -204,6 +204,14 @@ final class LiveChatSession: ChatSessionModel {
     var onDraftReturned: ((_ text: String, _ reason: String) -> Void)?
     /// One-line toasts ("Couldn't stop — Hermes finished the reply.", chat-level errors).
     var onNotice: ((String) -> Void)?
+    // A waiting result stays in account-scoped history, outside the editable draft and shared outbox.
+    var whenReadyForPhoneResult: (() -> Void)?
+    var canReceivePhoneResult: Bool {
+        observing && (openSettled || openFinished) && canDrainQueue && preOpenWaiting == 0 &&
+        !turn.busy && !turn.stopTerminalPending && !externalWorking && !voiceHold && !liveVoiceActive &&
+        queuedMessages.isEmpty && !isQueueParked && sendFailure == nil && sessionProblem == nil &&
+        shouldRouteToBusyThread?() != true
+    }
     /// [threads] A bot's own chat that cannot take typed words now sends them on in a thread instead of handing them
     /// back (docs/spec/3x-threads.md §9). Set by the app model; true = a thread took `text` as its message. `localId`
     /// is the send's bubble in this chat, which the thread's seed leaves out.
@@ -1935,6 +1943,7 @@ final class LiveChatSession: ChatSessionModel {
         if VoiceChatRecord.isRecord(text) { rollbackVoiceRecordFold(for: text) }
         // A newer send owns the turn (sent after the Stop): its bubble, hold and flags stay as they are.
         let ownsTurn = turn.userAnchorId == nil || turn.userAnchorId == localId
+        let phoneResult = indexById[localId].flatMap { messages[$0].phoneResultText }
         if let index = indexById[localId], index + 1 < messages.count {
             let next = messages[index + 1]
             if next.id.hasPrefix("local-stopped-") { removeMessage(next.id) }
@@ -1954,6 +1963,10 @@ final class LiveChatSession: ChatSessionModel {
         changes.markState()
         scheduleFlush()
         if !attachments.isEmpty { returnAttachments(attachments, text: text) }                                 // [attachments]
+        if let phoneResult {
+            PhoneChatDelivery.rejected(phoneResult, by: self)
+            return
+        }
         onDraftReturned?(text, "Stopped before sending")
     }
 
@@ -2077,6 +2090,7 @@ final class LiveChatSession: ChatSessionModel {
     func refuseSend(localId: String, text: String, reason: String, queued: Bool,   // VOICE: internal
                     attachments: [DraftAttachment] = []) {
         let isCard = CardWire.isAnswer(text)   // [cards] read before the memo remap below
+        let phoneResult = indexById[localId].flatMap { messages[$0].phoneResultText }
         AppLog.note("send", "send \(AppLog.tag(localId)) refused in \(logIds): \(AppLog.scrub(String((reason.split(separator: "\n").first ?? "").prefix(100)))); queued=\(queued), attachments=\(attachments.count), \(observing ? "on screen" : "off screen"), queue parked (\(queuedMessages.count))")
         // MENUS: a refused rewind puts the transcript back as it was and says why (no error card, no draft).
         if rewindRefused(localId: localId, reason: reason) { return }
@@ -2098,10 +2112,14 @@ final class LiveChatSession: ChatSessionModel {
         // [cards] A card's answer never comes back to the field: sent from there, its wire words would answer the card
         // again. The card above is live once more (the bubble is gone), so a notice says to tap it again, and there is
         // no "Couldn’t Send" card, whose words say the message is still in the box.
-        if !isCard { sendFailure = SendFailure.make(reason: reason) }
+        if !isCard && phoneResult == nil { sendFailure = SendFailure.make(reason: reason) }
         settleFlags()
         changes.markState()
         scheduleFlush()
+        if let phoneResult {
+            PhoneChatDelivery.rejected(phoneResult, by: self)
+            return
+        }
         if !attachments.isEmpty { returnAttachments(attachments, text: isCard ? nil : text, refused: true) }   // [attachments]
         else if !isCard { returnWordsToDraft(text) }   // verify round 3: refused off screen (a queue drained away)
         if isCard { onDraftReturned?("", CardWire.refusedNotice(reason)); return }
@@ -2600,6 +2618,10 @@ final class LiveChatSession: ChatSessionModel {
         onVoiceChange?()   // [talk] the conversation hears every change, on screen or off
         onTaskActivity?()  // [tasks] the task view observes running/message updates without 1 Hz polling
         onThreadChange?()  // [threads]
+        if let resume = whenReadyForPhoneResult, canReceivePhoneResult {
+            whenReadyForPhoneResult = nil
+            Task { @MainActor in resume() }
+        }
         guard !changes.isEmpty else { return }
         // Only scan recent messages for doubled replies on structural changes or when idle — never on 30 Hz token deltas.
         if changes.reset || !changes.appended.isEmpty || !changes.removed.isEmpty || !turn.busy {

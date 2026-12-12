@@ -1701,7 +1701,7 @@ final class AppModel: AppServices {
         #endif
         chat.lostSends = LostSends.shared               // [sessions-m9] a send that may not have arrived names itself on its row
         chat.notesTypedSend = { [weak chat] typed in   // [phone-calls] item 13a: the agent learns it can propose a call
-            guard let chat else { return nil }
+            guard let chat, !chat.client.account.isOpenClaw else { return nil }
             return PhoneChatNote.note(for: typed, ready: PhoneCallController.shared(for: chat.client.account.id).ready)
         }
         chat.onObservingChange = { [weak self, weak chat] observing in

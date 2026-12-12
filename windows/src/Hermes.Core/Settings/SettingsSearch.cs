@@ -60,7 +60,7 @@ public static class SettingsSearch
         "tool-calls" or "row:fewer-timestamps" or "row:attachment-limit" or "row:file-browser" or "row:message-reactions"
             or "row:intro-splash" or "row:session-strip" or "row:send-while-busy" or "row:new-chat-asks-project"
             or "action:clear-models" => SettingsCategory.Chat,
-        "gateway" or "voice" or "sessions" or "browser-cloud" or "models" or "main-model" or "fallback-models"
+        "gateway" or "voice" or "voice:phone-calls" or "sessions" or "browser-cloud" or "models" or "main-model" or "fallback-models"
             or "auxiliary-models" or "moa" or "backup-reset" => SettingsCategory.Gateway,
         "vault" or "providers" or "provider-accounts" or "keys" or "billing" => SettingsCategory.Accounts,
         "capabilities" or "more:profiles" or "more:messaging" or "more:webhooks" or "more:import-sessions" or "tile-model"
@@ -188,6 +188,7 @@ public static class SettingsSearch
         new("app:working-directory", "Working Directory", "Hermes", ["default project", "folder", "directory", "cwd", "terminal", "workspace"], "sessions"),
         new("app:new-chat-project", "Ctrl+N Project", "Chat", ["ctrl n", "shortcut", "default project", "folder", "workspace"], "sessions"),
         new("app:auto-archive", AutoArchive.Title, SettingsWords.SessionsPageTitle, ["archive", "old chats", "retention", "inactive"], "sessions"),
+        new("app:phone-calls", "Phone Calls Setup", "Voice", ["samplehost", "samplehst", "samplehost api key", "voice connection", "caller id", "outbound calling", "call recording"], "voice:phone-calls"),
         new("app:read-replies", "Read Replies Aloud", "Voice", ["read aloud", "speak replies", "auto speak", "voice", "tts"], "voice"),
         new("app:send-on-release", "Send Memo on Release", "Voice", ["voice memo", "hold to record", "review", "mic"], "voice"),
         new("app:browser-cloud", "Browser Use Cloud", "Hermes", ["browser", "cloud", "chrome", "watch browser", "api key"], "browser-cloud"),

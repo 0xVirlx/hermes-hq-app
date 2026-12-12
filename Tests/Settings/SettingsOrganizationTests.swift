@@ -180,7 +180,10 @@ import UIKit
         #expect(SettingsSearch.results("frosted", in: index).contains { $0.target == .root(AppearanceRows.windowTransparency) })
         #endif
         #expect(SettingsSearch.results("tasks", in: index).first?.context == "Workspace & Tasks")
-        #expect(SettingsSearch.results("phone calls", in: index).first?.target == .root("phone-calls"))
+        for query in ["phone calls", "samplehost API key", "samplehst", "voice connection"] {
+            #expect(SettingsSearch.results(query, in: index).first?.target == .root("phone-calls"))
+        }
+        #expect(!TabChoice.pageIDs.contains("phone-calls"))
         #expect(SettingsSearch.results("backup", in: index).contains { $0.target == .root("backup-reset") })
         #expect(SettingsSearch.results("export", in: index).first?.target == .action("export"))
     }
