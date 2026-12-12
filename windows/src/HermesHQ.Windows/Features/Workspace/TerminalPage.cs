@@ -26,7 +26,7 @@ namespace HermesHQ.Features.Workspace;
 /// New Shell starts another. Copy: a click-drag and Ctrl+C, ⋯ › Copy All, ⋯ › Select Text…, and programs (OSC 52).
 /// Paste: Ctrl+V or ⋯ › Paste; several lines ask first unless the shell has bracketed paste on.
 [Microsoft.UI.Xaml.Data.Bindable]
-public sealed class TerminalPage : Page
+public sealed partial class TerminalPage : Page
 {
     private abstract record State
     {
@@ -313,7 +313,7 @@ public sealed class TerminalPage : Page
         var connection = new TerminalConnection(tab.Session, (q, ct) => dial(q, ct));
         connection.Output += data => _ui.TryEnqueue(() =>
         {
-            tab.View.Screen.Feed(data);
+            tab.View.Feed(data);
             if (data.Length > 0) NoteOutput(tab);
         });
         connection.Reset += () => _ui.TryEnqueue(() =>

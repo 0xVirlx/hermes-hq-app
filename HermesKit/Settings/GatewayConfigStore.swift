@@ -42,6 +42,9 @@ final class GatewayConfigStore {
     @ObservationIgnored private var inFlight: Task<Void, Never>?
     /// Edits not yet saved (keys).
     @ObservationIgnored private var dirty = false
+    /// Loopback `browser.cdp_url` cleared when enabling `browser.use_real_profile` in this session, so turning the
+    /// switch right back off restores HQ's managed Chrome port without leaving it released.
+    @ObservationIgnored private var clearedManagedCDP: String?
     /// The autosave delay (tests shorten it).
     @ObservationIgnored var debounce: Duration = .milliseconds(550)
     /// Called after a save lands (e.g. the launch-restore reader's cache).
@@ -94,6 +97,9 @@ final class GatewayConfigStore {
             self.defaults = defaults ?? self.defaults
             baseline = loaded
             config = loaded
+            if RealBrowserProfile.cdpURL(in: loaded) != nil || ConfigPath.get(loaded, RealBrowserProfile.key)?.bool != true {
+                clearedManagedCDP = nil
+            }
             loadedAt = Date()
             phase = .loaded
         } catch is CancellationError {
@@ -123,10 +129,39 @@ final class GatewayConfigStore {
     /// One field changed: shown at once, saved 550 ms after the last change.
     func set(_ key: String, _ value: JSONValue) {
         guard let current = config else { return }
-        config = ConfigPath.set(current, key, value)
+        var next = ConfigPath.set(current, key, value)
+        if key == RealBrowserProfile.key {
+            if value.bool == true,
+               let url = RealBrowserProfile.cdpURL(in: current),
+               RealBrowserProfile.isManagedLocalCDP(url) {
+                clearedManagedCDP = url
+                next = ConfigPath.set(next, RealBrowserProfile.cdpURLKey, .string(""))
+            } else if value.bool == false,
+                      let restore = clearedManagedCDP,
+                      RealBrowserProfile.cdpURL(in: current) == nil {
+                clearedManagedCDP = nil
+                next = ConfigPath.set(next, RealBrowserProfile.cdpURLKey, .string(restore))
+            }
+        } else if key == RealBrowserProfile.cdpURLKey {
+            let trimmed = value.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty,
+               let previous = RealBrowserProfile.cdpURL(in: current),
+               RealBrowserProfile.isManagedLocalCDP(previous) {
+                clearedManagedCDP = previous
+            } else if !trimmed.isEmpty {
+                clearedManagedCDP = nil
+            }
+        }
+        config = next
         dirty = true
         failure = nil
         schedule()
+    }
+
+    /// Sets `key` and flushes immediately (used when a field commits on disappear/bot switch so ephemeral stores never lose edits).
+    func setAndFlush(_ key: String, _ value: JSONValue) {
+        set(key, value)
+        flush()
     }
 
     /// Back to the gateway's default for this key.
@@ -146,9 +181,11 @@ final class GatewayConfigStore {
     private func schedule() {
         pending?.cancel()
         let delay = debounce
-        pending = Task { [weak self] in
+        // Retain `self` strongly until the debounce finishes so an ephemeral per-bot store whose field committed on
+        // disappear (after `SettingsBotScope.select` already called `flush()`) never drops its edit before saving.
+        pending = Task {
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled else { return }
             self.pending = nil
             self.enqueueSave()
         }
@@ -230,6 +267,7 @@ final class GatewayConfigStore {
         saving -= 1
         AppLog.note("settings", "config replaced")
         dirty = false
+        clearedManagedCDP = nil
         // [13-2] The read used to go through `load`, which returns early while a save is out (this one counted itself),
         // so the pages kept the old values and the old baseline until a reload 30 s later. What was written shows now;
         // the read brings what the gateway made of it (a read sent before the write may hold the old record: it lands

@@ -867,7 +867,10 @@ final class RootSplitController: UIViewController {
 
     /// Manual list collapse on Mac (workspace bar list toggle, ⇧⌘L, or clicking the active Sessions/Bots rail icon),
     /// persisted across launches via `HQMacListHidden`.
-    private(set) var macListHidden: Bool = UserDefaults.standard.bool(forKey: RootSplitController.listHiddenKey)
+    private(set) var macListHidden: Bool = {
+        MacSidebar.ensureSlimRailDefaults()
+        return UserDefaults.standard.bool(forKey: RootSplitController.listHiddenKey)
+    }()
 
     /// True when the active tab has a middle list column that can be collapsed or expanded beside the open detail pane.
     var canToggleList: Bool {
@@ -1310,7 +1313,7 @@ final class RootSplitController: UIViewController {
     }
     #endif
 
-    /// [mac] Tester 2026-11-14 (kwojt, Mac 970): clicking Sessions in the sidebar froze the app for good, and macOS
+    /// [mac] A tester (2026-11-14, Mac 970): clicking Sessions in the sidebar froze the app for good, and macOS
     /// paused it at 111 GB ("Your system has run out of application memory"). A chat opened from Sessions had gone
     /// back over the Sessions list at midnight, when a bot was picked, and stayed there out of the window for 14 hours
     /// while its turn and 85 redraws went on. The click made the tab controller put that stack in the window first, in

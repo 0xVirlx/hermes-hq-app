@@ -48,6 +48,9 @@ nonisolated enum MarkdownBlock: @unchecked Sendable {
     /// An HTML page alone on its paragraph of a settled reply (`::preview{file="…"}`, a `MEDIA:` page): a card with a
     /// picture of the page that opens it live (`PageCardView`).
     case pageCard(MediaRef)
+    /// A video a bot hands over (`MEDIA:`, a file-path link, or a bare/backticked `.mp4`/`.mov`/`.m4v` path): a rich
+    /// inline player card (`VideoCardView`) with poster frame, duration, inline playback, and native full-window expand.
+    case videoCard(MediaRef)
     case phoneProposal(URL, PhoneProposal)
     /// [mermaid] A rendered Mermaid diagram block (flowchart, sequence, state, pie, or structured fallback).
     case mermaid(MermaidDiagram)
@@ -160,13 +163,64 @@ nonisolated enum MarkdownRenderer {
     /// Text over this many characters is drawn as plain text (spec 03 §9.3).
     static let plainTextLimit = 200_000
 
+    /// Completed, preprocessed top-level paragraphs. Each pass copies their attributed text into its own
+    /// builder to preserve the full renderer's separators, spacing and inline attributes.
+    struct ProsePrefix: @unchecked Sendable {
+        var source: String
+        var prose: NSAttributedString
+    }
+
+    final class StreamPass {
+        var previous: ProsePrefix?
+        var next: ProsePrefix?
+        var reused = false
+
+        init(previous: ProsePrefix? = nil) { self.previous = previous }
+    }
+
+    private static func incremental(_ source: String, shown: String, style: ChatStyle, theme: MarkdownTheme,
+                                    filePaths: Bool, pageCards: Bool, phoneProposals: Bool,
+                                    pass: StreamPass) -> RenderedMarkdown? {
+        // A blank line is independent after paragraphs/headings. Reference definitions and complex blocks
+        // can reinterpret earlier content, so use the whole document for those.
+        guard let boundary = source.range(of: "\n\n", options: .backwards)?.upperBound,
+              !source.contains("]:"), !source.contains("```"), !source.contains("~~~"),
+              !source.contains("|"), !source.contains("<"), !source.contains("!["), !source.contains("MEDIA:"),
+              !source.contains("://phone-call") else { return nil }
+        let prefix = source[..<boundary]
+        var builder = BlockBuilder(style: style, theme: theme)
+        builder.streaming = true
+        builder.filePaths = filePaths
+        builder.pageCards = pageCards
+        builder.phoneProposals = phoneProposals && source.range(of: "://phone-call", options: .caseInsensitive) != nil
+        var remainder = prefix
+        if let saved = pass.previous {
+            guard prefix.utf8.starts(with: saved.source.utf8) else { return nil }
+            let offset = prefix.utf8.index(prefix.startIndex, offsetBy: saved.source.utf8.count)
+            remainder = prefix[offset...]
+            builder.prose = NSMutableAttributedString(attributedString: saved.prose)
+            pass.reused = true
+        }
+        if !remainder.isEmpty {
+            let completed = Document(parsing: String(remainder), options: [.disableSmartOpts, .disableSourcePosOpts])
+            guard completed.children.allSatisfy({ $0 is Paragraph || $0 is Heading }) else { return nil }
+            builder.blocks(of: completed)
+            guard builder.out.isEmpty else { return nil }
+            pass.next = ProsePrefix(source: String(prefix), prose: NSAttributedString(attributedString: builder.prose))
+        } else { pass.next = pass.previous }
+        let tail = Document(parsing: String(source[boundary...]), options: [.disableSmartOpts, .disableSourcePosOpts])
+        builder.blocks(of: tail)
+        builder.flush()
+        return RenderedMarkdown(blocks: builder.out, plainText: shown, indents: builder.indents)
+    }
+
     /// Render markdown for a bubble. Text past the size or complexity limits is drawn as plain text (spec 03 §9.3).
     /// `highlight`: colour code blocks by token (spec 06 §2.6) — only once the message has stopped streaming.
     /// `filePaths`: a path in inline code is a link that opens the file (`FileLinks`): a bot's reply in the chat.
     /// `streaming`: the reply is still arriving (an unclosed thinking tag on its own line hides what follows it).
     static func render(_ markdown: String, style: ChatStyle, theme: MarkdownTheme = .bot, highlight: Bool = false,
                        linkChips: Bool = false, filePaths: Bool = false, streaming: Bool = false,
-                       pageCards: Bool = false, phoneProposals: Bool = false) -> RenderedMarkdown {
+                       pageCards: Bool = false, phoneProposals: Bool = false, streamPass: StreamPass? = nil) -> RenderedMarkdown {
         // Copy, Share and VoiceOver start from `plainText`: the reply as written, less its hidden thinking.
         let shown = ReasoningTags.strip(markdown, streaming: streaming)
         if markdown.utf16.count > plainTextLimit {
@@ -187,6 +241,11 @@ nonisolated enum MarkdownRenderer {
             }
             return rendered.value
         case .simple:
+            if let streamPass, streaming, !highlight, !linkChips, formulas.isEmpty,
+               let result = incremental(source, shown: shown, style: style, theme: theme, filePaths: filePaths,
+                                        pageCards: pageCards, phoneProposals: phoneProposals, pass: streamPass) {
+                return result
+            }
             return parse(source, style: style, theme: theme, highlight: highlight, linkChips: linkChips,
                          filePaths: filePaths, streaming: streaming, pageCards: pageCards, phoneProposals: phoneProposals, formulas: formulas, plainText: shown)
         }
@@ -208,6 +267,11 @@ nonisolated enum MarkdownRenderer {
     /// A bot's HTML page on its computer (a page card, not a file row).
     nonisolated static func isPage(_ ref: MediaRef) -> Bool {
         ref.attachment.gatewayPath.map { HTMLPageSheet.opens(name: $0) } ?? false
+    }
+
+    /// A bot's video on its computer (a rich inline video card, not a plain file row).
+    nonisolated static func isVideo(_ ref: MediaRef) -> Bool {
+        ref.kind == .video && ref.attachment.gatewayPath != nil
     }
 
     /// `[text](url)`, is not bare: its paragraph's plain text is the words).
@@ -411,6 +475,29 @@ nonisolated private struct BlockBuilder {
                     out.append(contentsOf: refs.map(MarkdownBlock.pageCard))
                     return
                 }
+                // Videos in a reply: rich inline player cards (`VideoCardView`). Mixed paragraphs keep images/files in `.media`.
+                if pageCards, refs.contains(where: MarkdownRenderer.isVideo) {
+                    var pending: [MediaRef] = []
+                    func flushPending() {
+                        guard !pending.isEmpty else { return }
+                        if case .media(let before)? = out.last {
+                            out[out.count - 1] = .media(before + pending)
+                        } else {
+                            out.append(.media(pending))
+                        }
+                        pending = []
+                    }
+                    for ref in refs {
+                        if MarkdownRenderer.isVideo(ref) {
+                            flushPending()
+                            out.append(.videoCard(ref))
+                        } else {
+                            pending.append(ref)
+                        }
+                    }
+                    flushPending()
+                    return
+                }
                 // Pictures one paragraph after another, nothing between, are one set (a grid; the viewer pages them).
                 if case .media(let before)? = out.last {
                     out[out.count - 1] = .media(before + refs)
@@ -441,7 +528,7 @@ nonisolated private struct BlockBuilder {
             ctx.bold = true
             let text = inlineText(h.children, ctx)
             if text.length == 0 { return }
-            // Optical heading tracking: gentle tightening so headings breathe cleanly across iOS, iPad, and Mac.
+            // Optical heading tracking: gentle tightening so semibold headings breathe cleanly.
             let trackingFactor: CGFloat = level == 1 ? -0.005 : level == 2 ? -0.002 : 0
             if trackingFactor != 0 {
                 text.addAttribute(.kern, value: font.pointSize * trackingFactor, range: NSRange(location: 0, length: text.length))
@@ -591,8 +678,11 @@ nonisolated private struct BlockBuilder {
         let markerGap = portal ? PortalTranscript.listMarkerGap(bodySize: style.body.pointSize) : (style.body.pointSize * 0.35).rounded()
         let indent = max(portal ? PortalTranscript.listLead(bodySize: style.body.pointSize) : style.listIndent, widest + markerGap)
         let head = leading + indent
-        /// Where an item's marker starts: the list's edge, [portal] or so that it ends `markerGap` short of the words.
-        func markerLead(_ marker: String) -> CGFloat { portal ? max(leading, head - markerGap - markerWidth(marker)) : leading }
+        /// Where an item's marker starts: tucked `markerGap` before the words in Native Look and Portal so narrow
+        /// bullets never float far from their text; other Desktop Look skins keep the list's edge.
+        func markerLead(_ marker: String) -> CGFloat {
+            (portal || !ThemeTable.desktopLook) ? max(leading, head - markerGap - markerWidth(marker)) : leading
+        }
         var first = true
         for (item, marker) in zip(items, markers) {
             var firstPara = true
@@ -701,7 +791,7 @@ nonisolated private struct BlockBuilder {
             case .table(let table): piece = table.flat
             case .code(_, _, let t, _): piece = t
             case .mermaid(let diagram): piece = NSAttributedString(string: diagram.source, attributes: [.font: style.code, .foregroundColor: ChatPalette.codeText])
-            case .spacer, .linkChip, .pageCard, .phoneProposal: continue
+            case .spacer, .linkChip, .pageCard, .videoCard, .phoneProposal: continue
             case .media(let refs): piece = styled(refs.map(\.label).joined(separator: ", "), InlineContext())   // [attachments]
             }
             if joined.length > 0 { joined.append(NSAttributedString(string: "\n")) }
@@ -1016,14 +1106,16 @@ nonisolated private struct BlockBuilder {
             let pad = "\u{202F}"
             var padAttrs = attrs
             if ThemeTable.portalDesktop {
-                // [portal] The desktop's chip (`PortalTranscript.chipPad`): each pad is tightened to 4 px of the
-                // code's size, where a monospaced space's whole advance left a gap before the next full stop. A
-                // reply's takes the code card's fill and the desktop's own ink.
+                // [portal] A reply's inline code takes the code card's fill and the desktop's own ink.
                 if theme.variant == 0 {
                     attrs[.backgroundColor] = ChatPalette.codeFill
                     if linked.link == nil { attrs[.foregroundColor] = ChatPalette.portalInlineCode }
                     padAttrs = attrs
                 }
+            }
+            if ThemeTable.portalDesktop || !ThemeTable.desktopLook {
+                // Tighten each monospaced narrow no-break space to a compact proportional chip pad (~4–5 pt) instead
+                // of a full monospace character width, preventing bloated pills and stranded trailing punctuation.
                 let advance = ceil((pad as NSString).size(withAttributes: [.font: codeFont]).width * 100) / 100
                 padAttrs[.kern] = PortalTranscript.chipKern(advance: advance, codeSize: codeFont.pointSize)
             }
@@ -1147,8 +1239,8 @@ nonisolated private struct BlockBuilder {
         } else {
             // A set font (headings, table cells) still takes bold and italic from the markup.
             let weight = (font.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any])?[.weight] as? CGFloat ?? 0
-            // [type] Calm emphasis: matches `ChatStyle.bodyBold` (medium on Mac, semibold on iOS).
-            let targetWeight: UIFont.Weight = DeviceWord.isMac ? .medium : .semibold
+            // Emphasis matches `ChatStyle.bodyBold` (semibold everywhere).
+            let targetWeight: UIFont.Weight = .semibold
             // [portal] Mona Sans is compared on its own axis: its regular is 500, which reads as medium by its trait.
             let lighter = HQFont.portalWeight(of: font).map { $0 < HQFont.portalWeight(targetWeight) } ?? (weight < targetWeight.rawValue)
             if ctx.bold && lighter { font = ChatStyle.weighted(font, targetWeight) }
@@ -1335,7 +1427,7 @@ nonisolated enum MarkdownPreprocess {
 
     private static func mayHoldBarePath(_ source: String) -> Bool {
         (source.contains("/") || source.contains("\\"))
-            && source.range(of: #"\.(?:png|jpe?g|gif|webp|bmp|heic|heif|tiff?)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+            && source.range(of: #"\.(?:png|jpe?g|gif|webp|bmp|heic|heif|tiff?|mp4|mov|m4v)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// [attachments] the kind table of docs/spec/1x-attachments.md §7.5 (`.svg` is a file).
@@ -1351,7 +1443,7 @@ nonisolated enum MarkdownPreprocess {
 
 /// Your own message's markdown (docs/spec/03-chat-history.md §9.5, DECISION 2026-10-26): inline styles (bold, italic,
 /// strikethrough, inline code, links) and fenced code blocks render; every line-level construct (headings, lists,
-/// quotes, tables, rules, HTML blocks, indented code, link definitions) stays as you typed it. The web draws code spans
+/// tables, rules, HTML blocks, indented code, link definitions) stays as you typed it. Quotes render anywhere. The web draws code spans
 /// and fences in your bubble (`V:components/assistant-ui/thread/user-message-text.tsx:8-12,122-140`); tester
 /// a tester asked for inline markdown and worried it might look "too weird", so the lines keep their shape.
 nonisolated enum UserMarkdown {
@@ -1364,7 +1456,7 @@ nonisolated enum UserMarkdown {
 
     /// Characters that make a message worth parsing; anything else draws exactly as plain text.
     static func hasMarkup(_ text: String) -> Bool {
-        text.contains(where: { "*_~`[".contains($0) }) || text.contains("http") || text.hasPrefix(">")
+        text.contains(where: { "*_~`[".contains($0) }) || text.contains("http") || text.components(separatedBy: "\n").contains { $0 == ">" || $0.hasPrefix("> ") || $0.hasPrefix(">\t") }
     }
 
     /// Your message's words for VoiceOver, as drawn: inline markup gone, the line markers you typed kept.
@@ -1375,19 +1467,17 @@ nonisolated enum UserMarkdown {
     }
 
     /// The text with every line-level marker escaped, so only inline markdown and fences are left to parse. Leading
-    /// spaces become no-break spaces (your indentation stays and never turns into a code block). The one exception is
-    /// a quote that opens the message (Swipe to Reply's quote of the bot's words): it stays a quote.
+    /// spaces become no-break spaces (your indentation stays and never turns into a code block). Quote lines
+    /// remain Markdown anywhere in the message, except inside fenced code.
     static func escapeBlocks(_ text: String) -> String {
         var out: [String] = []
         var fence: String?
-        var leadingQuote = true
         for raw in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if leadingQuote, raw.hasPrefix(">") {
+            if fence == nil, raw == ">" || raw.hasPrefix("> ") || raw.hasPrefix(">\t") {
                 out.append("> " + escapeLine(String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)))
                 continue
             }
-            leadingQuote = false
             if let f = fence {
                 out.append(raw)
                 if trimmed.hasPrefix(f) && trimmed.trimmingCharacters(in: CharacterSet(charactersIn: String(f.first!))).isEmpty { fence = nil }

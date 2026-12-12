@@ -10,6 +10,14 @@ enum TasksHub {
     private static var store: TasksStore?
     private static var ideasStore: (store: ObjectIdentifier, ideas: TaskIdeasStore)?
     private static var installed = false
+    static let listDidChange = Notification.Name("hq.tasks.listDidChange")
+
+    /// A passive glance at this sign-in's list. Reading it must not create a store or start a refresh.
+    static func loadedTasks(in context: MorePages.Context) -> [TodoTask]? {
+        guard let store, store.account.id == context.account.id, store.api.client === context.client,
+              store.hasList, !store.needsAddOn, store.settings.enabled, !isOff(context.account) else { return nil }
+        return store.tasks
+    }
 
     /// This gateway's store (made on first use; a new gateway or sign-in makes a new one).
     static func store(_ context: MorePages.Context) -> TasksStore {
@@ -27,6 +35,7 @@ enum TasksHub {
             let accountKey = TileWidgetIndex.key(made.account.id)
             if made.settings.enabled { TaskReminders.sync(tasks, account: accountKey) }
             else { TaskReminders.removeAll(account: accountKey) }
+            NotificationCenter.default.post(name: listDidChange, object: made)
         }
         made.onEnabledChanged = { on in noteEnabled(on, account: made.account) }
         made.onPlanTaken = { [weak made] offer in if let made { GoalPlanTaken.tell(offer, store: made) } }
@@ -466,6 +475,45 @@ enum TaskReminders {
     nonisolated static let maxPending = 60
 
     private static var lastSignatures: [String: String] = [:]
+    private static var doneByScope: [String: Set<String>] = [:]
+
+    /// Local identifiers are account-scoped; pushed alerts carry the task in dispatch.request.
+    /// Legacy local reminders predate account scoping and may have no userInfo.
+    nonisolated static func deliveredToWithdraw(
+        _ delivered: [(identifier: String, userInfo: [AnyHashable: Any])],
+        doneIDs: Set<String>, account: String?
+    ) -> [String] {
+        let localIDs = Set(doneIDs.flatMap { [accountPrefix(account) + $0, prefix + $0] })
+        return delivered.compactMap { notification in
+            let info = notification.userInfo
+            if let dispatch = info["dispatch"] as? [String: Any] {
+                guard dispatch["kind"] as? String == "task",
+                      let request = dispatch["request"] as? String, doneIDs.contains(request) else { return nil }
+                return notification.identifier
+            }
+            guard localIDs.contains(notification.identifier),
+                  info["kind"] == nil || info["kind"] as? String == "task" else { return nil }
+            return notification.identifier
+        }
+    }
+
+    private static func withdrawDone(_ tasks: [TodoTask], account: String?) {
+        let scope = accountPrefix(account)
+        let done = Set(tasks.filter(\.isDone).map(\.id))
+        let previous = doneByScope[scope] ?? []
+        doneByScope[scope] = done
+        guard !done.isEmpty, done != previous else { return }
+        enqueue {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            // Undo/reopen (or sign-out) while waiting must not withdraw an open task's alert.
+            let stillDone = done.intersection(doneByScope[scope] ?? [])
+            let ids = deliveredToWithdraw(delivered.map { ($0.request.identifier, $0.request.content.userInfo) },
+                                          doneIDs: stillDone, account: account)
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+            AppLog.note("tasks", "done tasks: \(ids.count) alerts withdrawn")
+        }
+    }
     private static var syncTail: Task<Void, Never>?
 
     nonisolated static func accountPrefix(_ account: String?) -> String {
@@ -486,7 +534,7 @@ enum TaskReminders {
         .map { $0 }
     }
 
-    private static func enqueue(_ work: @escaping @Sendable () async -> Void) {
+    private static func enqueue(_ work: @escaping @MainActor @Sendable () async -> Void) {
         let previous = syncTail
         syncTail = Task {
             await previous?.value
@@ -495,6 +543,7 @@ enum TaskReminders {
     }
 
     static func sync(_ tasks: [TodoTask], account: String? = nil, now: Date = Date()) {
+        withdrawDone(tasks, account: account)
         let scope = accountPrefix(account)
         let wanted = select(tasks, now: now, limit: maxPending)
         let signature = wanted.map { "\($0.task.id)|\($0.task.title)|\(TodoReminder.body($0.task))|\($0.when.timeIntervalSince1970)" }
@@ -538,7 +587,13 @@ enum TaskReminders {
 
     static func removeAll(account: String? = nil) {
         let scope = accountPrefix(account)
-        if account == nil { lastSignatures.removeAll() } else { lastSignatures[scope] = nil }
+        if account == nil {
+            lastSignatures.removeAll()
+            doneByScope.removeAll()
+        } else {
+            lastSignatures[scope] = nil
+            doneByScope[scope] = nil
+        }
         enqueue {
             let center = UNUserNotificationCenter.current()
             let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(scope) }
