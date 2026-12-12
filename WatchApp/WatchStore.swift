@@ -33,6 +33,28 @@ import WatchKit
     }
 
     var environmentName: String { source.environmentName }
+
+    /// Try Again on an unreachable screen.
+    private(set) var retryPhase: WatchRetryPhase = .idle
+
+    /// A read of the chosen gateway (the roster at launch or on refresh) got no answer: the bots list gives way to
+    /// the unreachable screen. A tailnet host gets the words about the iPhone. Not for a single chat's failure.
+    func gatewayDidNotAnswer(host: String?) {
+        appState = .noAnswer(from: host)
+    }
+
+    /// Ask the gateway again. While it's asking, a second tap does nothing; an answer brings the bots back, no answer
+    /// leaves the screen as it was.
+    func tryAgain() {
+        guard appState.isUnreachable, retryPhase == .idle else { return }
+        retryPhase = .trying
+        Task { [weak self] in
+            guard let self else { return }
+            let answered = await self.source.reconnect()
+            self.retryPhase = .idle
+            if answered, self.appState.isUnreachable { self.appState = .bots }
+        }
+    }
     var bots: [WatchBot] {
         _ = revision
         return source.bots.sorted { $0.activity == $1.activity ? $0.id < $1.id : $0.activity > $1.activity }

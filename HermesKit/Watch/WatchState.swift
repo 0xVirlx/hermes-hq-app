@@ -6,7 +6,13 @@ nonisolated enum WatchAppState: String, Sendable {
     case noGateway
     /// The iPhone has gateways, but only ones it reaches through its own SSH connection, which the watch can't open.
     case sshOnly
+    /// The chosen gateway didn't answer.
+    case unreachable
+    /// The chosen gateway didn't answer, and its address is on a tailnet: only the iPhone (with Tailscale) gets there.
+    case unreachableTailscale
     case bots
+
+    var isUnreachable: Bool { self == .unreachable || self == .unreachableTailscale }
 
     /// The full-screen notice shown instead of the bots list; `nil` while the list shows.
     var notice: WatchNotice? {
@@ -15,6 +21,12 @@ nonisolated enum WatchAppState: String, Sendable {
                                     message: "Open Hermes HQ on your iPhone and add a Hermes gateway. Your bots will show up here.")
         case .sshOnly: WatchNotice(symbol: "iphone", title: "Add a gateway on iPhone",
                                   message: "This gateway connects through SSH on your iPhone, so it can't be used on Apple Watch.")
+        case .unreachableTailscale:
+            WatchNotice(symbol: "iphone.radiowaves.left.and.right", title: "Can't reach this gateway",
+                        message: "It's only reachable through your iPhone (Tailscale). Keep your iPhone nearby.", action: .tryAgain)
+        case .unreachable:
+            WatchNotice(symbol: "wifi.exclamationmark", title: "Can't reach this gateway",
+                        message: "Check your connection and try again.", action: .tryAgain)
         case .bots: nil
         }
     }
@@ -24,7 +36,16 @@ nonisolated enum WatchAppState: String, Sendable {
         if gateways.isEmpty { return .noGateway }
         return gateways.contains(.direct) ? .bots : .sshOnly
     }
+
+    /// The screen for a gateway at `host` that didn't answer: a tailnet address gets the "keep your iPhone nearby" words.
+    static func noAnswer(from host: String?) -> WatchAppState {
+        guard let host, WatchTailnet.isTailnetHost(host) else { return .unreachable }
+        return .unreachableTailscale
+    }
 }
+
+/// While Try Again is asking the gateway again, its button waits and can't be tapped twice.
+nonisolated enum WatchRetryPhase: String, Sendable { case idle, trying }
 
 /// How a gateway saved on the iPhone is reached, as far as the watch is concerned.
 nonisolated enum WatchGatewayRoute: String, Sendable {
@@ -34,11 +55,17 @@ nonisolated enum WatchGatewayRoute: String, Sendable {
     case sshOnPhone
 }
 
-/// A full-screen notice in place of the bots list: no buttons, no navigation title.
+/// A full-screen notice in place of the bots list: no navigation title; at most one button.
 nonisolated struct WatchNotice: Equatable, Sendable {
     let symbol: String
     let title: String
     let message: String
+    var action: WatchNoticeAction? = nil
+}
+
+nonisolated enum WatchNoticeAction: String, Sendable {
+    case tryAgain
+    var title: String { switch self { case .tryAgain: "Try Again" } }
 }
 
 nonisolated enum WatchChatState: String, Sendable {

@@ -11,16 +11,30 @@ enum WatchDemoScreen: String, CaseIterable {
     case empty
     /// The iPhone has only gateways it reaches through SSH.
     case emptySSH
+    /// The demo gateway didn't answer (an ordinary address). Try Again answers after a second.
+    case unreachable
+    /// The demo gateway didn't answer and its address is a tailnet name.
+    case unreachableTailscale
 
     init?(arguments: [String]) {
         guard let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1) else { return nil }
         self.init(rawValue: arguments[flag + 1])
     }
 
+    /// The made-up address each unreachable screen pretends to have dialled; it goes through the real heuristic.
+    var host: String? {
+        switch self {
+        case .unreachable: "hermes.example.com"
+        case .unreachableTailscale: "studio.tail1234.ts.net"
+        default: nil
+        }
+    }
+
     var appState: WatchAppState {
         switch self {
         case .empty: .noGateway
         case .emptySSH: .sshOnly
+        case .unreachable, .unreachableTailscale: .noAnswer(from: host)
         case .bots, .chat, .details, .thread, .working, .streaming, .approval: .bots
         }
     }

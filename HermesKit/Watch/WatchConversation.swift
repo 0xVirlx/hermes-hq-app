@@ -165,6 +165,8 @@ nonisolated enum WatchMessageFormatter {
     func approve(_ choice: String, in conversation: String)
     func appendReply(_ message: WatchMessage, in conversation: String)
     func markRead(_ botID: String)
+    /// Ask the gateway again after it didn't answer (Try Again). True when it answered.
+    func reconnect() async -> Bool
 }
 
 /// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.
@@ -179,6 +181,7 @@ nonisolated enum WatchMessageFormatter {
     func approve(_ choice: String, in conversation: String) {}
     func appendReply(_ message: WatchMessage, in conversation: String) {}
     func markRead(_ botID: String) {}
+    func reconnect() async -> Bool { false }
 }
 
 @MainActor final class DemoWatchConversationSource: WatchConversationSource {
@@ -270,5 +273,11 @@ nonisolated enum WatchMessageFormatter {
         guard let index = bots.firstIndex(where: { $0.id == botID }) else { return }
         bots[index].unread = 0
         bots[index].activity = (bots.map(\.activity).max() ?? 0) + 1
+    }
+    /// The demo "gateway" answers a second later, so Try Again on the DEBUG unreachable screens leads to the bots.
+    var reconnectDelay: Duration = .seconds(1)
+    func reconnect() async -> Bool {
+        try? await Task.sleep(for: reconnectDelay)
+        return true
     }
 }
