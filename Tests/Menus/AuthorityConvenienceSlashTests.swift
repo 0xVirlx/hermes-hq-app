@@ -130,9 +130,8 @@ struct AuthorityConvenienceSlashTests {
         await f.session.performSlash("/queue demo", recordInput: true)
         await f.session.performSlash("/branch", recordInput: true)
         await f.session.performSlash("/resume", recordInput: true)
-        #expect(f.params("slash.exec").count == 1)
-        #expect(f.params("slash.exec").first?["command"] == "queue demo")
-        #expect(f.session.queuedMessages.isEmpty)
+        // /queue belongs to the composer now (main), so it never reaches slash.exec on a legacy gateway.
+        #expect(f.params("slash.exec").isEmpty)
     }
 
     @Test func toolsAndReloadResultsAreNotUsageOrSteer() {
