@@ -76,6 +76,35 @@ nonisolated enum SidebarUsage {
     /// Notes that are no news at a glance: the page says them, the foot leaves the plan out.
     static let quietNotes: Set<String> = [UsageLimitsModel.notReported, UsageLimitsModel.refilledNote, "Signed out"]
 
+    /// Other names the gateway and the provider list use for one provider (usage reports `anthropic`, a catalog may say
+    /// `claude`).
+    private static let sameProvider: [String: [String]] = [
+        "openai-codex": ["codex"], "codex": ["openai-codex"],
+        "anthropic": ["claude", "claude-code"], "claude": ["anthropic"], "claude-code": ["anthropic"],
+        "nous": ["nous-portal"], "nous-portal": ["nous"],
+    ]
+
+    /// [provider-off] True when `prefs` switched this usage block's provider off (case-insensitive; a block without a
+    /// provider falls back to its id, `openai-codex.2` → `openai-codex`, the way pooled logins are numbered).
+    static func isOff(_ block: UsageBlock, _ prefs: ProviderPrefs) -> Bool {
+        guard !prefs.offProviders.isEmpty else { return false }
+        var names = [block.provider]
+        if block.provider.trimmingCharacters(in: .whitespaces).isEmpty {
+            names = [block.id, block.id.split(separator: ".").first.map(String.init) ?? ""]
+        }
+        for name in names where !name.trimmingCharacters(in: .whitespaces).isEmpty {
+            let key = ProviderPrefs.providerKey(name)
+            if prefs.isOff(key) || (sameProvider[key] ?? []).contains(where: { prefs.isOff($0) }) { return true }
+        }
+        return false
+    }
+
+    /// [provider-off] What the Mac sidebar and its Plan Usage popover show: no provider switched off in Settings ›
+    /// Providers. The Usage & Limits page doesn't use this.
+    static func shown(_ blocks: [UsageBlock], prefs: ProviderPrefs) -> [UsageBlock] {
+        blocks.filter { !isOff($0, prefs) }
+    }
+
     /// The providers to draw, and how many more there are than fit.
     /// Multi-account credential pools for the same provider roll up into ONE clean entry showing combined remaining
     /// capacity across the pool, so duplicate accounts never crowd out other providers or leak account labels in

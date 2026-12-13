@@ -47,7 +47,19 @@ final class SidebarUsageStore {
     private var demoOverride: (blocks: [UsageBlock], updatedAt: Date)?
     #endif
 
+    /// [provider-off] Without the providers switched off in Settings › Providers (the Usage & Limits page lists all).
     var blocks: [UsageBlock] {
+        var prefs = ProviderPrefs.active
+        #if DEBUG
+        // `-HQDemoUsageOff openai-codex,anthropic` (pictures): those providers count as switched off.
+        if let off = UserDefaults.standard.string(forKey: "HQDemoUsageOff") {
+            prefs.setOff(true, providers: off.split(separator: ",").map(String.init))
+        }
+        #endif
+        return SidebarUsage.shown(allBlocks, prefs: prefs)
+    }
+
+    private var allBlocks: [UsageBlock] {
         #if DEBUG
         if let demoOverride { return demoOverride.blocks }
         #endif
@@ -108,6 +120,10 @@ final class SidebarUsageStore {
                     guard let loaded = ModelCatalogCache.shared.cached(key) else { return }
                     self.engine.catalogStored(account: acc, profile: prof, loaded: loaded)
                 }
+            })
+            // [provider-off] A provider switched on or off (here or on another device) redraws the foot at once.
+            observers.append(center.addObserver(forName: ProviderPrefsStore.didChange, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.announce() }
             })
             observers.append(center.addObserver(forName: LiveChatSession.turnCompleted, object: nil, queue: .main) { [weak self] note in
                 let acc = note.userInfo?["account"] as? String
