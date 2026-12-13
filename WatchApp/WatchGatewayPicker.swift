@@ -1,4 +1,5 @@
 import SwiftUI
+import WatchKit
 
 /// The gateway's name in the clock's row (top leading). With more than one gateway on the iPhone, a small grey arrow
 /// sits on the name's left and a tap on the name opens a compact list of the iPhone's gateways; with one, it is only the
@@ -45,9 +46,13 @@ private struct WatchGatewaySwitcher: ViewModifier {
         }
     }
 
+    /// 40 pt on the 40 mm (162 pt wide), in proportion on the larger screens (about 51 pt on the 49 mm).
+    private static var itemWidth: CGFloat { (WKInterfaceDevice.current().screenBounds.width * 0.25).rounded(.down) }
+
     private func name(arrow: Bool) -> some View {
-        // The clock sits between this and the gear; the system drops the time when a name runs into it (the narrow
-        // 40 mm case), so the name is small, shrinks and stops at a fixed width.
+        // The clock sits between this and the gear; the system drops the time when this item is wider than it leaves
+        // (measured on the 40 mm: 42 pt shows it, 44 pt hides it, whatever the text), so the whole item, arrow
+        // included, stops at a quarter of the screen's width and the name is cut with an ellipsis.
         HStack(spacing: 2) {
             if arrow {
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 7, weight: .semibold))
@@ -55,9 +60,9 @@ private struct WatchGatewaySwitcher: ViewModifier {
                     .accessibilityIdentifier("watch.gateway.arrow")
             }
             Text(store.environmentName).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.6))
-                .lineLimit(1).minimumScaleFactor(0.7)
+                .lineLimit(1).truncationMode(.tail)
         }
-        .frame(maxWidth: 52, alignment: .leading)
+        .frame(maxWidth: Self.itemWidth, alignment: .leading)
         .offset(y: -10)
     }
 }
