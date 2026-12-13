@@ -154,6 +154,10 @@ nonisolated struct WatchRosterBot: Codable, Hashable, Sendable {
     /// an iPhone build that didn't send them (`WatchBotOrder`).
     var pinned: Bool? = nil
     var lastActive: Double? = nil
+    /// The start of its last visible message (`WatchPreview.line`, at most `WatchPreview.maxLength` characters), for the
+    /// bots list's grey lines; nil from an iPhone build that didn't send it (the row then has no line) or for a bot
+    /// with no messages.
+    var preview: String? = nil
 }
 
 /// A message the watch asks the iPhone to send to a bot's Bot Chat. The iPhone sends it the way the Ask Bot shortcut

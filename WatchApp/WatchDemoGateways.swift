@@ -7,13 +7,13 @@ import Foundation
 enum WatchDemoGateways {
     static let handoff = WatchHandoff(current: "demo", accounts: [
         WatchAccount(id: "demo", label: "Demo", url: "https://demo.example.com", bearer: "demo-token",
-                     bots: [WatchRosterBot(profile: "atlas", name: "Atlas", session: "demo-atlas", unread: true),
-                            WatchRosterBot(profile: "nova", name: "Nova", session: "demo-nova", unread: true),
-                            WatchRosterBot(profile: "scout", name: "Scout", session: "demo-scout")], rosterKnown: true),
+                     bots: [WatchRosterBot(profile: "atlas", name: "Atlas", session: "demo-atlas", unread: true, preview: "If the weather changes, swap the walk for a small museum."),
+                            WatchRosterBot(profile: "nova", name: "Nova", session: "demo-nova", unread: true, preview: "Run this command? cd /tmp/demo && printf 'Demo ready'"),
+                            WatchRosterBot(profile: "scout", name: "Scout", session: "demo-scout", preview: "Trail notes: take the shorter loop for a gentle afternoon.")], rosterKnown: true),
         WatchAccount(id: "studio", label: "Studio", url: "https://studio.tail1234.ts.net", bearer: "demo-token",
-                     bots: [WatchRosterBot(profile: "juno", name: "Juno", session: "studio-juno", unread: true),
-                            WatchRosterBot(profile: "wren", name: "Wren", session: "studio-wren"),
-                            WatchRosterBot(profile: "ivy", name: "Ivy", session: "studio-ivy")], rosterKnown: true),
+                     bots: [WatchRosterBot(profile: "juno", name: "Juno", session: "studio-juno", unread: true, preview: "The market opens at nine; I saved the stall list for you."),
+                            WatchRosterBot(profile: "wren", name: "Wren", session: "studio-wren", preview: "Your photos are sorted into three albums."),
+                            WatchRosterBot(profile: "ivy", name: "Ivy", session: "studio-ivy", preview: "Reminder set for Friday afternoon.")], rosterKnown: true),
         WatchAccount(id: "lab", label: "Lab", url: "http://127.0.0.1:19119", bearer: "demo-token", overSSH: true,
                      bots: [], rosterKnown: false)
     ])
@@ -21,7 +21,8 @@ enum WatchDemoGateways {
     @MainActor static func source(for account: WatchAccount) -> any WatchConversationSource {
         guard account.id != "demo" else { return DemoWatchConversationSource() }
         return DemoWatchConversationSource(gateway: account.label, bots: account.bots.enumerated().map { index, bot in
-            WatchBot(id: bot.profile, name: bot.name, unread: index == 0 ? 1 : 0, activity: account.bots.count - index)
+            WatchBot(id: bot.profile, name: bot.name, unread: index == 0 ? 1 : 0, activity: account.bots.count - index,
+                     preview: bot.preview)
         })
     }
 

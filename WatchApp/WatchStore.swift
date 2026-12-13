@@ -99,6 +99,9 @@ import WatchKit
             if let flag = arguments.firstIndex(of: "-WatchAutoSend"), arguments.indices.contains(flag + 1) {
                 local.autoSend = arguments[flag + 1] != "off"
             }
+            // DEBUG `-WatchBotsView list|carousel`: the Bots View setting as a person set it.
+            if let flag = arguments.firstIndex(of: "-WatchBotsView"), arguments.indices.contains(flag + 1),
+               let view = WatchBotsView(rawValue: arguments[flag + 1]) { local.botsView = view }
             local.save(defaults)
             if screen.isGatewayDemo { return WatchDemoGateways.store(screen: screen, defaults: defaults) }
             return WatchStore(source: demo, appState: screen.appState, defaults: defaults)
@@ -146,6 +149,8 @@ import WatchKit
     func setInlineApprovals(_ on: Bool) { local.approvals = on; local.save(defaults) }
     func setInlineQuestions(_ on: Bool) { local.questions = on; local.save(defaults) }
     func setAutoSend(_ on: Bool) { local.autoSend = on; local.save(defaults) }
+    /// Settings › Bots View: the carousel or the list; the bots screen follows at once.
+    func setBotsView(_ view: WatchBotsView) { local.botsView = view; local.save(defaults) }
 
     func take(_ handoff: WatchHandoff?) {
         self.handoff = handoff
@@ -329,9 +334,36 @@ import WatchKit
     var bots: [WatchBot] {
         _ = revision
         let ideal = idealBots
-        guard let order = shownOrder else { return ideal }
+        guard let order = shownOrder else { return withPreviews(ideal) }
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-        return ideal.enumerated().sorted { (rank[$0.element.id] ?? Int.max, $0.offset) < (rank[$1.element.id] ?? Int.max, $1.offset) }.map(\.element)
+        return withPreviews(ideal.enumerated().sorted { (rank[$0.element.id] ?? Int.max, $0.offset) < (rank[$1.element.id] ?? Int.max, $1.offset) }.map(\.element))
+    }
+
+    // MARK: Last message preview (the bots list's grey lines)
+
+    /// What this watch saw last in a chat, by `WatchAllGateways.id`: a message it sent, an answer it read, the chat's
+    /// last line as it was when the chat closed. It stands in for the iPhone's line only while it is newer than the
+    /// iPhone's own `lastActive`; a handoff with a newer message wins again.
+    @ObservationIgnored private var localPreview: [String: (text: String?, at: Double)] = [:]
+
+    private func previewKey(_ conversation: String) -> String {
+        WatchAllGateways.id(gateway: selectedGateway?.id ?? "", profile: conversation)
+    }
+
+    private func notePreview(_ text: String?, user: Bool = false, in conversation: String) {
+        let key = previewKey(conversation)
+        localPreview[key] = (WatchPreview.line(text, user: user), now().timeIntervalSince1970.rounded(.up))
+    }
+
+    private func withPreviews(_ bots: [WatchBot]) -> [WatchBot] {
+        guard !localPreview.isEmpty else { return bots }
+        return bots.map { bot in
+            let key = bot.gateway != nil ? bot.id : previewKey(bot.id)
+            guard let mine = localPreview[key], let line = mine.text, mine.at > (bot.lastActive ?? 0) else { return bot }
+            var bot = bot
+            bot.preview = line
+            return bot
+        }
     }
 
     /// The order the iPhone's Sort By asks for, with what this watch knows of newer activity (`WatchBotOrder`).
@@ -395,6 +427,10 @@ import WatchKit
         #if DEBUG
         WatchPerfMonitor.mark("close \(conversation)")
         #endif
+        // What the chat ended with is what the list's grey line says (the newest message that has words).
+        if let line = WatchPreview.line(of: source.messages(in: conversation)) {
+            localPreview[previewKey(conversation)] = (line, now().timeIntervalSince1970.rounded(.up))
+        }
         source.close(conversation); openChats.remove(conversation); revision += 1
         // The parsed messages go with the chat's messages (only the chat on screen is kept).
         WatchRichCache.shared.removeAll()
@@ -427,6 +463,7 @@ import WatchKit
         guard !text.isEmpty, state(in: conversation) == .idle else { return }
         source.send(text, in: conversation)
         noteActivity(conversation)
+        notePreview(text, user: true, in: conversation)
         revision += 1
         startReply(to: text, in: conversation)
     }
@@ -447,6 +484,7 @@ import WatchKit
                 self.chatStates[conversation] = .idle
                 self.replies[conversation] = nil
                 self.noteActivity(conversation)
+                self.notePreview(source.messages(in: conversation).last { !$0.isUser }?.text, in: conversation)
                 self.revision += 1
                 WKInterfaceDevice.current().play(.success)
             } catch {

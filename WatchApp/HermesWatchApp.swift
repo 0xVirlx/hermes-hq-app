@@ -73,7 +73,7 @@ private extension View {
 }
 
 /// The bot's image; the initial is only a fallback while there is no image.
-private struct WatchAvatarView: View {
+struct WatchAvatarView: View {
     let bot: WatchBot?
     let name: String
     var size: CGFloat
@@ -155,7 +155,13 @@ private struct WatchCarouselRow: View {
 
     private var portrait: some View {
         ZStack {
-            WatchAvatarView(bot: bot, name: bot.name, size: diameter)
+            Group {
+                if bot.id == WatchCarousel.settingsID {
+                    WatchSettingsIcon(size: diameter)
+                } else {
+                    WatchAvatarView(bot: bot, name: bot.name, size: diameter)
+                }
+            }
                 .opacity(portraitHidden ? 0 : 1)
                 // Gone at once: the flying copy takes over from the first frame, a fading original would show twice.
                 .transaction(value: portraitHidden) { $0.animation = nil }
@@ -205,6 +211,7 @@ private struct WatchRootView: View {
     @State private var openCarouselID: String?
     @State private var carousel = WatchCarousel()
     @State private var carouselPosition = ScrollPosition(idType: String.self)
+    @State private var listPosition = ScrollPosition(idType: String.self)
     /// The Digital Crown belongs to the carousel's scroll view; it has to be asked for again once a chat, Settings or
     /// the gateway list has been up (focus stays where it last was, on the chat's transcript).
     @FocusState private var carouselFocused: Bool
@@ -221,6 +228,8 @@ private struct WatchRootView: View {
     @State private var carouselOrder: [String] = []
     @State private var epoch = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// A plain fade instead of the portrait's flight: Reduce Motion, and the list (its tiles scroll, so a flight has no fixed start).
+    private var simpleTransition: Bool { reduceMotion || store.local.botsView == .list }
     private var navigationState: WatchRoute { path.last ?? openRoute ?? .bots }
     /// About 0.4 s, no overshoot worth seeing: the same curve for every piece, in and out.
     private static var motion: Animation {
@@ -314,7 +323,9 @@ private struct WatchRootView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                if entry != .open, let bot = centeredBot ?? openRoute.flatMap({ store.bot($0.bot) }) {
+                // Bots view List has no buttons; at the Settings item they stay out (waiting at the first bot's place).
+                if entry != .open, store.local.botsView == .carousel,
+                   let bot = centeredBot ?? openRoute.flatMap({ store.bot($0.bot) }) ?? carouselBots.first {
                     ForEach([WatchBarPart.keyboard, .microphone], id: \.self) { part in
                         let rect = entry.isPlaced ? barFrame(part) : carouselFrame(part)
                         // Settings is pushed over the list: the carousel's buttons are not drawn above it.
@@ -371,7 +382,7 @@ private struct WatchRootView: View {
         epoch += 1
         openRoute = WatchRoute(bot: bot.conversation, conversation: bot.conversation, title: bot.name)
         barFrames = [:]
-        if reduceMotion {
+        if simpleTransition {
             withAnimation(.easeInOut(duration: 0.25)) { entry = .open }
         } else {
             entry = entry.opening()
@@ -402,8 +413,9 @@ private struct WatchRootView: View {
         if let id = openCarouselID ?? openRoute?.bot {
             carousel.settle(on: id)
             carouselPosition.scrollTo(id: id, anchor: .center)
+            listPosition.scrollTo(id: id, anchor: .center)
         }
-        if reduceMotion {
+        if simpleTransition {
             withAnimation(.easeInOut(duration: 0.25)) { entry = .list; openRoute = nil }
         } else {
             withAnimation(Self.motion, completionCriteria: .logicallyComplete) {
@@ -458,25 +470,18 @@ private struct WatchRootView: View {
 
     // MARK: header
 
-    /// Gateway name and, under it, the gear: one leading item, left aligned. With no trailing item the system keeps its
-    /// clock at the top right (its default place).
+    /// The gateway's name (with its arrow when there are several), the one leading item, left aligned. With no trailing
+    /// item the system keeps its clock at the top right (its default place). Settings is the carousel's last element and
+    /// the list's last tile, not a button up here.
     private var headerContent: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            WatchGatewayButton(store: store, style: .header) { takeCrown() }
-            Button { path.append(.settings) } label: {
-                Image(systemName: "gearshape.fill").font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 26, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
-        }
+        WatchGatewayButton(store: store, style: .header) { takeCrown() }
     }
 
     @ToolbarContentBuilder private var listToolbar: some ToolbarContent {
         if entry == .list { ToolbarItem(placement: .topBarLeading) { headerContent } }
     }
+
+    private static let settingsItem = WatchBot(id: WatchCarousel.settingsID, name: "Settings", unread: 0, activity: 0)
 
     private var carouselList: some View {
         GeometryReader { proxy in
@@ -493,7 +498,7 @@ private struct WatchRootView: View {
                             settledOffset: settledPortrait.centerY - mid,
                             nameHeight: nameHeight,
                             portraitHidden: entry.showsChat && (openCarouselID ?? openRoute?.bot) == bot.id,
-                            onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id); rowMoved() },
+                            onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
                             onPortraitFrame: { frame in
                                 tracker.frames[bot.id] = frame
                             }
@@ -510,6 +515,30 @@ private struct WatchRootView: View {
                         .accessibilityAction { if entry == .list { openChat(bot) } }
                         .accessibilityIdentifier("watch.bot.\(bot.id)")
                     }
+                    // The last element, after the last bot (once, whatever the gateway mode): Settings.
+                    WatchCarouselRow(
+                        bot: Self.settingsItem, size: portraitSize, pitch: pitch, viewportMid: mid,
+                        resting: carousel.phase == .settled,
+                        isCentered: carousel.centeredIsSettings,
+                        reduceMotion: reduceMotion,
+                        settledDiameter: settledPortrait.diameter,
+                        settledOffset: settledPortrait.centerY - mid,
+                        nameHeight: nameHeight,
+                        portraitHidden: false,
+                        onMidY: { tracker.midYs[WatchCarousel.settingsID] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
+                        onPortraitFrame: { _ in }
+                    )
+                    .id(WatchCarousel.settingsID)
+                    .onTapGesture {
+                        guard entry == .list else { return }
+                        if carousel.centeredIsSettings && carousel.phase == .settled {
+                            path.append(.settings)
+                        } else {
+                            withAnimation { carouselPosition.scrollTo(id: WatchCarousel.settingsID, anchor: .center) }
+                        }
+                    }
+                    .accessibilityAction { if entry == .list { path.append(.settings) } }
+                    .accessibilityIdentifier("watch.carousel.settings")
                 }
                 .scrollTargetLayout()
             }
@@ -524,13 +553,28 @@ private struct WatchRootView: View {
             .onAppear {
                 if carouselOrder.isEmpty { carouselOrder = store.bots.map(\.id) }
                 takeCrown()
-                if carousel.centered == nil { carousel.settle(on: carouselBots.first?.id) }
+                if carousel.centered == nil { carousel.settle(on: carouselBots.first?.id ?? WatchCarousel.settingsID) }
+                #if DEBUG
+                // -WatchCarouselAt settings: the carousel rests on its last element.
+                if ProcessInfo.processInfo.arguments.contains("-WatchCarouselAt"), ProcessInfo.processInfo.arguments.contains("settings") {
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        carouselPosition.scrollTo(id: WatchCarousel.settingsID, anchor: .center)
+                        try? await Task.sleep(for: .milliseconds(600))
+                        carousel.settle(on: WatchCarousel.settingsID)
+                    }
+                }
+                #endif
             }
-            .onChange(of: store.bots.map(\.id)) { _, ids in
+            .onChange(of: store.bots.map(\.id)) { old, ids in
+                // The first bots came in while the carousel rested on Settings alone.
+                if old.isEmpty, carousel.centeredIsSettings, let first = ids.first {
+                    carousel.settle(on: first); carouselPosition.scrollTo(id: first, anchor: .center); return
+                }
                 // The mode was switched or another gateway's bots came in: a centred bot that is gone gives way to the first.
                 guard entry == .list, let centered = carousel.centered else { return }
                 // Re-ordered while standing: the bot in the middle stays in the middle.
-                if ids.contains(centered) { carouselPosition.scrollTo(id: centered, anchor: .center); return }
+                if ids.contains(centered) || carousel.centeredIsSettings { carouselPosition.scrollTo(id: centered, anchor: .center); return }
                 carouselOrder = ids
                 carousel.settle(on: ids.first)
                 if let first = ids.first { carouselPosition.scrollTo(id: first, anchor: .center) }
@@ -546,7 +590,22 @@ private struct WatchRootView: View {
     private var botsList: some View {
         NavigationStack(path: $path) {
             ZStack {
-                carouselList
+                if store.local.botsView == .list {
+                    WatchBotsListView(
+                        bots: carouselBots, hiddenID: entry.showsChat ? (openCarouselID ?? openRoute?.bot) : nil,
+                        focus: $carouselFocused, position: $listPosition,
+                        open: { bot in if entry == .list { openChat(bot) } },
+                        settings: { if entry == .list { path.append(.settings) } },
+                        moving: { store.carouselMoving($0) }
+                    )
+                    .opacity(entry.isPlaced ? 0 : 1)
+                    .allowsHitTesting(entry == .list)
+                    .accessibilityHidden(entry != .list)
+                    .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
+                    .onAppear { takeCrown() }
+                } else {
+                    carouselList
+                }
                 if let route = openRoute, entry.showsChat {
                     WatchChatView(store: store, route: route, open: { path.append($0) }, stage: WatchChatStage(
                         placed: entry.isPlaced,
@@ -1328,6 +1387,14 @@ private struct WatchSettingsView: View {
                         .accessibilityHint("On: the bots of all your gateways in one list, each with its gateway's name. \(store.allChoice.origin)")
                         .accessibilityIdentifier("watch.settings.allGateways")
                 }
+            }
+            Section {
+                // The bots screen follows as soon as Settings is left.
+                Picker(WatchBotsView.settingTitle, selection: Binding(get: { store.local.botsView }, set: store.setBotsView)) {
+                    ForEach(WatchBotsView.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.navigationLink)
+                .accessibilityIdentifier("watch.settings.botsView")
             }
             Section {
                 Picker("Dictation", selection: Binding(get: { store.dictation }, set: { store.chooseDictation($0) })) {

@@ -296,7 +296,12 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
     private(set) var centered: String?
 
     /// The side buttons are on screen only while the list rests.
-    var showsSideButtons: Bool { phase == .settled && centered != nil }
+    var showsSideButtons: Bool { phase == .settled && centered != nil && !centeredIsSettings }
+
+    /// The carousel's last element, after the last bot: the Settings item (a round gear in the portraits' place). It is
+    /// not a bot: no keyboard or microphone, no badge, and a tap opens Settings. One id for every gateway mode.
+    static let settingsID = "\u{1}settings"
+    var centeredIsSettings: Bool { centered == Self.settingsID }
 
     mutating func scrollingBegan() { if phase != .opening { phase = .scrolling } }
 

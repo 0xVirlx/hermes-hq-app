@@ -8,12 +8,21 @@ nonisolated enum WatchEntryStyle: String, Sendable {
     case inline
 }
 
+/// How the bots are listed: the carousel (default) or a plain scrolling list with the start of each last message.
+nonisolated enum WatchBotsView: String, Codable, CaseIterable, Sendable {
+    case carousel, list
+
+    var title: String { self == .carousel ? "Carousel" : "List" }
+    static let settingTitle = "Bots View"
+}
+
 /// The watch's own Settings: Inline Approvals, Inline Questions (both off by default: card and full screen) and
 /// Auto-Send After Silence (on by default). Kept on the watch only; the iPhone doesn't send them.
 nonisolated struct WatchLocalSettings: Codable, Equatable, Sendable {
     var approvals = false
     var questions = false
     var autoSend = true
+    var botsView = WatchBotsView.carousel
 
     init() {}
 
@@ -23,6 +32,8 @@ nonisolated struct WatchLocalSettings: Codable, Equatable, Sendable {
         approvals = try values.decodeIfPresent(Bool.self, forKey: .approvals) ?? false
         questions = try values.decodeIfPresent(Bool.self, forKey: .questions) ?? false
         autoSend = try values.decodeIfPresent(Bool.self, forKey: .autoSend) ?? true
+        // A save from before the setting, or a value a later build wrote that this one lacks: the carousel.
+        botsView = (try? values.decodeIfPresent(WatchBotsView.self, forKey: .botsView)) ?? .carousel
     }
 
     var approvalStyle: WatchEntryStyle { approvals ? .inline : .card }

@@ -17,6 +17,9 @@ nonisolated struct WatchBot: Identifiable, Hashable, Sendable {
     var sort: WatchSortMode? = nil
     var pinned = false
     var lastActive: Double? = nil
+    /// The start of its last visible message (`WatchPreview`): from the iPhone's handoff, newer from what this watch
+    /// saw (`WatchStore`). nil: no line under the name.
+    var preview: String? = nil
     /// The chat's id on its gateway.
     var conversation: String { profile ?? id }
     var initial: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased() }
@@ -246,9 +249,12 @@ extension WatchConversationSource {
 @MainActor final class DemoWatchConversationSource: WatchConversationSource {
     private(set) var environmentName = "Demo"
     private(set) var bots: [WatchBot] = [
-        .init(id: "atlas", name: "Atlas", avatar: .asset("AvatarAtlas"), unread: 2, activity: 3),
-        .init(id: "nova", name: "Nova", avatar: .asset("AvatarNova"), unread: 1, activity: 2),
-        .init(id: "scout", name: "Scout", avatar: .asset("AvatarScout"), unread: 0, activity: 1)
+        .init(id: "atlas", name: "Atlas", avatar: .asset("AvatarAtlas"), unread: 2, activity: 3,
+              preview: "If the weather changes, swap the walk for a small museum."),
+        .init(id: "nova", name: "Nova", avatar: .asset("AvatarNova"), unread: 1, activity: 2,
+              preview: "Run this command? cd /tmp/demo && printf 'Demo ready'"),
+        .init(id: "scout", name: "Scout", avatar: .asset("AvatarScout"), unread: 0, activity: 1,
+              preview: "Trail notes: take the shorter loop for a gentle afternoon.")
     ]
     var conversations: [String: [WatchMessage]] = [
         "atlas": [

@@ -50,7 +50,8 @@ import Foundation
         bots = account.bots.enumerated().map { index, bot in
             WatchBot(id: bot.profile, name: bot.name, avatar: WatchFaces.url(ifPresent: bot.profile, gateway: account.id).map(WatchAvatar.remote),
                      unread: bot.unread && !readBots.contains(bot.profile) ? 1 : 0, activity: count - index,
-                     sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive)
+                     sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive,
+                     preview: bot.preview)
         }
     }
 
