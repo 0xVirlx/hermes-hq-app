@@ -37,6 +37,9 @@ enum WatchDemoScreen: String, CaseIterable {
     /// message from its top, `richScrolled` its lower half, `richTable` the two-column table, `richWide` the five-column
     /// one as cards, `richCards` the alert, draft, product, flight and hotel cards, `richUnsupported` an "Open on iPhone" card.
     case rich, richScrolled, richTable, richWide, richCards, richUnsupported
+    /// The bots list with Atlas's chat holding 30 very long Markdown messages (`WatchDemoHeavy`): the performance check.
+    /// Tap Atlas to open it; `-WatchPerfLog` prints the main thread's busy time and the parse counts.
+    case heavy
 
     var isRich: Bool { [.rich, .richScrolled, .richTable, .richWide, .richCards, .richUnsupported].contains(self) }
     /// The message a rich screen scrolls to, and where on screen its top or bottom goes.
@@ -93,7 +96,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
         case .bots, .chat, .details, .thread, .working, .streaming, .approval, .question, .history, .historyCap, .settings, .botMenu,
              .thinkingGauge, .gateways, .gatewaySwitched, .allGateways, .rich, .richScrolled, .richTable, .richWide, .richCards,
-             .richUnsupported: .bots
+             .richUnsupported, .heavy: .bots
         }
     }
 }

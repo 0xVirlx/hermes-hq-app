@@ -216,12 +216,12 @@ images, display math, links) and `AttributedString(markdown:)` does the words in
 | Paragraphs, bold, italic, strike, inline code | Same (`WatchInline`); unfinished markers hidden while a reply arrives |
 | Headings | Small, semibold (level 1 bold) |
 | Lists (bullets, numbers, tasks, nesting) | Same, with markers and indent |
-| Code (fenced, with language) | Monospace 11 pt, scrolls sideways, language label, 120 lines |
+| Code (fenced, with language) | A still preview in the bubble (language, first 6 lines cut short, "N more lines", an expand mark); a tap opens a sheet: all of it (up to 500 lines), monospace 11 pt, wrapped (Wrap: Off scrolls sideways), scrolled with the Crown |
 | Block quote, GitHub alerts | Bar at the side; alert name above |
 | Links, bare addresses, a link alone on a line | Tinted; a tap opens a sheet: Open on iPhone (browser Handoff) or Open here; other schemes go nowhere |
-| Tables | ≤ 3 columns: grid. More: a card per row (`WatchTableLayout`) |
+| Tables | A still preview in the bubble (header and 3 rows of the first 3 columns, one line each, "5 columns · 12 rows", an expand mark); a tap opens a sheet: ≤ 3 columns a grid, more a card per row (`WatchTableLayout`), scrolled with the Crown |
 | Images (https) | Inline picture; a relative or failed one: Open on iPhone card |
-| Math (`$$ … $$`, `\[ … \]`, ```math) | The source in monospace (the iPhone's typesetter is UIKit); inline `$…$` stays as text |
+| Math (`$$ … $$`, `\[ … \]`, ```math) | The source in monospace, as a code preview and sheet (the iPhone's typesetter is UIKit); inline `$…$` stays as text |
 | Mermaid, `MEDIA:` files, pages, videos | Open on iPhone card |
 | Alert, draft, product, flight, hotel cards | Small cards from the stored tool call (`WatchCards`), at most three per call, then an "N more" Open on iPhone card |
 | Order, task deck, goal/tasks offers, plugin cards | Open on iPhone card |
@@ -250,3 +250,12 @@ Limits: a message older than what the iPhone's chat has loaded leaves the chat a
 latest 200; the iPhone's first page may hold fewer). Handoff can't be checked in the simulator (no Handoff between paired
 simulators): the activity's content, the iPhone's parsing and the row lookup are unit-tested (`WatchOpenTargetTests`,
 `WatchOpenRoutingTests`).
+
+**Long messages (v5).** A message's Markdown is parsed once per text (`WatchRichCache`, keyed by id and text): a short
+one (up to 2,000 characters) in the body's first pass, a longer one off the main thread while its first words show
+plainly. The cache holds at most 120 messages and 600,000 characters and is emptied when the chat closes. A bubble draws
+about 1,400 characters (at most 14 blocks) and then **Show more**, which opens the whole message in a sheet (up to 400
+blocks, drawn lazily). Tables and code in a bubble are still previews with a small expand mark: nothing in a bubble
+scrolls, so the Digital Crown always scrolls the chat; a tap opens the table (grid or cards) or the code (wrapped, a
+Wrap switch) in a sheet the Crown scrolls, closed with the system X. `WatchRichView` is Equatable, so the chat's own
+state (the bar sliding away, the down arrow) doesn't redraw the messages.

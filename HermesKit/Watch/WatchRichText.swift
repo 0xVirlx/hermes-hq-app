@@ -49,8 +49,11 @@ nonisolated enum WatchRichBlock: Equatable, Sendable {
 nonisolated enum WatchRichText {
     /// How many blocks one message shows before the rest is left to the iPhone (a very long answer stays readable).
     static let maxBlocks = 60
+    /// How many blocks the whole-message sheet ("Show more") draws at most.
+    static let maxSheetBlocks = 400
 
     static func blocks(_ markdown: String) -> [WatchRichBlock] {
+        WatchPerf.count(.blocks)
         var parser = Parser(lines: markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n"))
         return parser.run()
     }

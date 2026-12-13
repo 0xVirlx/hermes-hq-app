@@ -62,9 +62,15 @@ import WatchKit
     /// there is none, and the notice says where to add one. DEBUG `-WatchDemoScreen` runs the demo fixtures instead.
     static func launch(arguments: [String] = ProcessInfo.processInfo.arguments) -> WatchStore {
         #if DEBUG
+        WatchPerfMonitor.startIfAsked(arguments)
+        WatchPerfMonitor.extra = {
+            let cache = WatchRichCache.shared
+            return "cache=\(cache.count) cacheChars=\(cache.characters) parses=\(cache.parses)"
+        }
         if let screen = WatchDemoScreen(arguments: arguments) {
             let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:))
-                ?? (screen.isRich ? DemoWatchConversationSource(rich: true) : DemoWatchConversationSource(asking: screen.asksQuestion))
+                ?? (screen == .heavy ? DemoWatchConversationSource(heavy: true)
+                    : screen.isRich ? DemoWatchConversationSource(rich: true) : DemoWatchConversationSource(asking: screen.asksQuestion))
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.
@@ -326,8 +332,20 @@ import WatchKit
     }
     func history(in conversation: String) -> WatchHistoryStatus { _ = revision; return source.history(in: conversation) }
     /// The chat came on screen / left it. Only the chat on screen keeps its messages in memory.
-    func open(_ conversation: String) { source.open(conversation); revision += 1 }
-    func close(_ conversation: String) { source.close(conversation); revision += 1 }
+    func open(_ conversation: String) {
+        #if DEBUG
+        WatchPerfMonitor.mark("open \(conversation)")
+        #endif
+        source.open(conversation); revision += 1
+    }
+    func close(_ conversation: String) {
+        #if DEBUG
+        WatchPerfMonitor.mark("close \(conversation)")
+        #endif
+        source.close(conversation); revision += 1
+        // The parsed messages go with the chat's messages (only the chat on screen is kept).
+        WatchRichCache.shared.removeAll()
+    }
     func loadOlder(in conversation: String) { source.loadOlder(in: conversation) }
     func markRead(_ bot: String) {
         source.markRead(bot)

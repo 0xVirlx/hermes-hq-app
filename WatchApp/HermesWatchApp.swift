@@ -518,7 +518,7 @@ private struct WatchRootView: View {
                 case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge, .rich, .richScrolled, .richTable, .richWide, .richCards,
                      .richUnsupported: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
-                case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched, .allGateways: break
+                case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched, .allGateways, .heavy: break
                 }
             }
             #endif
@@ -642,6 +642,7 @@ private struct WatchChatView: View {
     private let endSlack: CGFloat = 24
 
     var body: some View {
+        let _ = WatchPerf.count(.chatBody)
         Group {
             ScrollView {
                 // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
@@ -1060,6 +1061,7 @@ private struct WatchChatView: View {
             // Markdown, tables, code and cards as the watch draws them (WatchRichView); what it can't is "Open on iPhone".
             WatchRichView(message: message, speaker: message.isUser ? "You" : route.title,
                           chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread))
+                .equatable()
             ForEach(message.attachments, id: \.self) { attachment in
                 switch attachment {
                 case .image(let name):

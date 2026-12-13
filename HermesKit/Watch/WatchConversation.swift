@@ -327,6 +327,11 @@ extension WatchConversationSource {
         if rich { conversations["atlas"] = WatchDemoRich.chat }
     }
 
+    /// Atlas's chat is 30 very long Markdown messages (`-WatchDemoScreen heavy`, the performance check).
+    init(heavy: Bool) {
+        if heavy { conversations["atlas"] = WatchDemoHeavy.chat() }
+    }
+
     static func longChat(_ count: Int) -> [WatchMessage] {
         (1...max(count, 1)).map { n in
             WatchMessage(id: "long-\(n)", isUser: n % 2 == 1,
