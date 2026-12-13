@@ -47,6 +47,8 @@ import Observation
                     self.push(level)
                     self.phase = .listening
                 case .silence:
+                    // The bars run down to the idle motion the waveform keeps in quiet.
+                    self.push(0)
                     self.phase = autoSend ? .countingDown : .listening
                 case .noSpeech:
                     self.fail(WatchDictationFailure.noSpeech, token: token)

@@ -70,14 +70,14 @@ import Testing
     }
     @Test func silenceCountdownAndSpeechReset() {
         var countdown = WatchSilenceCountdown()
-        countdown.apply(.silence(1))
+        countdown.apply(.silence(0.5))
         #expect(countdown.progress == 0)                          // the grace period: nothing fills
-        countdown.apply(.silence(1.75))
-        #expect(abs(countdown.progress - 0.5) < 0.0001)           // (2.75 - 1.5) / 2.5
+        countdown.apply(.silence(1.2))
+        #expect(abs(countdown.progress - 0.5) < 0.0001)           // (1.7 - 0.7) / 2.0
         #expect(!countdown.shouldSend)
         countdown.apply(.speech(0.7))
         #expect(countdown.progress == 0)
-        countdown.apply(.silence(4))
+        countdown.apply(.silence(3))
         #expect(countdown.shouldSend)
         #expect(countdown.progress == 1)
     }
