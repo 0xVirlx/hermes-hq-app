@@ -12,6 +12,8 @@ import Foundation
 //   sent or an answer it read (`arranged`). The same comparison orders the iPhone's list (`recencySorted`), so there is
 //   one rule for "pinned, then newest".
 // - An iPhone that sends no sort (an older build) leaves the order as it is, as the watch always did.
+// - Pinned bots are first in every case (v8), in both views, Manual included: as the iPhone's Pinned tiles are above its
+//   list. They keep the order the iPhone sent them in (`pinnedFirst`, a stable partition).
 //
 // Pure and Foundation-only; compiled into the iPhone app, the watch app and the tests.
 
@@ -30,6 +32,11 @@ nonisolated enum WatchBotOrder {
         }.map(\.element)
     }
 
+    /// Pinned items first, each group in the order it had.
+    static func pinnedFirst<T>(_ items: [T], pinned: (T) -> Bool) -> [T] {
+        items.filter(pinned) + items.filter { !pinned($0) }
+    }
+
     struct Entry: Equatable, Sendable {
         var id: String
         var pinned: Bool
@@ -40,6 +47,7 @@ nonisolated enum WatchBotOrder {
     /// The ids of `entries` (the iPhone's order) as the watch lists them. `activity` holds the time the watch itself saw
     /// something happen with a bot (by `Entry.id`); it counts only when it is newer than what the iPhone sent.
     static func arranged(_ entries: [Entry], mode: WatchSortMode?, activity: [String: Double] = [:]) -> [String] {
+        let entries = pinnedFirst(entries, pinned: \.pinned)
         guard mode == .recent, !activity.isEmpty else { return entries.map(\.id) }
         let bumped = entries.filter { !$0.pinned && (activity[$0.id] ?? 0) > ($0.lastActive ?? 0) }
         guard !bumped.isEmpty else { return entries.map(\.id) }

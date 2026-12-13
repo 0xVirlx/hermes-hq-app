@@ -60,22 +60,25 @@ struct WatchRichView: View, Equatable {
             return .handled
         })
         .sheet(item: $sheet) { presented in
-            switch presented {
-            case .link(let url):
-                WatchLinkSheet(url: url, open: { openURL(url) }, onPhone: { webURL = url; sheet = nil })
-            case .table(let table):
-                WatchTableSheet(table: table)
-            case .code(let language, let text, let symbol):
-                WatchCodeSheet(text: text, language: language, symbol: symbol)
-            case .message:
-                if let document { wholeMessage(document) }
+            Group {
+                switch presented {
+                case .link(let url):
+                    WatchLinkSheet(url: url, open: { openURL(url) }, onPhone: { webURL = url; sheet = nil })
+                case .table(let table):
+                    WatchTableSheet(table: table)
+                case .code(let language, let text, let symbol):
+                    WatchCodeSheet(text: text, language: language, symbol: symbol)
+                case .message:
+                    if let document { wholeMessage(document) }
+                }
             }
+            .crownSheet()
         }
         .sheet(isPresented: Binding(get: { phoneTarget != nil }, set: { if !$0 { phoneTarget = nil } })) {
-            WatchOnPhoneSheet(web: false)
+            WatchOnPhoneSheet(web: false).crownSheet()
         }
         .sheet(isPresented: Binding(get: { webURL != nil }, set: { if !$0 { webURL = nil } })) {
-            WatchOnPhoneSheet(web: true)
+            WatchOnPhoneSheet(web: true).crownSheet()
         }
         .userActivity(WatchOpenTarget.activityType, isActive: phoneTarget != nil) { activity in
             guard let target = phoneTarget else { return }

@@ -23,6 +23,8 @@ nonisolated struct WatchLocalSettings: Codable, Equatable, Sendable {
     var questions = false
     var autoSend = true
     var botsView = WatchBotsView.carousel
+    /// Settings › Group By (bots list only): nil until the person picks one here, then the iPhone's no longer decides.
+    var groupBy: WatchGroupBy? = nil
 
     init() {}
 
@@ -34,6 +36,7 @@ nonisolated struct WatchLocalSettings: Codable, Equatable, Sendable {
         autoSend = try values.decodeIfPresent(Bool.self, forKey: .autoSend) ?? true
         // A save from before the setting, or a value a later build wrote that this one lacks: the carousel.
         botsView = (try? values.decodeIfPresent(WatchBotsView.self, forKey: .botsView)) ?? .carousel
+        groupBy = (try? values.decodeIfPresent(WatchGroupBy.self, forKey: .groupBy)) ?? nil
     }
 
     var approvalStyle: WatchEntryStyle { approvals ? .inline : .card }

@@ -21,8 +21,25 @@ import WatchKit
         WCSession.default.activate()
     }
 
+    /// When the last handoff came and when the iPhone was last asked for one.
+    private var refresh = WatchHandoffRefresh()
+
+    /// The bots list is on screen or the app came to the front: if the last handoff is older than 30 s and the iPhone is
+    /// reachable, ask for a fresh one (`WatchHandoffRequest`); at most once in 30 s. The answer is taken like a pushed one.
+    func askForHandoff(now: Date = Date()) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, refresh.shouldAsk(now: now, reachable: session.isReachable) else { return }
+        session.sendMessage(WatchHandoffRequest.message, replyHandler: { reply in
+            guard let data = WatchHandoffRequest.handoff(in: reply) else { return }
+            Task { @MainActor in WatchLink.shared.take(data) }
+        }, errorHandler: { _ in })
+    }
+
     fileprivate func take(_ data: Data) {
         guard let handoff = WatchHandoff.decode(data) else { return }
+        refresh.received(at: Date())   // also a handoff the watch already had: it is as fresh as the iPhone's state
+        WatchIconStore().take(handoff.icon)    // the complication's picture follows the iPhone's icon
         guard handoff != vault.load() else { return }
         vault.save(handoff)
         if handoff.accounts.isEmpty { WatchFaces.removeAll() } else { WatchFaces.prune(keeping: Set(handoff.accounts.map(\.id))) }

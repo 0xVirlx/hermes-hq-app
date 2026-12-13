@@ -1,4 +1,5 @@
 import Foundation
+import WatchKit
 
 /// The watch's own reads of the gateway the iPhone is using (`WatchHandoff.active`), over HTTP only (WatchLiveWire.swift
 /// says why), and sends through the iPhone (`WatchRelay`). Bots and their Bot Chats come from the iPhone's roster; one
@@ -29,9 +30,29 @@ import Foundation
     /// The bot menu: each Bot Chat's model and level as last read or changed, by profile.
     private var chatSettingsRead: [String: WatchChatSettings] = [:]
 
+    /// The open chat's questions and approvals from the Hermes HQ plugin (`WatchAsksWire`), oldest first.
+    private var asks: [LiveAsk] = []
+    /// Ids answered from here or gone (answered elsewhere): never shown again while the chat stays open.
+    private var settledAsks: Set<String> = []
+    /// False after the plugin said it has no such route (older than 0.9.105): no cards, as before, until the chat opens again.
+    private var asksSupported = true
+    /// The last read said a turn runs in the chat: read again every `askInterval`, not every `idleRefresh`.
+    private var asksWorking = false
+    /// The chat's first list since it opened is in: what arrives after it taps the wrist.
+    private var asksRead = false
+    private var asksPoller: Task<Void, Never>?
+
     var pollInterval: Duration = .milliseconds(1500)
     var idleRefresh: Duration = .seconds(8)
     var replyTimeout: Duration = .seconds(600)
+    /// How often a chat with a turn running is asked for its questions and approvals.
+    var askInterval: Duration = .seconds(3)
+    /// After an answer is taken: the card's answer animation, then the card goes.
+    var answerSettle: Duration = .milliseconds(900)
+    /// Before an answer that got no answer at all is sent once more.
+    var answerRetry: Duration = .milliseconds(800)
+    /// The wrist taps for questions and approvals (tests put a recorder here).
+    var haptic: @MainActor (WatchAskHaptic) -> Void = { $0.play() }
 
     init(account: WatchAccount, relay: any WatchRelay, fetch: @escaping Fetch = LiveWatchConversationSource.network) {
         self.account = account
@@ -53,7 +74,7 @@ import Foundation
             WatchBot(id: bot.profile, name: bot.name, avatar: WatchAvatar.remote(WatchFaces.expected(profile: bot.profile, gateway: account.id)),
                      unread: bot.unread && !readBots.contains(bot.profile) ? 1 : 0, activity: count - index,
                      sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive,
-                     preview: bot.preview)
+                     preview: bot.preview, section: bot.section)
         }
     }
 
@@ -91,7 +112,7 @@ import Foundation
 
     func messages(in conversation: String) -> [WatchMessage] {
         guard conversation == openConversation else { return [] }
-        return history.messages + echoes
+        return history.messages + echoes + asks.map(\.message)
     }
 
     func history(in conversation: String) -> WatchHistoryStatus {
@@ -108,6 +129,7 @@ import Foundation
         openConversation = conversation
         history = WatchHistory()
         echoes = []
+        resetAsks()
         Task { await self.loadLatest(conversation) }
         refresher = Task { [weak self] in
             while !Task.isCancelled {
@@ -116,6 +138,7 @@ import Foundation
                 if !self.replying.contains(conversation) { await self.loadLatest(conversation, quiet: true) }
             }
         }
+        startAsks(conversation)
     }
 
     func close(_ conversation: String) {
@@ -127,6 +150,16 @@ import Foundation
         olderFailed = false
         refresher?.cancel()
         refresher = nil
+        resetAsks()
+    }
+
+    /// Back on screen: the open chat's questions and approvals are read at once (and its newest page).
+    func resumed() {
+        guard let conversation = openConversation else { return }
+        Task {
+            await self.refreshAsks(conversation)
+            if !self.replying.contains(conversation) { await self.loadLatest(conversation, quiet: true) }
+        }
     }
 
     private func latestPage(_ conversation: String) async throws -> WatchHistoryPage? {
@@ -237,6 +270,8 @@ import Foundation
                         case .done(let words):
                             if let words { continuation.yield(words) }
                             continuation.finish()
+                            // The turn ended: what it still waited on, if anything, is read at once.
+                            Task { await self.refreshAsks(conversation) }
                             return
                         }
                     } catch is CancellationError {
@@ -330,12 +365,159 @@ import Foundation
 
     func appendReply(_ message: WatchMessage, in conversation: String) {}   // the reply is read back from the gateway
 
-    /// Approval requests reach the iPhone over its WebSocket only; the watch has no way to see or answer them yet.
-    func approve(_ choice: String, in conversation: String) {}
-
     func markRead(_ botID: String) {
         readBots.insert(botID)
         rebuildBots()
+    }
+
+    // MARK: Questions and approvals (the Hermes HQ plugin's `/watch/asks`, 0.9.105)
+
+    /// The decision on the chat's first waiting approval, sent at once. `choice` is the receipt name the store passes
+    /// (`WatchApprovalChoice.receiptName`); one this approval doesn't offer is ignored.
+    func approve(_ choice: String, in conversation: String) {
+        guard conversation == openConversation, let decision = WatchApprovalChoice(receiptName: choice),
+              let index = asks.firstIndex(where: { $0.ask.isApproval && $0.sending == nil && $0.answer == nil }),
+              asks[index].message.offers(decision) else { return }
+        asks[index].sending = decision
+        changed()
+        let id = asks[index].ask.id
+        Task { await self.post(WatchAsksWire.body(choice: decision), ask: id, in: conversation) }
+    }
+
+    /// An answer to the bot's question, sent at once. The card shows it while it goes; false when the question no
+    /// longer takes one (answered already, or not one of its answers where only those are allowed).
+    func answer(_ option: String, toQuestion messageID: String, in conversation: String) -> Bool {
+        guard conversation == openConversation, let index = asks.firstIndex(where: { $0.message.id == messageID }),
+              !asks[index].ask.isApproval, asks[index].answer == nil,
+              let question = asks[index].message.question, question.accepts(option) else { return false }
+        asks[index].answer = option
+        changed()
+        let id = asks[index].ask.id
+        Task { await self.post(WatchAsksWire.body(answer: option), ask: id, in: conversation) }
+        return true
+    }
+
+    private func resetAsks() {
+        asksPoller?.cancel()
+        asksPoller = nil
+        asks = []
+        settledAsks = []
+        asksSupported = true
+        asksWorking = false
+        asksRead = false
+    }
+
+    /// While the chat is open: its questions and approvals at once, then every `askInterval` while a turn runs in it
+    /// (the plugin says so in the same answer, or the watch is waiting for a reply), every `idleRefresh` otherwise.
+    /// An older plugin's 404 ends it.
+    private func startAsks(_ conversation: String) {
+        asksPoller?.cancel()
+        asksPoller = Task { [weak self] in
+            var wait: Duration = .zero
+            while !Task.isCancelled {
+                if wait > .zero { try? await Task.sleep(for: wait) }
+                guard let self, !Task.isCancelled, self.openConversation == conversation, self.asksSupported else { return }
+                await self.refreshAsks(conversation)
+                wait = self.asksWorking || self.replying.contains(conversation) ? self.askInterval : self.idleRefresh
+            }
+        }
+    }
+
+    private func asksRequest(_ path: String, conversation: String, method: String = "GET", body: Data? = nil) -> URLRequest? {
+        guard let bot = roster(conversation), let session = bot.session ?? history.session, !session.isEmpty else { return nil }
+        return account.request(path, query: WatchAsksWire.query(session: session, bot: bot.profile), method: method, body: body)
+    }
+
+    func refreshAsks(_ conversation: String) async {
+        guard asksSupported, openConversation == conversation,
+              let request = asksRequest(WatchAsksWire.path, conversation: conversation) else { return }
+        let listing: WatchAsksWire.Listing
+        if let answer = try? await fetch(request) {
+            listing = WatchAsksWire.listing(status: answer.1, body: answer.0)
+        } else {
+            listing = .unavailable
+        }
+        guard openConversation == conversation else { return }
+        switch listing {
+        case .unavailable:
+            return
+        case .unsupported:
+            asksSupported = false
+            asksWorking = false
+            if !asks.isEmpty { asks = []; changed() }
+        case .asks(let fresh, let working):
+            asksWorking = working
+            take(fresh)
+        }
+    }
+
+    /// The plugin's list replaces what is shown: new ones come in (with a tap on the wrist), answered ones go. One
+    /// being answered from here stays until its answer is back.
+    private func take(_ fresh: [WatchAsk]) {
+        let listed = Set(fresh.map(\.id))
+        var next = asks.filter { listed.contains($0.ask.id) || $0.inFlight }
+        var arrived = false
+        for ask in fresh where !settledAsks.contains(ask.id) {
+            if let index = next.firstIndex(where: { $0.ask.id == ask.id }) {
+                if !next[index].inFlight { next[index].ask = ask }
+            } else {
+                next.append(LiveAsk(ask: ask))
+                arrived = true
+            }
+        }
+        let first = !asksRead
+        asksRead = true
+        guard next != asks else { return }
+        asks = next
+        if arrived && !first { haptic(.arrived) }
+        changed()
+    }
+
+    private func post(_ body: Data, ask id: String, in conversation: String) async {
+        var outcome = WatchAsksWire.Outcome.failed
+        for attempt in 0..<2 {
+            guard let request = asksRequest(WatchAsksWire.answerPath(id), conversation: conversation, method: "POST", body: body) else { break }
+            var status: Int?
+            if let answer = try? await fetch(request) {
+                status = answer.1
+                outcome = WatchAsksWire.outcome(status: answer.1, body: answer.0)
+            }
+            guard outcome == .failed, attempt == 0, WatchAsksWire.worthRetrying(status: status) else { break }
+            try? await Task.sleep(for: answerRetry)
+        }
+        settle(id, outcome, in: conversation)
+    }
+
+    private func settle(_ id: String, _ outcome: WatchAsksWire.Outcome, in conversation: String) {
+        guard openConversation == conversation, let index = asks.firstIndex(where: { $0.ask.id == id }) else { return }
+        switch outcome {
+        case .resolved:
+            settledAsks.insert(id)
+            asks[index].done = true
+            haptic(.sent)
+            changed()
+            // The answer's animation plays on the card, then the card goes.
+            Task {
+                try? await Task.sleep(for: self.answerSettle)
+                guard self.openConversation == conversation else { return }
+                self.asks.removeAll { $0.ask.id == id }
+                self.changed()
+            }
+        case .gone:
+            settledAsks.insert(id)
+            asks.remove(at: index)
+            echoes.append(WatchMessage(id: "note-" + UUID().uuidString, isUser: false, text: LiveAsk.goneNote, note: true))
+            changed()
+        case .failed:
+            // The card comes back waiting (a new id, so it shows no answer), with a note: tap it again to retry.
+            asks[index].answer = nil
+            asks[index].sending = nil
+            asks[index].attempt += 1
+            echoes.append(WatchMessage(id: "note-" + UUID().uuidString, isUser: false,
+                                       text: asks[index].ask.isApproval ? LiveAsk.decisionFailedNote : LiveAsk.answerFailedNote, note: true))
+            haptic(.failed)
+            changed()
+        }
     }
 
     private static func key(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -376,5 +558,47 @@ nonisolated private final class NoRedirects: NSObject, URLSessionTaskDelegate, S
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// One question or approval on screen, and where its answer is.
+nonisolated private struct LiveAsk: Equatable {
+    var ask: WatchAsk
+    /// Sends that failed: each brings the card back under a new id, waiting again.
+    var attempt = 0
+    /// A question's answer, on its way or taken.
+    var answer: String?
+    /// An approval's decision, on its way or taken.
+    var sending: WatchApprovalChoice?
+    /// Hermes took it: the card goes after the answer's animation.
+    var done = false
+
+    var inFlight: Bool { answer != nil || sending != nil || done }
+
+    /// The card; an approval being decided is a short line in its place (the buttons are gone, no second tap).
+    var message: WatchMessage {
+        if let sending {
+            return WatchMessage(id: "ask-\(ask.id)-decision", isUser: false,
+                                text: done ? sending.receiptName : sending.receiptName + "…", note: true)
+        }
+        return ask.message(attempt: attempt, answer: answer)
+    }
+
+    static let goneNote = "Already answered, or no longer waiting."
+    static let answerFailedNote = "Your answer wasn't sent. Tap it again to retry."
+    static let decisionFailedNote = "Your decision wasn't sent. Try again."
+}
+
+/// The wrist taps of the live questions and approvals: one came in, an answer was taken, one wasn't.
+enum WatchAskHaptic: Equatable, Sendable {
+    case arrived, sent, failed
+
+    @MainActor func play() {
+        let type: WKHapticType = switch self {
+        case .arrived: .notification
+        case .sent: .success
+        case .failed: .failure
+        }
+        WKInterfaceDevice.current().play(type)
     }
 }

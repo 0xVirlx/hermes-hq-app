@@ -1,0 +1,12 @@
+{
+  "images": [
+    {
+      "filename": "wc-AppIcon-Turntaking-tint.png",
+      "idiom": "universal"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

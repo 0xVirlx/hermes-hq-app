@@ -3,13 +3,28 @@ import WatchKit
 
 @main struct HermesWatchApp: App {
     @State private var store = WatchStore.launch()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if let gallery = WatchComplicationGallery.request(ProcessInfo.processInfo.arguments) { gallery } else { root }
+            #else
+            root
+            #endif
+        }
+    }
+
+    private var root: some View {
+        Group {
             WatchRootView(store: store)
                 .modifier(WatchDebugTextSize())
                 // The app's dark appearance accent (ThemeTrait), without importing UIKit.
                 .tint(Color(red: 107 / 255, green: 176 / 255, blue: 1))
+        }
+        // Back on the wrist: a question or approval may have come in meanwhile.
+        .onChange(of: scenePhase) { old, new in
+            if new == .active && old != .active { store.resumed() }
         }
     }
 }
@@ -55,21 +70,34 @@ private enum WatchScreen {
 private struct WatchChatStage {
     /// The chat's pieces are at their place (false: waiting outside the screen, or on their way back out).
     var placed = true
+    /// Something is pushed over the chat (a thread): it is not in front and leaves the crown alone.
+    var covered = false
     /// The flying portrait stands in for the face in the bar's centre, so the bar's own face stays invisible.
     var holdsFace = false
     /// Where the bar's face is, in screen coordinates: the flying portrait's landing place.
     var landing: (WatchBarPart, CGRect) -> Void = { _, _ in }
     /// Back to the bots list. Nil in a thread: the system's Back pops it.
     var back: (() -> Void)?
+    /// The swipe to the right (`WatchBackSwipe.Drag`): the finger moved, and it lifted (the root answers whether the
+    /// chat goes). Nil in a thread.
+    var swipeMoved: ((CGSize) -> Void)?
+    /// How far the swipe has moved the chat right (the toolbar's Back follows it on its own).
+    var swipeOffset: CGFloat = 0
+    var swipeEnded: ((CGSize, CGSize) -> Bool)?
     /// What the bots list's keyboard or microphone asked for, once the chat has come in.
     var launch: WatchChatLaunch?
     var consumeLaunch: () -> Void = {}
 }
 
 private extension View {
-    /// Tells the stage where this bar part sits (before any offset), so the flight can land on it.
-    func barPart(_ part: WatchBarPart, _ stage: WatchChatStage) -> some View {
-        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing(part, $0) }
+    /// Tells the stage where this bar part sits (before any offset), so the flight can land on it. `lift`: how far
+    /// the bar is slid out under it (the global frame includes it); the stage gets the bar's place in view, so the
+    /// carousel's buttons and portrait size and Back's flight never take the place of a bar slid out (v8).
+    func barPart(_ part: WatchBarPart, _ stage: WatchChatStage, lift: CGFloat = 0) -> some View {
+        onGeometryChange(for: CGRect.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            return CGRect(x: frame.minX, y: WatchChromeVisibility.restingY(frame.minY, lift: lift), width: frame.width, height: frame.height)
+        } action: { stage.landing(part, $0) }
     }
 }
 
@@ -176,7 +204,10 @@ private struct WatchCarouselRow: View {
                     }
                 }
             VStack(spacing: 0) {
-                Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                HStack(spacing: 3) {
+                    Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                    if bot.showsPin { WatchPinMark() }
+                }
                 // All Gateways Together: where the bot lives, small under its name.
                 if let gateway = bot.gatewayName {
                     Text(gateway).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
@@ -202,6 +233,7 @@ private enum WatchBarPart: Hashable { case keyboard, face, microphone }
 private struct WatchRootView: View {
     let store: WatchStore
     @State private var path: [WatchRoute] = []
+    @Environment(\.scenePhase) private var scenePhase
     /// Bots list → chat. The chat is the stack's root content, not a pushed route, so the bot's portrait can fly
     /// into the bar (a system push cannot carry one view across two screens). Threads and Settings still push.
     @State private var entry: WatchChatEntry = .list
@@ -214,6 +246,10 @@ private struct WatchRootView: View {
     /// The Digital Crown belongs to the carousel's scroll view; it has to be asked for again once a chat, Settings or
     /// the gateway list has been up (focus stays where it last was, on the chat's transcript).
     @FocusState private var carouselFocused: Bool
+    /// The carousel's (or the list's) scroll view identity: a new one gets the crown back after a chat (`WatchCrownKeeper`).
+    @State private var crownKeeper = WatchCrownKeeper()
+    /// The chat following a swipe to the right, the bots list showing behind it (`WatchBackSwipe.Drag`).
+    @State private var backDrag = WatchBackSwipe.Drag()
     @State private var tracker = CarouselTracker()
     /// Where the centred portrait rests, on screen: where a flight starts and ends.
     @State private var restRect: CGRect = .zero
@@ -297,6 +333,10 @@ private struct WatchRootView: View {
             guard url.scheme == "hermeshq-watch", url.host == "bots" else { return }
             if navigationState != .bots { path = []; openRoute = nil; entry = .list }
         }
+        // A stale handoff is asked for again when the app comes to the front or shows the bots (`WatchHandoffRefresh`).
+        .onAppear { WatchLink.shared.askForHandoff() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { WatchLink.shared.askForHandoff() } }
+        .onChange(of: entry) { _, now in if now == .list { WatchLink.shared.askForHandoff() } }
     }
 
     // MARK: flying pieces
@@ -340,10 +380,10 @@ private struct WatchRootView: View {
                         .accessibilityHidden(true)
                 }
                 // Bots view List has no buttons; at the Settings item they stay out (waiting at the first bot's place).
-                if entry != .open, store.local.botsView == .carousel,
+                if entry != .open || backDrag.revealsList, store.local.botsView == .carousel,
                    let bot = centeredBot ?? openRoute.flatMap({ store.bot($0.bot) }) ?? carouselBots.first {
                     ForEach([WatchBarPart.keyboard, .microphone], id: \.self) { part in
-                        let rect = entry.isPlaced ? barFrame(part) : carouselFrame(part)
+                        let rect = entry.isPlaced && !backDrag.revealsList ? barFrame(part) : carouselFrame(part)
                         // Settings is pushed over the list: the carousel's buttons are not drawn above it.
                         let away = entry == .list && (!carousel.showsSideButtons || !path.isEmpty)
                         sideButton(part, bot: bot)
@@ -352,6 +392,11 @@ private struct WatchRootView: View {
                             .offset(x: away ? (part == .keyboard ? -170 : 170) : 0)
                             .opacity(reduceMotion && away ? 0 : 1)
                             .allowsHitTesting(entry == .list && carousel.showsSideButtons && path.isEmpty)
+                            // While a swipe slides the chat away, only the part the chat has uncovered (left of it).
+                            .mask(alignment: .leading) {
+                                Rectangle().frame(width: backDrag.revealsList ? max(0, backDrag.offset - origin.x) : proxy.size.width)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                     }
                 }
             }
@@ -441,6 +486,51 @@ private struct WatchRootView: View {
         }
     }
 
+    /// A swipe in the chat moved: the chat follows it once it is clearly to the right (`WatchBackSwipe.Drag`).
+    private func swipeMoved(_ translation: CGSize) {
+        guard entry == .open else { return }
+        let starts = backDrag.phase == .idle
+        backDrag.moved(width: Double(translation.width), height: Double(translation.height))
+        // The carousel behind is uncovered as it will be: settled on this bot (big portrait, its name, the buttons).
+        if starts, backDrag.phase == .tracking, let id = openCarouselID ?? openRoute?.bot {
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) { carousel.settle(on: id) }
+        }
+    }
+
+    /// The finger lifted: past the threshold the chat slides out to the right and the list is left settled on the bot
+    /// (no flight: the portrait is already in its place behind the chat); short of it the chat slides back.
+    private func swipeEnded(_ translation: CGSize, _ predicted: CGSize) -> Bool {
+        guard entry == .open, backDrag.phase == .tracking else { return false }
+        let width = Double(WatchScreen.bounds.width)
+        var next = backDrag
+        let goes = next.ended(width: Double(translation.width), predictedWidth: Double(predicted.width), screenWidth: width)
+        let slide = Animation.spring(duration: 0.28, bounce: 0)
+        guard goes else {
+            withAnimation(slide, completionCriteria: .logicallyComplete) { backDrag = next } completion: {
+                if backDrag.phase == .returning { backDrag.settled() }
+            }
+            return false
+        }
+        epoch += 1
+        let mine = epoch
+        launch = nil
+        store.willReturnToList()
+        if let id = openCarouselID ?? openRoute?.bot {
+            carousel.settle(on: id)
+            carouselPosition.scrollTo(id: id, anchor: .center)
+            listPosition.scrollTo(id: id, anchor: .center)
+        }
+        withAnimation(slide, completionCriteria: .logicallyComplete) { backDrag = next } completion: {
+            guard mine == epoch else { return }
+            entry = .list
+            openRoute = nil
+            backDrag.settled()
+        }
+        return true
+    }
+
     #if DEBUG
     /// A DEBUG screen or a launcher URL: the chat stands there at once, no flight.
     private func present(_ route: WatchRoute) { openRoute = route; entry = .open }
@@ -508,14 +598,27 @@ private struct WatchRootView: View {
         WatchCarousel.ownsCrown(entry: entry, pathIsEmpty: path.isEmpty)
     }
 
-    /// Asks for focus now and once more after the views above have settled (the chat layer leaves the tree and the
-    /// push animation ends a moment after the state changes).
+    /// Gets the crown back for the carousel. The chat (or Settings) took it, and asking with `@FocusState` once it has
+    /// gone does nothing on watchOS: the carousel's scroll view is made anew instead, and the new one gets the screen's
+    /// default focus (`WatchCrownKeeper`). Right away when the carousel had the crown before (back from a chat: the
+    /// chat leaves the tree in this same update), and once more a moment later in case something still held it.
     private func takeCrown() {
         carouselFocused = true
+        if crownKeeper.held { renewCarousel("now") }
         Task {
             try? await Task.sleep(for: .milliseconds(350))
-            if ownsCrown { carouselFocused = false; carouselFocused = true }
+            renewCarousel("later")
         }
+    }
+
+    private func renewCarousel(_ when: String) {
+        #if DEBUG
+        if WatchFocusLog.keeperOff { return }
+        #endif
+        guard crownKeeper.renewIfLost(owns: ownsCrown && WatchCrownSheets.shared.open == 0) else { return }
+        #if DEBUG
+        WatchFocusLog.note("carousel renewed (\(when)) → identity \(crownKeeper.identity)")
+        #endif
     }
 
     // MARK: header
@@ -548,7 +651,7 @@ private struct WatchRootView: View {
                             settledDiameter: settledPortrait.diameter,
                             settledOffset: settledPortrait.centerY - mid,
                             nameHeight: nameHeight,
-                            portraitHidden: entry.showsChat && (openCarouselID ?? openRoute?.bot) == bot.id,
+                            portraitHidden: entry.showsChat && !backDrag.revealsList && (openCarouselID ?? openRoute?.bot) == bot.id,
                             onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
                             onPortraitFrame: { frame in
                                 tracker.frames[bot.id] = frame
@@ -594,6 +697,7 @@ private struct WatchRootView: View {
                 .scrollTargetLayout()
             }
             .scrollPosition($carouselPosition)
+            .id(crownKeeper.identity)
             .focused($carouselFocused)
             // The big portrait reaches under the clock's row: no fade where the list meets it.
             .scrollEdgeEffectHidden(true, for: .top)
@@ -635,7 +739,7 @@ private struct WatchRootView: View {
             .coordinateSpace(name: "carousel")
         }
         .ignoresSafeArea()
-        .opacity(entry.isPlaced ? 0 : 1)
+        .opacity(entry.isPlaced && !backDrag.revealsList ? 0 : 1)
         .allowsHitTesting(entry == .list)
         .accessibilityHidden(entry != .list)
     }
@@ -645,13 +749,13 @@ private struct WatchRootView: View {
             ZStack {
                 if store.local.botsView == .list {
                     WatchBotsListView(
-                        bots: carouselBots, hiddenID: entry.showsChat ? (openCarouselID ?? openRoute?.bot) : nil,
-                        focus: $carouselFocused, position: $listPosition,
+                        bots: carouselBots, groupBy: store.groupBy, hiddenID: entry.showsChat && !backDrag.revealsList ? (openCarouselID ?? openRoute?.bot) : nil,
+                        focus: $carouselFocused, identity: crownKeeper.identity, position: $listPosition,
                         open: { bot in if entry == .list { openChat(bot) } },
                         settings: { if entry == .list { path.append(.settings) } },
                         moving: { store.carouselMoving($0) }
                     )
-                    .opacity(entry.isPlaced ? 0 : 1)
+                    .opacity(entry.isPlaced && !backDrag.revealsList ? 0 : 1)
                     .allowsHitTesting(entry == .list)
                     .accessibilityHidden(entry != .list)
                     .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
@@ -662,16 +766,45 @@ private struct WatchRootView: View {
                 if let route = openRoute, entry.showsChat {
                     WatchChatView(store: store, route: route, open: { path.append($0) }, stage: WatchChatStage(
                         placed: entry.isPlaced,
+                        covered: !path.isEmpty,
                         holdsFace: entry.isFlying,
-                        landing: { barFrames[$0] = $1; if $0 == .face { lastFace = $1 } },
+                        // Not while a swipe moves the chat sideways: the frames would carry its offset.
+                        landing: { if !backDrag.revealsList { barFrames[$0] = $1; if $0 == .face { lastFace = $1 } } },
                         back: closeChat,
+                        swipeMoved: swipeMoved,
+                        swipeOffset: backDrag.offset,
+                        swipeEnded: swipeEnded,
                         launch: entry == .open ? launch : nil,
                         consumeLaunch: { launch = nil }
                     ))
+                    // A swipe to the right: the chat, on black, follows the finger off to the right over the list.
+                    .background { if backDrag.revealsList { Color.black.ignoresSafeArea() } }
+                    .offset(x: backDrag.offset)
                     .transition(.opacity)
                 }
             }
             .task(id: entry) { await place() }
+            // The carousel's or the list's focus (one of them is shown): the keeper follows it.
+            .onChange(of: carouselFocused) { _, focused in
+                crownKeeper.focusChanged(focused)
+                #if DEBUG
+                WatchFocusLog.set("carousel", focused)
+                #endif
+            }
+            #if DEBUG
+            .task {
+                // -WatchBackDemo: open the centred bot's chat, go Back, and say who holds the crown a second later.
+                guard ProcessInfo.processInfo.arguments.contains("-WatchBackDemo") else { return }
+                try? await Task.sleep(for: .seconds(2))
+                WatchFocusLog.note("demo: open \(centeredBot?.id ?? "-")")
+                if let bot = centeredBot { openChat(bot) }
+                try? await Task.sleep(for: .seconds(2))
+                WatchFocusLog.note("demo: back")
+                closeChat()
+                try? await Task.sleep(for: .seconds(1))
+                WatchFocusLog.note("demo: 1 s after back, carouselFocused=\(carouselFocused) entry=\(entry.rawValue)")
+            }
+            #endif
             .toolbar { listToolbar }
             .navigationDestination(for: WatchRoute.self) { route in
                 if route == .settings {
@@ -686,6 +819,8 @@ private struct WatchRootView: View {
                 switch screen {
                 case .approval: present(.init(bot: "nova", conversation: "nova", title: "Nova"))
                 case .question: present(.init(bot: "scout", conversation: "scout", title: "Scout"))
+                case .liveQuestion, .liveQuestionSheet: present(.init(bot: "scout", conversation: "scout", title: "Scout"))
+                case .liveApproval, .liveApprovalSheet: present(.init(bot: "nova", conversation: "nova", title: "Nova"))
                 case .thread:
                     present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                     path = [.init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
@@ -828,7 +963,23 @@ private struct WatchChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The bot menu, opened by a tap on the bot's face in the bar (`WatchBotMenuView`).
     @State private var botMenu = false
+    /// The transcript holds the Digital Crown; `crownKeeper` makes a new transcript when something else took it.
+    @FocusState private var transcriptFocused: Bool
+    @State private var crownKeeper = WatchCrownKeeper()
+    #if DEBUG
+    /// `-WatchFocusThief`: a tap on a message puts a tiny scroll view under the transcript, and a scroll view that
+    /// appears takes the crown (the way the chat takes it from the carousel, or a scroll view in a bubble would). The
+    /// chat has to get it back by itself. `-WatchCrownKeeperOff` switches the keeper off to see the crown stay lost.
+    @FocusState private var thiefFocused: Bool
+    @State private var thiefShown = false
+    private var thief: Bool { ProcessInfo.processInfo.arguments.contains("-WatchFocusThief") }
+    #endif
     private var bot: WatchBot? { store.bot(route.bot) }
+    #if DEBUG
+    private var focusName: String { route.isThread ? "thread" : "chat" }
+    private func focusSet(_ focused: Bool) { WatchFocusLog.set(focusName, focused) }
+    private func focusNote(_ event: String) { WatchFocusLog.note(focusName + " " + event + " (transcript " + String(transcriptFocused) + ")") }
+    #endif
 
     /// The bot's face in the bottom bar's centre, and the down arrow that takes its place: as small as the corner
     /// buttons beside them.
@@ -840,194 +991,45 @@ private struct WatchChatView: View {
 
     var body: some View {
         let _ = WatchPerf.count(.chatBody)
-        Group {
-            ScrollView {
-                // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
-                VStack(alignment: .leading, spacing: 7) {
-                    historyRow
-                    ForEach(store.messages(in: route.conversation)) { message in
-                        messageView(message)
-                            .id(message.id)
-                    }
-                    if dictation.phase.hasBubble {
-                        HStack {
-                            Spacer(minLength: 20)
-                            Group {
-                                if dictation.phase == .transcribing {
-                                    Text("Transcribing…").font(.footnote)
-                                } else {
-                                    // What the microphone heard, newest on the right; still while the countdown runs.
-                                    WatchWaveform(levels: dictation.levels, reduceMotion: reduceMotion)
-                                    .frame(height: 32)
-                                    .accessibilityLabel(store.local.autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
-                                }
-                            }
-                            .padding(12)
-                            .glassEffect(.regular.tint(WatchPalette.strong), in: RoundedRectangle(cornerRadius: 16))
-                        }.accessibilityIdentifier("watch.dictation.bubble")
-                    }
-                    if store.working.contains(route.conversation) {
-                        Text("Working…").font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("watch.working")
+        lifecycle(
+            transcript
+                // Comes in from above the screen with the portrait's flight (and goes back the same way).
+                .offset(y: stage.placed ? 0 : -WatchScreen.bounds.height)
+                // The system bottom bar: toolbar-sized buttons in the display's corners, kept inside its rounded edge,
+                // and the transcript ends above it.
+                .toolbar {
+                    if let back = stage.back {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button { goBack() } label: { corner("chevron.left") }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Back").accessibilityIdentifier("watch.back")
+                                // A toolbar item does not move with the chat's offset: it follows a swipe itself.
+                                .offset(x: (stage.placed ? 0 : -80) + stage.swipeOffset, y: backOut && !reduceMotion ? -90 : 0)
+                                .opacity(backOut && reduceMotion ? 0 : 1)
+                                .allowsHitTesting(!backOut)
+                        }
                     }
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, 6)
-                // A tap on text or empty space brings the arrow (or takes it away). Buttons, cards and thread links
-                // take their own taps first, so those never reach this.
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    // The controls came back by a tap: the next scroll up (the same direction as the last) hides them again.
-                    tracker.detector.reset()
-                    chromeEvent { $0.tapped() }
-                }
-            }
-            .scrollPosition($position)
-            // The last message ends above the bar, not under its buttons.
-            .contentMargins(.bottom, face + WatchBarMetrics.bottomInset + 10, for: .scrollContent)
-            .ignoresSafeArea(.container, edges: .bottom)
-            .alert(dictation.failure?.title ?? "", isPresented: Binding(
-                get: { dictation.failure != nil },
-                set: { if !$0 { dictation.dismissFailure() } }
-            )) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text(dictation.failure?.message ?? "")
-            }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            // A reply growing at the end and an older page arriving at the top both keep what is on screen in place.
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            // The person scrolled up to the top: the next older page (never on its own, never past the cap).
-            .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
-                geometry.visibleRect.minY < 60 && geometry.contentSize.height > geometry.containerSize.height
-            } action: { (_: Bool, nearTop: Bool) in
-                nearTopChanged(nearTop)
-            }
-            // Rows added above (the spinner, then the older page) push the offset down by their height, so the
-            // messages on screen don't move.
-            .onScrollGeometryChange(for: WatchScrollSpot.self) { (geometry: ScrollGeometry) -> WatchScrollSpot in
-                // `scrollTo(y:)` counts from the content's top edge as it rests under the top inset (0 = at the top), while
-                // `visibleRect.minY` is negative there: add the inset back.
-                WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top)
-            } action: { (old: WatchScrollSpot, new: WatchScrollSpot) in
-                holdOlderPage(old, new)
-            }
-            // The first page arrived (a live chat opens empty): start at its end.
-            .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
-                if !loading { position.scrollTo(edge: .bottom) }
-            }
-            // The status turned `.more` with the top already on screen (the first page came in): ask by itself.
-            .onChange(of: store.history(in: route.conversation)) { _, status in
-                if status == .more, nearTop, settled { loadOlderNow() }
-            }
-            // Which way the person scrolls (hysteresis in the detector) and whether the very end is reached.
-            .onScrollGeometryChange(for: WatchScrollSample.self) { (geometry: ScrollGeometry) -> WatchScrollSample in
-                WatchScrollSample(
-                    y: geometry.visibleRect.minY,
-                    remaining: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY,
-                    contentHeight: geometry.contentSize.height)
-            } action: { (old: WatchScrollSample, new: WatchScrollSample) in
-                scrolled(old, new)
-            }
-            .onScrollPhaseChange { _, phase in tracker.programmatic = phase == .animating }
-            .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
-                let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
-                return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
-            } action: { _, state in scrollState = state }
-            // The down-arrow: small, alone at the bottom edge, only while the bar is out (never together with it).
-            .overlay(alignment: .bottom) {
-                if chrome.arrowVisible {
-                    Button { withAnimation { position.scrollTo(edge: .bottom) } } label: {
-                        Image(systemName: "arrow.down").font(.footnote.bold())
-                            .frame(width: face, height: face)
-                            .glassEffect(.regular.interactive(), in: Circle())
-                            .contentShape(Circle().inset(by: -6))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, WatchBarMetrics.bottomInset)
-                    .ignoresSafeArea(edges: .bottom)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom))
-                    .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
-                }
-            }
-            // Comes in from above the screen with the portrait's flight (and goes back the same way).
-            .offset(y: stage.placed ? 0 : -WatchScreen.bounds.height)
-            // The system bottom bar: toolbar-sized buttons in the display's corners, kept inside its rounded edge,
-            // and the transcript ends above it.
-            .toolbar {
-                if let back = stage.back {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { goBack() } label: { corner("chevron.left") }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Back").accessibilityIdentifier("watch.back")
-                            .offset(x: stage.placed ? 0 : -80, y: backOut && !reduceMotion ? -90 : 0)
-                            .opacity(backOut && reduceMotion ? 0 : 1)
-                            .allowsHitTesting(!backOut)
-                    }
-                }
-            }
-            // Asked for by the bots list's keyboard (the words) or microphone: once the chat has settled.
-            .task(id: stage.launch) {
-                guard let launch = stage.launch else { return }
-                try? await Task.sleep(for: .milliseconds(450))
-                guard !Task.isCancelled else { return }
-                stage.consumeLaunch()
-                switch launch {
-                case .send(let text): store.send(text, in: route.conversation); scrollRequest += 1
-                case .dictate: startDictation()
-                }
-            }
-            .onChange(of: chromeLocked) { _, locked in chromeEvent { $0.setLocked(locked) } }
-            .onChange(of: scrollRequest) {
-                Task {
-                    try? await Task.sleep(for: .milliseconds(150))
-                    position.scrollTo(edge: .bottom)
-                    try? await Task.sleep(for: .milliseconds(300))
-                    settled = true
-                }
-            }
-            .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
-            // The card becomes a taller receipt: keep it clear of the bottom bar.
-            .onChange(of: store.pendingApproval(in: route.conversation) == nil) { scrollRequest += 1 }
-            .onChange(of: store.pendingQuestion(in: route.conversation) == nil) { scrollRequest += 1 }
-            .onChange(of: store.messages(in: route.conversation).last?.text) {
-                // Follow a reply while it is being written.
-                if store.working.contains(route.conversation) { scrollRequest += 1 }
-            }
-            .onChange(of: dictation.phase) { _, phase in
-                if phase.hasBubble { scrollRequest += 1 }
-            }
-            .onDisappear { dictation.cancel(); store.close(route.conversation) }
-            #if DEBUG
-            // `-WatchDictateDemo`: the chat starts a take (the demo engine: words, then quiet) once it has settled.
-            .task {
-                guard ProcessInfo.processInfo.arguments.contains("-WatchDictateDemo") else { return }
-                try? await Task.sleep(for: .milliseconds(1200))
-                if dictation.phase.showsComposer { startDictation() }
-            }
-            #endif
-            .onAppear {
-                store.open(route.conversation)
-                store.markRead(route.conversation)
-                #if DEBUG
-                if demoScroll() { return }
-                #endif
-                // Once the rows have their real heights: the end, as on the iPhone.
-                scrollRequest += 1
-            }
-            // A new message at the end (a refresh, a reply): followed while the person is at the end.
-            .onChange(of: store.messages(in: route.conversation).last?.id) {
-                if scrollState == .atEnd { scrollRequest += 1 }
-            }
-        }
+        )
         // A clearly horizontal swipe to the right, anywhere in a chat opened from the list, is Back. (The chat is the
         // stack's root content with its own flight, so the system's swipe-back has nothing to pop; a thread, which is
         // pushed, keeps the system's.) Vertical scrolling and taps never reach it: see `WatchBackSwipe`.
-        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
-            guard stage.back != nil, presentation == .none,
-                  WatchBackSwipe.isBack(width: drag.translation.width, height: drag.translation.height) else { return }
-            goBack()
-        })
+        // In screen coordinates: the chat itself moves with the finger, so its own space would chase it.
+        .simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .onChanged { drag in
+                guard stage.back != nil, presentation == .none, !reduceMotion else { return }
+                stage.swipeMoved?(drag.translation)
+            }
+            .onEnded { drag in
+                guard stage.back != nil, presentation == .none else { return }
+                if reduceMotion {
+                    // Reduce Motion: the Back button's fade, no following.
+                    if WatchBackSwipe.isBack(width: drag.translation.width, height: drag.translation.height) { goBack() }
+                } else if stage.swipeEnded?(drag.translation, drag.predictedEndTranslation) == true {
+                    WKInterfaceDevice.current().play(.click)
+                    dictation.cancel()
+                }
+            })
         // No navigation title: a bot's name can be long and the bar keeps only Back. The name stays for VoiceOver
         // (the portrait in the bar and the header line below).
         // The bar: keyboard, the bot's face and microphone in one row at the bottom edge, close together and centred,
@@ -1049,7 +1051,7 @@ private struct WatchChatView: View {
             get: { presentation == .approvalMore && store.pendingApproval(in: route.conversation) != nil },
             set: { if !$0 && presentation == .approvalMore { presentation = .none } }
         )) {
-            WatchApprovalMoreSheet(decide: decide)
+            WatchApprovalMoreSheet(decide: decide, message: store.pendingApproval(in: route.conversation))
         }
         .sheet(isPresented: Binding(
             get: { presentation.isApprovalSheet && store.pendingApproval(in: route.conversation) != nil },
@@ -1059,6 +1061,213 @@ private struct WatchChatView: View {
         }
         .sheet(isPresented: $botMenu) {
             WatchBotMenuView(store: store, bot: route.bot, name: route.title) { WatchAvatarView(bot: bot, name: route.title, size: 32) }
+        }
+    }
+
+    /// The transcript: its scroll view and what reads its scrolling (the controls, older pages, the end).
+    private var transcript: some View {
+        ScrollView {
+            // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
+            VStack(alignment: .leading, spacing: 7) {
+                historyRow
+                ForEach(store.messages(in: route.conversation)) { message in
+                    messageView(message)
+                        .id(message.id)
+                }
+                if dictation.phase.hasBubble {
+                    HStack {
+                        Spacer(minLength: 20)
+                        Group {
+                            if dictation.phase == .transcribing {
+                                Text("Transcribing…").font(.footnote)
+                            } else {
+                                // What the microphone heard, newest on the right; still while the countdown runs.
+                                WatchWaveform(levels: dictation.levels, reduceMotion: reduceMotion)
+                                .frame(height: 32)
+                                .accessibilityLabel(store.local.autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
+                            }
+                        }
+                        .padding(12)
+                        .glassEffect(.regular.tint(WatchPalette.strong), in: RoundedRectangle(cornerRadius: 16))
+                    }.accessibilityIdentifier("watch.dictation.bubble")
+                }
+                if store.working.contains(route.conversation) {
+                    Text("Working…").font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("watch.working")
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, 6)
+            // A tap on text or empty space brings the arrow (or takes it away). Buttons, cards and thread links
+            // take their own taps first, so those never reach this.
+            .contentShape(Rectangle())
+            .onTapGesture {
+                // The controls came back by a tap: the next scroll up (the same direction as the last) hides them again.
+                tracker.detector.reset()
+                chromeEvent { $0.tapped() }
+                #if DEBUG
+                focusNote("content tapped")
+                if thief { thiefShown = true }
+                #endif
+                // Nothing under a message may keep the crown: if something took it, the transcript gets it back.
+                keepCrown(after: .milliseconds(150))
+            }
+        }
+        .scrollPosition($position)
+        .id(crownKeeper.identity)
+        .focused($transcriptFocused)
+        .onChange(of: transcriptFocused) { _, focused in
+            crownKeeper.focusChanged(focused)
+            #if DEBUG
+            focusSet(focused)
+            #endif
+            if !focused { keepCrown(after: .milliseconds(450)) }
+        }
+        // The last message ends above the bar, not under its buttons.
+        .contentMargins(.bottom, face + WatchBarMetrics.bottomInset + 10, for: .scrollContent)
+        .ignoresSafeArea(.container, edges: .bottom)
+        .alert(dictation.failure?.title ?? "", isPresented: Binding(
+            get: { dictation.failure != nil },
+            set: { if !$0 { dictation.dismissFailure() } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(dictation.failure?.message ?? "")
+        }
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // A reply growing at the end and an older page arriving at the top both keep what is on screen in place.
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        // The person scrolled up to the top: the next older page (never on its own, never past the cap).
+        .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
+            geometry.visibleRect.minY < 60 && geometry.contentSize.height > geometry.containerSize.height
+        } action: { (_: Bool, nearTop: Bool) in
+            nearTopChanged(nearTop)
+        }
+        // Rows added above (the spinner, then the older page) push the offset down by their height, so the
+        // messages on screen don't move.
+        .onScrollGeometryChange(for: WatchScrollSpot.self) { (geometry: ScrollGeometry) -> WatchScrollSpot in
+            // `scrollTo(y:)` counts from the content's top edge as it rests under the top inset (0 = at the top), while
+            // `visibleRect.minY` is negative there: add the inset back.
+            WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top)
+        } action: { (old: WatchScrollSpot, new: WatchScrollSpot) in
+            holdOlderPage(old, new)
+        }
+        // The first page arrived (a live chat opens empty): start at its end.
+        .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
+            if !loading { position.scrollTo(edge: .bottom) }
+        }
+        // The status turned `.more` with the top already on screen (the first page came in): ask by itself.
+        .onChange(of: store.history(in: route.conversation)) { _, status in
+            if status == .more, nearTop, settled { loadOlderNow() }
+        }
+        // Which way the person scrolls (hysteresis in the detector) and whether the very end is reached.
+        .onScrollGeometryChange(for: WatchScrollSample.self) { (geometry: ScrollGeometry) -> WatchScrollSample in
+            WatchScrollSample(
+                y: geometry.visibleRect.minY,
+                remaining: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY,
+                contentHeight: geometry.contentSize.height)
+        } action: { (old: WatchScrollSample, new: WatchScrollSample) in
+            scrolled(old, new)
+        }
+        .onScrollPhaseChange { _, phase in tracker.programmatic = phase == .animating }
+        .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
+            let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
+            return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
+        } action: { _, state in scrollState = state }
+        #if DEBUG
+        .background {
+            if thiefShown {
+                ScrollView { Color.clear.frame(width: 2, height: 40) }
+                    .frame(width: 2, height: 2)
+                    .focused($thiefFocused)
+                    .onChange(of: thiefFocused) { _, focused in WatchFocusLog.set("thief", focused) }
+                    .accessibilityHidden(true)
+            }
+        }
+        #endif
+        // The down-arrow: small, alone at the bottom edge, only while the bar is out (never together with it).
+        .overlay(alignment: .bottom) {
+            if chrome.arrowVisible {
+                Button { withAnimation { position.scrollTo(edge: .bottom) } } label: {
+                    Image(systemName: "arrow.down").font(.footnote.bold())
+                        .frame(width: face, height: face)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .contentShape(Circle().inset(by: -6))
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, WatchBarMetrics.bottomInset)
+                .ignoresSafeArea(edges: .bottom)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                .accessibilityLabel("Scroll to bottom").accessibilityIdentifier("watch.jump")
+            }
+        }
+    }
+
+    /// What the chat does as it appears, changes and goes away.
+    private func lifecycle(_ content: some View) -> some View {
+        content
+        // Asked for by the bots list's keyboard (the words) or microphone: once the chat has settled.
+        .task(id: stage.launch) {
+            guard let launch = stage.launch else { return }
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            stage.consumeLaunch()
+            switch launch {
+            case .send(let text): store.send(text, in: route.conversation); scrollRequest += 1
+            case .dictate: startDictation()
+            }
+        }
+        .onChange(of: chromeLocked) { _, locked in chromeEvent { $0.setLocked(locked) } }
+        .onChange(of: scrollRequest) {
+            Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                position.scrollTo(edge: .bottom)
+                try? await Task.sleep(for: .milliseconds(300))
+                settled = true
+            }
+        }
+        .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
+        // The card becomes a taller receipt: keep it clear of the bottom bar.
+        .onChange(of: store.pendingApproval(in: route.conversation) == nil) { scrollRequest += 1 }
+        .onChange(of: store.pendingQuestion(in: route.conversation) == nil) { scrollRequest += 1 }
+        .onChange(of: store.messages(in: route.conversation).last?.text) {
+            // Follow a reply while it is being written.
+            if store.working.contains(route.conversation) { scrollRequest += 1 }
+        }
+        .onChange(of: dictation.phase) { _, phase in
+            if phase.hasBubble { scrollRequest += 1 }
+        }
+        .onDisappear {
+            dictation.cancel(); store.close(route.conversation)
+            #if DEBUG
+            focusSet(false); focusNote("left the tree")
+            #endif
+        }
+        // In front again (a sheet closed, a thread popped, the chat landed): the crown should be the transcript's.
+        .onChange(of: crownOwns) { _, owns in if owns { keepCrown(after: .milliseconds(450)) } }
+        #if DEBUG
+        // `-WatchDictateDemo`: the chat starts a take (the demo engine: words, then quiet) once it has settled.
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-WatchDictateDemo") else { return }
+            try? await Task.sleep(for: .milliseconds(1200))
+            if dictation.phase.showsComposer { startDictation() }
+        }
+        #endif
+        .onAppear {
+            store.open(route.conversation)
+            store.markRead(route.conversation)
+            #if DEBUG
+            focusNote("appeared")
+            #endif
+            #if DEBUG
+            if demoScroll() { return }
+            #endif
+            // Once the rows have their real heights: the end, as on the iPhone.
+            scrollRequest += 1
+        }
+        // A new message at the end (a refresh, a reply): followed while the person is at the end.
+        .onChange(of: store.messages(in: route.conversation).last?.id) {
+            if scrollState == .atEnd { scrollRequest += 1 }
         }
     }
 
@@ -1117,10 +1326,38 @@ private struct WatchChatView: View {
     private func goBack() {
         guard let back = stage.back else { return }
         WKInterfaceDevice.current().play(.click)
+        // The controls are back in place first (they may be slid out after reading older messages): the portrait
+        // flies from the bar's face and the carousel shows its buttons where the bar's are.
+        chromeEvent { $0.leaving() }
         dictation.cancel(); back()
     }
 
+    /// The chat is in front and should hold the crown (`WatchCrownKeeper.chatOwns`): its own sheets (an approval, a
+    /// question, the bot menu) count with the ones its messages open.
+    private var crownOwns: Bool {
+        let own = presentation == .none && !botMenu ? 0 : 1
+        return WatchCrownKeeper.chatOwns(placed: stage.placed, covered: stage.covered, sheets: WatchCrownSheets.shared.open + own)
+    }
+
+    /// Gets the crown back for the transcript if something took it while the chat is in front: a new transcript (the
+    /// only thing that gets it back on watchOS, see `WatchCrownKeeper`), at the place the old one was.
+    private func keepCrown(after delay: Duration) {
+        #if DEBUG
+        if WatchFocusLog.keeperOff { return }
+        #endif
+        Task {
+            try? await Task.sleep(for: delay)
+            let offset = tracker.offset, atEnd = scrollState == .atEnd
+            guard crownKeeper.renewIfLost(owns: crownOwns) else { return }
+            if !atEnd, let offset { position.scrollTo(y: offset) }
+            #if DEBUG
+            focusNote("renewed → identity \(crownKeeper.identity), at \(atEnd ? "end" : String(Int(offset ?? -1)))")
+            #endif
+        }
+    }
+
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
+        tracker.offset = new.offset
         guard olderPage.waiting else { return }
         // Only an older page arriving is held; the spinner or the error replacing one another at the top are meant to be seen.
         if new.height != old.height, store.messages(in: route.conversation).first?.id != olderPage.firstID {
@@ -1166,6 +1403,13 @@ private struct WatchChatView: View {
             return true
         case .botMenu, .thinkingGauge:
             botMenu = true
+            return false
+        case .liveQuestionSheet, .liveApprovalSheet:
+            // Once the plugin's answer is in and the card is on screen: the request full screen, as a tap opens it.
+            Task {
+                try? await Task.sleep(for: .milliseconds(1500))
+                presentation = screen == .liveQuestionSheet ? .questionSheet : .approvalSheet
+            }
             return false
         case .rich, .richScrolled, .richTable, .richWide, .richCards, .richUnsupported:
             guard let target = screen.richTarget else { return false }
@@ -1224,14 +1468,22 @@ private struct WatchChatView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
-                    Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
+                    if message.askID == nil {
+                        Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
+                    } else if !message.offers(.runOnce) {
+                        Text(WatchApprovalWords.tooLong).font(.caption2).foregroundStyle(.secondary)
+                    }
                     // Small screen, small controls: compact glass capsules, not the system's full-height buttons.
-                    WatchSheetButton(title: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) { decide(.runOnce) }
-                        .accessibilityIdentifier("watch.approval.run")
+                    if message.offers(.runOnce) {
+                        WatchSheetButton(title: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) { decide(.runOnce) }
+                            .accessibilityIdentifier("watch.approval.run")
+                    }
                     WatchSheetButton(title: WatchApprovalChoice.reject.buttonTitle, tint: .red.opacity(0.6)) { decide(.reject) }
                         .accessibilityIdentifier("watch.approval.reject")
-                    WatchSheetButton(title: "More…") { presentation = .approvalOptions }
-                        .accessibilityIdentifier("watch.approval.more")
+                    if message.offersMore {
+                        WatchSheetButton(title: "More…") { presentation = .approvalOptions }
+                            .accessibilityIdentifier("watch.approval.more")
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 6)
@@ -1242,11 +1494,15 @@ private struct WatchChatView: View {
             .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
         }
         .confirmationDialog("More…", isPresented: presenting(.approvalOptions), titleVisibility: .visible) {
-            Button(WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
-            Button("Always Allow…") {
-                Task {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    if presentation.isApprovalSheet { presentation = .alwaysAllowConfirmation }
+            if message.offers(.allowForChat) {
+                Button(WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
+            }
+            if message.offers(.alwaysAllow) {
+                Button("Always Allow…") {
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if presentation.isApprovalSheet { presentation = .alwaysAllowConfirmation }
+                    }
                 }
             }
             Button("Cancel", role: .cancel) { }
@@ -1254,11 +1510,12 @@ private struct WatchChatView: View {
         .confirmationDialog("Always Allow This Command?", isPresented: presenting(.alwaysAllowConfirmation), titleVisibility: .visible) {
             Button(WatchApprovalChoice.alwaysAllow.buttonTitle, role: .destructive) { decide(.alwaysAllow) }
             Button("Cancel", role: .cancel) { }
-        } message: { Text("Demo only. No permission is saved and nothing is run.") }
+        } message: { Text(message.askID == nil ? "Demo only. No permission is saved and nothing is run." : WatchApprovalWords.always) }
     }
 
     private func decide(_ choice: WatchApprovalChoice) {
         presentation = .none
+        WKInterfaceDevice.current().play(.click)
         store.approve(choice, in: route.conversation)
     }
 
@@ -1351,7 +1608,7 @@ private struct WatchChatView: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: stage.holdsFace)
                     .accessibilityHidden(true)
                 WatchAvatarView(bot: bot, name: route.title, size: face - 2 * Self.facePadding)
-                    .barPart(.face, stage)
+                    .barPart(.face, stage, lift: barLift)
                     .opacity(stage.holdsFace ? 0 : 1)
                     .transaction(value: stage.holdsFace) { $0.animation = nil }
             }
@@ -1360,7 +1617,7 @@ private struct WatchChatView: View {
         }
             .buttonStyle(.plain)
             .opacity(barFade)
-            .offset(y: barsOut && !reduceMotion ? 90 : 0)
+            .offset(y: barLift)
             .allowsHitTesting(!barsOut)
             .accessibilityLabel("\(route.title) menu").accessibilityIdentifier("watch.chat.avatar")
         if dictation.phase.showsComposer && store.dictation == .device {
@@ -1404,9 +1661,11 @@ private struct WatchChatView: View {
 
     /// Where a corner button waits while the chat is not placed: outside the screen on its own side (-1 left, 1 right).
     private func side(_ direction: CGFloat) -> CGSize {
-        CGSize(width: stage.placed ? 0 : direction * 150, height: barsOut && !reduceMotion ? 90 : 0)
+        CGSize(width: stage.placed ? 0 : direction * 150, height: barLift)
     }
     private var barsOut: Bool { !chrome.barsVisible }
+    /// How far the bar slides down while out (none with Reduce Motion: it fades).
+    private var barLift: CGFloat { barsOut && !reduceMotion ? 90 : 0 }
     /// Back goes out and returns with the bar (one flag in `WatchChromeVisibility`).
     private var backOut: Bool { !chrome.backVisible }
     /// With Reduce Motion the controls fade instead of sliding.
@@ -1447,6 +1706,8 @@ private final class ScrollTracker {
     var atBottom = true
     /// A scroll we started (the arrow, the end after a send): not the person's.
     var programmatic = false
+    /// Where the transcript is scrolled to (`ScrollPosition.scrollTo(y:)`): a new transcript starts there.
+    var offset: CGFloat?
 }
 
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
@@ -1487,6 +1748,14 @@ private struct WatchSettingsView: View {
                 }
                 .pickerStyle(.navigationLink)
                 .accessibilityIdentifier("watch.settings.botsView")
+                // Only the list has groups; the carousel doesn't (the iPhone's choice is the default until one is made here).
+                if store.local.botsView == .list {
+                    Picker(WatchGroupBy.settingTitle, selection: Binding(get: { store.groupBy }, set: store.setGroupBy)) {
+                        ForEach(WatchGroupBy.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.navigationLink)
+                    .accessibilityIdentifier("watch.settings.groupBy")
+                }
             }
             // Compact: the four switches are one tight block, no explanatory footers (the hints are for VoiceOver).
             Section {

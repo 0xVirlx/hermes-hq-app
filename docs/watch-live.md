@@ -74,6 +74,7 @@ cookies, plus the Cloudflare Access headers, go only to the gateway's own host a
 | Faces | none: the iPhone's PNGs, files beside the handoff (`WatchSync.sendFaces`); the watch shows them through one shared loader with retries (`WatchAvatarLoader`) | Avatars are RPC `profiles.get_asset` only; no HTTP route |
 | A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages` (`limit`, `offset`, `order=latest` → `db.get_messages(latest=True, offset=…)`; there is no `before` cursor); offset counts stored rows from the newest, so the watch moves it by the rows that arrived since (`WatchHistory.takeLatest`); newest 30 first, 30 older per scroll to the top, at most 200 kept; resolves the compression tip. The watch asks the gateway itself (no relay through the iPhone); a read that fails shows "Couldn't load earlier messages" with Try Again at the top of the chat (`WatchHistoryStatus.olderFailed`). The Bot Chat is hidden, so `GET /api/sessions` never lists it |
 | Is a turn running | `GET /api/plugins/hermes-hq-push/serve/working`, `/sessions/working` | Optional (Hermes HQ plugin); without them a reply is done once it stays the same for two reads |
+| The bot's questions and approvals | `GET /api/plugins/hermes-hq-push/watch/asks?session=&bot=`, `POST …/watch/asks/{id}?session=&bot=` | Hermes HQ plugin 0.9.105 (`hermes-hq-push/docs/watch-api.md`); an older plugin's 404 means no cards, as before. See "Questions and approvals" below |
 
 The watch shows the same bubbles as the iPhone's chat for the same history: `VisibleText.lines` (HermesKit/Chat/VisibleText.swift) holds the rules the iPhone's `Hydration`, `TimelineNotes`, `CronDeliveries`, `AskCards`, `DraftCards` and `MessageAlertCards` use, so there is one copy. Tool rows, silent replies (`[SILENT]`, `NO_REPLY`, bracketed stand-ins), notes, cards, cron runs that ask nothing, bot deliveries, hidden rows and the scaffolding Hermes writes around a message are left out; answers to cards show their words. Hidden rows still count toward the offset (it counts stored rows); a newest page with fewer than 10 bubbles reads further back (up to 6 pages).
 
@@ -95,14 +96,43 @@ own port and key), not on the gateway the iPhone signs in to. So:
   origin, as before. The chat shows the typed text only; the note reaches the model alone.
 - **Reply**: the watch reads the chat every 1.5 s (`WatchReplyWatch`): "Working…" until the bot's answer after the
   message is in and no turn runs; a haptic when it ends. The answer appears whole, not word by word.
-- **Approvals**: requests reach clients over the WebSocket only, and the HTTP answer route
-  (`POST /api/plugins/hermes-hq-push/approvals/{id}`) needs the action token that comes in a push. The live watch
-  shows no approval cards yet; the demo keeps its card and sheet.
-- **Questions** (the bot's `clarify`): the watch has the card, sheet and inline views (`WatchQuestion`, `WatchApp/WatchQuestionViews.swift`,
-  `WatchInlineViews.swift`), but a live gateway sends a question and takes its answer only over the WebSocket, which a
-  watch app can't open. So `LiveWatchConversationSource` has no questions and `answer(_:toQuestion:in:)` returns false.
-  TODO: they will arrive through the Hermes HQ plugin (like the push approvals' action token); until then only the demo
-  (`-WatchDemoScreen question`) shows them.
+- **Questions and approvals**: see the next section.
+
+## Questions and approvals
+
+A turn that waits on the bot's question (`clarify`) or on a command approval reaches the iPhone over the WebSocket
+(`clarify.request`, `approval.request`), which a watch app can't open. The Hermes HQ plugin (0.9.105) reads the same
+list over HTTP and answers through Hermes's own answer path (`SessionAuthority.respond`, what the iPhone's
+`clarify.respond` / `approval.respond` reach), so Hermes publishes `clarify.settled` / `approval.settled` and the card
+goes from the iPhone too. The plugin's contract is `hermes-hq-push/docs/watch-api.md`; the watch's side is
+`WatchAsksWire` (HermesKit/Watch/WatchAsksWire.swift) and `LiveWatchConversationSource`.
+
+- **When it reads**: `GET /watch/asks?session=<Bot Chat>&bot=<profile>` when the chat opens, every 3 s while a turn
+  runs (the answer's own `working`, or the watch waiting for a reply), every 8 s otherwise, at once when a reply ends
+  and when the app comes back on screen (`WatchStore.resumed`). Only the chat on screen is read; closing it stops the
+  reads. `bot`, not `profile`: Hermes sends a plugin request whose `?profile=` names another bot to that bot's own
+  plugin host, where no chat runs.
+- **Cards**: each waiting one is a message at the end of the chat (`WatchAsk.message`, id `ask-<id>`): a question is
+  the existing question card, sheet or inline entry (`WatchQuestion`, Inline Questions); an approval is the existing
+  approval card and sheet or inline buttons (Inline Approvals), with only the decisions Hermes offers
+  (`WatchMessage.approvalChoices`): Run, Reject, and More… when Allow for This Chat or Always Allow is offered. A
+  command longer than the plugin shows whole (8,000 characters) can only be rejected on the watch, with a line that
+  says so. The demo's "Demo approval" line stays the demo's.
+- **Answering**: a tap sends at once (`POST /watch/asks/{id}`, `{"answer": …}` or `{"choice": "once" | "session" |
+  "always" | "deny"}`). A question shows the answer while it goes, then the card goes; an approval turns into a short
+  line ("Run Once…") and goes. No answer at all, or 502–504, is sent once more (the plugin takes the same answer twice
+  as one). 409/410 (answered on the iPhone, timed out, the turn ended): the card goes with "Already answered, or no
+  longer waiting." Any other failure brings the card back waiting (a new id, so its view starts over) with "Your answer
+  wasn't sent. Tap it again to retry." or "Your decision wasn't sent. Try again."
+- **Wrist taps** (`WatchAskHaptic`): a click on a decision, `.notification` when a question or approval comes in while
+  the chat is open (not for those already there when it opened), `.success` when Hermes took the answer, `.failure`
+  when it wasn't sent. The simulator plays none: check them on a watch.
+- **An older plugin**: its 404 (FastAPI's own `{"detail": "Not Found"}`) or a 501 means no cards and no more reads
+  until the chat opens again, exactly as before 0.9.105.
+- **Checking it**: `-WatchDemoScreen liveQuestion|liveQuestionSheet|liveApproval|liveApprovalSheet` runs the live source
+  on a made-up gateway in the plugin's own format (`WatchDemoLiveAsks`); add `-WatchInline questions` or
+  `-WatchInline approvals` for the inline entries. `WatchAsksTests` covers the decoding, the requests, the answers and
+  when it reads.
 
 ## Gateway list on the watch
 
@@ -161,6 +191,14 @@ Filter › Sort By (`BotSortOrder`), which the iPhone keeps **per gateway**:
   (`AppModel.botsChanged` → `WatchSync.rosterChanged`, which skips a change the watch has no use for).
 - All Gateways Together: gateways stay in groups in the iPhone's group order, each group in its own gateway's sort, as on
   the iPhone.
+- **Pinned first (v8).** In both views (carousel and list), under Recent Activity and Manual and with an iPhone that sends no
+  sort, pinned bots are on top, in the order the iPhone sent them (`WatchBotOrder.pinnedFirst`, a stable partition; Manual
+  used to leave a pin wherever it was dragged). A message sent here never moves a pinned bot nor goes above one. In All
+  Gateways Together the pins of every gateway come first (gateway order), then each gateway's group. In the list under Sections
+  the first block is **Pinned**, as on the iPhone; under None the pins are on top with no header. A pinned bot wears a small
+  `pin.fill` (8 pt, accent colour) right of its name, in the list and under the portrait in the carousel (`WatchPinMark`): it
+  is fixed size, so a long name is cut, not the pin, and it is clear of the unread badge, which stays on the portrait's rim.
+  VoiceOver says "pinned" after the name. Screens `pinned-list-49.png`, `pinned-carousel-49.png`; DEBUG `-WatchDemoGroups pinned`.
 - Sections: the order sent is the iPhone's list order as it is (pins, then sections), so with Group By › Sections the
   watch keeps it until it has news of its own.
 
@@ -174,6 +212,51 @@ the chat gives way to the list, before the carousel is put back on the opened bo
 with the carousel standing, the view scrolls back to the bot in the middle by id (`HermesWatchApp`'s `store.bots` change),
 so the bot in the middle stays in the middle even if its row moved. Not checked on a real watch or in the simulator's
 UI: the unit tests (`WatchBotOrderTests`) cover the order and the holding, not the scroll.
+
+## How fast a change reaches the watch (v8)
+
+| What changes on the iPhone | Reaches the watch |
+| --- | --- |
+| A pin, a bot's section, the order, Sort By, unread, a last message (the Bots list rebuilds: `BotStore.rebuild` → `AppModel.botsChanged` → `WatchSync.rosterChanged`, which compares `WatchSyncRoster.rows`, where pin, section, order and `manual` are part) | the handoff is sent 1 s after the last change (the burst delay in `WatchSync.schedule`), only while the iPhone app runs and a paired watch has the app |
+| Group By (a defaults key, `hq.bots.groupBy`, watched with the dictation setting) | the same, 1 s after the key changes |
+| Any of them while the app on the iPhone is not running | next time it runs, or when the watch asks (below) |
+| Delivery of a context | the system decides when the watch app gets it (`didReceiveApplicationContext`: at once with the app in front and the iPhone near, else at its next launch or wake) |
+
+**Asking (`WatchHandoffRefresh`, `WatchHandoffRequest`).** When the watch app comes to the front (`scenePhase` `.active`), appears,
+or returns to the bots list, and the last handoff it got is older than 30 s (or none came since launch) and the iPhone is
+reachable (`WCSession.isReachable`), it sends the message `watchWantsHandoff` (`sendMessage`, with a reply handler); at most once
+in 30 s whatever the triggers. The iPhone reads its Bots list again (`WatchSync.rosterSource`, the current gateway's
+`BotStore`), builds the handoff from its state of that moment **even when nothing changed**, sends it as the context when it differs from
+the last one, and returns it in the reply (an identical context is not delivered again; a reply always is). The watch takes the
+reply as any handoff. A handoff that arrives by either way counts as fresh, equal to the last one or not. An iPhone build that
+doesn't know the message answers with an error or nothing, so nothing is lost; no retry before 30 s. Unreachable (iPhone far
+away or its app not able to run): no ask, the watch keeps the last handoff. Not measured on a real pair: the reply carries the whole
+handoff (under the 100,000-byte budget); if the system refuses a reply that size, the context send still delivers it.
+
+## Group By in the list (v8)
+
+Settings › Bots View › **List** adds a second row, **Group By**: **Sections** or **None**, as Filter › Group By on the iPhone
+(`BotGroupBy`, key `hq.bots.groupBy`). With the carousel the row is hidden and the carousel is unchanged.
+(`WatchGroupBy`, `WatchBotGroups`, HermesKit/Watch/WatchGroups.swift; screens `list-sections-49.png`, `list-none-49.png`,
+`settings-list-49.png`, `settings-carousel-49.png`, `list-sections-40.png`.)
+
+- **What the iPhone sends.** `WatchHandoff.groupBy` (`sections` or `none`) and, per bot, `WatchRosterBot.section` (the name
+  `BotList.compose` files it under; nil for an unassigned bot or a pinned one). The sections' order is not sent: it is the order of
+  each section's first bot in the roster the iPhone sent, which is how `compose` orders them. Group chats are not on the watch, so
+  they are not sent. A change of Group By (a defaults key, watched with the dictation setting) or of a bot's section or pin sends a
+  new handoff after the usual 1 s (`rosterChanged` compares the rows, and `section` is part of them).
+- **Default and override.** The watch follows the iPhone until the person picks a value in Settings; that value is the watch's own
+  from then on (`WatchLocalSettings.groupBy`, nil until chosen; no way back to "follow the iPhone" short of reinstalling).
+  An iPhone that sends nothing is **None**: one list, no headers. A saved choice a later build wrote that this one doesn't know is dropped.
+- **Sections.** Small grey headers (11 pt semibold, like a system List section header), the bots under each in the order the iPhone's
+  Sort By gives, a section with no bot has no header, **Unassigned** has one only when it holds a bot and another header exists.
+  When there is nothing to name (no section, no pin) Sections looks like None. The Settings tile stays last. **None**: one list in the
+  iPhone's order, no header.
+- **All Gateways Together.** Gateways keep their groups. Under Sections each gateway has its own sections, headed
+  "Section · Gateway" ("Unassigned · Gateway"), in the iPhone's gateway order: two gateways may both have a "Work" and they are
+  not the same section. Under None it is the one combined list.
+- **Budget.** `section` is a short string per bot and `groupBy` one word. `WatchSync.fit` still cuts the grey preview lines first
+  and then other gateways' rosters; the sections stay (`WatchGroupSyncTests`).
 
 ## Screens
 
@@ -233,12 +316,18 @@ watchOS has no Speech framework, so the watch can't hear words itself the way th
   as an ordinary message. Nothing of ours runs while it is open.
 - **Hermes**: the watch records (`WatchApp/WatchRecorder.swift`, `AVAudioRecorder`, AAC in M4A at 24 kHz mono, as the
   iPhone's `DictationRecorder`) and reads the microphone level every 0.1 s. `WatchSilenceDetector` turns levels into
-  speech and quiet: the room's quiet level starts at the first reading and follows it (down at once, up 2 dB a second),
-  speech is 12 dB above it and above -45 dBFS, and needs two readings in a row (one loud reading, a tap on the table,
-  is not a word). After the first word the first 0.7 s of quiet (a breath) fill nothing; then the ring around Send fills
+  speech and quiet. The room's quiet level (`floor`) is the lowest reading of the first 0.5 s, never above -40 dBFS (a
+  person who speaks at once doesn't set it to their voice). Speech starts at 12 dB above it and -45 dBFS, two readings in
+  a row (one loud reading, a tap on the table, is not a word), and is kept at 6 dB above it (hysteresis: softer syllables
+  don't end a sentence). A dip of up to 0.3 s inside speech (hangover) is still speech. The floor never rises during
+  speech or the hangover; in quiet it rises 2 dB a second, only after 1 s of unbroken quiet and only from readings within
+  8 dB of it (a fan turning on is followed, a long sentence can't drag it up). Missing readings (a late timer) are not
+  quiet: each reading counts 0.1 s whenever it arrives. After the first word the first 0.7 s of quiet (counted from the
+  end of the hangover, a breath) fill nothing; then the ring around Send fills
   evenly over 2.0 s (drawn from the clock every frame, `TimelineView(.animation)`) and 2.7 s of quiet send the take.
-  Nothing else delays it: the first quiet reading after a word counts as quiet at once (the room's level stays put
-  while there is speech), so the ring's clock starts at the last word. A word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
+  Nothing else delays it: the ring's clock starts after the last word and its hangover. The end of a take happens once: a second
+  Send, the ring full again or the chat closing while the words travel send nothing more (`WatchDictation`, and the
+  recorder deactivates its audio session once). A word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
   without a word end with "No Speech Detected"; a take ends at 60 s. The waveform (`WatchWaveform`) draws the last 15 levels and lives the whole take: quiet readings push level 0, so
   the bars run down to a calm swell (low bars, a wave drifting across them, phase from the clock in a `TimelineView`),
   and speech lifts each bar above it as before. Reduce Motion: in quiet the bars rest, small and still. DEBUG
@@ -260,6 +349,40 @@ watchOS has no Speech framework, so the watch can't hear words itself the way th
 - Not checked in the simulator: real recording, levels and the permission prompt on a watch, AAC accepted by the
   gateway's Speech to Text from a watch take, and the system's dictation inside `TextFieldLink` (the simulator shows
   only its keyboard).
+
+## Complication and the app icon (v8)
+
+The complication (`WatchComplication/`, extension `HermesWatchComplication`) is the app's icon; a tap opens Hermes HQ on the
+bots list (`hermeshq-watch://bots`). It follows the icon the iPhone wears (Settings › Appearance › App Icon).
+
+- **What the iPhone sends.** `WatchHandoff.icon`: the name of the icon set worn now (`AppIcons.handoffName`): `AppIcon`
+  (the app's own), `AppIcon-Matrix`, or a pinned look, `AppIcon-Matrix-Dark`. A change of icon (`AppIcons.changed`)
+  sends the handoff again. An older iPhone sends none; the watch keeps what it had. Nothing yet: the app's own icon.
+- **What the watch does.** `WatchLink` gives it to `WatchIconStore.take`, which keeps it and, when it differs from what was
+  kept, calls `WidgetCenter.reloadAllTimelines()`. A name this build has no picture for (an icon added later on the iPhone)
+  is drawn as the app's own icon (`WatchIcon.parse`).
+- **Where it is kept.** The app and its complication are two processes with no App Group (the watch App IDs have none, and
+  adding one needs new provisioning profiles). They share one Keychain item (`WatchIconKeychain`, access group
+  `$(AppIdentifierPrefix)ai.hermes.hqnative.watch.shared`, `WatchApp/HermesWatch.entitlements` and
+  `WatchComplication/HermesWatchComplication.entitlements`). A profile's `TEAM.*` keychain group already covers it: no
+  portal or profile change. If the group is not in a build's entitlements the item stays in the app's own group and the
+  complication draws the app's own icon. The watch app's own group stays first, so the handoff's `WatchVault` is unchanged.
+- **Pictures.** `WatchComplication/Assets.xcassets`: for each icon of `AppIconChoice.all` three 120 px images, `wc-<icon>-light`,
+  `-dark` and `-tint`, scaled from the iPhone's icon sets (`scripts/make-watch-complication-icons.py`; 14 × 3, about 250 KB
+  compiled; run it again when an icon is added, `WatchIcon.ids` is the list and a test compares it with `AppIconChoice.all`).
+  A watch face is dark, so an icon that follows the phone's appearance uses its dark image; a pinned Light icon its light one.
+- **Families** (`OpenHQFace`, shared with the watch app for the DEBUG gallery): circular and corner, the icon as a rounded
+  square (0.84 of the circle, so its corners stay inside; the corner adds the label "HQ"); rectangular, the icon and
+  "Hermes HQ"; inline, a template symbol and "Hermes HQ" (inline takes no colour picture). Faces that allow colour
+  (`widgetRenderingMode == .fullColor`) get the colour icon (`widgetAccentedRenderingMode(.fullColor)`); accented and vibrant
+  faces the greyscale one (the iPhone's tinted icon, `.accentedDesaturated`).
+- **The app's icon in the watch's app grid cannot change.** watchOS has no alternate icons: `setAlternateIconName` and
+  `alternateIconName` are `API_UNAVAILABLE(watchos)` in `UIApplication.h` (WatchOS 27.2 SDK), and `WKApplication` has
+  nothing like them. The Home Screen icon stays the watch's `AppIcon`; only the complication follows the iPhone.
+- **Checking it.** DEBUG launch argument `-WatchComplications [<icon name>]` draws `OpenHQFace` in every family, full colour
+  and tinted (the face's accent tint is only approximated there). `xcrun simctl launch <watch> <bundle>.watchkitapp
+  -WatchComplications AppIcon-Matrix`. The Keychain sharing between the two processes is not exercised by the simulator tests
+  (they use the app's own group); check on a real watch that a change of icon on the iPhone shows within a few seconds.
 
 ## Rich content and Open on iPhone
 

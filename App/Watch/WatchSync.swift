@@ -35,6 +35,7 @@ import WatchConnectivity
     private var defaultsObserver: NSObjectProtocol?
     private var modelObservers: [NSObjectProtocol] = []
     private var lastDictation: WatchDictationSource?
+    private var lastGroupBy: BotGroupBy?
     private var started = false
 
     func start() {
@@ -48,11 +49,12 @@ import WatchConnectivity
         }
         // Settings › Voice writes Live Words and Words From to the defaults; only a change of the result is sent.
         lastDictation = Self.dictation
+        lastGroupBy = BotGroupBy.saved
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
             Task { @MainActor in WatchSync.shared.dictationMaybeChanged() }
         }
         // The bot menu's models: a star added or removed, or a catalog read that names them or their levels.
-        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore, AllGatewaysMode.didChange, GatewayGroupPrefs.didChange].map { name in
+        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore, AllGatewaysMode.didChange, GatewayGroupPrefs.didChange, AppIcons.changed].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
                 Task { @MainActor in WatchSync.shared.schedule() }
             }
@@ -65,6 +67,9 @@ import WatchConnectivity
     }
 
     private func dictationMaybeChanged() {
+        // Filter › Group By is a defaults key too (`BotGroupBy.key`): the list's grouping follows it.
+        let group = BotGroupBy.saved
+        if group != lastGroupBy { lastGroupBy = group; schedule() }
         let now = Self.dictation
         guard now != lastDictation else { return }
         lastDictation = now
@@ -110,16 +115,33 @@ import WatchConnectivity
         schedule()
     }
 
-    private func send() {
-        guard watchReady else { return }
+    /// The current Bots list, read from the store when the watch asks (`AppModel` sets it), so an answer doesn't rest on
+    /// the last change this class heard of.
+    var rosterSource: (@MainActor () -> WatchSyncRoster?)?
+
+    /// The watch asks for a handoff (`WatchHandoffRequest`): the roster is read again from the Bots list and the handoff is
+    /// built from the state of this moment, sent as the context too when it differs from the last one, and returned for the
+    /// reply (an identical context may not be delivered again, a reply always is).
+    func answerHandoffRequest() -> [String: Any] {
+        if let fresh = rosterSource?() { roster = fresh }
+        pending?.cancel()
+        let data = send(force: true)
+        return WatchHandoffRequest.reply(data)
+    }
+
+    @discardableResult
+    private func send(force: Bool = false) -> Data? {
+        guard force || watchReady else { return nil }
         let saved = try? AccountVault.app.load()
         let parkedBots = saved.map { parkedRosters.bots(for: $0) } ?? [:]
         let parked = parkedBots.mapValues { WatchParkedRoster.rows(bots: $0) }
         let parkedManual = parkedRosters.manualGateways
         let models = saved.map { Self.favoriteModels(for: $0) } ?? [:]
         let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked,
-                                   parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order)
-        guard let data = try? handoff.encoded() else { return }
+                                   parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order,
+                                   groupBy: BotGroupBy.saved.rawValue, icon: AppIcons.handoffName)
+        guard let data = try? handoff.encoded() else { return nil }
+        guard watchReady else { return data }
         if data != lastSent {
             do {
                 try WCSession.default.updateApplicationContext([WatchHandoff.contextKey: data])
@@ -131,6 +153,7 @@ import WatchConnectivity
         }
         let usable = Set(handoff.accounts.filter { !$0.overSSH }.map(\.id))
         sendFaces(current: handoff.current, parked: parkedBots.filter { usable.contains($0.key) })
+        return data
     }
 
     /// The faces the watch doesn't have yet, drawn off the main thread: the current gateway's bots (with the photos
@@ -226,8 +249,9 @@ import WatchConnectivity
                                     models: [String: [WatchModelChoice]] = [:],
                                     parked: [String: [WatchRosterBot]] = [:],
                                     parkedManual: Set<String> = [],
-                                    allGateways: Bool? = nil, gatewayOrder: [String]? = nil) -> WatchHandoff {
-        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder) }
+                                    allGateways: Bool? = nil, gatewayOrder: [String]? = nil,
+                                    groupBy: String? = nil, icon: String? = nil) -> WatchHandoff {
+        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder, groupBy: groupBy, icon: icon) }
         let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
             guard (stored.engine ?? .hermes) == .hermes else { return nil }
             let key = stored.key
@@ -250,7 +274,8 @@ import WatchConnectivity
         let keyByGateway = Dictionary(saved.accounts.compactMap { stored in stored.gatewayAccount.map { ($0.id, stored.key) } },
                                       uniquingKeysWith: { first, _ in first })
         return fit(WatchHandoff(current: current, accounts: accounts, dictation: dictation,
-                                allGateways: allGateways, gatewayOrder: gatewayOrder.map { $0.compactMap { keyByGateway[$0] } }))
+                                allGateways: allGateways, gatewayOrder: gatewayOrder.map { $0.compactMap { keyByGateway[$0] } },
+                                groupBy: groupBy, icon: icon))
     }
 
     /// The Sort By the watch is told for a gateway whose roster the iPhone has (nil for one it hasn't: nothing to order).
@@ -282,12 +307,23 @@ nonisolated struct WatchSyncRoster: Sendable {
     /// Filter › Sort By › Manual is on for this gateway (else Recent Activity).
     var manual = false
 
+    /// Each bot's section name as the Bots list files it (`BotList.compose`: a pinned bot is in Pinned, so it has none).
+    static func sections(_ bots: [Bot]) -> [String: String] {
+        var named: [String: String] = [:]
+        for block in BotList.compose(bots) {
+            guard case .user(let name) = block.id else { continue }
+            for bot in block.bots { named[bot.id] = name }
+        }
+        return named
+    }
+
     var rows: [WatchRosterBot] {
-        bots.filter { !$0.hidden }.map {
+        let sections = Self.sections(bots)
+        return bots.filter { !$0.hidden }.map {
             WatchRosterBot(profile: $0.id, name: $0.name, session: $0.canonicalSessionId, unread: $0.unread,
                            faceKey: ShareRosterRows.imageKey(head: $0.head, profile: $0.id),
                            pinned: $0.pinned, lastActive: $0.lastActive?.timeIntervalSince1970.rounded(),
-                           preview: WatchPreview.line(RosterPreview.cleanPreviewText($0.preview)))
+                           preview: WatchPreview.line(RosterPreview.cleanPreviewText($0.preview)), section: sections[$0.id])
         }
     }
 }
@@ -335,6 +371,11 @@ extension WatchSync: WCSessionDelegate {
     /// The watch asks to send a message to a bot's Bot Chat; the answer says whether it went.
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
+        if WatchHandoffRequest.isRequest(message) {
+            let reply = UncheckedReply(replyHandler)
+            Task { @MainActor in reply.call(WatchSync.shared.answerHandoffRequest()) }
+            return
+        }
         if let items = WatchFaceRequest.items(in: message) {
             Task { @MainActor in WatchSync.shared.watchLacks(items) }
             replyHandler(WatchRelayMessage.reply(error: nil))

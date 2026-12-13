@@ -133,6 +133,69 @@ nonisolated enum WatchBackSwipe {
     static func isBack(width: Double, height: Double) -> Bool {
         width > minimumWidth && abs(width) > 2 * abs(height)
     }
+
+    /// The chat following the finger to the right (v8; before, the swipe ran the Back button's flight and the chat
+    /// left upward). Once the drag is clearly horizontal the chat moves with it, never left of its place, and the
+    /// bots list shows behind it; when the finger lifts past a third of the screen (or flicks toward two thirds) the
+    /// chat slides out to the right and the list is left settled on the bot, otherwise it slides back. Reduce Motion
+    /// does not use it: the swipe fades the chat out as Back does.
+    struct Drag: Equatable, Sendable {
+        enum Phase: String, Sendable {
+            /// No swipe: the chat in its place.
+            case idle
+            /// The chat follows the finger.
+            case tracking
+            /// Let go past the threshold: sliding out to the right, then the list.
+            case finishing
+            /// Let go short of it: sliding back into place.
+            case returning
+        }
+
+        /// The share of the screen's width the finger has to pass, or a flick has to be heading for.
+        static let threshold = 1.0 / 3
+        static let flick = 2.0 / 3
+
+        private(set) var phase: Phase = .idle
+        /// How far right the chat is drawn, in points.
+        private(set) var offset = 0.0
+
+        /// The list behind the chat shows (its portrait and buttons as they will be).
+        var revealsList: Bool { phase != .idle }
+
+        /// The finger moved: a drag starts to count once it is clearly horizontal to the right (vertical drags are
+        /// the transcript's scrolling), then the chat follows it.
+        mutating func moved(width: Double, height: Double) {
+            switch phase {
+            case .idle:
+                guard isBack(width: width, height: height) else { return }
+                phase = .tracking
+                offset = max(0, width)
+            case .tracking:
+                offset = max(0, width)
+            case .finishing, .returning:
+                break
+            }
+        }
+
+        /// The finger lifted. Returns true when the chat goes (`finishing`, slid out to `screenWidth`).
+        mutating func ended(width: Double, predictedWidth: Double, screenWidth: Double) -> Bool {
+            guard phase == .tracking else { return false }
+            if width > screenWidth * Self.threshold || predictedWidth > screenWidth * Self.flick {
+                phase = .finishing
+                offset = screenWidth
+                return true
+            }
+            phase = .returning
+            offset = 0
+            return false
+        }
+
+        /// The slide (out or back) ended.
+        mutating func settled() {
+            phase = .idle
+            offset = 0
+        }
+    }
 }
 
 nonisolated enum WatchScrollState: String, Sendable { case atEnd, moreBelow }
@@ -313,6 +376,17 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
         case .arrowLeaving: phase = .shown
         default: break
         }
+    }
+
+    /// Where the bar's part rests in view, from its global frame while the bar is slid `lift` points down: the place
+    /// the carousel's buttons, its portrait size and Back's flight are measured from.
+    static func restingY(_ globalY: Double, lift: Double) -> Double { globalY - lift }
+
+    /// Back (the button or a swipe): the controls are in place at once, the arrow gone, whatever the phase, so the
+    /// portrait flies from the bar's face and the carousel's buttons come back where the bar's are (v8: Back from a
+    /// chat read upward left the carousel without its buttons and with a portrait grown into their room).
+    mutating func leaving() {
+        phase = .shown
     }
 
     /// Dictation or a sheet began (true) or ended (false). Starting one brings the controls back.

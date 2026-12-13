@@ -73,7 +73,7 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | History | `.capped` | `history-cap.png`, `history-cap-40.png` | `top-cap-49.png`: grey note "Older messages are on your iPhone" with an Open on iPhone button (Handoff to this chat, `WatchOnPhoneSheet`); nothing older is read |
 | Scroll | `.moreBelow` | `chat-reading.png` | More than 24 pt below the end; informational (the arrow is now driven by `WatchChromeVisibility`, below) |
 | System input | Outside the app's enums (OS-owned `TextFieldLink` input) | `write.png` | Done sends once; Cancel sends nothing |
-| Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network |
+| Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network; the picture is the iPhone's app icon (watch-live.md, Complication) |
 
 There is **no absorbing application state**. The take outcomes `sent` and `cancelled` intentionally retain their identity while showing the normal composer, until another take starts or the chat view disappears. An inactive chat reply continues in the in-memory store after navigation; leaving a chat cancels only its active dictation take.
 
@@ -223,6 +223,7 @@ The presentation enum prevents independent booleans from showing competing sheet
 | `arrow` → arrow tap or scrolling reaches the end (< 4 pt) → `arrowLeaving` → 0.32 s → `shown` | `reachedBottom()`, `settled(atBottom:)` | The arrow leaves first, then the bar and Back return (`scroll-49.mp4`: no frame has both) |
 | `hidden` → reaches the end → `shown` | `reachedBottom()` | Bar returns at once |
 | any → dictation active / any presentation (approval sheet, alert) / failure alert → `locked` | `setLocked(_:)` | Hidden controls come back (via `arrowLeaving` if the arrow is up); scrolling no longer hides them until unlocked |
+| any → Back (button or swipe) → `shown` | `leaving()` | v8: the controls are in place at once, the arrow gone. Before, Back from a chat read upward left the carousel without its keyboard and microphone and with a portrait grown into their room: the bar's face reported its global frame with the 90 pt slide-out offset in it, and the carousel measures its buttons, its portrait size (`settledPortrait`) and Back's flight from that frame. The face now reports where it rests (`WatchChromeVisibility.restingY`, `barPart(lift:)`), so a bar slid out never moves the carousel (`back-scrolled-49.mp4`) |
 
 ## Pure projections, external states and deliberate gaps
 
@@ -241,4 +242,48 @@ The presentation enum prevents independent booleans from showing competing sheet
 - Pending approval has no automatic exit in the demo; all user choice exits remain available. A production source must supply expiry and cross-client resolution events.
 ## Swipe right = Back (`WatchBackSwipe`)
 
-A chat opened from the bots list is the stack's root content with its own flight, so the system's swipe-back has nothing to pop. `WatchChatView` has a simultaneous `DragGesture(minimumDistance: 24)`: when it ends with `WatchBackSwipe.isBack(width:height:)` (width > 40 pt and more than twice the height, to the right) and no sheet is up, it runs `goBack()`, the Back button's own path (a `.click` haptic, dictation cancelled, the portrait flies out). It needs no start at the edge. A thread is pushed by the system and keeps the system's swipe-back (`stage.back == nil`).
+A chat opened from the bots list is the stack's root content with its own flight, so the system's swipe-back has nothing to pop. `WatchChatView` has a simultaneous `DragGesture(minimumDistance: 24, coordinateSpace: .global)` (screen coordinates: the chat moves with the finger, so its own space would chase it). It needs no start at the edge and no sheet may be up. A thread is pushed by the system and keeps the system's swipe-back (`stage.back == nil`).
+
+v8: the chat follows the finger to the right (`WatchBackSwipe.Drag`, owned by `WatchRootView`, `swipeMoved` / `swipeEnded`); before, the swipe ran the Back button's flight and the chat left upward. The Back button keeps the flight.
+
+| Phase → event → phase | Code | Effect / guard |
+| --- | --- | --- |
+| `idle` → drag clearly to the right (`isBack`: > 40 pt, more than twice the height) → `tracking` | `moved(width:height:)` | The chat (on black, its toolbar Back with it: `stage.swipeOffset`) is drawn `offset` points right; the bots list shows behind it, settled on this bot (big portrait, name; the carousel's keyboard and microphone only where the chat has uncovered them, a mask). Vertical drags stay the transcript's |
+| `tracking` → finger moves → `tracking` | `moved` | Follows the finger, never left of its place |
+| `tracking` → lift past ⅓ of the screen width, or a flick heading past ⅔ → `finishing` | `ended(width:predictedWidth:screenWidth:)` | `.click`, dictation cancelled; the order is reconciled and the carousel set on the bot (as Back does); the chat slides out to the right (spring 0.28 s), then `entry = .list` with no flight: the portrait is already in its place (`swipe-back-49.mp4`) |
+| `tracking` → lift short of it → `returning` → `idle` | `ended`, `settled()` | The chat slides back into place (`swipe-cancel-49.mp4`) |
+| Reduce Motion | `WatchChatView` gesture | No following: a swipe past `isBack` runs `goBack()`, Back's fade |
+
+The bar's frames are not recorded while the chat is moved sideways (they would carry the offset, and the carousel places its buttons from them).
+
+## Digital Crown owner (`WatchCrownKeeper`)
+
+The crown turns the scroll view of the screen in front: the carousel or the list (`WatchCarousel.ownsCrown`), a chat or
+a thread (`WatchCrownKeeper.chatOwns`: placed, nothing pushed over it, no sheet up). On watchOS a scroll view gets the
+crown as the screen's default focus, when it appears or when a sheet over it closes. Once something else has taken it,
+asking for it back does nothing (v8, measured in the 49 mm simulator with real crown events from SimulatorKit's
+`IndigoHIDMessageForDigitalCrownEvent`): the chat opened over the carousel took it, and after Back `carouselFocused = true`
+(the v5 fix) left it `false` and the crown turned nothing; `resetFocus` with `.prefersDefaultFocus`, a short `.disabled`
+or `.scrollDisabled` did not move it either, and `.focusable()` on the scroll view took the focus but the crown then
+scrolled nothing. What works is a new scroll view: `WatchCrownKeeper.identity` is the scroll view's `.id`, and a new
+value makes a new one, which gets the default focus (from the thief, or from nobody), at the same place (the carousel
+and list by their `ScrollPosition`, the chat by its last offset).
+
+| From | Event | Guard | To | Code |
+| --- | --- | --- | --- | --- |
+| holds the crown | something else takes it (`@FocusState` false) | — | lost | `focusChanged(false)` |
+| lost | Back from a chat lands (`ownsCrown` turns true) | `held` | new carousel / list now, again after 0.35 s if still lost | `WatchRootView.takeCrown` → `renewIfLost` |
+| lost (chat) | 0.45 s after the loss, 0.15 s after a tap on a message, 0.45 s after the chat is in front again | `chatOwns` (no sheet: `WatchCrownSheets.open == 0`, no own presentation, no bot menu, no thread over it) | new transcript at the same offset | `WatchChatView.keepCrown` |
+| lost | a sheet is up | sheets > 0 | lost (the sheet holds the crown and gives it back as it closes) | — |
+| new scroll view still without the crown | any check | `renewed` | no second try (no loop) until it holds the crown again | `renewIfLost` |
+
+Evidence (DEBUG `-WatchFocusLog`: a `FOCUS` line with every owner's state at each change; `-WatchBackDemo`: opens the
+centred bot's chat, goes Back and writes the state a second later; `-WatchFocusThief`: a tap on a message puts a tiny
+scroll view under the transcript, which takes the crown the way the chat takes it from the carousel;
+`-WatchCrownKeeperOff`: the keeper does nothing). Same build, 49 mm: Back with the keeper off → `carouselFocused=false`,
+holder none, the crown leaves the carousel on Atlas; keeper on → `carousel renewed`, `carousel focused` 22 ms later, the
+crown moves to Nova. Tap on a message with the thief and the keeper off → holder `thief`, the crown leaves the message
+where it was; keeper on → `chat renewed` 156 ms after the loss, `chat focused`, the message stays at its place and the
+crown scrolls it. A table sheet: no renewal while it is up, the chat holds the crown again as it closes. The real
+watch's thief under a tap on a plain message was not reproduced in the simulator (there the tap keeps the crown); the
+keeper takes the crown back whatever took it, while the chat is in front.

@@ -85,6 +85,11 @@ import WatchKit
             if screen == .historyStart { demo.pageDelay = .seconds(3) }
             if screen == .historyError { demo.failingPages = 1 }
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
+            // DEBUG `-WatchDemoGroups`: made-up sections for the bots list's Group By.
+            // `-WatchDemoGroups pinned` also pins two of them.
+            if let flag = arguments.firstIndex(of: "-WatchDemoGroups") {
+                demo.fileInSections(pinned: arguments.indices.contains(flag + 1) && arguments[flag + 1] == "pinned")
+            }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.
             let defaults = UserDefaults(suiteName: "WatchDemo") ?? .standard
@@ -105,8 +110,12 @@ import WatchKit
             // DEBUG `-WatchBotsView list|carousel`: the Bots View setting as a person set it.
             if let flag = arguments.firstIndex(of: "-WatchBotsView"), arguments.indices.contains(flag + 1),
                let view = WatchBotsView(rawValue: arguments[flag + 1]) { local.botsView = view }
+            // DEBUG `-WatchGroupBy sections|none`: Settings › Group By as a person set it.
+            if let flag = arguments.firstIndex(of: "-WatchGroupBy"), arguments.indices.contains(flag + 1),
+               let group = WatchGroupBy(rawValue: arguments[flag + 1]) { local.groupBy = group }
             local.save(defaults)
             if screen.isGatewayDemo { return WatchDemoGateways.store(screen: screen, defaults: defaults) }
+            if screen.isLiveAsks { return WatchDemoLiveAsks.store(defaults: defaults) }
             return WatchStore(source: demo, appState: screen.appState, defaults: defaults)
         }
         #endif
@@ -154,6 +163,10 @@ import WatchKit
     func setAutoSend(_ on: Bool) { local.autoSend = on; local.save(defaults) }
     /// Settings › Bots View: the carousel or the list; the bots screen follows at once.
     func setBotsView(_ view: WatchBotsView) { local.botsView = view; local.save(defaults) }
+    /// Settings › Group By (shown with the list only): this watch's own choice from now on.
+    func setGroupBy(_ groupBy: WatchGroupBy) { local.groupBy = groupBy; local.save(defaults) }
+    /// What the list does: the watch's own choice, else the iPhone's, else None.
+    var groupBy: WatchGroupBy { WatchGroupBy.effective(local: local.groupBy, phone: handoff?.groupBy) }
 
     func take(_ handoff: WatchHandoff?) {
         self.handoff = handoff
@@ -377,9 +390,11 @@ import WatchKit
 
     /// The order the iPhone's Sort By asks for, with what this watch knows of newer activity (`WatchBotOrder`).
     private var idealBots: [WatchBot] {
-        if isAllGateways { return allBots }
+        // Pinned bots are first whatever the sort and the view (`WatchBotOrder.pinnedFirst`); in All Gateways Together
+        // the pins of every gateway come first, then each gateway's group.
+        if isAllGateways { return WatchBotOrder.pinnedFirst(allBots, pinned: \.pinned) }
         let base = source.bots.sorted { $0.activity == $1.activity ? $0.id < $1.id : $0.activity > $1.activity }
-        guard let sort = base.first?.sort else { return base }   // the demo, or an iPhone that sent no sort: as it was
+        guard let sort = base.first?.sort else { return WatchBotOrder.pinnedFirst(base, pinned: \.pinned) }   // the demo, or an iPhone that sent no sort
         let gateway = selectedGateway?.id ?? ""
         var mine: [String: Double] = [:]
         for bot in base { if let t = localActivity[WatchAllGateways.id(gateway: gateway, profile: bot.id)] { mine[bot.id] = t } }
@@ -445,6 +460,8 @@ import WatchKit
         WatchRichCache.shared.removeAll()
     }
     func loadOlder(in conversation: String) { source.loadOlder(in: conversation) }
+    /// The app is back on screen: the open chat's questions and approvals are read again (a live gateway).
+    func resumed() { source.resumed() }
     func markRead(_ bot: String) {
         source.markRead(bot)
         if let gateway = selectedGateway?.id { readInAll.insert(WatchAllGateways.id(gateway: gateway, profile: bot)) }

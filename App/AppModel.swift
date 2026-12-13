@@ -860,6 +860,11 @@ final class AppModel: AppServices {
             self?.onLaunchReadinessChange?()
         }
         bots.onChange = { [weak self] in self?.botsChanged() }
+        // [watch] The watch asking for a fresh handoff reads the Bots list as it is then.
+        WatchSync.shared.rosterSource = { [weak self, weak bots] in
+            guard let self, let bots, let stored = self.signIn.store.stored(account) else { return nil }
+            return WatchSyncRoster(account: stored.key, bots: bots.bots, manual: bots.rowsManual)
+        }
         let sessions = SessionStore(client: client, account: account, cacheDirectory: directory,
             autoStart: false, snapshot: seed, configure: { [bots, attachments] sessions in
             sessions.readOnlyGateway = self.readOnlyGateway

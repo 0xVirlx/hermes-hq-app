@@ -58,7 +58,7 @@ nonisolated struct WatchAllGatewaysChoice: Codable, Equatable, Sendable {
 nonisolated extension WatchBot {
     /// What VoiceOver says for a carousel row: the name, its gateway in All Gateways Together, then unread.
     var spokenLabel: String {
-        [name, gatewayName, unread > 0 ? "\(unread) unread" : nil].compactMap { $0 }.joined(separator: ", ")
+        [name, gatewayName, pinned ? "pinned" : nil, unread > 0 ? "\(unread) unread" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -109,7 +109,7 @@ nonisolated enum WatchAllGateways {
                                        unread: bot.unread && !read.contains(id) ? 1 : 0, activity: activity,
                                        gateway: account.id, gatewayName: account.label, profile: bot.profile,
                                        sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive,
-                                       preview: bot.preview))
+                                       preview: bot.preview, section: bot.section))
                 activity -= 1
             }
         }

@@ -179,4 +179,69 @@ import Testing
         #expect(!WatchBackSwipe.isBack(width: 8, height: 90))     // scrolling
         #expect(!WatchBackSwipe.isBack(width: -80, height: 0))    // to the left
     }
+
+    /// v8: Back from a chat read upward (bar slid out, maybe the arrow up) brings the controls back before the flight.
+    @Test func backBringsTheControlsBackFromAnyPhase() {
+        var hidden = WatchChromeVisibility(); hidden.scrolledUp(); hidden.settled(atBottom: false)
+        var arrow = hidden; arrow.scrolledDown()
+        var hiding = WatchChromeVisibility(); hiding.scrolledUp()
+        var leavingArrow = arrow; leavingArrow.tapped()
+        for var chrome in [hidden, arrow, hiding, leavingArrow, WatchChromeVisibility()] {
+            chrome.leaving()
+            #expect(chrome.phase == .shown && chrome.barsVisible && !chrome.arrowVisible)
+        }
+    }
+
+    /// v8: the bar slid out reports its face 90 pt lower; the carousel measures from where it rests, so its portrait
+    /// after Back is the size it has with the bar in place (not grown into the buttons' room).
+    @Test func theCarouselMeasuresFromTheBarAtRest() {
+        let restingTop = 207.0, lift = 90.0
+        #expect(WatchChromeVisibility.restingY(restingTop + lift, lift: lift) == restingTop)
+        let shown = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 30, buttonRowTop: restingTop, nameHeight: 17)
+        let measured = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 30,
+                                                     buttonRowTop: WatchChromeVisibility.restingY(restingTop + lift, lift: lift), nameHeight: 17)
+        let slidOut = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 30, buttonRowTop: restingTop + lift, nameHeight: 17)
+        #expect(measured == shown)
+        #expect(slidOut.diameter > shown.diameter)   // the v7 bug: the portrait grew into the room of the slid-out bar
+    }
+}
+
+@Suite("Watch swipe back follows the finger") struct WatchBackSwipeDragTests {
+    @Test func aHorizontalDragMovesTheChatRightAndPastAThirdItGoes() {
+        var drag = WatchBackSwipe.Drag()
+        drag.moved(width: 10, height: 30)                 // vertical: the transcript's
+        #expect(drag.phase == .idle && drag.offset == 0 && !drag.revealsList)
+        drag.moved(width: 50, height: 6)
+        #expect(drag.phase == .tracking && drag.offset == 50 && drag.revealsList)
+        drag.moved(width: -20, height: 6)                  // back past its place: stays at the edge
+        #expect(drag.offset == 0 && drag.phase == .tracking)
+        drag.moved(width: 90, height: 40)                  // once following, any direction of the finger is followed
+        #expect(drag.offset == 90)
+        let goes = drag.ended(width: 90, predictedWidth: 95, screenWidth: 205)
+        #expect(goes && drag.phase == .finishing && drag.offset == 205)
+        drag.settled()
+        #expect(drag.phase == .idle && drag.offset == 0)
+    }
+
+    @Test func shortOfTheThresholdItSlidesBack() {
+        var drag = WatchBackSwipe.Drag()
+        drag.moved(width: 45, height: 0)
+        let goes = drag.ended(width: 60, predictedWidth: 100, screenWidth: 205)
+        #expect(!goes && drag.phase == .returning && drag.offset == 0 && drag.revealsList)
+        drag.settled()
+        #expect(!drag.revealsList)
+    }
+
+    @Test func aFlickGoesEvenShortOfTheThreshold() {
+        var drag = WatchBackSwipe.Drag()
+        drag.moved(width: 45, height: 0)
+        let goes = drag.ended(width: 50, predictedWidth: 160, screenWidth: 205)   // heading past two thirds
+        #expect(goes && drag.phase == .finishing)
+    }
+
+    @Test func aDragThatNeverFollowedDoesNothing() {
+        var drag = WatchBackSwipe.Drag()
+        let goes = drag.ended(width: 120, predictedWidth: 200, screenWidth: 205)
+        #expect(!goes && drag.phase == .idle)
+    }
 }

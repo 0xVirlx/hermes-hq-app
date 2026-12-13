@@ -23,6 +23,12 @@ nonisolated struct WatchHandoff: Codable, Hashable, Sendable {
     /// The order of the iPhone's gateway groups in All Gateways Together (`GatewayGroupPrefs.order`, `StoredAccount.key`s);
     /// gateways it doesn't name follow in `accounts` order. nil or empty: `accounts` order.
     var gatewayOrder: [String]? = nil
+    /// The iPhone's Bots › Filter › Group By (`BotGroupBy.rawValue`: `sections` or `none`); nil from a build that didn't
+    /// send it, which the watch reads as None. The default of the watch's own Group By (`WatchGroupBy`).
+    var groupBy: String? = nil
+    /// The app icon the iPhone wears (`AppIcons.handoffName`: "AppIcon", "AppIcon-Matrix", "AppIcon-Matrix-Dark"); the
+    /// complication draws it (`WatchIcon`). nil from a build that didn't send it: the watch keeps what it had.
+    var icon: String? = nil
 
     var active: WatchAccount? { accounts.first { $0.id == current } ?? accounts.first }
 
@@ -158,6 +164,9 @@ nonisolated struct WatchRosterBot: Codable, Hashable, Sendable {
     /// bots list's grey lines; nil from an iPhone build that didn't send it (the row then has no line) or for a bot
     /// with no messages.
     var preview: String? = nil
+    /// The name of the section the bot is filed in on the iPhone (`Bot.sectionName`); nil when it is unassigned or pinned
+    /// (a pinned bot is in Pinned) and from a build that didn't send it. The sections' order is the roster's.
+    var section: String? = nil
 }
 
 /// A message the watch asks the iPhone to send to a bot's Bot Chat. The iPhone sends it the way the Ask Bot shortcut
