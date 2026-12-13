@@ -261,6 +261,40 @@ watchOS has no Speech framework, so the watch can't hear words itself the way th
   gateway's Speech to Text from a watch take, and the system's dictation inside `TextFieldLink` (the simulator shows
   only its keyboard).
 
+## Complication and the app icon (v8)
+
+The complication (`WatchComplication/`, extension `HermesWatchComplication`) is the app's icon; a tap opens Hermes HQ on the
+bots list (`hermeshq-watch://bots`). It follows the icon the iPhone wears (Settings › Appearance › App Icon).
+
+- **What the iPhone sends.** `WatchHandoff.icon`: the name of the icon set worn now (`AppIcons.handoffName`): `AppIcon`
+  (the app's own), `AppIcon-Matrix`, or a pinned look, `AppIcon-Matrix-Dark`. A change of icon (`AppIcons.changed`)
+  sends the handoff again. An older iPhone sends none; the watch keeps what it had. Nothing yet: the app's own icon.
+- **What the watch does.** `WatchLink` gives it to `WatchIconStore.take`, which keeps it and, when it differs from what was
+  kept, calls `WidgetCenter.reloadAllTimelines()`. A name this build has no picture for (an icon added later on the iPhone)
+  is drawn as the app's own icon (`WatchIcon.parse`).
+- **Where it is kept.** The app and its complication are two processes with no App Group (the watch App IDs have none, and
+  adding one needs new provisioning profiles). They share one Keychain item (`WatchIconKeychain`, access group
+  `$(AppIdentifierPrefix)ai.hermes.hqnative.watch.shared`, `WatchApp/HermesWatch.entitlements` and
+  `WatchComplication/HermesWatchComplication.entitlements`). A profile's `TEAM.*` keychain group already covers it: no
+  portal or profile change. If the group is not in a build's entitlements the item stays in the app's own group and the
+  complication draws the app's own icon. The watch app's own group stays first, so the handoff's `WatchVault` is unchanged.
+- **Pictures.** `WatchComplication/Assets.xcassets`: for each icon of `AppIconChoice.all` three 120 px images, `wc-<icon>-light`,
+  `-dark` and `-tint`, scaled from the iPhone's icon sets (`scripts/make-watch-complication-icons.py`; 14 × 3, about 250 KB
+  compiled; run it again when an icon is added, `WatchIcon.ids` is the list and a test compares it with `AppIconChoice.all`).
+  A watch face is dark, so an icon that follows the phone's appearance uses its dark image; a pinned Light icon its light one.
+- **Families** (`OpenHQFace`, shared with the watch app for the DEBUG gallery): circular and corner, the icon as a rounded
+  square (0.84 of the circle, so its corners stay inside; the corner adds the label "HQ"); rectangular, the icon and
+  "Hermes HQ"; inline, a template symbol and "Hermes HQ" (inline takes no colour picture). Faces that allow colour
+  (`widgetRenderingMode == .fullColor`) get the colour icon (`widgetAccentedRenderingMode(.fullColor)`); accented and vibrant
+  faces the greyscale one (the iPhone's tinted icon, `.accentedDesaturated`).
+- **The app's icon in the watch's app grid cannot change.** watchOS has no alternate icons: `setAlternateIconName` and
+  `alternateIconName` are `API_UNAVAILABLE(watchos)` in `UIApplication.h` (WatchOS 27.2 SDK), and `WKApplication` has
+  nothing like them. The Home Screen icon stays the watch's `AppIcon`; only the complication follows the iPhone.
+- **Checking it.** DEBUG launch argument `-WatchComplications [<icon name>]` draws `OpenHQFace` in every family, full colour
+  and tinted (the face's accent tint is only approximated there). `xcrun simctl launch <watch> <bundle>.watchkitapp
+  -WatchComplications AppIcon-Matrix`. The Keychain sharing between the two processes is not exercised by the simulator tests
+  (they use the app's own group); check on a real watch that a change of icon on the iPhone shows within a few seconds.
+
 ## Rich content and Open on iPhone
 
 What the iPhone draws in a bubble, the watch draws as far as a small screen allows (`WatchApp/WatchRichView.swift`).

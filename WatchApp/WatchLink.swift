@@ -23,6 +23,7 @@ import WatchKit
 
     fileprivate func take(_ data: Data) {
         guard let handoff = WatchHandoff.decode(data) else { return }
+        WatchIconStore().take(handoff.icon)    // the complication's picture follows the iPhone's icon
         guard handoff != vault.load() else { return }
         vault.save(handoff)
         if handoff.accounts.isEmpty { WatchFaces.removeAll() } else { WatchFaces.prune(keeping: Set(handoff.accounts.map(\.id))) }

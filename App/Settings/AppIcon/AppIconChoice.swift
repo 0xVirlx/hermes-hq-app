@@ -143,6 +143,12 @@ nonisolated enum AppIconLook: String, CaseIterable, Identifiable, Hashable, Send
         return look == .automatic ? choice.title : "\(choice.title), \(look.title)"
     }
 
+    /// What the watch is told (`WatchHandoff.icon`): the name of the icon set worn now, "AppIcon" for the app's own.
+    static var handoffName: String {
+        let (choice, look) = worn
+        return choice.alternateName(look) ?? choice.id
+    }
+
     private static var wornName: String? {
         #if targetEnvironment(macCatalyst)
         return MacDockIcon.chosen

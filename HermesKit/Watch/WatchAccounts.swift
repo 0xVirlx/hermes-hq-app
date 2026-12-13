@@ -23,6 +23,9 @@ nonisolated struct WatchHandoff: Codable, Hashable, Sendable {
     /// The order of the iPhone's gateway groups in All Gateways Together (`GatewayGroupPrefs.order`, `StoredAccount.key`s);
     /// gateways it doesn't name follow in `accounts` order. nil or empty: `accounts` order.
     var gatewayOrder: [String]? = nil
+    /// The app icon the iPhone wears (`AppIcons.handoffName`: "AppIcon", "AppIcon-Matrix", "AppIcon-Matrix-Dark"); the
+    /// complication draws it (`WatchIcon`). nil from a build that didn't send it: the watch keeps what it had.
+    var icon: String? = nil
 
     var active: WatchAccount? { accounts.first { $0.id == current } ?? accounts.first }
 

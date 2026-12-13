@@ -73,7 +73,7 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | History | `.capped` | `history-cap.png`, `history-cap-40.png` | `top-cap-49.png`: grey note "Older messages are on your iPhone" with an Open on iPhone button (Handoff to this chat, `WatchOnPhoneSheet`); nothing older is read |
 | Scroll | `.moreBelow` | `chat-reading.png` | More than 24 pt below the end; informational (the arrow is now driven by `WatchChromeVisibility`, below) |
 | System input | Outside the app's enums (OS-owned `TextFieldLink` input) | `write.png` | Done sends once; Cancel sends nothing |
-| Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network |
+| Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network; the picture is the iPhone's app icon (watch-live.md, Complication) |
 
 There is **no absorbing application state**. The take outcomes `sent` and `cancelled` intentionally retain their identity while showing the normal composer, until another take starts or the chat view disappears. An inactive chat reply continues in the in-memory store after navigation; leaving a chat cancels only its active dictation take.
 
