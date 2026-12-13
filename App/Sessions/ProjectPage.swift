@@ -85,11 +85,9 @@ struct ProjectPageHeader: View {
     struct BotMenu {
         var bots: [(id: String, name: String)]
         var usual: String?
-        var active: String?
-        var activeName: String
         var canStart: Bool
         var onPick: (String) -> Void
-        var onStart: (String?) -> Void
+        var onChooseBot: () -> Void
     }
 
     /// Only a gateway path can be used as a working folder. Home and synthetic id: keys have no path.
@@ -339,80 +337,6 @@ struct ProjectPageHeader: View {
         .accessibilityIdentifier("sessions.projectPage.place")
     }
 
-    private func botLabel(_ menu: BotMenu) -> some View {
-        HStack(spacing: dp(6)) {
-            Text(menu.activeName)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if menu.bots.count > 1 {
-                Image(systemName: "chevron.down").font(Font.hq(.caption2, weight: .bold))
-            }
-        }
-        .padding(.horizontal, dp(8))
-        .frame(minWidth: controlHeight, minHeight: controlHeight)
-        .contentShape(Rectangle())
-    }
-
-    /// The left side always starts the chat with the bot named on the right. Ask Every Time directs
-    /// the same action to the native chooser. The menu on the right overrides just this one chat.
-    private func newChat(_ menu: BotMenu) -> some View {
-        HStack(spacing: 0) {
-            Button { menu.onStart(menu.active) } label: {
-                HStack(spacing: dp(6)) {
-                    Text("New Chat").lineLimit(typeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
-                    if menu.bots.count < 2 {
-                        Text(menu.activeName).lineLimit(1).truncationMode(.middle).font(Font.hq(.footnote))
-                    }
-                }
-                .padding(.horizontal, dp(10))
-                .frame(minHeight: controlHeight)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel(menu.active == nil ? "New Chat in \(name), choose a bot" : "New Chat in \(name) with \(menu.activeName)")
-            .accessibilityIdentifier("sessions.projectPage.newChat")
-            if menu.bots.count > 1 {
-                Color.hqLabel3.frame(width: 1, height: dp(18))
-                Menu {
-                    Section("New Chat With") {
-                        ForEach(menu.bots, id: \.id) { bot in
-                            Button { menu.onStart(bot.id) } label: {
-                                if bot.id == menu.active { Label(bot.name, systemImage: "checkmark") }
-                                else { Text(bot.name) }
-                            }
-                            .accessibilityIdentifier("sessions.projectPage.bot.\(bot.id)")
-                        }
-                    }
-                } label: { botLabel(menu) }
-                .tint(Color.hqLabel)
-                .accessibilityLabel("Choose a bot for this chat")
-                .accessibilityValue(menu.activeName)
-                .accessibilityIdentifier("sessions.projectPage.chooseBot")
-            }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.hqLabel)
-        .background(chipFill, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
-        .disabled(!menu.canStart)
-        .opacity(menu.canStart ? 1 : 0.55)
-    }
-
-    @ViewBuilder private func tools(_ actions: Actions) -> some View {
-        if let onFiles = actions.onFiles {
-            Button(action: onFiles) {
-                Label("Files", systemImage: "folder")
-                    .labelStyle(.titleAndIcon)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .lineLimit(1)
-                    .padding(.horizontal, dp(10))
-                    .frame(minHeight: controlHeight)
-                    .background(chipFill, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
-            }
-            .disabled(!actions.online)
-            .accessibilityLabel("Files in \(name)")
-            .accessibilityIdentifier("sessions.projectPage.files")
-        }
-    }
-
     @ViewBuilder private func commands(_ actions: Actions) -> some View {
         if let onRestore = actions.onRestore {
             Button(action: onRestore) {
@@ -420,20 +344,6 @@ struct ProjectPageHeader: View {
                     .frame(minHeight: controlHeight)
             }
             .accessibilityIdentifier("sessions.projectPage.restore")
-        } else if DeviceWord.isMac, let menu {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: dp(6)) {
-                    newChat(menu)
-                    tools(actions)
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: dp(4)) {
-                    newChat(menu)
-                    tools(actions)
-                }
-            }
-            .buttonStyle(.plain)
-            .font(Font.hq(.subheadline, weight: .semibold))
-            .foregroundStyle(Color.hqLabel)
         }
         if let linkedRepository {
             Button(action: actions.onFolder) {
@@ -502,7 +412,8 @@ struct ProjectPageHeader: View {
                         .foregroundStyle(Color.hqLabel)
                     if verifiedEmpty, menu?.canStart == true {
                         if DeviceWord.isMac {
-                            Text("Choose New Chat to start in this folder.")
+                            Text("Click \(Image(systemName: "square.and.pencil")) at the top right to start a chat.")
+                                .accessibilityLabel("Click New Chat at the top right to start a chat.")
                         } else {
                             Text("Tap \(Image(systemName: "square.and.pencil")) at the top right to start a chat.")
                                 .accessibilityLabel("Tap New Chat at the top right to start a chat.")
@@ -564,7 +475,7 @@ struct ProjectPageHeader: View {
     private func moreButton(_ menu: BotMenu?) -> some View {
         HeaderMoreButton(label: "Actions for \(name)", identifier: "sessions.projectPage.more", glyph: Theme.isDesktop ? 14 : 17,
                          cap: 22, width: DeviceWord.isMac ? dp(28) : 44, height: DeviceWord.isMac ? dp(24) : 44) {
-            if !DeviceWord.isMac, let actions, actions.onRestore == nil, let onFiles = actions.onFiles {
+            if let actions, actions.onRestore == nil, let onFiles = actions.onFiles {
                 Button(action: onFiles) { Label("Files", systemImage: "folder") }
                     .disabled(!actions.online)
                     .accessibilityIdentifier("sessions.projectPage.files")
@@ -605,7 +516,7 @@ struct ProjectPageHeader: View {
                     .accessibilityIdentifier("sessions.projectPage.repository")
             }
             if let menu, menu.bots.count > 1 {
-                Button { menu.onStart(nil) } label: { Label("New Chat With…", systemImage: "square.and.pencil") }
+                Button(action: menu.onChooseBot) { Label("New Chat With…", systemImage: "square.and.pencil") }
                     .disabled(!menu.canStart)
                 Picker(selection: Binding(get: { menu.usual ?? ProjectDefaultBot.ask }, set: { menu.onPick($0) })) {
                     ForEach(menu.bots, id: \.id) { bot in Text(bot.name).tag(bot.id) }
@@ -816,24 +727,19 @@ extension SessionsViewController {
         owners[profile]?.name ?? Self.readableProfileName(profile)
     }
 
-    /// The mobile toolbar and the project menu must agree about when a chat can start.
+    /// The toolbar and the project menu must agree about when a chat can start.
     func canStartProjectChat(_ key: String, hasBots: Bool) -> Bool {
         guard let store, hasBots, !store.readOnlyGateway, !store.archivedProjects.contains(key),
               store.client.connectionState == .ready, !store.client.isShutDown else { return false }
         return key == SessionProjects.homeKey || ProjectPageHeader.workingFolder(key) != nil
     }
 
-    func startProjectChat(_ key: String, profile: String?) {
-        guard let organizer, let store, !store.readOnlyGateway, !store.archivedProjects.contains(key) else { return }
+    func chooseBotForProjectChat(_ key: String) {
+        guard let organizer, canStartProjectChat(key, hasBots: !organizer.projectBotChoices(key: key).isEmpty) else { return }
         if key == SessionProjects.homeKey {
-            // No project. Never try to register "home" as a folder on the gateway.
-            if let profile {
-                organizer.newChat(profile: profile)
-            } else {
-                organizer.chooseBot { [weak organizer] in organizer?.newChat(profile: $0) }
-            }
-        } else if ProjectPageHeader.workingFolder(key) != nil {
-            organizer.newChat(inProject: key, profile: profile, asks: profile == nil)
+            organizer.chooseBot { [weak organizer] in organizer?.newChat(profile: $0) }
+        } else {
+            organizer.newChat(inProject: key, asks: true)
         }
     }
 
