@@ -21,6 +21,12 @@ enum WatchDemoScreen: String, CaseIterable {
     case history
     /// The same chat read up to the 200-message cap, shown from the top (the note that older ones are on the iPhone).
     case historyCap
+    /// The same chat scrolled to the top while an older page is on its way (it never arrives): the spinner.
+    case historyLoading
+    /// A 45-message chat scrolled to the top: the page that arrives holds its first message, so the top says it starts there.
+    case historyStart
+    /// The same 250-message chat, scrolled to the top, where the older page fails: the message and Try Again.
+    case historyError
     /// The watch's Settings (Dictation), opened from the bots list.
     case settings
     /// Atlas's bot menu (a tap on its portrait in the chat): picture, name, model, thinking level.
@@ -60,7 +66,13 @@ enum WatchDemoScreen: String, CaseIterable {
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var asksQuestion: Bool { self == .question }
 
-    var longHistory: Int? { self == .history || self == .historyCap ? 250 : nil }
+    var longHistory: Int? {
+        switch self {
+        case .history, .historyCap, .historyLoading, .historyError: 250
+        case .historyStart: 45
+        default: nil
+        }
+    }
 
     init?(arguments: [String]) {
         guard let flag = arguments.firstIndex(of: "-WatchDemoScreen"), arguments.indices.contains(flag + 1) else { return nil }
@@ -94,7 +106,8 @@ enum WatchDemoScreen: String, CaseIterable {
         case .empty: .noGateway
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
-        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .question, .history, .historyCap, .settings, .botMenu,
+        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .question, .history, .historyCap, .historyLoading,
+             .historyStart, .historyError, .settings, .botMenu,
              .thinkingGauge, .gateways, .gatewaySwitched, .allGateways, .rich, .richScrolled, .richTable, .richWide, .richCards,
              .richUnsupported, .heavy: .bots
         }

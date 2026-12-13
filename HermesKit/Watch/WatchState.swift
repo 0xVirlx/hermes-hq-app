@@ -95,6 +95,44 @@ nonisolated enum WatchHistoryStatus: String, Sendable {
     case complete
     /// The cap is reached: older messages stay on the iPhone (`WatchHistory.cappedNote`).
     case capped
+    /// The last read of an older page failed; nothing is asked again until the person taps Try Again.
+    case olderFailed
+}
+
+/// What the very top of a chat shows above its oldest message (`WatchHistoryTopView`), from the history status.
+nonisolated enum WatchHistoryTop: String, Sendable {
+    /// Nothing (an empty chat that is complete).
+    case none
+    /// The newest page, or an older one, is on its way: a small spinner (older: with \"Loading earlier messages\").
+    case spinner, loadingEarlier
+    /// There is more on the gateway but it has not been asked for: a small \"Load earlier\" button (reaching the top asks by itself).
+    case loadEarlier
+    /// The cap is reached: \"Older messages are on your iPhone\" with a Handoff button.
+    case onPhone
+    /// The chat's first message is on screen.
+    case start
+    /// \"Couldn't load earlier messages\" and Try Again.
+    case failed
+
+    static func of(_ status: WatchHistoryStatus, hasMessages: Bool) -> WatchHistoryTop {
+        switch status {
+        case .loading: .spinner
+        case .loadingOlder: .loadingEarlier
+        case .more: .loadEarlier
+        case .capped: .onPhone
+        case .complete: hasMessages ? .start : .none
+        case .olderFailed: .failed
+        }
+    }
+}
+
+/// A swipe to the right anywhere in a chat opened from the bots list = Back. Only a clearly horizontal move counts, so
+/// vertical scrolling and taps are left alone.
+nonisolated enum WatchBackSwipe {
+    static let minimumWidth = 40.0
+    static func isBack(width: Double, height: Double) -> Bool {
+        width > minimumWidth && abs(width) > 2 * abs(height)
+    }
 }
 
 nonisolated enum WatchScrollState: String, Sendable { case atEnd, moreBelow }
@@ -225,6 +263,8 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
     private(set) var locked = false
 
     var barsVisible: Bool { phase == .shown }
+    /// Back (top left) and the bottom bar always come and go together: one flag.
+    var backVisible: Bool { barsVisible }
     var arrowVisible: Bool { phase == .arrow }
     /// True while a slide is running and `settled(atBottom:)` is due after it.
     var needsSettling: Bool { phase == .hiding || phase == .arrowLeaving }
@@ -245,12 +285,14 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
         if phase == .hidden { phase = .arrow }
     }
 
-    /// A tap on the transcript's text or empty space (never on a link, card or button): the arrow comes or goes.
+    /// A tap on the transcript's text or empty space (never on a link, card or button) while the controls are out: Back
+    /// and the bottom bar come back together (through the arrow's exit when it is up, so the bar and the arrow are never
+    /// on screen together). The down-arrow itself only comes from scrolling down.
     mutating func tapped() {
         guard !locked else { return }
         switch phase {
-        case .hidden: phase = .arrow
-        case .arrow: phase = .hidden
+        case .hidden: phase = .shown
+        case .arrow: phase = .arrowLeaving
         default: break
         }
     }

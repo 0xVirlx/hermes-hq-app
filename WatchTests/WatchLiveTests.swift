@@ -199,7 +199,7 @@ private func pageData(_ rows: [[String: Any]], session: String = "20260101_09000
         #expect(history.messages.count == WatchHistory.cap)
         #expect(history.capped)
         #expect(history.messages.last?.id == "row-300")
-        #expect(WatchHistory.cappedNote == "Showing the latest 200 messages. Older ones are on your iPhone.")
+        #expect(WatchHistory.cappedNote == "Older messages are on your iPhone")
         // New messages keep the newest 200.
         history.takeLatest(page(273...302))
         #expect(history.messages.count == WatchHistory.cap && history.messages.last?.id == "row-302")
@@ -393,6 +393,24 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         #expect(gateway.paths.contains { $0.contains("offset=30") })
     }
 
+    @Test func anOlderPageThatFailsSaysSoAndTryAgainReadsItAgain() async {
+        let gateway = StubGateway()
+        gateway.set(messagesPath, pageData((71...100).map { row($0, $0 % 2 == 0 ? "user" : "assistant", "M\($0)") }))
+        let source = LiveWatchConversationSource(account: account(), relay: StubRelay(), fetch: gateway.fetch)
+        source.open("otto")
+        await eventually { source.history(in: "otto") != .loading }
+        gateway.set(messagesPath, Data(#"{"detail":"boom"}"#.utf8), 500)
+        source.loadOlder(in: "otto")
+        await eventually { source.history(in: "otto") == .olderFailed }
+        #expect(source.history(in: "otto") == .olderFailed)
+        #expect(source.messages(in: "otto").count == 30)
+        gateway.set(messagesPath, pageData((61...70).map { row($0, "assistant", "M\($0)") }))
+        source.loadOlder(in: "otto")                                   // Try Again
+        await eventually { source.messages(in: "otto").count == 40 }
+        #expect(source.messages(in: "otto").first?.text == "M61")
+        #expect(source.history(in: "otto") == .complete)
+    }
+
     @Test func openingAnotherChatLetsTheFirstGoAndComingBackReadsTheNewestAgain() async {
         let gateway = StubGateway()
         let ivyPath = "/api/sessions/20260101_090000_aa0003/messages"
@@ -452,7 +470,7 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         #expect(demo.messages(in: "atlas").count == WatchHistory.cap)
         #expect(demo.messages(in: "atlas").first?.id == "long-51")
         #expect(demo.history(in: "atlas") == .capped)
-        #expect(WatchHistory.cappedNote == "Showing the latest 200 messages. Older ones are on your iPhone.")
+        #expect(WatchHistory.cappedNote == "Older messages are on your iPhone")
         demo.loadOlder(in: "atlas")
         #expect(demo.history(in: "atlas") == .capped)                   // nothing more is read
         #expect(demo.messages(in: "atlas").count == WatchHistory.cap)
@@ -523,5 +541,59 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         #expect(store.appState == .unreachableTailscale)
         store.failed(.signInExpired)
         #expect(store.appState == .signInExpired)
+    }
+}
+
+@Suite("Watch top of the history") @MainActor struct WatchHistoryTopTests {
+    @Test func everyStatusHasItsOwnTopElement() {
+        #expect(WatchHistoryTop.of(.loading, hasMessages: false) == .spinner)
+        #expect(WatchHistoryTop.of(.loadingOlder, hasMessages: true) == .loadingEarlier)
+        #expect(WatchHistoryTop.of(.more, hasMessages: true) == .loadEarlier)
+        #expect(WatchHistoryTop.of(.capped, hasMessages: true) == .onPhone)
+        #expect(WatchHistoryTop.of(.complete, hasMessages: true) == .start)
+        #expect(WatchHistoryTop.of(.complete, hasMessages: false) == .none)
+        #expect(WatchHistoryTop.of(.olderFailed, hasMessages: true) == .failed)
+    }
+
+    private func demo() -> DemoWatchConversationSource {
+        let demo = DemoWatchConversationSource(longHistory: 250)
+        demo.pageDelay = .milliseconds(1)
+        demo.start(changed: {}, failed: { _ in })
+        demo.open("atlas")
+        return demo
+    }
+
+    private func settle(_ demo: DemoWatchConversationSource) async {
+        for _ in 0..<200 where demo.history(in: "atlas") == .loadingOlder { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func aFailedOlderPageShowsTheErrorAndTryAgainReadsItAgain() async {
+        let demo = demo()
+        demo.failingPages = 1
+        #expect(demo.history(in: "atlas") == .more)
+        demo.loadOlder(in: "atlas")
+        #expect(demo.history(in: "atlas") == .loadingOlder)
+        await settle(demo)
+        #expect(demo.history(in: "atlas") == .olderFailed)
+        #expect(demo.messages(in: "atlas").count == 30)           // nothing was added or lost
+        demo.loadOlder(in: "atlas")                                // Try Again
+        await settle(demo)
+        #expect(demo.history(in: "atlas") == .more)
+        #expect(demo.messages(in: "atlas").count == 60)
+    }
+
+    @Test func theStartOfAShortChatIsReachedAndTheCapStopsReading() async {
+        let short = DemoWatchConversationSource(longHistory: 45)
+        short.pageDelay = .milliseconds(1)
+        short.start(changed: {}, failed: { _ in })
+        short.open("atlas")
+        short.loadOlder(in: "atlas")
+        for _ in 0..<200 where short.history(in: "atlas") == .loadingOlder { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(short.history(in: "atlas") == .complete)
+        #expect(short.messages(in: "atlas").count == 45 && short.messages(in: "atlas").first?.id == "long-1")
+        let long = demo()
+        for _ in 0..<10 where long.history(in: "atlas") == .more { long.loadOlder(in: "atlas"); await settle(long) }
+        #expect(long.history(in: "atlas") == .capped)
+        #expect(WatchHistoryTop.of(.capped, hasMessages: true) == .onPhone)
     }
 }
