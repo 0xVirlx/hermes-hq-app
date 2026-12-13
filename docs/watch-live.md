@@ -182,10 +182,14 @@ watchOS has no Speech framework, so the watch can't hear words itself the way th
   iPhone's `DictationRecorder`) and reads the microphone level every 0.1 s. `WatchSilenceDetector` turns levels into
   speech and quiet: the room's quiet level starts at the first reading and follows it (down at once, up 2 dB a second),
   speech is 12 dB above it and above -45 dBFS, and needs two readings in a row (one loud reading, a tap on the table,
-  is not a word). After the first word the first 1.5 s of quiet (a breath) fill nothing; then the ring around Send fills
-  evenly over 2.5 s (drawn from the clock every frame, `TimelineView(.animation)`) and 4 s of quiet send the take; a
-  word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
-  without a word end with "No Speech Detected"; a take ends at 60 s. The waveform draws the last 15 levels.
+  is not a word). After the first word the first 0.7 s of quiet (a breath) fill nothing; then the ring around Send fills
+  evenly over 2.0 s (drawn from the clock every frame, `TimelineView(.animation)`) and 2.7 s of quiet send the take.
+  Nothing else delays it: the first quiet reading after a word counts as quiet at once (the room's level stays put
+  while there is speech), so the ring's clock starts at the last word. A word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
+  without a word end with "No Speech Detected"; a take ends at 60 s. The waveform (`WatchWaveform`) draws the last 15 levels and lives the whole take: quiet readings push level 0, so
+  the bars run down to a calm swell (low bars, a wave drifting across them, phase from the clock in a `TimelineView`),
+  and speech lifts each bar above it as before. Reduce Motion: in quiet the bars rest, small and still. DEBUG
+  `-WatchDemoScreen chat -WatchDictateDemo` starts a take with the demo engine (words, then quiet).
   Settings › Auto-Send After Silence (on by default, kept on the watch only) off: no ring and no sending by quiet; only
   Send sends, X or Back drops the take, and the 60 s limit still applies.
 - Before recording, as the iPhone does: the microphone permission (`AVAudioApplication.requestRecordPermission`,

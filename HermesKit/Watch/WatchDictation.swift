@@ -66,8 +66,8 @@ extension WatchDictationEngine {
 /// `fill` seconds, evenly, and `total` seconds of quiet send the take. Speech empties the ring in `resetDuration`
 /// (it runs back, it doesn't jump).
 nonisolated struct WatchSilenceCountdown: Equatable, Sendable {
-    static let grace: TimeInterval = 1.5
-    static let fill: TimeInterval = 2.5
+    static let grace: TimeInterval = 0.7
+    static let fill: TimeInterval = 2.0
     static let total: TimeInterval = grace + fill
     static let resetDuration: TimeInterval = 0.2
 

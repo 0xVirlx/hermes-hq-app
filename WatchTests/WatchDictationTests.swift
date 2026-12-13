@@ -73,7 +73,7 @@ import Testing
     private func isSpeech(_ event: WatchDictationEvent) -> Bool { if case .speech = event { true } else { false } }
     private func isWaiting(_ event: WatchDictationEvent) -> Bool { if case .waiting = event { true } else { false } }
 
-    @Test func speechThenFourSecondsOfQuietSends() {
+    @Test func speechThenTwoPointSevenSecondsOfQuietSends() {
         var detector = WatchSilenceDetector()
         var countdown = WatchSilenceCountdown()
         let quiet = Array(repeating: -55.0, count: 5), talk = Array(repeating: -22.0, count: 12)
@@ -232,7 +232,7 @@ import Testing
         try await settle(dictation)
         #expect(sent == ["Hello"])
         #expect(dictation.phase == .sent)
-        #expect(dictation.levels.suffix(2) == [0.6, 0.9])        // the waveform drew the real levels
+        #expect(dictation.levels.allSatisfy { $0 == 0 })          // the quiet ran the bars down to the idle motion
         #expect(dictation.failure == nil)
     }
 
@@ -307,83 +307,84 @@ private struct Take {
     }
 
     @Test func theTimingsAreAGraceThenTheRing() {
-        #expect(WatchSilenceCountdown.grace == 1.5)
-        #expect(WatchSilenceCountdown.fill == 2.5)
-        #expect(WatchSilenceCountdown.total == 4)
+        #expect(WatchSilenceCountdown.grace == 0.7)
+        #expect(WatchSilenceCountdown.fill == 2.0)
+        #expect(abs(WatchSilenceCountdown.total - 2.7) < 0.0001)
         #expect(WatchSilenceCountdown.resetDuration == 0.2)
     }
 
-    @Test func aBreathOfASecondSendsNothingAndTheRingStaysEmpty() {
+    @Test func aBreathOfHalfASecondSendsNothingAndTheRingStaysEmpty() {
         var take = opening()
-        take.quiet(1.0)
-        take.talk(0.5)
-        take.quiet(1.4)         // still inside the grace period
-        #expect(take.sentAt == nil)
+        take.quiet(0.5)         // a breath: inside the grace period
         #expect(take.rings.allSatisfy { $0 == 0 })
+        take.talk(0.5)
+        take.quiet(0.6)         // still inside the grace period
+        #expect(take.sentAt == nil)
+        #expect(take.rings.last == 0)
         #expect(!take.countdown.shouldSend)
     }
 
-    @Test func fourSecondsOfQuietSend() {
+    @Test func twoPointSevenSecondsOfQuietSend() {
         var take = opening()
-        take.quiet(3.9)
+        take.quiet(2.6)
         #expect(take.sentAt == nil)
         take.quiet(0.1)
         #expect(take.sentAt != nil)
-        #expect(abs(take.countdown.silence - 4) < 0.001)
+        #expect(abs(take.countdown.silence - 2.7) < 0.001)
         #expect(take.countdown.progress == 1)
     }
 
     @Test func theRingStartsAfterTheGraceAndFillsEvenly() {
         var take = opening()
-        take.quiet(1.5)
+        take.quiet(0.7)
         #expect(abs(take.rings.last ?? 1) < 0.001)                          // grace over, nothing filled yet
-        take.quiet(1.3)
-        #expect(abs((take.rings.last ?? 0) - 0.52) < 0.001)                 // (2.8 - 1.5) / 2.5
-        take.quiet(1.3)
+        take.quiet(1.0)
+        #expect(abs((take.rings.last ?? 0) - 0.5) < 0.001)                  // (1.7 - 0.7) / 2.0
+        take.quiet(1.0)
         #expect(take.rings.last == 1)
         let fills = take.rings.filter { $0 > 0 && $0 < 1 }
-        #expect(zip(fills, fills.dropFirst()).allSatisfy { abs(($1 - $0) - 0.04) < 0.001 })   // 0.1 s / 2.5 s each
+        #expect(zip(fills, fills.dropFirst()).allSatisfy { abs(($1 - $0) - 0.05) < 0.001 })   // 0.1 s / 2.0 s each
     }
 
     @Test func theRingRunsSmoothlyBetweenReadings() {
         var take = opening()
-        take.quiet(2.5)
+        take.quiet(1.5)
         let now = take.clock
         let samples = stride(from: 0.0, through: 0.1, by: 0.01).map { take.countdown.progress(at: now.addingTimeInterval($0)) }
         #expect(zip(samples, samples.dropFirst()).allSatisfy { $1 > $0 })    // a frame every 10 ms, always further
-        #expect(abs(samples[10] - samples[0] - 0.04) < 0.001)
+        #expect(abs(samples[10] - samples[0] - 0.05) < 0.001)
     }
 
-    @Test func speechAtThreeSecondsEmptiesTheRingInAFifthOfASecond() {
+    @Test func speechAtTwoSecondsEmptiesTheRingInAFifthOfASecond() {
         var take = opening()
-        take.quiet(3.0)
+        take.quiet(2.0)
         let before = take.countdown.progress(at: take.clock)
-        #expect(abs(before - 0.6) < 0.001)                                  // (3 - 1.5) / 2.5
+        #expect(abs(before - 0.65) < 0.001)                                 // (2.0 - 0.7) / 2.0
         take.talk(0.2)       // two readings: the first is a loud blip (quiet), the second makes it speech
         #expect(take.countdown.silence == 0)
         #expect(take.sentAt == nil)
         let start = take.countdown.progress(at: take.clock)
-        #expect(abs(start - 0.68) < 0.001)                                  // (3.2 - 1.5) / 2.5: the fill it had: not a jump to zero
-        #expect(abs(take.countdown.progress(at: take.clock.addingTimeInterval(0.1)) - 0.34) < 0.001)   // running back
+        #expect(abs(start - 0.7) < 0.001)                                   // (2.1 - 0.7) / 2.0: the fill it had: not a jump to zero
+        #expect(abs(take.countdown.progress(at: take.clock.addingTimeInterval(0.1)) - 0.35) < 0.001)   // running back
         #expect(take.countdown.progress(at: take.clock.addingTimeInterval(0.2)) == 0)
         #expect(take.countdown.progress(at: take.clock.addingTimeInterval(0.5)) == 0)
     }
 
     @Test func aSingleTapDoesNotResetTheRing() {
         var take = opening()
-        take.quiet(2.5)
+        take.quiet(1.5)
         let before = take.rings.last ?? 0
         take.feed([-15])                                                    // one loud reading: a tap on the table
         #expect((take.rings.last ?? 0) > before)                            // the ring went on
-        #expect(take.countdown.silence > 2.5)
-        take.quiet(1.4)
-        #expect(take.sentAt != nil)                                         // sent at 4 s all the same
+        #expect(take.countdown.silence > 1.5)
+        take.quiet(1.2)
+        #expect(take.sentAt != nil)                                         // sent at 2.7 s all the same
         #expect(zip(take.rings, take.rings.dropFirst()).allSatisfy { $1 >= $0 })   // never emptied
     }
 
     @Test func twoLoudReadingsInARowAreSpeech() {
         var take = opening()
-        take.quiet(3.0)
+        take.quiet(2.0)
         take.feed([-15, -15])
         #expect(take.countdown.silence == 0)
     }
@@ -413,6 +414,21 @@ private struct Take {
 }
 
 @Suite("Watch dictation without auto-send") @MainActor struct WatchDictationNoAutoSendTests {
+    @Test func quietRunsTheBarsDownAndTheIdleWaveMoves() async throws {
+        let dictation = WatchDictation()
+        let engine = HoldingEngine([.speech(0.6), .speech(0.9), .silence(0.1), .silence(0.1)])
+        dictation.start(engine: engine, autoSend: false) { _ in }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(dictation.levels.suffix(4) == [0.6, 0.9, 0, 0])
+        dictation.cancel()
+        // The idle swell: low, never flat, drifting with the clock; Reduce Motion rests.
+        let a = (0..<15).map { WatchWaveform.idle(index: $0, time: 1, reduceMotion: false) }
+        let b = (0..<15).map { WatchWaveform.idle(index: $0, time: 1.4, reduceMotion: false) }
+        #expect(a != b)
+        #expect((a + b).allSatisfy { $0 >= 0.04 && $0 <= 0.24 })
+        #expect(WatchWaveform.idle(index: 3, time: 1, reduceMotion: true) == WatchWaveform.idle(index: 3, time: 9, reduceMotion: true))
+    }
+
     @Test func quietNeverFillsTheRingOrSends() async throws {
         let dictation = WatchDictation()
         var sent: [String] = []

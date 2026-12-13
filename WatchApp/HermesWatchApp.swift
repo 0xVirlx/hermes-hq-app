@@ -659,13 +659,8 @@ private struct WatchChatView: View {
                                     Text("Transcribing…").font(.footnote)
                                 } else {
                                     // What the microphone heard, newest on the right; still while the countdown runs.
-                                    HStack(spacing: 3) {
-                                        ForEach(Array(dictation.levels.enumerated()), id: \.offset) { _, level in
-                                            Capsule().fill(.white).frame(width: 4, height: 5 + 23 * level)
-                                        }
-                                    }
+                                    WatchWaveform(levels: dictation.levels, reduceMotion: reduceMotion)
                                     .frame(height: 32)
-                                    .animation(.linear(duration: 0.1), value: dictation.levels)
                                     .accessibilityLabel(store.local.autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
                                 }
                             }
@@ -795,6 +790,14 @@ private struct WatchChatView: View {
                 if phase.hasBubble { scrollRequest += 1 }
             }
             .onDisappear { dictation.cancel(); store.close(route.conversation) }
+            #if DEBUG
+            // `-WatchDictateDemo`: the chat starts a take (the demo engine: words, then quiet) once it has settled.
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("-WatchDictateDemo") else { return }
+                try? await Task.sleep(for: .milliseconds(1200))
+                if dictation.phase.showsComposer { startDictation() }
+            }
+            #endif
             .onAppear {
                 store.open(route.conversation)
                 store.markRead(route.conversation)
@@ -1273,5 +1276,33 @@ private struct WatchSettingsView: View {
             }
         }
         .navigationTitle("Settings")
+    }
+}
+
+/// The recording bubble's bars: they react to the microphone's level while there is speech and keep a calm, slow
+/// swell travelling across them in quiet (phase from the clock, so it lives the whole take). Reduce Motion: in quiet
+/// the bars rest, small and still.
+struct WatchWaveform: View {
+    let levels: [Double]
+    let reduceMotion: Bool
+
+    /// Idle height (0…1) of bar `index` at `time`: low, with a gentle wave drifting across.
+    static func idle(index: Int, time: TimeInterval, reduceMotion: Bool) -> Double {
+        guard !reduceMotion else { return 0.1 }
+        return 0.14 + 0.1 * sin(time * 2.4 - Double(index) * 0.55)
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 3) {
+                ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
+                    let height = max(level, Self.idle(index: index, time: time, reduceMotion: reduceMotion))
+                    Capsule().fill(.white).frame(width: 4, height: 5 + 23 * height)
+                }
+            }
+            .animation(.linear(duration: 0.1), value: levels)
+        }
+        .accessibilityIdentifier("watch.dictation.wave")
     }
 }
