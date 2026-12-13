@@ -255,6 +255,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
         pages = PagesTabs(services: services, makeChat: makeChat, host: self)
         pages?.skipRestore()
         setViewControllers(lists + (pages?.tabs ?? []), animated: false)
+        updateBadges()   // The focused gateway can have a different set of pinned tabs.
         if let selectedTag, let match = placedTab(tagged: selectedTag) {
             show(match)
         } else if let botsTab = controller(for: .bots) ?? controller(for: .sessions) {
@@ -440,6 +441,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
         let lists = builtTabs.filter { $0.tabBarItem.tag == HQTab.bots.rawValue || $0.tabBarItem.tag == HQTab.sessions.rawValue }
         pages?.tabsChanged()
         setViewControllers(lists + (pages?.tabs ?? []), animated: false)
+        updateBadges()   // Transfer attention to or from Bots immediately when Sessions is toggled.
         if let shown, let index = viewControllers?.firstIndex(of: shown) { selectedIndex = index; return }
         #if targetEnvironment(macCatalyst)
         // [mac] Mac polish (after #29): the Mac sidebar has no More row, so a place removed while on show (Remove from
@@ -701,23 +703,33 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
         }
     }
 
-    /// Tab badges count unread bots and unread listed sessions (never messages: `message_count` includes tool rows;
-    /// hidden background runs excluded, spec 02 §9.3).
+    /// Count conversations, never messages. On mobile Hermes, when Sessions is hidden, Bots carries
+    /// both lists' unread and waiting conversations. Orange indicates an answer is needed.
     func updateBadges() {
-        var bots = BotList.unreadCount(services.bots)
-        var sessions = SessionList.unreadCount(services.sessions)
-        var needsYou = SessionList.needsYouCount(services.sessions)
+        let sessionsItem = controller(for: .sessions)?.tabBarItem
+        let combined = sessionsItem == nil ? BotsViewController.drawerApp(services) : nil
+        var bots: Int
+        var sessions: Int
+        var needsYou: Int
+        if let app = combined {
+            (bots, sessions, needsYou) = BotList.drawerBadge(bots: app.bots, chats: BotsViewController.drawerChats(app))
+        } else {
+            bots = BotList.unreadCount(services.bots)
+            sessions = SessionList.unreadCount(services.sessions)
+            needsYou = SessionList.needsYouCount(services.sessions)
+        }
         #if DEBUG
         // `-HQDebugTabBadges "<bots>,<sessions>"`: fixed counts for screenshots of the badges in the bars.
         if let forced = UserDefaults.standard.string(forKey: "HQDebugTabBadges")?.split(separator: ",").compactMap({ Int($0) }), forced.count == 2 {
             (bots, sessions, needsYou) = (forced[0], forced[1], 0)
         }
         #endif
-        let botsBadge = BadgeMath.backTitle(bots)
-        if let botsItem = controller(for: .bots)?.tabBarItem, botsItem.badgeValue != botsBadge {
-            botsItem.badgeValue = botsBadge
+        if let botsItem = controller(for: .bots)?.tabBarItem {
+            let badge = BadgeMath.backTitle(combined == nil ? bots : bots + sessions)
+            let color: UIColor? = combined != nil && needsYou > 0 ? HQPalette.orange : nil
+            if botsItem.badgeValue != badge { botsItem.badgeValue = badge }
+            if botsItem.badgeColor != color { botsItem.badgeColor = color }
         }
-        let sessionsItem = controller(for: .sessions)?.tabBarItem
         let nextSessionsBadge = needsYou > 0 ? BadgeMath.backTitle(needsYou) : BadgeMath.backTitle(sessions)
         let nextSessionsColor: UIColor? = needsYou > 0 ? HQPalette.orange : nil
         if let sessionsItem {

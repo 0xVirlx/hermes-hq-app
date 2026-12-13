@@ -722,6 +722,92 @@ private struct ProjectFolderDetails: View {
     }
 }
 
+/// Both a project page and a chat drawer can open these sheets. Neither needs the other's list or filters.
+@MainActor enum ProjectSheets {
+    static func review(_ session: SessionSummary, store: SessionStore?, owner: String,
+                       projectKey: String?, repository: @escaping (String) -> Void,
+                       open: @escaping () -> Void) -> UINavigationController? {
+        let chat = PullRequestCardSheet.Chat(profile: session.profile, id: session.id, title: SessionRowView.title(session),
+                                             botName: owner, isWorking: session.isRunning || session.status == .working)
+        let profile = session.profile, id = session.id
+        let status = store?.pullRequest(profile: profile, id: id) ?? session.pullRequest
+        let onMarkClosed: ((Bool) async throws -> SessionPRStatus?)? = store?.prManage == true ? { [weak store] closed in
+            guard let store else { return nil }
+            try await store.setPRClosed(session, closed)
+            return store.pullRequest(profile: profile, id: id)
+        } : nil
+        let onRepository: (() -> Void)? = (store?.prManageAvailable == true && projectKey != nil) ? {
+            guard let projectKey else { return }
+            repository(projectKey)
+        } : nil
+        return PullRequestCardSheet.make(status: status, chat: chat, refreshResult: { [weak store] manual in
+            guard let store else { return nil }
+            return try await store.pullRequestDetailResult(profile: profile, id: id, manualRetry: manual)
+        }, onOpenChat: open, onMarkClosed: onMarkClosed, onRepository: onRepository, send: { words in
+            PullRequestCardSheet.deliver(words, to: chat, open: open)
+        })
+    }
+
+    static func canStartChat(store: SessionStore, key: String, hasBots: Bool) -> Bool {
+        guard hasBots, !store.readOnlyGateway, !store.archivedProjects.contains(key),
+              store.client.connectionState == .ready, !store.client.isShutDown else { return false }
+        return key == SessionProjects.homeKey || ProjectPageHeader.workingFolder(key) != nil
+    }
+
+    /// The same per-account route check as More → Files. Resolve the profile only among visible choices
+    /// that hold this folder, keeping the selected bot when possible. Never use a global last-visited folder.
+    static func filesProfile(store: SessionStore, key: String, preferred: String?, choices: [String]) -> String? {
+        guard !store.account.isOpenClaw, store.client.capabilities.contains(.workspaceFiles),
+              !MoreAvailability.unavailable(store.account).contains("files"),
+              ProjectPageHeader.workingFolder(key) != nil else { return nil }
+        let holders = Set(store.projectHolders(key: key).map(\.profile))
+        if let preferred, holders.contains(preferred), choices.contains(preferred) { return preferred }
+        return choices.first { holders.contains($0) }
+    }
+
+    static func files(store: SessionStore, key: String, profile: String) -> UINavigationController? {
+        guard let folder = ProjectPageHeader.workingFolder(key),
+              filesProfile(store: store, key: key, preferred: profile, choices: [profile]) == profile else { return nil }
+        let workspace = ChatWorkspace(client: store.client, profile: profile == "default" ? nil : profile)
+        let media = MediaContext(accountId: store.account.id, profile: profile)
+        return WorkspacePage.make(.files, workspace: workspace, directory: folder, media: media)
+    }
+
+    static func settings(store: SessionStore, key: String, name: String, usual: String, botName: String,
+                         onChange: @escaping () -> Void = {}) -> UINavigationController {
+        let refresh = ProjectSettingsRefresh()
+        // [coding-pr-review] The icon guide is the page's last row (it left the header's ⓘ): pushed in this sheet.
+        weak var sheet: UINavigationController?
+        let openLook: (() -> Void)? = key == SessionProjects.homeKey ? nil : { [weak store] in
+            guard let store else { return }
+            let picker = UIHostingController(rootView: StoreProjectLookPickerView(project: key, projectName: name, store: store) {
+                refresh.tick += 1
+                onChange()
+            })
+            picker.title = "Icon & Color"
+            picker.navigationItem.largeTitleDisplayMode = .never
+            sheet?.pushViewController(picker, animated: true)
+        }
+        let openRepository: (() -> Void)? = store.prManageAvailable ? { [weak store] in
+            guard let store else { return }
+            let repo = UIHostingController(rootView: ProjectRepositoryPage(project: key, store: store))
+            repo.title = "Repository"
+            repo.navigationItem.largeTitleDisplayMode = .never
+            sheet?.pushViewController(repo, animated: true)
+        } : nil
+        let page = ProjectSettingsPage(project: key, projectName: name, store: store, bot: (usual, botName), onChange: onChange,
+                                       onLook: openLook, onRepository: openRepository, onIconGuide: { [weak store] in
+            let guide = UIHostingController(rootView: ProjectIconGuide(coding: store?.isCodingProject(key) ?? false))
+            guide.title = "Icon Guide"
+            guide.navigationItem.largeTitleDisplayMode = .never
+            sheet?.pushViewController(guide, animated: true)
+        }, refresh: refresh)
+        let wrapped = ChatSheet.wrap(UIHostingController(rootView: page), title: name, detents: [.large()])
+        sheet = wrapped
+        return wrapped
+    }
+}
+
 extension SessionsViewController {
     func projectBotName(_ profile: String) -> String {
         owners[profile]?.name ?? Self.readableProfileName(profile)
@@ -729,9 +815,8 @@ extension SessionsViewController {
 
     /// The toolbar and the project menu must agree about when a chat can start.
     func canStartProjectChat(_ key: String, hasBots: Bool) -> Bool {
-        guard let store, hasBots, !store.readOnlyGateway, !store.archivedProjects.contains(key),
-              store.client.connectionState == .ready, !store.client.isShutDown else { return false }
-        return key == SessionProjects.homeKey || ProjectPageHeader.workingFolder(key) != nil
+        guard let store else { return false }
+        return ProjectSheets.canStartChat(store: store, key: key, hasBots: hasBots)
     }
 
     func chooseBotForProjectChat(_ key: String) {
@@ -743,23 +828,14 @@ extension SessionsViewController {
         }
     }
 
-    /// The same per-account route check as More → Files. Resolve the profile only among visible choices
-    /// that hold this folder, keeping the selected bot when possible. Never use a global last-visited folder.
     func projectFilesProfile(key: String, preferred: String?, choices: [String]) -> String? {
-        guard let store, !store.account.isOpenClaw, store.client.capabilities.contains(.workspaceFiles),
-              !MoreAvailability.unavailable(store.account).contains("files"),
-              ProjectPageHeader.workingFolder(key) != nil else { return nil }
-        let holders = Set(store.projectHolders(key: key).map(\.profile))
-        if let preferred, holders.contains(preferred), choices.contains(preferred) { return preferred }
-        return choices.first { holders.contains($0) }
+        guard let store else { return nil }
+        return ProjectSheets.filesProfile(store: store, key: key, preferred: preferred, choices: choices)
     }
 
     func presentProjectFiles(_ key: String, profile: String) {
-        guard let store, let folder = ProjectPageHeader.workingFolder(key),
-              projectFilesProfile(key: key, preferred: profile, choices: [profile]) == profile else { return }
-        let workspace = ChatWorkspace(client: store.client, profile: profile == "default" ? nil : profile)
-        let media = MediaContext(accountId: store.account.id, profile: profile)
-        presentProjectSheet(WorkspacePage.make(.files, workspace: workspace, directory: folder, media: media))
+        guard let store, let sheet = ProjectSheets.files(store: store, key: key, profile: profile) else { return }
+        presentProjectSheet(sheet)
     }
 
     func presentProjectDetails(_ key: String, name: String, linked: String?, usual: String?, bots: [String]) {
@@ -817,65 +893,20 @@ extension SessionsViewController {
         guard let store else { return }
         let usual = organizer?.projectDefaultBot(key: key) ?? store.projectHolders(key: key).first?.profile ?? "default"
         let botName = owners[usual]?.name ?? Self.readableProfileName(usual)
-        let refresh = ProjectSettingsRefresh()
-        // [coding-pr-review] The icon guide is the page's last row (it left the header's ⓘ): pushed in this sheet.
-        weak var sheet: UINavigationController?
-        let openLook: (() -> Void)? = key == SessionProjects.homeKey ? nil : { [weak self, weak store] in
-            guard let store else { return }
-            let picker = UIHostingController(rootView: StoreProjectLookPickerView(project: key, projectName: name, store: store) { [weak self] in
-                refresh.tick += 1
-                self?.reload(animated: false)
-            })
-            picker.title = "Icon & Color"
-            picker.navigationItem.largeTitleDisplayMode = .never
-            sheet?.pushViewController(picker, animated: true)
-        }
-        let openRepository: (() -> Void)? = store.prManageAvailable ? { [weak store] in
-            guard let store else { return }
-            let repo = UIHostingController(rootView: ProjectRepositoryPage(project: key, store: store))
-            repo.title = "Repository"
-            repo.navigationItem.largeTitleDisplayMode = .never
-            sheet?.pushViewController(repo, animated: true)
-        } : nil
-        let page = ProjectSettingsPage(project: key, projectName: name, store: store, bot: (usual, botName), onChange: { [weak self] in
+        let sheet = ProjectSheets.settings(store: store, key: key, name: name, usual: usual, botName: botName) { [weak self] in
             self?.reload(animated: false)
-        }, onLook: openLook, onRepository: openRepository, onIconGuide: { [weak store] in
-            let guide = UIHostingController(rootView: ProjectIconGuide(coding: store?.isCodingProject(key) ?? false))
-            guide.title = "Icon Guide"
-            guide.navigationItem.largeTitleDisplayMode = .never
-            sheet?.pushViewController(guide, animated: true)
-        }, refresh: refresh)
-        let wrapped = ChatSheet.wrap(UIHostingController(rootView: page), title: name, detents: [.large()])
-        sheet = wrapped
-        presentProjectSheet(wrapped)
+        }
+        presentProjectSheet(sheet)
     }
 
     /// [coding-pr-review] A coding row's PR mark: the PR card for its chat (its lead first). Ask to Merge opens the
     /// chat and sends the words there. [pr-card-detail] The card asks for this chat's checks and files as it opens.
     func presentPRCard(_ session: SessionSummary) {
-        let chat = PullRequestCardSheet.Chat(profile: session.profile, id: session.id, title: SessionRowView.title(session),
-                                             botName: owner(of: session).name, isWorking: session.isRunning || session.status == .working)
-        let profile = session.profile, id = session.id, store = self.store
-        let status = store?.pullRequest(profile: profile, id: id) ?? session.pullRequest
         let key = Self.key(session)
-        let projectKey = projectPageKey
-        let onMarkClosed: ((Bool) async throws -> SessionPRStatus?)? = store?.prManage == true ? { [weak store] closed in
-            guard let store else { return nil }
-            try await store.setPRClosed(session, closed)
-            return store.pullRequest(profile: profile, id: id)
-        } : nil
-        let onRepository: (() -> Void)? = (store?.prManageAvailable == true && projectKey != nil) ? { [weak self] in
-            guard let projectKey else { return }
-            self?.presentProjectRepository(projectKey)
-        } : nil
-        guard let sheet = PullRequestCardSheet.make(status: status, chat: chat, refreshResult: { [weak store] manual in
-            guard let store else { return nil }
-            return try await store.pullRequestDetailResult(profile: profile, id: id, manualRetry: manual)
-        }, onOpenChat: { [weak self] in
-            self?.open(key)
-        }, onMarkClosed: onMarkClosed, onRepository: onRepository, send: { [weak self] words in
-            PullRequestCardSheet.deliver(words, to: chat) { self?.open(key) }
-        }) else { return }
+        guard let sheet = ProjectSheets.review(session, store: store, owner: owner(of: session).name,
+                                               projectKey: projectPageKey, repository: { [weak self] in
+            self?.presentProjectRepository($0)
+        }, open: { [weak self] in self?.open(key) }) else { return }
         Haptics.play(.selection)
         present(sheet, animated: true)
     }
