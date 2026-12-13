@@ -4118,6 +4118,12 @@ extension SessionsViewController {
         headerHost = host
         headerTop = top
         headerHeight = height
+        if !DeviceWord.isMac {
+            registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: SessionsViewController, _) in
+                // A new text size can add status rows even when the counts and scope are unchanged.
+                self.view.setNeedsLayout()
+            }
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {

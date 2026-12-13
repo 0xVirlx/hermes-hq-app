@@ -32,6 +32,23 @@ nonisolated enum SessionsNewChip {
     }
 }
 
+/// Full captions for the iPad status row (the phone has no such row), including a selected zero-count pill.
+nonisolated enum SessionsStatusCaption {
+    static func word(_ chip: SessionStatusChip) -> String {
+        switch chip {
+        case .needsYou: "Needs You"
+        case .working: "Working"
+        case .new: "New"
+        case .done: "Done"
+        }
+    }
+
+    static func caption(_ chip: SessionStatusChip, count: Int) -> String {
+        if chip == .new { return SessionsNewChip.caption(count) ?? "0 New" }
+        return "\(count) \(word(chip))"
+    }
+}
+
 /// Measures a hidden widest-count pill for the filter budget, never for the visible pill's width.
 /// Subviews are the filter, the hidden reservation, and the current intrinsic-width New pill.
 struct SessionsInlineNewLayout: Layout {
@@ -808,25 +825,18 @@ struct SessionsHeaderView: View {
         .frame(maxWidth: model.showsSwitch ? dp(160) : nil, alignment: leading ? .leading : .trailing)
     }
 
-    /// Adaptive triage strip shared by iPhone Chats and Projects: hides zero counts and collapses completely at Inbox Zero.
-    /// Extra vertical padding inside the horizontal `ScrollView` (cancelled outside, as `JobEditorView.jobStripRoom`)
-    /// gives iOS 26 Liquid Glass shadows full fade room without chopping them on a hard horizontal seam.
+    /// iPad's triage strip (the phone has none): natural-height flow, so whole pills move to the next line and an
+    /// oversized caption can wrap within its pill. No scroll view or mask clips the glass shadows or limits the height
+    /// reported to the list host.
     private func iosTriageBar(underTopRow: Bool) -> some View {
-        let shadowRoom = dp(16)
-        return ScrollView(.horizontal) {
-            HStack(spacing: dp(8)) {
-                ForEach(triageStatus, id: \.self) { chip in
-                    iosStatusPill(chip, words: true)
-                }
+        PagesFlowLayout(spacing: dp(8), lineSpacing: dp(2)) {
+            ForEach(triageStatus, id: \.self) { chip in
+                iosStatusPill(chip, words: true, wraps: true)
             }
-            .padding(.horizontal, Theme.isDesktop ? DesktopRows.gutter : 16)
-            .padding(.top, (underTopRow ? 0 : DesktopRows.underBar) + shadowRoom)
-            .padding(.bottom, shadowRoom)
-            .hqPickGlassRow()
         }
-        .scrollIndicators(.never)
-        .hqScrollEdgeFade(width: dp(20), preservesGlass: true, verticalInset: shadowRoom)
-        .padding(.vertical, -shadowRoom)
+        .hqPickGlassRow()
+        .padding(.horizontal, Theme.isDesktop ? DesktopRows.gutter : 16)
+        .padding(.top, underTopRow ? 0 : DesktopRows.underBar)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -845,7 +855,7 @@ struct SessionsHeaderView: View {
         }.map(\.element)
     }
 
-    private func iosStatusPill(_ chip: SessionStatusChip, words: Bool, caption: String? = nil) -> some View {
+    func iosStatusPill(_ chip: SessionStatusChip, words: Bool = true, caption: String? = nil, wraps: Bool = false) -> some View {
         let count = model.statusChips[chip] ?? 0
         let shortWord: String = switch chip {
         case .needsYou: "Needs"
@@ -862,13 +872,13 @@ struct SessionsHeaderView: View {
         } label: {
             HStack(spacing: words ? dp(6) : dp(4)) {
                 StatusChipMark(chip: chip, picked: picked && !oc)   // [openclaw-look] on the wash, its own colour
-                Text(caption ?? (inlineNew && chip == .new ? (SessionsNewChip.caption(count) ?? shortWord) : (words ? "\(count) \(shortWord)" : "\(count)")))
+                Text(caption ?? (wraps ? SessionsStatusCaption.caption(chip, count: count) : inlineNew && chip == .new ? (SessionsNewChip.caption(count) ?? shortWord) : (words ? "\(count) \(shortWord)" : "\(count)")))
                     .font(Font.hq(Theme.isDesktop ? .footnote : .subheadline, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(picked && !oc ? Theme.pickedPillInk : Color.hqLabel)
-                    .lineLimit(1)
+                    .lineLimit(wraps ? nil : 1)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .fixedSize()
+                    .fixedSize(horizontal: !wraps, vertical: true)
             }
             .padding(.horizontal, oc ? dp(11) : words ? dp(12) : dp(10))   // scale-ok: chats.html .tp padding
             .padding(.vertical, dp(4))
@@ -885,7 +895,7 @@ struct SessionsHeaderView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .fixedSize(horizontal: !wraps, vertical: true)
         .animation(HQMotion.reduced ? nil : .snappy(duration: 0.2), value: picked)
         .accessibilityLabel("\(spokenWord), \(count) \(count == 1 ? "chat" : "chats")")
         .accessibilityAddTraits(picked ? .isSelected : [])
