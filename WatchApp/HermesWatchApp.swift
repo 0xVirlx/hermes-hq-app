@@ -205,6 +205,7 @@ private enum WatchBarPart: Hashable { case keyboard, face, microphone }
 private struct WatchRootView: View {
     let store: WatchStore
     @State private var path: [WatchRoute] = []
+    @Environment(\.scenePhase) private var scenePhase
     /// Bots list → chat. The chat is the stack's root content, not a pushed route, so the bot's portrait can fly
     /// into the bar (a system push cannot carry one view across two screens). Threads and Settings still push.
     @State private var entry: WatchChatEntry = .list
@@ -300,6 +301,10 @@ private struct WatchRootView: View {
             guard url.scheme == "hermeshq-watch", url.host == "bots" else { return }
             if navigationState != .bots { path = []; openRoute = nil; entry = .list }
         }
+        // A stale handoff is asked for again when the app comes to the front or shows the bots (`WatchHandoffRefresh`).
+        .onAppear { WatchLink.shared.askForHandoff() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { WatchLink.shared.askForHandoff() } }
+        .onChange(of: entry) { _, now in if now == .list { WatchLink.shared.askForHandoff() } }
     }
 
     // MARK: flying pieces

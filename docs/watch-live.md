@@ -183,6 +183,26 @@ with the carousel standing, the view scrolls back to the bot in the middle by id
 so the bot in the middle stays in the middle even if its row moved. Not checked on a real watch or in the simulator's
 UI: the unit tests (`WatchBotOrderTests`) cover the order and the holding, not the scroll.
 
+## How fast a change reaches the watch (v8)
+
+| What changes on the iPhone | Reaches the watch |
+| --- | --- |
+| A pin, a bot's section, the order, Sort By, unread, a last message (the Bots list rebuilds: `BotStore.rebuild` → `AppModel.botsChanged` → `WatchSync.rosterChanged`, which compares `WatchSyncRoster.rows`, where pin, section, order and `manual` are part) | the handoff is sent 1 s after the last change (the burst delay in `WatchSync.schedule`), only while the iPhone app runs and a paired watch has the app |
+| Group By (a defaults key, `hq.bots.groupBy`, watched with the dictation setting) | the same, 1 s after the key changes |
+| Any of them while the app on the iPhone is not running | next time it runs, or when the watch asks (below) |
+| Delivery of a context | the system decides when the watch app gets it (`didReceiveApplicationContext`: at once with the app in front and the iPhone near, else at its next launch or wake) |
+
+**Asking (`WatchHandoffRefresh`, `WatchHandoffRequest`).** When the watch app comes to the front (`scenePhase` `.active`), appears,
+or returns to the bots list, and the last handoff it got is older than 30 s (or none came since launch) and the iPhone is
+reachable (`WCSession.isReachable`), it sends the message `watchWantsHandoff` (`sendMessage`, with a reply handler); at most once
+in 30 s whatever the triggers. The iPhone reads its Bots list again (`WatchSync.rosterSource`, the current gateway's
+`BotStore`), builds the handoff from its state of that moment **even when nothing changed**, sends it as the context when it differs from
+the last one, and returns it in the reply (an identical context is not delivered again; a reply always is). The watch takes the
+reply as any handoff. A handoff that arrives by either way counts as fresh, equal to the last one or not. An iPhone build that
+doesn't know the message answers with an error or nothing, so nothing is lost; no retry before 30 s. Unreachable (iPhone far
+away or its app not able to run): no ask, the watch keeps the last handoff. Not measured on a real pair: the reply carries the whole
+handoff (under the 100,000-byte budget); if the system refuses a reply that size, the context send still delivers it.
+
 ## Group By in the list (v8)
 
 Settings › Bots View › **List** adds a second row, **Group By**: **Sections** or **None**, as Filter › Group By on the iPhone
