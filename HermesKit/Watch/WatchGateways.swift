@@ -65,13 +65,17 @@ nonisolated enum WatchGateways {
     static func showsSwitcher(_ handoff: WatchHandoff?) -> Bool { (handoff?.accounts.count ?? 0) > 1 }
 
     /// The list, in the iPhone's order. A tailnet address works only while the iPhone is near: told, not enforced.
-    static func rows(_ handoff: WatchHandoff, selected: String?) -> [WatchGatewayRow] {
-        handoff.accounts.map { account in
+    /// With `allActive` (not nil: the mode can be offered) the first row is "All Gateways", ticked when the mode is on
+    /// (then no single gateway is), as the iPhone's gateway menu does.
+    static func rows(_ handoff: WatchHandoff, selected: String?, allActive: Bool? = nil) -> [WatchGatewayRow] {
+        let all = allActive.map { [WatchGatewayRow(id: WatchAllGateways.rowID, name: WatchAllGateways.title, selected: $0,
+                                                   enabled: true, note: nil)] } ?? []
+        return all + handoff.accounts.map { account in
             let note: String?
             if account.overSSH { note = sshNote }
             else if let host = account.host, WatchTailnet.isTailnetHost(host) { note = tailnetNote }
             else { note = nil }
-            return WatchGatewayRow(id: account.id, name: account.label, selected: account.id == selected,
+            return WatchGatewayRow(id: account.id, name: account.label, selected: allActive != true && account.id == selected,
                                    enabled: !account.overSSH, note: note)
         }
     }

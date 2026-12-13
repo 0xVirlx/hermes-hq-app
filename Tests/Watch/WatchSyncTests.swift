@@ -77,6 +77,19 @@ struct WatchSyncTests {
         #expect(WatchHandoff.decode(try handoff.encoded())?.dictation == .hermes)
     }
 
+    @Test func allGatewaysTogetherGoesWithTheIPhonesOrderOfGroups() throws {
+        // The iPhone orders its groups by `GatewayAccount.id`; the watch knows gateways by `StoredAccount.key`.
+        let first = StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])
+        let second = StoredAccount(url: "https://other.example.com", username: "me", cookies: [cookie])
+        let secondId = try #require(second.gatewayAccount?.id)
+        let saved = SavedAccounts(current: first.key, accounts: [first, second])
+        let handoff = WatchSync.handoff(saved: saved, roster: nil, allGateways: true, gatewayOrder: [secondId, "not-saved|x"])
+        #expect(handoff.allGateways == true)
+        #expect(handoff.gatewayOrder == [second.key])               // renamed to the watch's ids, unknown ones dropped
+        #expect(WatchAllGateways.ordered(handoff).map(\.id) == [second.key, first.key])
+        #expect(WatchSync.handoff(saved: saved, roster: nil).allGateways == nil)   // not said: the watch keeps its default
+    }
+
     @Test func theStarredModelsGoWithEachGatewayAndTheirLevels() throws {
         let password = StoredAccount(url: "https://hermes.example.com", username: "me", cookies: [cookie])
         let other = StoredAccount(url: "https://other.example.com", username: "me", cookies: [cookie])

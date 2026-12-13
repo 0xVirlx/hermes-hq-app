@@ -8,6 +8,13 @@ nonisolated struct WatchBot: Identifiable, Hashable, Sendable {
     var avatar: WatchAvatar? = nil
     var unread: Int
     var activity: Int
+    /// All Gateways Together: the gateway the bot is on (`WatchAccount.id`), its name for the small label, and the
+    /// bot's profile (its chat's id) while `id` is made unique across gateways. nil in the one-gateway list.
+    var gateway: String? = nil
+    var gatewayName: String? = nil
+    var profile: String? = nil
+    /// The chat's id on its gateway.
+    var conversation: String { profile ?? id }
     var initial: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased() }
 }
 
@@ -30,6 +37,8 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var command: String? = nil
     /// A line from the watch itself, not the chat ("Not sent…"): small and grey, never sent anywhere.
     var note = false
+    /// Cards the bot's tool calls draw (an alert, a draft, a product, a flight, a hotel) and ones only the iPhone draws.
+    var cards: [WatchCard] = []
     /// A question from the bot with answers to pick from (`WatchQuestion.swift`); the message's text is the question.
     var question: WatchQuestion? = nil
 
@@ -237,7 +246,7 @@ extension WatchConversationSource {
         .init(id: "nova", name: "Nova", avatar: .asset("AvatarNova"), unread: 1, activity: 2),
         .init(id: "scout", name: "Scout", avatar: .asset("AvatarScout"), unread: 0, activity: 1)
     ]
-    private var conversations: [String: [WatchMessage]] = [
+    var conversations: [String: [WatchMessage]] = [
         "atlas": [
             .init(id: "question", isUser: true, text: "Plan a quiet weekend outdoors."),
             .init(id: "plan", isUser: false, text: """
@@ -311,6 +320,11 @@ extension WatchConversationSource {
     init(longHistory: Int) {
         conversations["atlas"] = Self.longChat(longHistory)
         paged = ["atlas"]
+    }
+
+    /// Atlas's chat is the rich-content sample (`-WatchDemoScreen rich…`): headings, lists, code, tables, cards.
+    init(rich: Bool) {
+        if rich { conversations["atlas"] = WatchDemoRich.chat }
     }
 
     static func longChat(_ count: Int) -> [WatchMessage] {

@@ -1,5 +1,5 @@
 #if DEBUG
-import Foundation
+import SwiftUI
 
 /// DEBUG launch argument `-WatchDemoScreen <screen>`: production views on the demo fixtures, for repeatable
 /// screenshots. Compiled out of Release. Without it, a launch starts with no gateway (`WatchStore.launch`).
@@ -31,8 +31,28 @@ enum WatchDemoScreen: String, CaseIterable {
     case gateways
     /// The same, with the list closed after picking Studio: its bots.
     case gatewaySwitched
+    /// The same gateways with All Gateways Together on: one carousel, each bot with its gateway under its name.
+    case allGateways
+    /// Atlas's chat is the rich-content sample (headings, lists, code, quote, link, tables, cards): `rich` shows the first
+    /// message from its top, `richScrolled` its lower half, `richTable` the two-column table, `richWide` the five-column
+    /// one as cards, `richCards` the alert, draft, product, flight and hotel cards, `richUnsupported` an "Open on iPhone" card.
+    case rich, richScrolled, richTable, richWide, richCards, richUnsupported
 
-    var isGatewayDemo: Bool { self == .gateways || self == .gatewaySwitched }
+    var isRich: Bool { [.rich, .richScrolled, .richTable, .richWide, .richCards, .richUnsupported].contains(self) }
+    /// The message a rich screen scrolls to, and where on screen its top or bottom goes.
+    var richTarget: (id: String, anchor: UnitPoint)? {
+        switch self {
+        case .rich: ("rich-1", .top)
+        case .richScrolled: ("rich-1", .bottom)
+        case .richTable: ("rich-2", .top)
+        case .richWide: ("rich-wide", .top)
+        case .richCards: ("rich-cards", .top)
+        case .richUnsupported: ("rich-unsupported", .top)
+        default: nil
+        }
+    }
+
+    var isGatewayDemo: Bool { [.gateways, .gatewaySwitched, .allGateways, .settings].contains(self) }
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var asksQuestion: Bool { self == .question }
@@ -72,7 +92,8 @@ enum WatchDemoScreen: String, CaseIterable {
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
         case .bots, .chat, .details, .thread, .working, .streaming, .approval, .question, .history, .historyCap, .settings, .botMenu,
-             .thinkingGauge, .gateways, .gatewaySwitched: .bots
+             .thinkingGauge, .gateways, .gatewaySwitched, .allGateways, .rich, .richScrolled, .richTable, .richWide, .richCards,
+             .richUnsupported: .bots
         }
     }
 }

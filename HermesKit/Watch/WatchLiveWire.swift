@@ -64,9 +64,14 @@ nonisolated enum WatchWire {
     static func messages(_ rows: [[String: Any]]) -> [WatchMessage] {
         let lines = VisibleText.lines(rows.map { VisibleText.Row(role: $0["role"] as? String ?? "", kind: $0["display_kind"] as? String,
                                                                  text: rowText($0)) })
-        return zip(rows, lines).compactMap { row, line in
-            guard let line, let id = rowID(row) else { return nil }
-            return WatchMessage(id: "row-\(id)", isUser: line.mine, text: line.text)
+        return zip(rows, lines).flatMap { row, line -> [WatchMessage] in
+            guard let id = rowID(row) else { return [] }
+            var shown: [WatchMessage] = []
+            if let line { shown.append(WatchMessage(id: "row-\(id)", isUser: line.mine, text: line.text)) }
+            // The cards the row's tool calls draw on the iPhone (`WatchCards`) follow its words.
+            let cards = WatchCards.cards(inRow: row)
+            if !cards.isEmpty { shown.append(WatchMessage(id: "row-\(id)-cards", isUser: false, text: "", cards: cards)) }
+            return shown
         }
     }
 
@@ -138,7 +143,7 @@ nonisolated struct WatchHistory: Equatable, Sendable {
     var loaded = false
 
     /// `WatchWire.message` ids are "row-" + the stored row's id.
-    static func row(_ id: String) -> Int? { id.hasPrefix("row-") ? Int(id.dropFirst(4)) : nil }
+    static func row(_ id: String) -> Int? { id.hasPrefix("row-") ? Int(id.dropFirst(4).prefix { $0.isNumber }) : nil }
 
     var canLoadOlder: Bool { loaded && !reachedStart && !capped }
 

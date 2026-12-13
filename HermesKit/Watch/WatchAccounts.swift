@@ -17,6 +17,12 @@ nonisolated struct WatchHandoff: Codable, Hashable, Sendable {
     var accounts: [WatchAccount]
     /// The iPhone's dictation setting (`WatchDictationSource.phone`); nil from a build that didn't send it.
     var dictation: WatchDictationSource? = nil
+    /// The iPhone's Settings › Gateways › Show All Gateways Together (`AllGatewaysMode.isOn`); nil from a build that
+    /// didn't send it. The watch's default for its own switch (`WatchAllGatewaysChoice`).
+    var allGateways: Bool? = nil
+    /// The order of the iPhone's gateway groups in All Gateways Together (`GatewayGroupPrefs.order`, `StoredAccount.key`s);
+    /// gateways it doesn't name follow in `accounts` order. nil or empty: `accounts` order.
+    var gatewayOrder: [String]? = nil
 
     var active: WatchAccount? { accounts.first { $0.id == current } ?? accounts.first }
 
@@ -182,6 +188,10 @@ nonisolated struct WatchRelayMessage: Equatable, Sendable {
     /// The iPhone's answer: nothing on success, else `error` in words the watch shows as they are.
     static func reply(error: String?) -> [String: Any] { error.map { ["error": $0] } ?? ["ok": true] }
     static let otherGateway = "Not sent. Switch to this gateway on your iPhone first."
+    /// The same line with the gateway's name, as the watch shows it (the iPhone's words name no gateway).
+    static func notSent(toGateway name: String) -> String {
+        name.isEmpty ? otherGateway : "Not sent. Switch to \(name) on your iPhone first."
+    }
     /// The same for a model or thinking change (`WatchRelaySettings`).
     static let otherGatewaySettings = "Not changed. Switch to this gateway on your iPhone first."
     static func error(in reply: [String: Any]) -> String? { reply["error"] as? String }
