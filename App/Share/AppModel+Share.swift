@@ -72,6 +72,7 @@ extension AppModel {
         if let stored, stored.hasSession {
             AskRoster.save(AskRoster.make(bots: bots, stored: stored, limit: Int(AttachmentStaging.maxItemBytes)))
         }
+        if let stored { WatchSync.shared.rosterChanged(bots: bots, account: stored.key, manual: botStore?.rowsManual ?? false) }   // [watch]
     }
 
     /// Sign Out, a gateway switch, a launch with nobody signed in: the sheet offers nobody until a roster is written
@@ -79,6 +80,7 @@ extension AppModel {
     func shareLeaving() {
         ShareRosterWriter.shared.clear()
         AskRoster.clear()                       // [ask-bot]
+        WatchSync.shared.rosterCleared()        // [watch] the old gateway's bots leave the watch too
         TileWidgetWriter.shared.signedOut()     // [tile-widgets] nothing of the account stays where the widgets read
         TasksWidgetWriter.shared.signedOutAsync()   // [tasks-widget]
     }

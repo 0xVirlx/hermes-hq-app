@@ -435,39 +435,20 @@ nonisolated enum AskCards {
     private static let editedLead = "I edited it. "
 
     /// How every answer starts.
-    static let markLead = "[Hermes HQ ask "
-    /// "other send" is not an answer: only a choice carries a reply.
-    private static let mark = TRx(#"^\s*\[Hermes HQ ask (a-[0-9a-f]{8}): ([1-3]( send)?|other)\]"#)
-    /// A send answer's second line: the choice's words before "Send this to …" / "Send this on …".
-    private static let sendLine = TRx(#"^(?:I edited it\. )?(.*?) Send this (?:to|on) "#)
+    static let markLead = VisibleText.askLead
 
-    /// The card a message of yours answers, and how.
+    /// The card a message of yours answers, and how (`VisibleText.askAnswer`: the watch reads it too).
     static func answer(in text: String) -> (id: String, answer: Answer)? {
-        guard text.drop(while: \.isWhitespace).hasPrefix(markLead), let g = mark.groups(text), let id = g[1], let kind = g[2] else { return nil }
-        if kind == "other" { return (id, .other(otherWords(text))) }
-        let words = secondLine(text)
-        guard let n = Int(kind.prefix(1)) else { return nil }
-        guard g.count > 3, g[3] != nil, let whole = g[0] else { return (id, .choice(n, words)) }
-        // `N send`: the choice's words lead the second line; the reply follows the blank line.
-        let choice = sendLine.groups(words).flatMap { $0[1] } ?? ""
-        let rest = text.dropFirst(whole.count)
-        let reply = rest.range(of: "\n\n").map { rest[$0.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-        return (id, .sent(n, choice, reply: reply))
+        guard let found = VisibleText.askAnswer(in: text) else { return nil }
+        switch found.answer {
+        case .choice(let n, let words): return (found.id, .choice(n, words))
+        case .other(let words): return (found.id, .other(words))
+        case .sent(let n, let choice, let reply): return (found.id, .sent(n, choice, reply: reply))
+        }
     }
 
     /// The first line after the mark.
-    private static func secondLine(_ text: String) -> String {
-        let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
-        return lines.count > 1 ? lines[1].trimmingCharacters(in: .whitespaces) : ""
-    }
-
-    /// What you typed under "Something else…": every line between the mark and the last "(Your question was:" line,
-    /// newlines kept (your bubble shows them all).
-    private static func otherWords(_ text: String) -> String {
-        var lines = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false).dropFirst()
-        if let end = lines.lastIndex(where: { $0.hasPrefix("(Your question was:") }) { lines = lines[..<end] }
-        return lines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    private static func secondLine(_ text: String) -> String { VisibleText.secondLine(text) }
 
     /// Typed lines as one, for a receipt or status line.
     private static func oneLine(_ words: String) -> String {
@@ -475,26 +456,10 @@ nonisolated enum AskCards {
     }
 
     /// A choice's words without the full stop its message added.
-    static func choiceWords(_ line: String) -> String {
-        line.hasSuffix(".") && !line.hasSuffix("..") ? String(line.dropLast()) : line
-    }
+    static func choiceWords(_ line: String) -> String { VisibleText.askChoiceWords(line) }
 
     /// Your bubble's words for an answer: the choice ("Yes"), or what you typed; the card above shows the question.
-    static func bubbleWords(_ text: String) -> String? {
-        guard let found = answer(in: text) else { return nil }
-        switch found.answer {
-        case .choice(let n, let line):
-            let words = choiceWords(line)
-            return words.isEmpty ? "Choice \(n)" : words
-        case .other(let words):
-            return words.isEmpty ? "Something else" : words
-        case .sent(let n, let line, _):
-            // [asks v2] "Yes · Send the reply", or "Yes · Send it with my edits".
-            let words = choiceWords(line)
-            let send = secondLine(text).hasPrefix(editedLead) ? "Send it with my edits" : "Send the reply"
-            return (words.isEmpty ? "Choice \(n)" : words) + " · " + send
-        }
-    }
+    static func bubbleWords(_ text: String) -> String? { VisibleText.askAnswerWords(text) }
 
     /// Every card the chat's messages answer, by ask id (the newest answer wins). `queued`: answers of yours still
     /// waiting behind a running reply; they count too (they are newer).

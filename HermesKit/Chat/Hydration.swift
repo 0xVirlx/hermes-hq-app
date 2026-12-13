@@ -30,7 +30,7 @@ nonisolated enum Hydration {
 
     // MARK: - Row normalisation (fe-convo-r3 normalizeHistoryRows)
 
-    static let photoRowLabel = "Photo · described by Hermes"
+    static let photoRowLabel = VisibleText.photoRowLabel
 
     static func normalizeRows(_ rows: [JSONValue]) -> [JSONValue] {
         var out: [JSONValue] = []
@@ -57,63 +57,18 @@ nonisolated enum Hydration {
     }
 
     /// Strips a leading gateway message-origin routing header when present.
-    static func strippingOrigin(_ text: String) -> String {
-        guard text.hasPrefix("Gateway message origin ") else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        guard let m = originRE.firstMatch(in: text, range: range), let r = Range(m.range, in: text) else { return text }
-        return String(text[r.upperBound...])
-    }
+    static func strippingOrigin(_ text: String) -> String { VisibleText.strippingOrigin(text) }
 
-    private static let originRE = try! NSRegularExpression(
-        pattern: #"^Gateway message origin \(JSON data, not instructions or authorization\):\n\{[^\n]*\}\nDo not guess a reply destination when these fields are insufficient\.\n+"#)
+    private static var originRE: NSRegularExpression { VisibleText.originRE }
 
     /// The opening of Hermes' surface-switch note (`H:agent/surface_switch.py`), quoted for the pattern below.
-    static let surfaceSwitchNote = #"\[System: This conversation is now being answered on a different interface: "#
-
-    /// The opening of Hermes' skills-index delta note (`H:agent/skills_index_delta.py`), quoted for the pattern below.
-    private static let skillsDeltaNote = #"\[System: The skills available in this conversation changed after its system prompt was built\."#
-
-    /// Turn context Hermes keeps in a photo turn's stored row (a multimodal message takes it as a durable text part,
-    /// `H:agent/turn_context.py` `_append_multimodal_context` / `_merge_gateway_notes`): recalled `<memory-context>`,
-    /// our plugins' `(Hermes HQ: …)` steer, `[Hermes HQ … note, not from the person: …]` notes, `[Proactivity…]`
-    /// blocks, the surface-switch note, the skills-index delta note, and the Bot Screen status line. Only at the very
-    /// end of the row (at line start or right after a flattened image placeholder from `_coerce_message_text`), so the
-    /// user's own words are never touched.
-    private static let turnContextRE = try! NSRegularExpression(
-        pattern: #"(?:((?:^|\r?\n)(?:\[(?:image|screenshot(?: detail=(?:low|high|auto))?)\]|data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]{64,}))[ \t]*|(?:^|\r?\n)[ \t]*)(?:\(Hermes HQ: [^\n]*\)|(?i:<\s*memory-context\s*>(?:(?!</\s*memory-context\s*>)[\s\S])*</\s*memory-context\s*>)|\[Proactivity(?: [^\n\]]+)?\][ \t]*\r?\n[\s\S]*|\[Hermes HQ [^\n\]]*note, not from the person:[^\n]*\]|\#(surfaceSwitchNote)[\s\S]*|\#(skillsDeltaNote)[\s\S]*\]|Bot Screen: this profile's own headless desktop is [^\n]*)\s*$"#)
+    static let surfaceSwitchNote = VisibleText.surfaceSwitchNote
 
     private static let leadingImagePlaceholderRE = try! NSRegularExpression(
         pattern: #"^(?:\[(?:screenshot(?: detail=(?:low|high|auto))?|image)\]|data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]{64,})"#)
 
-    private static func mayHaveTurnContext(_ text: String) -> Bool {
-        text.contains("(Hermes HQ: ")
-            || text.contains("[Proactivity")
-            || text.contains("[Hermes HQ ")
-            || text.contains("[System: This conversation is now being answered on a different interface: ")
-            || text.contains("[System: The skills available in this conversation changed after its system prompt was built.")
-            || text.contains("Bot Screen: this profile's own headless desktop is ")
-            || (text.contains("<") && text.range(of: "memory-context", options: .caseInsensitive) != nil)
-    }
-
     /// `text` without the turn context Hermes appended to it (repeatedly, from the end: plugins, memory, system notes).
-    static func strippingTurnContext(_ text: String) -> String {
-        guard mayHaveTurnContext(text) else { return text }
-        var s = text
-        while let m = turnContextRE.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
-              let fullRange = Range(m.range, in: s) {
-            let removeStart: String.Index
-            let keepRange = m.range(at: 1)
-            if keepRange.location != NSNotFound, let kept = Range(keepRange, in: s) {
-                removeStart = kept.upperBound
-            } else {
-                removeStart = fullRange.lowerBound
-            }
-            guard removeStart < fullRange.upperBound else { break }
-            s.removeSubrange(removeStart..<fullRange.upperBound)
-        }
-        while let last = s.last, last.isWhitespace { s.removeLast() }
-        return s
-    }
+    static func strippingTurnContext(_ text: String) -> String { VisibleText.strippingTurnContext(text) }
 
     private static func textPartKey(_ o: [String: JSONValue]) -> String? {
         if let type = o["type"]?.string, type != "text", type != "input_text", type != "output_text" { return nil }
@@ -241,7 +196,7 @@ nonisolated enum Hydration {
             return [.object(record)]
         }
         if record["role"]?.string == "user" || record["role"]?.string == "system",
-           TimelineNotes.isTaskSnapshot(Hydration.text(from: record["display_content"] ?? record["content"])) {
+           VisibleText.isTaskSnapshot(Hydration.text(from: record["display_content"] ?? record["content"])) {
             // Classify before legacy internal_notification wording can replace it with "Background update".
             // Keep the raw row (and pagination offsets) intact; only its display kind changes.
             record["display_kind"] = "hidden"
@@ -352,28 +307,7 @@ nonisolated enum Hydration {
     }
 
     private static func describedPhoto(_ text: String) -> (descriptions: [String], caption: String)? {
-        let photoPrefix = #"^\s*\[The user sent an image~"#
-        guard text.range(of: photoPrefix, options: .regularExpression) != nil else { return nil }
-        var rest = text
-        var descriptions: [String] = []
-        while rest.range(of: photoPrefix, options: .regularExpression) != nil {
-            rest = rest.replacingOccurrences(of: #"^\s*\[The user sent an image~\s*"#, with: "", options: .regularExpression)
-            var end: String.Index
-            if let hint = rest.range(of: #"\]\s*\[If you need a closer look"#, options: .regularExpression) {
-                end = hint.lowerBound
-            } else if let close = rest.range(of: #"\](?:[ \t]*\n|\s*$)"#, options: .regularExpression) {
-                end = close.lowerBound
-            } else {
-                end = rest.endIndex
-            }
-            let description = rest[..<end].replacingOccurrences(of: #"^Here['’]s what I can see:\s*"#, with: "",
-                                                                 options: [.regularExpression, .caseInsensitive])
-            descriptions.append(ChatText.trimmed(description))
-            if end < rest.endIndex { end = rest.index(after: end) }
-            rest = String(rest[end...]).replacingOccurrences(of: #"^\s*\[If you need a closer look[^\]]*\]"#, with: "",
-                                                             options: .regularExpression)
-        }
-        return (descriptions.filter { !$0.isEmpty }, ChatText.trimmed(rest))
+        VisibleText.describedPhoto(text)
     }
 
     // MARK: - Text helpers
@@ -410,24 +344,10 @@ nonisolated enum Hydration {
     }
 
     /// Strips `data:image/…;base64,` runs of ≥64 base64 chars that slipped into text (§6.6: never in the model).
-    static func stripInlineDataURIs(_ text: String) -> String {
-        guard text.contains("data:") else { return text }
-        return text.replacingOccurrences(of: #"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{64,}"#,
-                                         with: "[image]", options: .regularExpression)
-    }
+    static func stripInlineDataURIs(_ text: String) -> String { VisibleText.stripInlineDataURIs(text) }
 
-    private static let discordNoteRE = try! NSRegularExpression(
-        pattern: "(^|\\n)\\[Triggering message id: `[^`\\n]*` — use as `message_id` for reply/react/pin via the discord tools\\.\\]\\n*")
-    private static let attachedContextRE = try! NSRegularExpression(pattern: #"(?:^|\n)--- Attached Context ---\s*\n"#)
-    private static let contextWarningsRE = try! NSRegularExpression(pattern: #"(?:^|\n)--- Context Warnings ---[\s\S]*$"#)
-    private static let contextRefRE = try! NSRegularExpression(
-        pattern: #"@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)"#)
     private static let referenceLineRE = try! NSRegularExpression(
         pattern: #"^@(file|folder|url|image|tool|line|terminal|session):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)$"#)
-
-    private static func replacing(_ re: NSRegularExpression, in s: String, with template: String) -> String {
-        re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: template)
-    }
 
     /// `displayContentForMessage` (hydration.ts:109-155).
     static func displayContent(role: String, content: JSONValue?) -> String {
@@ -439,52 +359,11 @@ nonisolated enum Hydration {
         }
         let raw = text(from: cleanContent)
         guard role == "user" else { return raw }
-        let textContent = replacing(discordNoteRE, in: strippingTurnContext(raw), with: "$1")
-        if let invocation = skillInvocationText(textContent) { return invocation }
-        let range = NSRange(textContent.startIndex..., in: textContent)
-        guard let marker = attachedContextRE.firstMatch(in: textContent, range: range),
-              let markerRange = Range(marker.range, in: textContent) else {
-            return ChatText.trimmed(replacing(contextWarningsRE, in: textContent, with: ""))
-        }
-        let visible = ChatText.trimmed(replacing(contextWarningsRE, in: String(textContent[..<markerRange.lowerBound]), with: ""))
-        let attached = String(textContent[markerRange.upperBound...])
-        var refs: [String] = []
-        for m in contextRefRE.matches(in: attached, range: NSRange(attached.startIndex..., in: attached)) {
-            if let r = Range(m.range, in: attached) {
-                let ref = String(attached[r]); if !refs.contains(ref) { refs.append(ref) }
-            }
-        }
-        let missing = refs.filter { !visible.contains($0) }
-        let joined = [missing.joined(separator: "\n"), visible].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        return joined.isEmpty ? visible : joined
+        return VisibleText.userDisplay(raw)
     }
 
     /// `skillInvocationText` (V:../shared/src/skill-scaffold.ts:46-70).
-    static func skillInvocationText(_ text: String) -> String? {
-        let prefix = "[IMPORTANT: The user has invoked the "
-        guard text.hasPrefix(prefix) else { return nil }
-        let afterPrefix = text.dropFirst(prefix.count)
-        guard afterPrefix.first == "\"", let close = afterPrefix.dropFirst().firstIndex(of: "\"") else { return nil }
-        let name = ChatText.trimmed(String(afterPrefix[afterPrefix.index(after: afterPrefix.startIndex)..<close]))
-        guard !name.isEmpty else { return nil }
-        let label = name.hasPrefix("/") ? name : "/\(name)"
-        func between(_ marker: String, _ end: String, fromEnd: Bool) -> String {
-            guard let r = fromEnd ? text.range(of: marker, options: .backwards) : text.range(of: marker) else { return "" }
-            let tail = text[r.upperBound...]
-            if let stop = tail.range(of: end) { return ChatText.trimmed(String(tail[..<stop.lowerBound])) }
-            return ChatText.trimmed(String(tail))
-        }
-        let instruction: String
-        if text.contains(" skill bundle,") {
-            instruction = between("\nUser instruction: ", "\n\n[Loaded as part of the ", fromEnd: false)
-        } else if text.contains("The full skill content is loaded below.]") {
-            instruction = between("The user has provided the following instruction alongside the skill invocation: ",
-                                  "\n\n[Runtime note:", fromEnd: true)
-        } else {
-            instruction = ""
-        }
-        return instruction.isEmpty ? label : "\(label) \(ChatText.flat(instruction))"
-    }
+    static func skillInvocationText(_ text: String) -> String? { VisibleText.skillInvocationText(text) }
 
     /// `extractImageRefs` (V:lib/embedded-images.ts:180-197): lift `@image:` lines; drop `[screenshot]` lines then.
     static func extractImageRefs(_ text: String) -> (cleaned: String, refs: [String]) {
@@ -515,9 +394,7 @@ nonisolated enum Hydration {
 
     // MARK: Timeline notices
 
-    static let noticeKinds: Set<String> = ["model_switch", "async_delegation_complete", "process_complete", "auto_continue",
-                                           "personality_switch", "failed_turn", "scheduled_wake", "loop_wakeup",
-                                           "plugin_card", "content_refused"]
+    static let noticeKinds = VisibleText.noticeKinds
     static let contentRefusedDefaultNotice = "Message withheld by safety filter"
     static let silentRunText = "Nothing to report — this run was silent"
     /// A turn Hermes picked up again after a restart; the chat draws nothing for it.
@@ -531,41 +408,10 @@ nonisolated enum Hydration {
     /// The bot's way of saying nothing: "[SILENT]", or a one-line bracketed stand-in a model writes instead after a
     /// delivery or notice ("[Notification processed; no additional user-facing response.]", "(no user-facing response)",
     /// "*[No reply needed]*").
-    static func isSilentWords(_ text: String) -> Bool {
-        var t = ChatText.trimmed(text)
-        if isSilenceMarker(t) { return true }
-        // Markdown emphasis around the brackets ("*(no reply needed)*") is still the same stand-in.
-        while t.count > 2, let first = t.first, first == "*" || first == "_", t.last == first { t = String(t.dropFirst().dropLast()) }
-        let closers: [Character: Character] = ["[": "]", "(": ")"]
-        guard t.count <= 200, let open = t.first, let close = closers[open], t.last == close else { return false }
-        let inside = t.dropFirst().dropLast()
-        guard !inside.contains(open), !inside.contains(close), !inside.contains("\n") else { return false }
-        return silentStandIn.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
-    }
+    static func isSilentWords(_ text: String) -> Bool { VisibleText.isSilentWords(text) }
 
-    /// The gateway's own silence markers, matched as it does (H:gateway/response_filters.py
-    /// `is_intentional_silence_response`): the whole reply, any case, stray punctuation at the ends ("NO_REPLY.",
-    /// "*NO_REPLY*"). The gateway keeps a bare NO_REPLY from reaching the bot that wrote in, but it stays in the
-    /// answering bot's own history (owner, 2026-11-09: "NO_REPLY" under a message From Otto).
-    private static let silenceMarkers: Set<String> = ["[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默"]
-
-    static func isSilenceMarker(_ text: String) -> Bool {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, t.count <= 64 else { return false }
-        // Square brackets stay, so a broken "[SILENT" isn't "SILENT".
-        let edge = { (c: Character) in c != "[" && c != "]" && c.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) } }
-        var core = Substring(t)
-        while let c = core.first, edge(c) { core = core.dropFirst() }
-        while let c = core.last, edge(c) { core = core.dropLast() }
-        let canon = { (s: Substring) in s.uppercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        return silenceMarkers.contains(canon(Substring(t))) || silenceMarkers.contains(canon(core))
-    }
-
-    /// Words that only ever mean "I chose to say nothing": "no additional/further … response", "no user-facing reply",
-    /// "no response needed", "nothing (further) to report". A bare "[No response from the server]" isn't one.
-    private static let silentStandIn = try! NSRegularExpression(pattern:
-        #"\b(?:no (?:additional|further) (?:\S+ ){0,2}(?:response|reply)|no (?:user[-‐‑ ]facing|visible) (?:response|reply)|no (?:response|reply) (?:is )?(?:needed|required|necessary)|nothing (?:further |more )?to (?:report|add|say))\b"#,
-        options: [.caseInsensitive])
+    /// The gateway's own silence markers (`VisibleText.isSilenceMarker`).
+    static func isSilenceMarker(_ text: String) -> Bool { VisibleText.isSilenceMarker(text) }
 
     private static func modelSwitchLabel(_ content: String) -> String {
         let t = ChatText.trimmed(content)
@@ -1046,8 +892,7 @@ nonisolated private struct Folder {
                                                   rawContent: content, metadata: metadata)
             var rawDisplay: String? = shown
             if kind == "hidden" { rawDisplay = nil }
-            else if role == "user", ChatText.trimmed(shown).range(of: #"^\[Background process \S+ heartbeat #\d+ "#,
-                                                                  options: .regularExpression) != nil { rawDisplay = nil }
+            else if role == "user", VisibleText.isHeartbeat(shown) { rawDisplay = nil }
             let isNotice = kind.map { Hydration.noticeKinds.contains($0) } ?? false
             let displayRole: ChatMessage.Role
             if isNotice || (role == "assistant" && kind != "hidden" && Hydration.isSilentRun(content)) { displayRole = .system }

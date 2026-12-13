@@ -99,12 +99,16 @@ struct AskBotIntent: AppIntent {
     /// [quick-actions] The send itself, as the Share extension makes it (`ShareSender`, `AskRoster`'s Bot Chat): this
     /// intent's road, and a Quick Actions Send a Message tile's with Open the Chat off (I22, no wait). A failure is in a
     /// shortcut's words (`AskBotError`).
+    ///
+    /// `origin` is the device the person wrote it on ([1158]): the Apple Watch relay passes it; the shortcut and Quick
+    /// Actions callers leave it nil, as before (no "Sent from HQ" note).
     static func send(profile: String, name: String, message: String, attachments: [ShareAttachment] = [],
-                     wait: Bool) async throws -> (target: ShareBot, result: ShareResult) {
+                     wait: Bool, origin: MessageOrigin? = nil) async throws -> (target: ShareBot, result: ShareResult) {
         let roster = AskRoster.read()
         guard let target = roster?.bots.first(where: { $0.profile == profile }) else { throw AskBotError.words(.noRoster, bot: name) }
         let request = ShareRequest(bot: target, message: message, attachments: attachments,
-                                   limit: roster?.limitBytes ?? ShareRules.defaultLimitBytes, replyWait: wait ? Self.replyWait : 0)
+                                   limit: roster?.limitBytes ?? ShareRules.defaultLimitBytes, replyWait: wait ? Self.replyWait : 0,
+                                   origin: origin)
         let sent = await Result.of { try await ShareSender().send(request, roster: roster) }
         switch sent {
         case .success(let result):

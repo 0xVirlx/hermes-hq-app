@@ -58,11 +58,8 @@ nonisolated enum BotList {
 
     /// Pinned first, then most recent activity first; ties keep the roster's order (`HB/roster-pane-derivation.ts`).
     static func sorted(_ bots: [Bot]) -> [Bot] {
-        bots.enumerated().sorted { a, b in
-            if a.element.pinned != b.element.pinned { return a.element.pinned }
-            let ta = a.element.lastActive?.timeIntervalSince1970 ?? 0, tb = b.element.lastActive?.timeIntervalSince1970 ?? 0
-            return ta != tb ? ta > tb : a.offset < b.offset
-        }.map(\.element)
+        // [watch] The rule is shared with the watch's order (`WatchBotOrder`).
+        WatchBotOrder.recencySorted(bots, pinned: \.pinned, time: { $0.lastActive?.timeIntervalSince1970 ?? 0 })
     }
 
     /// The sections in display order. Empty sections are left out; Hidden is always last.

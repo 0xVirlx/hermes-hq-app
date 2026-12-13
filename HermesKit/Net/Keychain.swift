@@ -21,6 +21,10 @@ nonisolated struct AccountVault: Sendable {
         self.service = service; self.account = account; self.signedOutKey = signedOutKey
     }
 
+    /// [watch] Posted after every write of a vault's item (a sign-in, a switch, a renewed cookie or token, a removal),
+    /// on the writer's thread.
+    static let didChange = Notification.Name("AccountVault.didChange")
+
     /// One lane for every vault (re-entrant, so a rule may call another rule inside it).
     private static let lane = NSRecursiveLock()
     private func serialized<T, E: Error>(_ work: () throws(E) -> T) throws(E) -> T {
@@ -226,6 +230,7 @@ nonisolated struct AccountVault: Sendable {
                 _ = SecItemDelete(baseQuery(group: legacy) as CFDictionary)
             }
             markSignedOut(false)
+            NotificationCenter.default.post(name: Self.didChange, object: nil)   // [watch]
         }
     }
 
@@ -326,6 +331,7 @@ nonisolated struct AccountVault: Sendable {
     /// whoever is current" at the next launch, and after this write that is another gateway (a switch, or a renewal
     /// written while the next one became current).
     private func store(_ list: SavedAccounts) throws(GatewayFailure) {
+        defer { NotificationCenter.default.post(name: Self.didChange, object: nil) }   // [watch] WatchSync re-reads
         if list.accounts.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
             if let legacy = KeychainGroups.legacyAppGroup(migratingTo: .share) {

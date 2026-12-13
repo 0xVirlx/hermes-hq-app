@@ -1,0 +1,372 @@
+// [watch] The iPhone's side of the Apple Watch app (#1149): it hands the watch every saved Hermes gateway (address,
+// name, session cookies or a Nous access token, a Cloudflare Access pair, whether it needs this iPhone's SSH tunnel),
+// which one is current and each gateway's bots with their Bot Chats (the current one's from its live Bots list, the
+// others' from the roster each last left on disk), through WatchConnectivity's application context; each bot's face
+// follows as a small PNG file when it changes. Sent again when the saved gateways change (a
+// sign-in, a switch, a renewed cookie or token: `AccountVault.didChange`) and when the Bots list does. Only while a
+// paired watch has the app. The Nous refresh token never leaves the phone: it is single-use, so the watch gets only the
+// access token and the phone sends a new one after it renews. Nothing secret is logged.
+//
+// The handoff also carries the iPhone's dictation setting (`WatchDictationSource.phone`, from Settings › Voice: Live
+// Words and Words From), sent again when it changes.
+//
+// It also sends a message for the watch (`WatchRelayMessage`): a watch app can't open the gateway's WebSocket (TN3135)
+// and the gateway takes prompts no other way, so the phone sends it as the Ask Bot shortcut does.
+//
+// The bot menu on the watch: the handoff carries the models starred here (`ModelPrefs.favorites`, named and with their
+// thinking levels from the cached catalog), sent again when the stars or the catalog change; and the phone reads or
+// changes a Bot Chat's model and thinking level for the watch (`WatchRelaySettings`) the way the chat's model menu
+// does, on its own socket (`ShareSender.chatSettings`).
+
+import Foundation
+import WatchConnectivity
+
+@MainActor final class WatchSync: NSObject {
+    static let shared = WatchSync()
+
+    private var roster: WatchSyncRoster?
+    private var lastSent: Data?
+    /// Face keys already handed to the watch, by gateway and profile.
+    private var sentFaces: [String: String] = [:]
+    /// The other gateways' saved rosters (`WatchParkedRosters`).
+    private let parkedRosters = WatchParkedRosters()
+    private var pending: Task<Void, Never>?
+    private var observer: NSObjectProtocol?
+    private var defaultsObserver: NSObjectProtocol?
+    private var modelObservers: [NSObjectProtocol] = []
+    private var lastDictation: WatchDictationSource?
+    private var started = false
+
+    func start() {
+        guard !started, WCSession.isSupported() else { return }
+        started = true
+        WCSession.default.delegate = self
+        WCSession.default.activate()
+        // No queue: the vault posts inside its lock, so the observer only hands the work to the main actor and returns.
+        observer = NotificationCenter.default.addObserver(forName: AccountVault.didChange, object: nil, queue: nil) { _ in
+            Task { @MainActor in WatchSync.shared.schedule() }
+        }
+        // Settings › Voice writes Live Words and Words From to the defaults; only a change of the result is sent.
+        lastDictation = Self.dictation
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
+            Task { @MainActor in WatchSync.shared.dictationMaybeChanged() }
+        }
+        // The bot menu's models: a star added or removed, or a catalog read that names them or their levels.
+        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore, AllGatewaysMode.didChange, GatewayGroupPrefs.didChange].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                Task { @MainActor in WatchSync.shared.schedule() }
+            }
+        }
+    }
+
+    /// The iPhone's dictation setting as the watch uses it.
+    static var dictation: WatchDictationSource {
+        WatchDictationSource.phone(liveWordsOn: LiveWords.isOn, wordsFromDevice: LiveWords.source == .device)
+    }
+
+    private func dictationMaybeChanged() {
+        let now = Self.dictation
+        guard now != lastDictation else { return }
+        lastDictation = now
+        schedule()
+    }
+
+    /// The Bots list changed for the current gateway (`StoredAccount.key`).
+    /// `manual`: the person's Sort By › Manual for it (`BotStore.rowsManual`), else Recent Activity.
+    func rosterChanged(bots: [Bot], account: String, manual: Bool = false) {
+        let next = WatchSyncRoster(account: account, bots: bots, manual: manual)
+        // Called on every change of the Bots list: only what the watch lists (order, unread, pins, times, sort) is news.
+        guard roster?.account != next.account || roster?.manual != next.manual || roster?.rows != next.rows else { return }
+        roster = next
+        schedule()
+    }
+
+    /// Signed out or switched: the old gateway's bots stop being sent.
+    func rosterCleared() {
+        roster = nil
+        schedule()
+    }
+
+    /// Changes come in bursts (a renewal writes the Keychain, then the roster follows): sent once it is quiet.
+    func schedule() {
+        guard started else { return }
+        pending?.cancel()
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.send()
+        }
+    }
+
+    private var watchReady: Bool {
+        let session = WCSession.default
+        return session.activationState == .activated && session.isPaired && session.isWatchAppInstalled
+    }
+
+    private func send() {
+        guard watchReady else { return }
+        let saved = try? AccountVault.app.load()
+        let parkedBots = saved.map { parkedRosters.bots(for: $0) } ?? [:]
+        let parked = parkedBots.mapValues { WatchParkedRoster.rows(bots: $0) }
+        let parkedManual = parkedRosters.manualGateways
+        let models = saved.map { Self.favoriteModels(for: $0) } ?? [:]
+        let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked,
+                                   parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order)
+        guard let data = try? handoff.encoded() else { return }
+        if data != lastSent {
+            do {
+                try WCSession.default.updateApplicationContext([WatchHandoff.contextKey: data])
+                lastSent = data
+                AppLog.note("watch", "handed \(handoff.accounts.count) gateway(s) to the watch")
+            } catch {
+                AppLog.note("watch", "handoff not sent (\((error as NSError).code))")
+            }
+        }
+        let usable = Set(handoff.accounts.filter { !$0.overSSH }.map(\.id))
+        sendFaces(current: handoff.current, parked: parkedBots.filter { usable.contains($0.key) })
+    }
+
+    /// The faces the watch doesn't have yet, drawn off the main thread: the current gateway's bots (with the photos
+    /// they wear) and the other gateways' saved bots (their heads; a photo is kept per bot name for the current
+    /// gateway only). File metadata: `gateway` is whose; `face` for the current gateway, `gatewayFace` for the others,
+    /// so a watch that predates the gateway list files only the current gateway's faces.
+    private func sendFaces(current: String?, parked: [String: [Bot]]) {
+        struct Due { let gateway: String; let bot: Bot; let photo: URL?; let isCurrent: Bool; let live: Bool }
+        var due: [Due] = []
+        if let roster {
+            for bot in roster.bots where !bot.hidden && sentFaces[roster.account + "|" + bot.id] != faceKey(bot, photo: true) {
+                due.append(Due(gateway: roster.account, bot: bot, photo: ShareRosterWriter.photo(for: bot)?.url, isCurrent: roster.account == current, live: true))
+            }
+        }
+        for (gateway, bots) in parked where gateway != roster?.account {
+            for bot in bots.filter({ !$0.hidden }).prefix(WatchParkedRoster.maxBots)
+            where sentFaces[gateway + "|" + bot.id] != faceKey(bot, photo: false) {
+                due.append(Due(gateway: gateway, bot: bot, photo: nil, isCurrent: gateway == current, live: false))
+            }
+        }
+        guard !due.isEmpty else { return }
+        for item in due { sentFaces[item.gateway + "|" + item.bot.id] = faceKey(item.bot, photo: item.live) }
+        Task.detached(priority: .utility) {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WatchFaces", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for item in due {
+                let png = item.photo.flatMap { ShareRosterWriter.photoPNG(at: $0) } ?? ShareRosterWriter.face(for: item.bot)
+                guard let png else { continue }
+                let file = folder.appendingPathComponent(UUID().uuidString + ".png")
+                guard (try? png.write(to: file)) != nil else { continue }
+                let metadata = [item.isCurrent ? "face" : "gatewayFace": item.bot.id, "gateway": item.gateway]
+                await MainActor.run { _ = WCSession.default.transferFile(file, metadata: metadata) }
+            }
+        }
+    }
+
+    /// Changes exactly when the face would: its head (`ShareRosterRows.imageKey`) or the photo it wears.
+    private func faceKey(_ bot: Bot, photo: Bool) -> String {
+        ShareRosterRows.imageKey(head: bot.head, profile: bot.id) + "|" + (photo ? ShareRosterWriter.photo(for: bot)?.fingerprint ?? "" : "")
+    }
+
+    /// The models starred for a gateway (`GatewayAccount.id`), named as the iPhone's menus name them and with the
+    /// thinking levels its cached catalog lists (none cached: the whole scale, as the chat's menu assumes).
+    static func favoriteModels(account: String) -> [WatchModelChoice] {
+        let keys = ModelPrefs(accountId: account).favorites
+        guard !keys.isEmpty else { return [] }
+        let rows = ModelCatalogCache.shared.rawProviders(account: account)
+        return keys.compactMap { key in
+            guard let split = key.range(of: "::") else { return nil }
+            let provider = String(key[..<split.lowerBound]), id = String(key[split.upperBound...])
+            guard !provider.isEmpty, !id.isEmpty else { return nil }
+            let row = rows.first { $0.matches(provider) }
+            return watchChoice(ModelOptions.describe(id: id, provider: provider, row: row), caps: row?.capabilities[id])
+        }
+    }
+
+    /// A starred model as the watch offers it, with its levels as the chat's menu reads them (`ModelMenuModel`).
+    nonisolated static func watchChoice(_ choice: ModelChoice, caps: ModelCapabilities?) -> WatchModelChoice {
+        WatchModelChoice(id: choice.id, name: choice.name, provider: choice.provider, providerName: choice.providerName,
+                         efforts: caps?.reasoning == false ? [] : caps?.supportedReasoningEfforts,
+                         canTurnOff: caps?.canDisableReasoning != false)
+    }
+
+    /// The models starred for each Hermes gateway of `saved` (by `StoredAccount.key`): every gateway's own stars, so the
+    /// bot menu works on whichever gateway the watch is looking at (a change still goes through the iPhone, which does
+    /// it on its current gateway only). Reading them is a preferences read and a cached catalog, no network.
+    static func favoriteModels(for saved: SavedAccounts) -> [String: [WatchModelChoice]] {
+        var result: [String: [WatchModelChoice]] = [:]
+        for stored in saved.accounts where stored.resolvedEngine == .hermes && stored.ssh == nil {
+            if let account = stored.gatewayAccount { result[stored.key] = favoriteModels(account: account.id) }
+        }
+        return result
+    }
+
+    /// The most the application context carries. It is a property list the system keeps small; a handoff over this
+    /// loses the other gateways' bots (largest first) before anything else, and the watch then says to open them on
+    /// the iPhone. Not measured against the system's own limit on a device.
+    nonisolated static let contextBudget = 100_000
+
+    /// What the watch gets: Hermes gateways only (an OpenClaw gateway speaks another protocol); bots for the current
+    /// gateway (its live Bots list, else its saved one) and for each other gateway that has a saved roster (`parked`, by
+    /// `StoredAccount.key`; `WatchParkedRoster`); one without says so (`rosterKnown` false). `models` are the starred
+    /// models of each gateway (by `StoredAccount.key`); a gateway missing from it sends none (nil).
+    nonisolated static func handoff(saved: SavedAccounts?, roster: WatchSyncRoster?,
+                                    dictation: WatchDictationSource? = nil,
+                                    models: [String: [WatchModelChoice]] = [:],
+                                    parked: [String: [WatchRosterBot]] = [:],
+                                    parkedManual: Set<String> = [],
+                                    allGateways: Bool? = nil, gatewayOrder: [String]? = nil) -> WatchHandoff {
+        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder) }
+        let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
+            guard (stored.engine ?? .hermes) == .hermes else { return nil }
+            let key = stored.key
+            let label = URL(string: stored.url).map { GatewayNaming.title(url: $0, label: stored.label) } ?? stored.url
+            return WatchAccount(
+                id: key, label: label, url: stored.url,
+                cookies: stored.nous == nil ? (stored.cookies ?? []).map {
+                    WatchCookie(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path, expires: $0.expires, secure: $0.secure)
+                } : [],
+                bearer: stored.nous?.accessToken, bearerExpiresAt: stored.nous?.expiresAt,
+                access: stored.access, overSSH: stored.ssh != nil,
+                bots: roster?.account == key ? roster?.rows ?? [] : parked[key] ?? [],
+                models: models[key],
+                rosterKnown: stored.ssh == nil && (roster?.account == key || parked[key] != nil),
+                sort: Self.sort(roster?.account == key ? roster?.manual == true : parkedManual.contains(key),
+                                known: stored.ssh == nil && (roster?.account == key || parked[key] != nil)))
+        }
+        let current = accounts.contains { $0.id == saved.current } ? saved.current : nil
+        // The iPhone's group order names gateways by `GatewayAccount.id`; the watch knows them by `StoredAccount.key`.
+        let keyByGateway = Dictionary(saved.accounts.compactMap { stored in stored.gatewayAccount.map { ($0.id, stored.key) } },
+                                      uniquingKeysWith: { first, _ in first })
+        return fit(WatchHandoff(current: current, accounts: accounts, dictation: dictation,
+                                allGateways: allGateways, gatewayOrder: gatewayOrder.map { $0.compactMap { keyByGateway[$0] } }))
+    }
+
+    /// The Sort By the watch is told for a gateway whose roster the iPhone has (nil for one it hasn't: nothing to order).
+    nonisolated static func sort(_ manual: Bool, known: Bool) -> String? {
+        known ? (manual ? WatchSortMode.manual : WatchSortMode.recent).rawValue : nil
+    }
+
+    /// Keeps the handoff inside `contextBudget`: the other gateways' rosters go first, the biggest one first.
+    nonisolated static func fit(_ handoff: WatchHandoff, budget: Int = contextBudget) -> WatchHandoff {
+        var handoff = handoff
+        while ((try? handoff.encoded().count) ?? 0) > budget,
+              let index = handoff.accounts.indices.filter({ handoff.accounts[$0].id != handoff.current && !handoff.accounts[$0].bots.isEmpty })
+                  .max(by: { handoff.accounts[$0].bots.count < handoff.accounts[$1].bots.count }) {
+            handoff.accounts[index].bots = []
+            handoff.accounts[index].rosterKnown = false
+        }
+        return handoff
+    }
+}
+
+/// The current gateway's bots as the watch lists them: the Bots list's order, no hidden bots.
+nonisolated struct WatchSyncRoster: Sendable {
+    let account: String
+    let bots: [Bot]
+    /// Filter › Sort By › Manual is on for this gateway (else Recent Activity).
+    var manual = false
+
+    var rows: [WatchRosterBot] {
+        bots.filter { !$0.hidden }.map {
+            WatchRosterBot(profile: $0.id, name: $0.name, session: $0.canonicalSessionId, unread: $0.unread,
+                           faceKey: ShareRosterRows.imageKey(head: $0.head, profile: $0.id),
+                           pinned: $0.pinned, lastActive: $0.lastActive?.timeIntervalSince1970.rounded())
+        }
+    }
+}
+
+extension WatchSync: WCSessionDelegate {
+    nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        Task { @MainActor in WatchSync.shared.schedule() }
+    }
+    nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
+    /// A different watch was paired: activate again for it, and hand it everything afresh.
+    nonisolated func sessionDidDeactivate(_ session: WCSession) {
+        session.activate()
+        Task { @MainActor in
+            WatchSync.shared.lastSent = nil
+            WatchSync.shared.sentFaces = [:]
+            WatchSync.shared.schedule()
+        }
+    }
+    nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
+        let installed = session.isWatchAppInstalled
+        Task { @MainActor in
+            if !installed { WatchSync.shared.lastSent = nil; WatchSync.shared.sentFaces = [:] }
+            WatchSync.shared.schedule()
+        }
+    }
+
+    /// The watch asks to send a message to a bot's Bot Chat; the answer says whether it went.
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                             replyHandler: @escaping ([String: Any]) -> Void) {
+        if let settings = WatchRelaySettings(message) { return Self.relaySettings(settings, reply: UncheckedReply(replyHandler)) }
+        guard let relay = WatchRelayMessage(message) else { replyHandler(WatchRelayMessage.reply(error: "Not sent.")); return }
+        let reply = UncheckedReply(replyHandler)
+        Task { @MainActor in
+            // The iPhone sends on its own current gateway only; the watch may be looking at another one.
+            if let gateway = relay.gateway, let current = (try? AccountVault.app.load())?.current, gateway != current {
+                reply.call(WatchRelayMessage.reply(error: WatchRelayMessage.otherGateway))
+                return
+            }
+            do {
+                _ = try await AskBotIntent.send(profile: relay.profile, name: relay.name, message: relay.text, wait: false,
+                                                 origin: relay.origin)
+                reply.call(WatchRelayMessage.reply(error: nil))
+            } catch {
+                AppLog.note("watch", "relay not sent")
+                reply.call(WatchRelayMessage.reply(error: "Not sent. Open Hermes HQ on your iPhone and try again."))
+            }
+        }
+    }
+}
+
+/// WatchConnectivity's reply handler isn't marked Sendable; it is called once, from the main actor.
+nonisolated private struct UncheckedReply: @unchecked Sendable {
+    let handler: ([String: Any]) -> Void
+    init(_ handler: @escaping ([String: Any]) -> Void) { self.handler = handler }
+    func call(_ value: [String: Any]) { handler(value) }
+}
+
+extension WatchRelayMessage {
+    /// [1158] Where the message was written. `MessageOrigin` cleans the name and drops a generic one ("Apple Watch").
+    var origin: MessageOrigin { MessageOrigin(kind: .watch, name: deviceName) }
+}
+
+extension WatchSync {
+    /// The watch's bot menu reads or changes a Bot Chat's model and thinking level: done here as the chat's model menu
+    /// does it (`ShareSender.chatSettings`), answered with what the chat has afterwards.
+    nonisolated fileprivate static func relaySettings(_ settings: WatchRelaySettings, reply: UncheckedReply) {
+        Task { @MainActor in
+            // As for a message: the iPhone changes a chat on its own current gateway only; the watch may be on another.
+            if let gateway = settings.gateway, let current = (try? AccountVault.app.load())?.current, gateway != current {
+                reply.call(WatchRelayMessage.reply(error: WatchRelayMessage.otherGatewaySettings))
+                return
+            }
+            guard let roster = AskRoster.read(), let bot = roster.bots.first(where: { $0.profile == settings.profile }) else {
+                reply.call(WatchRelayMessage.reply(error: "Open Hermes HQ on your iPhone so \(settings.name) appears, then try again."))
+                return
+            }
+            do {
+                let state = try await ShareSender().chatSettings(bot: bot, model: settings.model, provider: settings.provider,
+                                                                 reasoning: settings.reasoning, roster: roster)
+                AppLog.note("watch", settings.reads ? "chat settings read" : "chat settings changed")
+                reply.call(WatchRelaySettings.reply(model: state.model, provider: state.provider, reasoning: state.reasoning))
+            } catch let failure as ShareFailure {
+                AppLog.note("watch", "chat settings not changed (\(failure.name))")
+                reply.call(WatchRelayMessage.reply(error: Self.words(failure)))
+            } catch {
+                reply.call(WatchRelayMessage.reply(error: "Not changed. Open Hermes HQ on your iPhone and try again."))
+            }
+        }
+    }
+
+    /// A share's failure as the watch says it: the gateway's own words, or the app's.
+    nonisolated static func words(_ failure: ShareFailure) -> String {
+        switch failure {
+        case .refused(let words) where !words.isEmpty: words
+        case .tailscaleOff: failure.message
+        case .noChat: "Open this bot in Hermes HQ on your iPhone once, then try again."
+        case .timedOut: "Your gateway took too long. Try again."
+        default: "Not changed. Open Hermes HQ on your iPhone and try again."
+        }
+    }
+}

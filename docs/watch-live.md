@@ -1,0 +1,297 @@
+# Apple Watch: live data (phase two)
+
+The watch app (`HermesWatch`, #1149) reads the gateway the iPhone is using. It never signs in: the iPhone hands
+it the saved gateways, and the watch calls the gateway over HTTP itself.
+
+## What the iPhone sends
+
+`WatchSync` (App/Watch/WatchSync.swift) puts a `WatchHandoff` (HermesKit/Watch/WatchAccounts.swift) in
+WatchConnectivity's application context, only while a paired watch has the app (`isPaired`, `isWatchAppInstalled`):
+
+- every saved Hermes gateway (OpenClaw gateways are left out): its id (`StoredAccount.key`), its name as Settings shows
+  it, its address, its session cookies, a Nous **access** token and its expiry, a Cloudflare Access pair, and whether
+  it is reached through the iPhone's SSH tunnel;
+- which gateway is current (the watch starts on it and follows it when it changes);
+- the starred models (`models`) of every gateway, each gateway's own;
+- the iPhone's All Gateways Together switch and its group order (`allGateways`, `gatewayOrder`; the watch's own switch defaults to it);
+- the bots of **every** gateway, in Bots list order, without hidden bots: profile, name, the stored id of its Bot Chat,
+  the unread dot, and `rosterKnown`. The current gateway sends its live Bots list. The others send the roster the Bots
+  list last saved to disk for that gateway (`RosterDisk` files, read by `WatchParkedRoster`, laid out by the same
+  `RosterBuilder`); the iPhone never connects to a gateway just for the watch. A gateway never opened on the iPhone has
+  no roster and is sent with `rosterKnown: false`. An older iPhone sends bots for the current gateway only
+  (`rosterKnown` nil), and the watch copes with that;
+- how each gateway's list is sorted (`sort`: `recent` or `manual`, the person's Bots › Filter › Sort By for that gateway) and,
+  for each bot, `pinned` and `lastActive` (seconds). The bots are already in the iPhone's list order; see **Order of the
+  bots** below. An older iPhone sends none of these and the watch leaves the order as it is;
+- the iPhone's dictation setting (`dictation`: `hermes` or `device`), worked out the way the iPhone's own dictation
+  picks who hears the words (`DictationController.canListenLocally`): `device` only with Settings › Voice › Live Words
+  on and Words From set to this device, otherwise `hermes` (Words From Hermes, or Live Words off, when the recording
+  goes to Hermes). Sent again when it changes (`UserDefaults.didChangeNotification`, compared with the last value).
+
+The Nous refresh token never leaves the iPhone. The Portal rotates it on every use and treats a replayed one as theft,
+so a watch that renewed it would sign the iPhone out. When the access token runs out, the watch shows "Sign-in expired
+· Open Hermes HQ on your iPhone to refresh." and waits for the next handoff.
+
+It is sent again, a second after things go quiet, whenever the sign-in's Keychain item is written
+(`AccountVault.didChange`: a sign-in, a switch, a renewed cookie or token, a removal) and whenever the Bots list
+changes (`shareRosterChanged`, `shareLeaving`). Each bot's face follows as a 120 px PNG (`transferFile`, metadata
+`face` = profile) when its head or photo changes. Nothing secret is logged.
+
+The watch stores the handoff in its own Keychain item (`WatchVault`, service `ai.hermes.hqnative.watch.handoff`,
+`kSecAttrAccessibleAfterFirstUnlock`) and the faces in its Application Support folder.
+
+## What the watch reads (HTTP only)
+
+A normal watch app can't open a WebSocket on a real watch (Apple TN3135: `URLSessionWebSocketTask` is low-level
+networking there; the simulator allows it, so it can't prove this). Requests carry the bearer token (Nous) or the
+cookies, plus the Cloudflare Access headers, go only to the gateway's own host and port, and follow no redirect.
+
+| Need | Request (hermes-agent v0.23.1) | Notes |
+| --- | --- | --- |
+| Session still good | `GET /api/auth/me` | On start and on Try Again |
+| Bots | none: the iPhone's roster | REST `GET /api/profiles` has no Bot Chat id and no `has_avatar` (`hermes_cli/web_routers/profiles.py`); the roster with `canonical_session` is RPC `profiles.list` only |
+| Faces | none: the iPhone's PNGs | Avatars are RPC `profiles.get_asset` only; no HTTP route |
+| A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages` (`limit`, `offset`, `order=latest` → `db.get_messages(latest=True, offset=…)`; there is no `before` cursor); offset counts stored rows from the newest, so the watch moves it by the rows that arrived since (`WatchHistory.takeLatest`); newest 30 first, 30 older per scroll to the top, at most 200 kept; resolves the compression tip. The Bot Chat is hidden, so `GET /api/sessions` never lists it |
+| Is a turn running | `GET /api/plugins/hermes-hq-push/serve/working`, `/sessions/working` | Optional (Hermes HQ plugin); without them a reply is done once it stays the same for two reads |
+
+The watch shows the same bubbles as the iPhone's chat for the same history: `VisibleText.lines` (HermesKit/Chat/VisibleText.swift) holds the rules the iPhone's `Hydration`, `TimelineNotes`, `CronDeliveries`, `AskCards`, `DraftCards` and `MessageAlertCards` use, so there is one copy. Tool rows, silent replies (`[SILENT]`, `NO_REPLY`, bracketed stand-ins), notes, cards, cron runs that ask nothing, bot deliveries, hidden rows and the scaffolding Hermes writes around a message are left out; answers to cards show their words. Hidden rows still count toward the offset (it counts stored rows); a newest page with fewer than 10 bubbles reads further back (up to 6 pages).
+
+## Sending, replies, approvals
+
+The dashboard gateway takes prompts only over its WebSocket (`prompt.submit` on `/api/ws`); `POST
+/api/sessions/{id}/chat/stream` (SSE) exists only in the separate API server (`gateway/platforms/api_server.py`, its
+own port and key), not on the gateway the iPhone signs in to. So:
+
+- **Send**: the watch asks the iPhone (`WatchRelayMessage` through `WCSession.sendMessage`; it wakes the iPhone app in
+  the background) and the iPhone sends it the way the Ask Bot shortcut does (`AskBotIntent.send`). With the iPhone out
+  of reach the chat shows "Not sent. Keep your iPhone nearby and try again."
+- **Where it was written** (#1158): typed and dictated messages both end in `WatchStore.send`, so both take this road.
+  The watch adds `WKInterfaceDevice.current().name` to the relay message as the optional `deviceName` (an older iPhone
+  ignores the key; an older watch leaves it out). The iPhone passes `MessageOrigin(kind: .watch, name:)` to
+  `AskBotIntent.send(origin:)`, and `ShareSender` adds the model-only note to `api_text`, for example
+  `Hello\n\n[Sent from HQ on Apple Watch “Demo watch”]`. The name is cleaned like any device name, and a generic one
+  ("Apple Watch") is dropped, leaving `[Sent from HQ on Apple Watch]`. The Ask Bot shortcut and Quick Actions send no
+  origin, as before. The chat shows the typed text only; the note reaches the model alone.
+- **Reply**: the watch reads the chat every 1.5 s (`WatchReplyWatch`): "Working…" until the bot's answer after the
+  message is in and no turn runs; a haptic when it ends. The answer appears whole, not word by word.
+- **Approvals**: requests reach clients over the WebSocket only, and the HTTP answer route
+  (`POST /api/plugins/hermes-hq-push/approvals/{id}`) needs the action token that comes in a push. The live watch
+  shows no approval cards yet; the demo keeps its card and sheet.
+- **Questions** (the bot's `clarify`): the watch has the card, sheet and inline views (`WatchQuestion`, `WatchApp/WatchQuestionViews.swift`,
+  `WatchInlineViews.swift`), but a live gateway sends a question and takes its answer only over the WebSocket, which a
+  watch app can't open. So `LiveWatchConversationSource` has no questions and `answer(_:toQuestion:in:)` returns false.
+  TODO: they will arrive through the Hermes HQ plugin (like the push approvals' action token); until then only the demo
+  (`-WatchDemoScreen question`) shows them.
+
+## Gateway list on the watch
+
+With more than one gateway, the name on the clock's row (top leading, the gear is top trailing) has a small grey arrow on its left. Tapping the
+name opens a compact list of the iPhone's gateways, the one in use ticked. An SSH gateway is grey and says "Not available
+on Apple Watch"; a tailnet address says "iPhone nearby" (a hint, nothing is checked). One gateway: no arrow, no list.
+Picking one shows that gateway's bots and uses its own session (`WatchStore.selectGateway`): running replies stop, chat
+memory and chat states are cleared, and errors (unreachable, sign-in expired, no roster) are the chosen gateway's.
+Messages the watch relays through the iPhone carry the gateway id; the iPhone sends only for its own current gateway.
+
+The pick is the watch's own and is kept in its defaults (`WatchGatewayChoice`) until the iPhone's current gateway
+changes; then the watch follows the iPhone. The last real change wins; the same handoff sent again is not a change, and
+a pick made before the iPhone ever named a current gateway survives its first word. A gateway the iPhone removed falls
+back to its current one. No saved roster: "No bots yet · Open this gateway once on your iPhone."
+
+### All Gateways Together (v4)
+
+The iPhone has the same mode (Settings › Gateways › Show All Gateways Together, and an "All Gateways" row at the top of
+its gateway menu, `AllGatewaysMode`): its Bots list then shows every Hermes gateway's bots in groups, in the order
+the person gave them (`GatewayGroupPrefs.order`, else the saved order; picking a gateway in the menu leaves the mode).
+The watch does the same with the rosters it already has:
+
+- The handoff carries the iPhone's switch (`allGateways`) and its group order (`gatewayOrder`, renamed from
+  `GatewayAccount.id` to `StoredAccount.key` by `WatchSync.handoff`; a gateway it doesn't name follows in saved order).
+  `WatchSync` sends again when either changes. An older iPhone sends neither: the mode stays off.
+- The watch's own switch is **All Gateways** in Settings (shown only with two gateways the watch can use; SSH ones don't
+  count). Its default is the iPhone's value, off if the iPhone never said. It follows the dictation rule
+  (`WatchAllGatewaysChoice`, in the watch's defaults): the watch's flip stays until the iPhone's switch changes again,
+  and the same value sent again with every handoff is not a change.
+- On: the carousel lists every usable gateway's bots, gateways in the iPhone's order, bots in each roster's order
+  (`WatchAllGateways.bots`). A bot's row id is `<gateway>␟<profile>` (two gateways can have an `atlas`); its chat id is
+  still the profile. The centred bot shows its gateway's name in 10 pt grey under its own. A gateway without a saved
+  roster adds nothing. The clock's row says "All"; the arrow and list stay, with **All Gateways** as the first row,
+  ticked in the mode and then no single gateway is. **Picking a gateway in the list ends the mode** (as on the iPhone);
+  picking All Gateways turns it on. The Settings switch does the same.
+- Opening a bot of another gateway makes that gateway the one the live source reads (`WatchStore.focus`, the same
+  switch as picking it in the list: running replies stop, chat memory is cleared) while the mode stays on. A gateway the
+  watch can't read from (signed out, SSH) doesn't blank the carousel: another one is read.
+- A send for a gateway that is not the iPhone's current one is still refused by the iPhone. The watch shows its
+  answer in a small glass note in the chat with the gateway's name: "Not sent. Switch to Studio on your iPhone first."
+  A model or thinking change says the same in the bot menu.
+- DEBUG: `-WatchDemoScreen allGateways` (and `settings`, which now runs on the three demo gateways so the switch shows).
+
+## Order of the bots (v5)
+
+The carousel, in one gateway and in All Gateways Together, lists the bots as the iPhone's Bots list does for the person's
+Filter › Sort By (`BotSortOrder`), which the iPhone keeps **per gateway**:
+
+- **Recent Activity** (default): pinned first (tiles in the order they were dragged to), then the newest message first, ties
+  in roster order. `BotRoster`/`RosterBuilder` give it; `BotList.sorted` and the watch use the same comparison
+  (`WatchBotOrder.recencySorted`). Activity is `Bot.lastActive` (the Bot Chat's last message time), pins are `Bot.pinned`.
+- **Manual**: the saved order (`BotDeviceState.rowOrder`, profile names). `BotStore.rowsManual` is true while it exists.
+  The watch never moves a bot.
+- The current gateway sends its live list (`BotStore.bots`); another gateway sends what its saved cache lays out
+  (`WatchParkedRoster`, `rowOrder` read from `botstate-<key>.json`). Sort, pins and times are sent again when they change
+  (`AppModel.botsChanged` → `WatchSync.rosterChanged`, which skips a change the watch has no use for).
+- All Gateways Together: gateways stay in groups in the iPhone's group order, each group in its own gateway's sort, as on
+  the iPhone.
+- Sections: the order sent is the iPhone's list order as it is (pins, then sections), so with Group By › Sections the
+  watch keeps it until it has news of its own.
+
+**Live changes on the watch.** The watch itself learns of activity when it sends a message or reads the answer
+(`WatchStore.noteActivity`). In Recent Activity such a bot moves ahead of the other unpinned bots, but only if that time is
+newer than the iPhone's `lastActive` (a watch clock that runs behind moves nothing); the next handoff replaces it with the
+iPhone's own order. Manual and an iPhone that sends no sort ignore it. **What I chose for when it moves**
+(`WatchStore.reconcileOrder`): never while a finger or fling is on the carousel, and never while a chat is open. The list
+is covered then; the change is held and applied (1) when the carousel comes to rest (`carouselMoving(false)`), or (2) as
+the chat gives way to the list, before the carousel is put back on the opened bot (`willReturnToList`). When it is applied
+with the carousel standing, the view scrolls back to the bot in the middle by id (`HermesWatchApp`'s `store.bots` change),
+so the bot in the middle stays in the middle even if its row moved. Not checked on a real watch or in the simulator's
+UI: the unit tests (`WatchBotOrderTests`) cover the order and the holding, not the scroll.
+
+## Screens
+
+| Gateway state | Watch |
+| --- | --- |
+| No handoff, or no gateways | "Add a gateway on iPhone" |
+| Current gateway uses SSH | the SSH sentence |
+| No cookie and no token, Hermes refused the session (401/403 with Hermes's JSON), or the Nous token expired | "Sign-in expired" · "Open Hermes HQ on your iPhone to refresh." |
+| The chosen gateway has no saved roster on the iPhone | "No bots yet" · "Open this gateway once on your iPhone." |
+| No answer, a proxy's or Cloudflare's refusal, a redirect, 502–504 | "Can't reach this gateway" (Tailscale words for a tailnet address) + Try Again |
+
+## Checking it without a phone
+
+DEBUG builds accept `-WatchHandoff <base64 WatchHandoff JSON>`, which stands in for the iPhone. With the loopback
+fixture gateway (`windows/ci/fixtures/performance-fixture-gateway.py`, synthetic data, a password it writes to its
+credentials file), log in once, put the cookie in a handoff for `http://127.0.0.1:<port>`, and launch the watch app
+with it. The demo (`-WatchDemoScreen`) and the unit tests (`WatchLiveTests`, `WatchSyncTests`) use made-up data only.
+
+## Bot menu and thinking level
+
+A tap on the bot's portrait in the middle of the chat's bottom bar opens the bot menu (`WatchBotMenuView`): a small
+portrait, the name, a **Model** row and a **Thinking** row, in small type. The Model list holds only the models starred
+on the iPhone (`ModelPrefs.favorites`, sent as `WatchAccount.models`), plus the chat's own model when it isn't one of
+them. The Thinking row opens the full-screen gauge (`WatchThinkingGauge`): an arc of square controls from the lower
+left to the lower right. Only the first lit is Off; all of them lit is the model's top level; the path between the lit
+controls glows and carries a slow light. A finger on the arc or the Digital Crown moves it, each level plays a haptic,
+the level's name sits under the arc and the round check in the middle keeps it. Reduce Motion turns off the glow, the
+running light and the springs (a short fade remains).
+
+Which levels the gauge shows comes from the picked model: the gateway catalog's `reasoning_efforts` (Off first when the
+model `can_disable_reasoning`; unknown counts as yes). When the catalog doesn't list levels, the whole scale (Off,
+Minimal, Low, Medium, High, Extra High, Max, Ultra) is shown, as the iPhone's menu does. A model that doesn't think
+has no gauge ("Not on this model"). Changing the model keeps the level when the new model takes it, else the nearest.
+
+The watch doesn't write to the gateway itself: model and level go to the iPhone in a WatchConnectivity message
+(`WatchRelaySettings`), the iPhone changes the bot's chat the way its own model menu does (`ShareSender`) and answers
+with the state. When the iPhone is out of reach, the chat isn't known on the iPhone yet, or the gateway is slow, the
+menu says so in a sentence and nothing changes. The message carries the gateway id like a sent message does: the iPhone
+changes a chat on its own current gateway only and otherwise answers "Not changed. Switch to this gateway on your
+iPhone first." Starred models are sent for every gateway (each has its own), so the menu lists them on whichever
+gateway the watch is looking at. DEBUG: `-WatchDemoScreen botMenu|thinkingGauge`, `-WatchThinking
+<level>`, `-WatchGaugeDemo` (the simulator can't turn the Crown, so the demo calls the same `select(_:)` the Crown does).
+
+## Dictation setting on the watch
+
+The watch's Settings (a small gear at the top right of the bots list, beside the clock) has one row, Dictation: Hermes or
+Apple Watch. It starts with the iPhone's value. A pick on the watch wins until the iPhone's setting changes again: the
+same value arriving with every handoff is not a change, a different one takes over (`WatchDictationChoice`, kept in
+the watch's defaults with which side won; the footer says "From your iPhone…" or "Chosen on this watch…"). With
+nothing from the iPhone the watch uses Apple Watch, the iPhone's own default.
+
+## Dictation
+
+watchOS has no Speech framework, so the watch can't hear words itself the way the iPhone does.
+
+- **Apple Watch**: the mic is a `TextFieldLink`, the system's text input with its own dictation. What it returns is sent
+  as an ordinary message. Nothing of ours runs while it is open.
+- **Hermes**: the watch records (`WatchApp/WatchRecorder.swift`, `AVAudioRecorder`, AAC in M4A at 24 kHz mono, as the
+  iPhone's `DictationRecorder`) and reads the microphone level every 0.1 s. `WatchSilenceDetector` turns levels into
+  speech and quiet: the room's quiet level starts at the first reading and follows it (down at once, up 2 dB a second),
+  speech is 12 dB above it and above -45 dBFS, and needs two readings in a row (one loud reading, a tap on the table,
+  is not a word). After the first word the first 0.7 s of quiet (a breath) fill nothing; then the ring around Send fills
+  evenly over 2.0 s (drawn from the clock every frame, `TimelineView(.animation)`) and 2.7 s of quiet send the take.
+  Nothing else delays it: the first quiet reading after a word counts as quiet at once (the room's level stays put
+  while there is speech), so the ring's clock starts at the last word. A word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
+  without a word end with "No Speech Detected"; a take ends at 60 s. The waveform (`WatchWaveform`) draws the last 15 levels and lives the whole take: quiet readings push level 0, so
+  the bars run down to a calm swell (low bars, a wave drifting across them, phase from the clock in a `TimelineView`),
+  and speech lifts each bar above it as before. Reduce Motion: in quiet the bars rest, small and still. DEBUG
+  `-WatchDemoScreen chat -WatchDictateDemo` starts a take with the demo engine (words, then quiet).
+  Settings › Auto-Send After Silence (on by default, kept on the watch only) off: no ring and no sending by quiet; only
+  Send sends, X or Back drops the take, and the 60 s limit still applies.
+- Before recording, as the iPhone does: the microphone permission (`AVAudioApplication.requestRecordPermission`,
+  `NSMicrophoneUsageDescription` in the watch's Info.plist, no entitlement) and `GET /api/config?profile=<bot>`
+  (`stt.enabled: false` stops it; an answer slower than 2 s or unreadable counts as on).
+- The take goes to the bot's gateway like the iPhone's (`VoiceGateway.transcribe`): `POST /api/audio/transcribe?profile=<bot>`
+  with `{"data_url": "data:audio/x-m4a;base64,…", "mime_type": "audio/x-m4a"}`, 45 s timeout; hermes-agent
+  `hermes_cli/web_routers/audio.py` `transcribe_audio_upload` answers `{"ok", "transcript", "provider"}`. The words are
+  sent to the bot as an ordinary message (through the iPhone, like typed text).
+- Messages, in the iPhone's words (`DictationController`): Speech to Text off (`stt.enabled: false` or the 400
+  `STT is disabled…`) → "Voice Unavailable / Speech to Text is off on your gateway…"; an empty transcript → "No Speech
+  Detected / Try recording again."; microphone refused → "Microphone Access Is Off"; Hermes' 401/403 → "Sign-in
+  expired"; no answer or a proxy's refusal → "Voice Transcription Failed" (couldn't reach the gateway), another
+  `detail` shown as it came; the recorder not starting → "Voice Recording Failed".
+- Not checked in the simulator: real recording, levels and the permission prompt on a watch, AAC accepted by the
+  gateway's Speech to Text from a watch take, and the system's dictation inside `TextFieldLink` (the simulator shows
+  only its keyboard).
+
+## Rich content and Open on iPhone
+
+What the iPhone draws in a bubble, the watch draws as far as a small screen allows (`WatchApp/WatchRichView.swift`).
+The iPhone's own renderer (`MarkdownRenderer`) is swift-markdown into UIKit attributed strings, so it isn't shared;
+`HermesKit/Watch/WatchRichText.swift` is a Foundation-only block parser (headings, lists, code, quotes, tables, rules,
+images, display math, links) and `AttributedString(markdown:)` does the words inside a block.
+
+| iPhone chat | Watch |
+| --- | --- |
+| Paragraphs, bold, italic, strike, inline code | Same (`WatchInline`); unfinished markers hidden while a reply arrives |
+| Headings | Small, semibold (level 1 bold) |
+| Lists (bullets, numbers, tasks, nesting) | Same, with markers and indent |
+| Code (fenced, with language) | A still preview in the bubble (language, first 6 lines cut short, "N more lines", an expand mark); a tap opens a sheet: all of it (up to 500 lines), monospace 11 pt, wrapped (Wrap: Off scrolls sideways), scrolled with the Crown |
+| Block quote, GitHub alerts | Bar at the side; alert name above |
+| Links, bare addresses, a link alone on a line | Tinted; a tap opens a sheet: Open on iPhone (browser Handoff) or Open here; other schemes go nowhere |
+| Tables | A still preview in the bubble (header and 3 rows of the first 3 columns, one line each, "5 columns · 12 rows", an expand mark); a tap opens a sheet: ≤ 3 columns a grid, more a card per row (`WatchTableLayout`), scrolled with the Crown |
+| Images (https) | Inline picture; a relative or failed one: Open on iPhone card |
+| Math (`$$ … $$`, `\[ … \]`, ```math) | The source in monospace, as a code preview and sheet (the iPhone's typesetter is UIKit); inline `$…$` stays as text |
+| Mermaid, `MEDIA:` files, pages, videos | Open on iPhone card |
+| Alert, draft, product, flight, hotel cards | Small cards from the stored tool call (`WatchCards`), at most three per call, then an "N more" Open on iPhone card |
+| Order, task deck, goal/tasks offers, plugin cards | Open on iPhone card |
+| Ask and approval cards | Not here: the watch's own question and approval cards |
+
+A card message has the id `row-<id>-cards`; `WatchHistory.row` reads the number from it.
+
+**Open on iPhone.** A tap on one of those cards, or on a link, puts an `NSUserActivity` on offer
+(`WatchOpenTarget`, type `ai.hermes.hq.watch.open-chat`, carrying the gateway id, the profile, the chat's stored id and the
+message's stored row) and the watch says what to do: wake the iPhone and swipe up from the Hermes HQ icon at the bottom
+of the Lock Screen, or tap it in the app switcher. Needs Handoff on and both devices near each other. The iPhone lists the
+type in `NSUserActivityTypes` (`App/Info.plist`); `AppDelegate.scene(_:continue:)`, and `willConnectTo` on a cold
+launch, hand it to `WatchOpenRouting`, which opens the chat as a tapped alert does (`NotificationHub.openScoped` for
+another gateway, with the usual switching) and sets `ChatViewController.revealsRow`. The chat that opens finds the
+message holding that stored row (`WatchRowAnchor`: its own row, or the last message before it, since a turn folds its
+tool rows into its first) and scrolls to it as Find does. A link goes as a web-page activity, which opens the iPhone's
+browser.
+
+Why Handoff, not a notification: the other road is `WCSession.sendMessage` waking the iPhone app, which posts a local
+notification whose tap opens the chat. That needs the iPhone reachable and the app awake, and it shows a banner on the iPhone (with the iPhone locked and the watch on the wrist, the system
+mirrors it back to the watch, which is where the person already is). Handoff is silent, works with no WatchConnectivity
+session, and the Lock Screen icon is the system's own, but it has to be noticed. Both need the devices near; neither
+can force the iPhone's screen on.
+
+Limits: a message older than what the iPhone's chat has loaded leaves the chat at its newest end (the watch holds the
+latest 200; the iPhone's first page may hold fewer). Handoff can't be checked in the simulator (no Handoff between paired
+simulators): the activity's content, the iPhone's parsing and the row lookup are unit-tested (`WatchOpenTargetTests`,
+`WatchOpenRoutingTests`).
+
+**Long messages (v5).** A message's Markdown is parsed once per text (`WatchRichCache`, keyed by id and text): a short
+one (up to 2,000 characters) in the body's first pass, a longer one off the main thread while its first words show
+plainly. The cache holds at most 120 messages and 600,000 characters and is emptied when the chat closes. A bubble draws
+about 1,400 characters (at most 14 blocks) and then **Show more**, which opens the whole message in a sheet (up to 400
+blocks, drawn lazily). Tables and code in a bubble are still previews with a small expand mark: nothing in a bubble
+scrolls, so the Digital Crown always scrolls the chat; a tap opens the table (grid or cards) or the code (wrapped, a
+Wrap switch) in a sheet the Crown scrolls, closed with the system X. `WatchRichView` is Equatable, so the chat's own
+state (the bar sliding away, the down arrow) doesn't redraw the messages.

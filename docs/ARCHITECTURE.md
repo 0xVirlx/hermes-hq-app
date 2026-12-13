@@ -450,3 +450,24 @@ merged here; their reports and the merge log are in `docs/m2-stream-reports.md`.
   find WidgetKit's budget), `-HQPagesPinPages YES` (pins the fixture's pages as tiles), `-HQDebugTileWidgetsOff YES`.
 - Tests: `Tests/Widgets/` (Swift Testing; Keychain items under `WidgetVault.testPrefix`); `UITests/widgets/` drives
   the real Home Screen (Edit › Add Widget › Hermes HQ, Edit Widget, a tap) against the pages fixture with kit tiles.
+
+## Apple Watch offline UI (phase 1)
+
+- `HermesWatch` is an independently runnable watchOS 26 companion, embedded in iOS but excluded from Catalyst.
+  The identity table supplies `<iPhone bundle>.watchkitapp` in the native, original and App Store variants.
+- `WatchApp/` uses native SwiftUI navigation and scrolling; the UIKit/inverted-table rules above apply to the phone,
+  iPad and Catalyst UI, not watchOS. `WatchComplication/` is a static WidgetKit launcher with no count or network.
+- `HermesKit/Watch/` is the Foundation-only watch projection, source protocol, fixtures, silence reducer and state
+  enums, also compiled into the phone. `WatchConversationSource.reply(to:in:)` supplies asynchronous cumulative
+  reply text; only the demo source owns simulated timing.
+- Phase two ([watch-live.md](watch-live.md)): the phone's `App/Watch/WatchSync.swift` hands the watch its saved
+  Hermes gateways (`WatchHandoff`, WatchConnectivity application context, no Nous refresh token) and the current
+  gateway's bots; `WatchApp/LiveWatchConversationSource.swift` reads chats over HTTP only (no WebSocket on watchOS,
+  TN3135) and sends through the phone (`WatchRelayMessage` → `AskBotIntent.send`).
+- `WatchStore` projects idle/working/streaming/approval states. `WatchDictation` owns explicit listening/countdown/
+  transcribing/cancelled/sent states behind `WatchDictationEngine`: the demo simulates audio and transcription; with a
+  gateway `RecordingWatchDictationEngine` records (AVAudioRecorder) and `WatchSpeechWire` posts the take to
+  `POST /api/audio/transcribe`. Dictation set to Apple Watch uses the system's text input instead.
+- `WatchTests/` runs logic and formatting tests on a watch simulator. Full scope and phase-two boundaries:
+  [watch-demo.md](watch-demo.md). Complete states, transitions, code symbols and screenshot inventory:
+  [watch-statechart.md](watch-statechart.md).

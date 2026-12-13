@@ -1,0 +1,132 @@
+import SwiftUI
+import WatchKit
+
+/// The gateway's name; with more than one gateway on the iPhone, a small arrow sits on its left and a tap opens a
+/// compact list of the iPhone's gateways. Small things on a small screen: footnote text, an arrow of eight points,
+/// two-line rows at most. It owns the list's sheet.
+struct WatchGatewayButton: View {
+    enum Style {
+        /// In the clock's row (notice screens): small, dimmed, at most a quarter of the screen wide so the system keeps the time.
+        case clockRow
+        /// The bots list's own header: a little larger and brighter, as wide as the room it is given.
+        case header
+    }
+    let store: WatchStore
+    var style: Style = .clockRow
+    /// The gateway list was closed (the bots list below takes the Digital Crown back).
+    var onDismiss: () -> Void = {}
+    @State private var showing = false
+
+    var body: some View {
+        label
+            .sheet(isPresented: $showing, onDismiss: onDismiss) {
+                WatchGatewayList(store: store) { showing = false }
+            }
+            #if DEBUG
+            .onAppear {
+                if WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) == .gateways { showing = true }
+            }
+            #endif
+    }
+
+    @ViewBuilder private var label: some View {
+        if store.showsGatewaySwitcher {
+            Button { showing = true } label: { name(arrow: true) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(store.environmentName), choose gateway")
+                .accessibilityIdentifier("watch.environment")
+        } else {
+            name(arrow: false).accessibilityIdentifier("watch.environment")
+        }
+    }
+
+    /// 40 pt on the 40 mm (162 pt wide), in proportion on the larger screens (about 51 pt on the 49 mm).
+    private static var itemWidth: CGFloat { (WKInterfaceDevice.current().screenBounds.width * 0.25).rounded(.down) }
+
+    private func name(arrow: Bool) -> some View {
+        // In the clock's row the clock sits between this and the gear; the system drops the time when this item is wider
+        // than it leaves (measured on the 40 mm: 42 pt shows it, 44 pt hides it, whatever the text), so the whole item,
+        // arrow included, stops at a quarter of the screen's width and the name is cut with an ellipsis.
+        let header = style == .header
+        return HStack(spacing: 3) {
+            if arrow {
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: header ? 8 : 7, weight: .semibold))
+                    .foregroundStyle(header ? Color.white.opacity(0.75) : .gray).accessibilityHidden(true)
+                    .accessibilityIdentifier("watch.gateway.arrow")
+            }
+            Text(store.environmentName)
+                .font(.system(size: header ? 14 : 12, weight: header ? .semibold : .regular))
+                .foregroundStyle(Color.white.opacity(header ? 0.95 : 0.6))
+                .lineLimit(1).truncationMode(.tail)
+        }
+        .frame(maxWidth: header ? nil : Self.itemWidth, alignment: header ? .trailing : .leading)
+        .offset(y: header ? 0 : -10)
+    }
+}
+
+/// The gateway's name in the clock's row (top leading), for the screens that have no bots list.
+private struct WatchGatewaySwitcher: ViewModifier {
+    let store: WatchStore
+    /// A notice screen names its gateway only when there is a list to open from it.
+    let namesAlways: Bool
+    let shown: Bool
+    let onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if shown && (namesAlways || store.showsGatewaySwitcher) {
+                    ToolbarItem(placement: .topBarLeading) { WatchGatewayButton(store: store, onDismiss: onDismiss) }
+                }
+            }
+    }
+}
+
+extension View {
+    /// The gateway's name beside the clock, and the list of gateways behind it when there is more than one.
+    func watchGatewaySwitcher(_ store: WatchStore, namesAlways: Bool = true, shown: Bool = true, onDismiss: @escaping () -> Void = {}) -> some View {
+        modifier(WatchGatewaySwitcher(store: store, namesAlways: namesAlways, shown: shown, onDismiss: onDismiss))
+    }
+}
+
+/// The iPhone's gateways: the one in use ticked, one the watch can't use (SSH on the iPhone) grey, a tailnet address
+/// with a small "iPhone nearby" (only a hint: nothing is checked).
+private struct WatchGatewayList: View {
+    let store: WatchStore
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List(store.gatewayRows) { row in
+                Button {
+                    store.pickGatewayRow(row.id)
+                    close()
+                } label: {
+                    HStack(spacing: 4) {
+                        if row.id == WatchAllGateways.rowID {
+                            Image(systemName: "square.stack.3d.up").font(.system(size: 11)).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(row.name).font(.footnote).lineLimit(1)
+                            if let note = row.note {
+                                Text(note).font(.system(size: 10)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        if row.selected {
+                            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tint)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .disabled(!row.enabled)
+                .accessibilityAddTraits(row.selected ? .isSelected : [])
+                .accessibilityIdentifier("watch.gateway.\(row.id)")
+            }
+            .environment(\.defaultMinListRowHeight, 30)
+            .navigationTitle("Gateways")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}

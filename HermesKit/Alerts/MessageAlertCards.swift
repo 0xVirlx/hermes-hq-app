@@ -129,10 +129,10 @@ nonisolated enum MessageAlertCards {
         /// [alerts] The bubble for a quick action sent with no words of its own.
         var emptyWord: String {
             switch self {
-            case .reply, .none: "Reply"
-            case .respond: "Respond"
-            case .investigate: "Investigate"
-            case .followUp: "Follow up"
+            case .reply, .none: VisibleText.alertEmptyWords["reply"]!
+            case .respond: VisibleText.alertEmptyWords["respond"]!
+            case .investigate: VisibleText.alertEmptyWords["investigate"]!
+            case .followUp: VisibleText.alertEmptyWords["follow_up"]!
             case .custom(let label): label
             }
         }
@@ -2780,11 +2780,10 @@ nonisolated enum MessageAlertCards {
 
     // MARK: Quick Action Wire Codec & Transcript State
 
-    static let markLead = "[Hermes HQ alert "
-    private static let markRx = TRx(#"^\s*\[Hermes HQ alert (n-[0-9a-f]{8}): (reply|respond|investigate|follow_up|action)\]"#)
-    /// The custom action's label as `ActionKind.contextInstruction` writes it into the footer.
-    private static let customLabelRx = TRx(#"—\s+([^—\n]{1,40}): handle this request for the alert\.\)\s*$"#)
-    private static let contextFooterLeads = ["(Replying to ", "(Responding to ", "(Investigating ", "(Following up on ", "(Acting on "]
+    static let markLead = VisibleText.alertLead
+    private static let markRx = VisibleText.alertMark
+    private static let customLabelRx = VisibleText.alertCustomLabel
+    private static let contextFooterLeads = VisibleText.alertFooterLeads
 
     /// Message sent into the chat when the user submits a quick reply/action from an alert card.
     static func replyMessage(_ alert: Alert, text: String) -> String {
@@ -2807,36 +2806,10 @@ nonisolated enum MessageAlertCards {
     }
 
     /// Parses `(alertId, replyText)` from a user alert action message; nil for ordinary messages.
-    static func reply(in text: String) -> (id: String, text: String)? {
-        guard text.drop(while: \.isWhitespace).hasPrefix(markLead),
-              let g = markRx.groups(text), let id = g[1] else { return nil }
-        let rawLines = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard rawLines.count > 1 else { return (id, "") }
-        var bodyLines = Array(rawLines.dropFirst())
-        if let last = bodyLines.last?.trimmingCharacters(in: .whitespaces),
-           contextFooterLeads.contains(where: { last.hasPrefix($0) }), last.hasSuffix(")") {
-            bodyLines.removeLast()
-        }
-        let body = bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        return (id, body)
-    }
+    static func reply(in text: String) -> (id: String, text: String)? { VisibleText.alertReply(in: text) }
 
     /// Clean user bubble wording for an alert quick reply/action (hides the bracketed wire header & context footer).
-    static func bubbleWords(_ text: String) -> String? {
-        guard let found = reply(in: text) else { return nil }
-        guard found.text.isEmpty else { return found.text }
-        // [alerts] An action sent with no words shows the action's own word, never "Replied".
-        switch markRx.groups(text)?[2] ?? "reply" {
-        case "respond": return ActionKind.respond.emptyWord
-        case "investigate": return ActionKind.investigate.emptyWord
-        case "follow_up": return ActionKind.followUp.emptyWord
-        case "action":
-            let label = customLabelRx.groups(text)?[1]?.trimmingCharacters(in: .whitespaces) ?? ""
-            return label.isEmpty ? "Sent" : label
-        default: return ActionKind.reply.emptyWord
-        }
-    }
+    static func bubbleWords(_ text: String) -> String? { VisibleText.alertAnswerWords(text) }
 
     /// Every alert present in `message` as `(rowId, alert)` pairs (pluginCard, tool calls, then settled assistant text).
     /// Cron hand-off rows (`m.job != nil`) stay compact disclosure rows and are intentionally excluded so the bot's own
