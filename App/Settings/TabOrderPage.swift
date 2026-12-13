@@ -450,7 +450,7 @@ struct TabOrderPage: View {
                 else { saveLayout(SidebarLayout.addingSeparator(to: visibleLayout)) }
             } label: {
                 Image(systemName: entry == nil ? "plus.circle.fill" : "minus.circle.fill")
-                    .font(.title2)
+                    .font(Font.hq(.title2))
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, entry == nil ? Color.green : Color.red)
             }

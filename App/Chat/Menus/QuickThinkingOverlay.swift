@@ -159,7 +159,7 @@ final class QuickThinkingOverlay: UIView {
         super.init(frame: .zero)
 
         dim.backgroundColor = UIColor { @Sendable traits in
-            traits.userInterfaceStyle == .dark ? UIColor.black.withAlphaComponent(0.32) : UIColor.black.withAlphaComponent(0.14)
+            traits.userInterfaceStyle == .dark ? UIColor.black.withAlphaComponent(0.32) : UIColor.black.withAlphaComponent(0.12)
         }
         dim.alpha = 0
         dim.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tappedOutside)))
@@ -229,6 +229,10 @@ final class QuickThinkingOverlay: UIView {
             MainActor.assumeIsolated {
                 guard let self, !self.closing else { return }
                 self.setNeedsLayout()
+                guard !HQMotion.reduced else {
+                    self.layoutIfNeeded()
+                    return
+                }
                 UIView.animate(withDuration: HQMotion.move, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
                     self.layoutIfNeeded()
                 }
