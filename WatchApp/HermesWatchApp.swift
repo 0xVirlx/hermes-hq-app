@@ -84,9 +84,7 @@ struct WatchAvatarView: View {
             case .asset(let asset):
                 Image(asset).resizable().scaledToFill()
             case .remote(let url):
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { initial }
-                }
+                WatchRemoteAvatar(url: url) { initial }
             case nil:
                 initial
             }

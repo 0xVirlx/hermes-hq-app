@@ -96,7 +96,7 @@ private struct WatchBotTile: View {
     let portrait: CGFloat
 
     var body: some View {
-        HStack(alignment: .top, spacing: 7) {
+        HStack(alignment: .center, spacing: 7) {
             WatchAvatarView(bot: bot, name: bot.name, size: portrait)
                 .overlay(alignment: .bottomTrailing) {
                     if bot.unread > 0 {

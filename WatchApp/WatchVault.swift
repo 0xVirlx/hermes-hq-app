@@ -72,6 +72,13 @@ nonisolated enum WatchFaces {
         return nil
     }
 
+    /// Where a bot's face is or will be: the file that is there (the gateway's own, else the flat one), else the gateway's
+    /// own place. Never nil: a bot whose face hasn't arrived yet still has an address, so its portrait view asks again
+    /// (`WatchAvatarLoader`) and shows the picture once the file lands, instead of the initial for good.
+    static func expected(profile: String, gateway: String? = nil) -> URL {
+        url(ifPresent: profile, gateway: gateway) ?? url(profile: profile, gateway: gateway)
+    }
+
     /// A gateway the iPhone no longer has: its faces go.
     static func prune(keeping gateways: Set<String>) {
         let keep = Set(gateways.map { folder(gateway: $0).lastPathComponent })

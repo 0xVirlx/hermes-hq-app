@@ -48,7 +48,7 @@ import Foundation
     func rebuildBots() {
         let count = account.bots.count
         bots = account.bots.enumerated().map { index, bot in
-            WatchBot(id: bot.profile, name: bot.name, avatar: WatchFaces.url(ifPresent: bot.profile, gateway: account.id).map(WatchAvatar.remote),
+            WatchBot(id: bot.profile, name: bot.name, avatar: WatchAvatar.remote(WatchFaces.expected(profile: bot.profile, gateway: account.id)),
                      unread: bot.unread && !readBots.contains(bot.profile) ? 1 : 0, activity: count - index,
                      sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive,
                      preview: bot.preview)

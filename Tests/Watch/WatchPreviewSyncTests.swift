@@ -43,4 +43,15 @@ struct WatchPreviewSyncTests {
         #expect(WatchSync.fit(full, budget: size).accounts[0].bots.allSatisfy { $0.preview != nil })   // it fits: untouched
         #expect(size < WatchSync.contextBudget)                                                          // 30 lines are well within it
     }
+
+    /// #1149 v7: cutting the preview lines never removes a bot or what names its face, so no portrait goes missing.
+    @Test func cuttingTheLinesKeepsEveryBotAndItsFaceKey() throws {
+        let saved = SavedAccounts(current: one.key, accounts: [one])
+        let bots = (0..<40).map { bot("bot\($0)", preview: String(repeating: "word ", count: 30)) }
+        let full = WatchSync.handoff(saved: saved, roster: WatchSyncRoster(account: one.key, bots: bots))
+        let fitted = WatchSync.fit(full, budget: try full.encoded().count - 1)
+        #expect(fitted.accounts[0].bots.map(\.profile) == full.accounts[0].bots.map(\.profile))
+        #expect(fitted.accounts[0].bots.map(\.faceKey) == full.accounts[0].bots.map(\.faceKey))
+        #expect(fitted.accounts[0].bots.count == 40)
+    }
 }

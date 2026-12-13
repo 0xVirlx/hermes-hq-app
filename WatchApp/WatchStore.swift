@@ -48,7 +48,7 @@ import WatchKit
          defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil, now: @escaping () -> Date = Date.init,
          live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) },
          faces: @escaping (WatchAccount, WatchRosterBot) -> WatchAvatar? = {
-             WatchFaces.url(ifPresent: $1.profile, gateway: $0.id).map(WatchAvatar.remote)
+             WatchAvatar.remote(WatchFaces.expected(profile: $1.profile, gateway: $0.id))
          }) {
         self.source = source
         self.appState = appState
@@ -287,6 +287,7 @@ import WatchKit
     }
 
     private func facesChanged() {
+        WatchAvatarImages.shared.invalidate()
         (source as? LiveWatchConversationSource)?.rebuildBots()
         revision += 1
     }
