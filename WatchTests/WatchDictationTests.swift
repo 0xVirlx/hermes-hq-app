@@ -595,3 +595,81 @@ private struct Take {
         #expect(sent == ["Hello"])
     }
 }
+
+/// Counts how often the take was ended, stopped and transcribed; the words arrive after `delay`.
+@MainActor private final class CountingEngine: WatchDictationEngine {
+    let script: [WatchDictationEvent]
+    let delay: Duration
+    private(set) var transcribed = 0
+    private(set) var stopped = 0
+    init(_ events: [WatchDictationEvent], delay: Duration = .zero) { script = events; self.delay = delay }
+    func events() -> AsyncStream<WatchDictationEvent> {
+        AsyncStream { continuation in
+            for event in script { continuation.yield(event) }
+            continuation.finish()
+        }
+    }
+    func transcribe() async throws -> String {
+        transcribed += 1
+        try await Task.sleep(for: delay)
+        return "Hello"
+    }
+    func stop() { stopped += 1 }
+}
+
+/// The end of a take must happen once, whatever comes in on top of it (the ring full twice, Send tapped as the quiet
+/// ends, the chat closed while the words travel).
+@Suite("Watch dictation ends once") @MainActor struct WatchDictationEndsOnceTests {
+    private let quiet = Array(repeating: WatchDictationEvent.silence(0.1), count: 60)   // far more than the 2.7 s
+
+    @Test func theRingFullTwiceSendsOnce() async throws {
+        let dictation = WatchDictation()
+        var sent: [String] = []
+        let engine = CountingEngine([.speech(0.6), .speech(0.8)] + quiet)
+        dictation.start(engine: engine) { sent.append($0) }
+        try await Task.sleep(for: .milliseconds(300))
+        dictation.finish(); dictation.finish()                  // Send tapped as the ring ends
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sent == ["Hello"])
+        #expect(engine.transcribed == 1)
+        #expect(dictation.phase == .sent)
+    }
+
+    @Test func stoppingAfterTheEndDoesNothing() async throws {
+        let dictation = WatchDictation()
+        var sent: [String] = []
+        let engine = CountingEngine([.speech(0.6), .speech(0.8)] + quiet)
+        dictation.start(engine: engine) { sent.append($0) }
+        try await Task.sleep(for: .milliseconds(300))
+        dictation.cancel(); dictation.cancel()                  // the chat disappears after the words went
+        dictation.finish()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(sent == ["Hello"])
+        #expect(engine.stopped == 0)                            // the engine was let go at the end; nothing stops it again
+        #expect(engine.transcribed == 1)
+    }
+
+    @Test func closingTheChatWhileTheWordsTravelSendsNothing() async throws {
+        let dictation = WatchDictation()
+        let engine = CountingEngine([.speech(0.6), .speech(0.8)] + quiet, delay: .milliseconds(300))
+        dictation.start(engine: engine) { _ in Issue.record("sent into a closed chat") }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(dictation.phase == .transcribing)
+        dictation.cancel()                                      // onDisappear
+        dictation.finish()                                      // a late tap
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(dictation.phase == .cancelled)
+        #expect(engine.stopped == 1)
+        #expect(engine.transcribed == 1)
+    }
+
+    @Test func aNewTakeAfterTheEndIsItsOwn() async throws {
+        let dictation = WatchDictation()
+        var sent: [String] = []
+        for _ in 0..<2 {
+            dictation.start(engine: CountingEngine([.speech(0.6), .speech(0.8)] + quiet)) { sent.append($0) }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        #expect(sent == ["Hello", "Hello"])
+    }
+}
