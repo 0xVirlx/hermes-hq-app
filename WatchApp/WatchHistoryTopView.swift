@@ -46,7 +46,7 @@ struct WatchHistoryTopView: View {
         case .onPhone:
             VStack(spacing: 4) {
                 Text(WatchHistory.cappedNote)
-                    .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .accessibilityIdentifier("watch.history.capped")
                 smallButton("Open on iPhone", symbol: "iphone", id: "watch.history.phone") { phoneTarget = chat }
             }
@@ -65,16 +65,21 @@ struct WatchHistoryTopView: View {
         }
     }
 
+    /// A compact capsule fitted to its words, centred: the watch's own button styles stretch to the full width.
     private func smallButton(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol).font(.caption2.weight(.semibold))
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .frame(minHeight: 30).padding(.horizontal, 6)
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 9, weight: .semibold))
+                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(Capsule().fill(Color.white.opacity(0.18)))
+            .contentShape(Capsule())
         }
-        .buttonStyle(.glass)
-        .controlSize(.small)
-        .buttonBorderShape(.capsule)
+        .buttonStyle(.plain)
         .fixedSize()
+        .frame(maxWidth: .infinity)
         .accessibilityIdentifier(id)
     }
 }
