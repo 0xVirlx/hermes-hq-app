@@ -33,6 +33,9 @@ struct WatchGatewayButton: View {
         if store.showsGatewaySwitcher {
             Button { showing = true } label: { name(arrow: true) }
                 .buttonStyle(.plain)
+                // The whole item takes the tap, not only the letters: a near miss beside a short name (or under the
+                // raised line) fell through to the system's tap-the-top, which scrolled the carousel to its first bot.
+                .contentShape(Rectangle())
                 .accessibilityLabel("\(store.environmentName), choose gateway")
                 .accessibilityIdentifier("watch.environment")
         } else {
@@ -66,7 +69,12 @@ struct WatchGatewayButton: View {
                 .foregroundStyle(Color.white.opacity(header ? 0.95 : 0.6))
                 .lineLimit(1).truncationMode(.tail)
         }
-        .frame(maxWidth: header ? Self.headerWidth : Self.itemWidth, alignment: .leading)
+        // The header's item is always as wide as its cap (v8): its tap area covers the left of the clock's row whatever
+        // the name's length, so a tap there opens the gateways instead of scrolling the carousel to the top.
+        .frame(minWidth: header && arrow ? Self.headerWidth : nil, maxWidth: header ? Self.headerWidth : Self.itemWidth, alignment: .leading)
+        // The bar takes a toolbar item's tap only where something is drawn, so an all but invisible fill covers the
+        // item's width and a few points above and below the line.
+        .background { if header && arrow { Color.white.opacity(0.001).padding(.vertical, -8) } }
         .offset(y: header ? -Self.headerRaise : -10)
     }
 }
