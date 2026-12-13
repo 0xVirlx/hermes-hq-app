@@ -65,7 +65,7 @@ nonisolated enum WatchAnswerPhase: Hashable, Sendable {
 }
 
 extension WatchConversationSource {
-    /// Only the demo asks questions for now: a live gateway sends them over its WebSocket only, which a watch app
-    /// can't open (docs/watch-live.md), so a source without questions takes no answer.
+    /// A source without questions takes no answer. The demo keeps its answers on the watch; the live source sends them
+    /// to the Hermes HQ plugin (`WatchAsk`, docs/watch-live.md).
     func answer(_ option: String, toQuestion messageID: String, in conversation: String) -> Bool { false }
 }

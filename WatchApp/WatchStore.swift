@@ -107,6 +107,7 @@ import WatchKit
                let view = WatchBotsView(rawValue: arguments[flag + 1]) { local.botsView = view }
             local.save(defaults)
             if screen.isGatewayDemo { return WatchDemoGateways.store(screen: screen, defaults: defaults) }
+            if screen.isLiveAsks { return WatchDemoLiveAsks.store(defaults: defaults) }
             return WatchStore(source: demo, appState: screen.appState, defaults: defaults)
         }
         #endif
@@ -445,6 +446,8 @@ import WatchKit
         WatchRichCache.shared.removeAll()
     }
     func loadOlder(in conversation: String) { source.loadOlder(in: conversation) }
+    /// The app is back on screen: the open chat's questions and approvals are read again (a live gateway).
+    func resumed() { source.resumed() }
     func markRead(_ bot: String) {
         source.markRead(bot)
         if let gateway = selectedGateway?.id { readInAll.insert(WatchAllGateways.id(gateway: gateway, profile: bot)) }

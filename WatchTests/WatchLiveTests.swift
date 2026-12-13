@@ -433,7 +433,9 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         await eventually { source.history(in: "otto") != .loading }
         #expect(source.messages(in: "otto").map(\.text) == ["From Otto.", "Newer."])
         #expect(gateway.paths.filter { $0.hasPrefix(messagesPath) }.count == reads + 1)
-        #expect(gateway.paths.last?.contains("offset=0") == true)
+        // The chat's last page read is its newest (the questions-and-approvals read may come after it).
+        let newest = gateway.paths.last { $0.hasPrefix(messagesPath) }
+        #expect(newest?.contains("offset=0") == true)
     }
 }
 
