@@ -164,7 +164,7 @@ extension LiveChatSession: ChatSlashRunning {
         if !account.isOpenClaw, ModelMutation.isAuthority(client) {
             // Local controls (especially Stop) must not wait for command discovery.
             if catalog == nil, SlashCatalog.resolve(command, catalog: nil) == nil,
-               name != "steer", name != "s" {
+               name != "steer", name != "s", !AuthorityConvenienceSlash.commands.contains("/" + name) {
                 catalog = try? await loadCommandsCatalog()
             }
             if catalog == nil { catalog = CommandsCatalog() }
@@ -174,6 +174,13 @@ extension LiveChatSession: ChatSlashRunning {
         if let retiredNotice = SlashCatalog.retiredNotice("/\(name)", catalog: catalog) {
             appendSlashRow(command: shown, output: retiredNotice)
             return
+        }
+        if catalog?.sessionAuthority == true {
+            let canonical = SlashCatalog.canonical(command, catalog: catalog)
+            // A catalog alias must obey the same read-only verbs as its canonical command.
+            let route = AuthorityConvenienceSlash.commands.contains("/" + name) ? "/" + name : canonical
+            if AuthorityConvenienceSlash.commands.contains(route),
+               await performAuthorityConvenience(route + (arg.isEmpty ? "" : " " + arg), shown: shown) { return }
         }
         if SlashCatalog.nativeUnsupported.contains(name) {
             appendSlashRow(command: shown, output: "/\(name) isn't available in \(AppIdentity.current.displayName) yet.")
@@ -307,7 +314,14 @@ extension LiveChatSession: ChatSlashRunning {
 
     // MARK: exec (`runExec`)
 
-    private func runExec(name: String, arg: String, command: String, _ out: SlashOutput) async {
+    func runExec(name: String, arg: String, command: String, _ out: SlashOutput) async {
+        // Dedicated commands can reach this fallback after a missing RPC. The gateway's
+        // executor permission still applies, including to the bare /title command.
+        if let catalog = latestCommandsCatalog, catalog.sessionAuthority,
+           SlashCatalog.catalogMeta(command, catalog: catalog)?.slashExec == false {
+            out.finish("/\(name) isn’t available through the command executor on this gateway.")
+            return
+        }
         var execError: (any Error)?
         do {
             let line = String(command.drop(while: { $0 == "/" }))

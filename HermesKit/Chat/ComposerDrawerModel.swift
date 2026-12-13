@@ -374,8 +374,9 @@ nonisolated enum ComposerDrawerModel {
             let skill = item.kind == "skill"
             if !skill {
                 let name = SlashCatalog.bareName(command)
-                if SlashCatalog.phoneHidden.contains(name) || SlashCatalog.nativeUnsupported.contains(name) { return nil }
-                if let catalog, !SlashCatalog.isListed(command, catalog: catalog, isBotChat: isBotChat, forDrawer: true) { return nil }
+                if let catalog {
+                    guard SlashCatalog.isListed(command, catalog: catalog, isBotChat: isBotChat, forDrawer: true) else { return nil }
+                } else if SlashCatalog.phoneHidden.contains(name) || SlashCatalog.nativeUnsupported.contains(name) { return nil }
             }
             let described = SlashCatalog.desktopDescription(command, fallback: item.meta, catalog: catalog)
             return SlashCatalog.Row(command: command, description: SlashCatalog.plainDescription(command, described), skill: skill)

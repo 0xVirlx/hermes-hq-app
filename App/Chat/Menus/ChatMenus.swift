@@ -101,6 +101,8 @@ final class ChatMenus: NSObject, ModelSwitchUI {
             }
             live.menus.transcriptUserLine = ChatTranscriptText.userLine
             live.slashHooks = ChatSlashHooks(
+                branch: { [weak menus] title in menus?.branch(fromMessage: nil, title: title) },
+                openSessions: { UIApplication.shared.sendAction(KeyCommands.searchSessions, to: nil, from: nil, for: nil) },
                 prefill: { [weak screen] text in
                     guard let screen else { return }
                     screen.composer.text = text
