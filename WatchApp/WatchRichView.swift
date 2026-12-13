@@ -292,9 +292,13 @@ private struct WatchTablePreview: View {
                         if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
                     }
                 }
-                .overlay(alignment: .topTrailing) { WatchExpandMark() }
-                if let summary = WatchRichPreview.tableSummary(table) {
-                    Text(summary).font(.system(size: 9)).foregroundStyle(.secondary)
+                // The expand mark sits in its own line under the grid, never over a header.
+                HStack(spacing: 4) {
+                    if let summary = WatchRichPreview.tableSummary(table) {
+                        Text(summary).font(.system(size: 9)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    WatchExpandMark()
                 }
             }
             .padding(5)
