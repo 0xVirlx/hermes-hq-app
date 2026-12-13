@@ -426,12 +426,15 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
 
     /// The Settings element at rest has no button row under it, so the icon and its caption are centred in all the room
     /// between the header (`headerBottom` plus `settledGap`) and the display's bottom edge (`bottomInset` kept free):
-    /// as large as that room allows (at most the screen less 16 pt), the block of icon, 4 pt and caption in the middle.
+    /// no bigger than `limit` (a share of a resting bot's portrait, so the gear never fills the screen) nor the room or
+    /// the screen less 16 pt, the block of icon, 4 pt and caption in the middle.
+    static let settingsShare: Double = 0.8
+
     static func settledSettings(screenWidth: Double, screenHeight: Double, headerBottom: Double, bottomInset: Double,
-                                nameHeight: Double) -> (diameter: Double, centerY: Double) {
+                                nameHeight: Double, limit: Double = .infinity) -> (diameter: Double, centerY: Double) {
         let top = (headerBottom > 0 ? headerBottom : screenHeight * 0.14).rounded(.up) + settledGap
         let available = screenHeight - bottomInset - top
-        let diameter = max(0, min(screenWidth - 16, available - settledGap - nameHeight)).rounded(.down)
+        let diameter = max(0, min(limit, screenWidth - 16, available - settledGap - nameHeight)).rounded(.down)
         let block = diameter + settledGap + nameHeight
         return (diameter, top + (available - block) / 2 + diameter / 2)
     }

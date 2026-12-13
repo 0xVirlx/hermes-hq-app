@@ -272,7 +272,8 @@ private struct WatchRootView: View {
         let screen = WatchScreen.bounds
         let p = WatchCarousel.settledSettings(screenWidth: Double(screen.width), screenHeight: Double(screen.height),
                                               headerBottom: Double(headerBottom), bottomInset: Double(WatchBarMetrics.bottomInset),
-                                              nameHeight: Double(nameHeight))
+                                              nameHeight: Double(nameHeight),
+                                              limit: Double(settledPortrait.diameter) * WatchCarousel.settingsShare)
         return (CGFloat(p.diameter), CGFloat(p.centerY))
     }
     private var settledRect: CGRect {

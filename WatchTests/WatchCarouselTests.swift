@@ -187,10 +187,15 @@ import Testing
             #expect(abs((above - 4) - below) < 0.5)              // the block sits in the middle of the room (4 pt kept clear of the header)
             #expect(p.diameter <= w - 16)
         }
-        // At least as big as a bot's portrait (the button row's room is free), and never under the header.
+        // Calmer than a bot's portrait: a share of it, still centred in the free room and never under the header.
         let bot = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 38, buttonRowTop: 213, nameHeight: 18)
-        let settings = WatchCarousel.settledSettings(screenWidth: 205, screenHeight: 251, headerBottom: 38, bottomInset: 4, nameHeight: 18)
-        #expect(settings.diameter >= bot.diameter)
+        let settings = WatchCarousel.settledSettings(screenWidth: 205, screenHeight: 251, headerBottom: 38, bottomInset: 4, nameHeight: 18,
+                                                     limit: bot.diameter * WatchCarousel.settingsShare)
+        #expect(settings.diameter <= bot.diameter * WatchCarousel.settingsShare)
+        #expect(settings.diameter > bot.diameter * 0.7)
+        let above = (settings.centerY - settings.diameter / 2) - 38
+        let below = (251.0 - 4) - (settings.centerY + settings.diameter / 2 + 4 + 18)
+        #expect(abs((above - 4) - below) < 0.5)
     }
 
     @Test func theCarouselOwnsTheCrownOnlyWhileItIsTheTopScreen() {
