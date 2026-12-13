@@ -179,8 +179,14 @@ extension LiveChatSession {
     var latestCommandsCatalog: CommandsCatalog? {
         let cached = CommandsCatalogCache.shared.cached(commandsCatalogKey)
         // OpenClaw may expose different skills in two sessions with the same agent.
-        if account.isOpenClaw { return cached }
-        return cached ?? CommandsCatalogCache.shared.latest(account: account.id, profile: profile)
+        if account.isOpenClaw { return authorityCatalog(cached) }
+        return authorityCatalog(cached ?? CommandsCatalogCache.shared.latest(account: account.id, profile: profile))
+    }
+
+    private func authorityCatalog(_ catalog: CommandsCatalog?) -> CommandsCatalog? {
+        guard var catalog else { return nil }
+        catalog.sessionAuthority = ModelMutation.isAuthority(client)
+        return catalog
     }
 
     /// Read from the active gateway without cache fallbacks. The drawer verifies access
@@ -189,7 +195,7 @@ extension LiveChatSession {
         if account.isOpenClaw { return try await openClawCommands() }
         let result = try await sessionCall("commands.catalog", timeout: .seconds(30), runtime: .optional) { _ in [:] }
         guard result.object != nil else { throw MenusError("Hermes sent its list of commands in a shape this app doesn't read.") }
-        return CommandsCatalog(json: result)
+        return authorityCatalog(CommandsCatalog(json: result))!
     }
 
     /// `commands.catalog`, from the 1 h cache unless `fresh` (Try Again). Offline, or when the read fails, this
@@ -197,7 +203,7 @@ extension LiveChatSession {
     /// resumed chat's new runtime id or an hour-old entry doesn't empty it).
     func loadCommandsCatalog(fresh: Bool = false) async throws -> CommandsCatalog {
         let key = commandsCatalogKey
-        if !fresh, let cached = CommandsCatalogCache.shared.fresh(key) { return cached }
+        if !fresh, let cached = authorityCatalog(CommandsCatalogCache.shared.fresh(key)) { return cached }
         let fallback = latestCommandsCatalog
         if connection != .ready, let fallback { return fallback }
         do {
