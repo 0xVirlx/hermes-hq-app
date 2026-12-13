@@ -260,12 +260,24 @@ nonisolated enum VoiceSettingsCatalog {
             "OpenAI’s GPT-Live model talks with you, answers at once and can be talked over, while Hermes does the work. About 5¢\u{00A0}a\u{00A0}minute."   // #98: never "a minute." alone on a line
         // [grok-live] (docs/spec/3x-grok-live.md §2)
         case .grokLive:
-            "Grok talks with you and can be talked over, while your bot does the work. Uses your SuperGrok or X Premium+ login on the computer, never an API\u{00A0}key."
+            "Grok talks with you and can be talked over, while your bot does the work. Your voice goes to xAI. Uses your SuperGrok or X Premium+ login on the computer, or an xAI API\u{00A0}key."
+        // [gateway live] (docs/spec/3x-talk.md §4.9)
+        case .elevenLabsLive:
+            "ElevenLabs’ realtime voice talks with you and can be talked over, while your bot does the work. Your voice goes to ElevenLabs and uses your ElevenLabs plan’s credits. Needs Hermes\u{00A0}1.0 or newer."
         case .standard:
             "Your speech to text, the bot’s reply, then text to speech."
         }
     }
-    static var engineNote: String { "GPT-Live needs an OpenAI key on the bot’s gateway; Grok Live needs the HQ add-on and your Grok login on the computer. If either can’t start, or the connection drops, Talk carries on with Standard. \(DeviceWord.onlyHere)" }
+    /// A row's second line when the gateway can't start that engine: never offered as if it would work.
+    static func engineUnavailable(reason: String?) -> String {
+        guard let reason, !reason.isEmpty else { return "Not available on this gateway." }
+        return "Not available: \(reason)"
+    }
+    static var engineNote: String {
+        "While a live engine is on, what you say is sent to the company that runs it: OpenAI for GPT-Live, xAI for Grok Live, ElevenLabs for ElevenLabs Live. "
+            + "Each needs its own key or login on the bot’s gateway (Grok Live and ElevenLabs Live need Hermes 1.0 or newer; Grok Live also runs through the HQ add-on on an older one), and a row the gateway can’t start is greyed. "
+            + "If one can’t start, or the connection drops, Talk carries on with Standard. \(DeviceWord.onlyHere)"
+    }
     static let micButtonTitle = "Mic Button"
     static func micButtonChoice(_ mode: MicButtonMode) -> String {
         switch mode {
@@ -273,6 +285,10 @@ nonisolated enum VoiceSettingsCatalog {
         case .dictate: "Dictate"
         }
     }
+    // [ack filler] (docs/spec/3x-talk.md §4.10)
+    static let ackFillerTitle = "Short Acknowledgement"
+    static let ackFillerHint = "When the bot is slow to start answering, a short spoken line like “Mhm, one moment” plays in its voice, at most once per turn. Off: silence until the reply."
+
     static let sendOnReleaseTitle = "Send on Release"
     static func sendOnReleaseHint(mode: MicButtonMode) -> String {
         switch mode {

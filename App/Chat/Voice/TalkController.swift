@@ -47,9 +47,17 @@ import UIKit
         var replyTimer: Timer?
         // [gpt-live] (docs/spec/3x-gpt-live.md §4)
         var engine: TalkEngine = .standard
+        /// [gateway live] The gateway opened the live session (Hermes 1.0+), not this phone's own key or the HQ add-on.
+        var gateway = false
         var liveState = LiveTalkState()
         var transport: (any LiveVoiceTransport)?
         var seedTask: Task<Void, Never>?
+        // [ack filler] (docs/spec/3x-talk.md §4.10)
+        var ack = AckFiller()
+        var ackClips: AckClips?
+        var ackTask: Task<Void, Never>?
+        /// The reply's audio (or anything else of ours) has started sounding in this turn.
+        var soundStarted = false
         /// The bot's question already handed to the live voice.
         var voicedQuestion: String?
         var lastTool: String?
@@ -98,6 +106,24 @@ import UIKit
     var speaker: any TalkSpeaking = TalkSpeaker.shared
     var clock = TalkClock()
     var now: @MainActor () -> TimeInterval = { CACurrentMediaTime() }
+    // [ack filler]
+    /// The pause before the line (tests shorten it).
+    var ackDelay: TimeInterval = AckFiller.delay
+    /// Renders one line in the bot's voice: the gateway's speech route.
+    var renderAck: @MainActor (any ChatVoiceTurns, String) async throws -> SpeechClip = { chat, text in
+        try await VoiceGateway.speak(client: chat.voiceClient, text: text, profile: chat.profile.isEmpty ? nil : chat.profile)
+    }
+    /// Plays one rendered line; the real reply's audio cuts it off.
+    var playAck: @MainActor (SpeechClip) async -> Void = { clip in
+        try? await TalkSpeaker.shared.output.playClip(clip)
+    }
+
+    static let ackFillerKey = "hq.voice.ackFiller"
+    /// On by default; one switch in Settings › Voice.
+    static var ackFillerOn: Bool {
+        get { UserDefaults.standard.object(forKey: ackFillerKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: ackFillerKey) }
+    }
     var loadConfig: @MainActor (any ChatVoiceTurns) async -> TalkConfig = { chat in
         await VoiceGateway.config(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile)
     }
@@ -118,6 +144,22 @@ import UIKit
     /// The add-on's session answer (JSON text): the client secret, the socket's address, the voice and instructions.
     var openGrokSession: @MainActor (any ChatVoiceTurns) async throws -> String = { chat in
         try await VoiceGateway.grokSession(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile)
+    }
+    // [gateway live] (docs/spec/3x-talk.md §4.9)
+    /// The gateway's own live engines and which can start; nil for a gateway without them (older than Hermes 1.0).
+    var loadGatewayLiveStatus: @MainActor (any ChatVoiceTurns) async -> GatewayLiveStatus? = { chat in
+        await VoiceGateway.gatewayLiveStatus(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile)
+    }
+    /// A socket engine's session answer (JSON text) from the gateway; the history is the chat's seed.
+    var openGatewaySession: @MainActor (any ChatVoiceTurns, TalkEngine, JSONValue) async throws -> String = { chat, engine, history in
+        try await VoiceGateway.gatewayLiveSession(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile,
+                                                  engine: engine, history: history)
+    }
+    var makeGatewayTransport: @MainActor (RealtimeVendor) -> any LiveVoiceTransport = { GrokLiveVoice(vendor: $0) }
+    /// GPT-Live's offer for a gateway that has the live engines: the same route, told which engine it is for.
+    var exchangeGatewayGPT: @MainActor (any ChatVoiceTurns, String, JSONValue) async throws -> String = { chat, sdp, history in
+        try await VoiceGateway.liveSession(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile, sdp: sdp,
+                                           history: history, engine: .gptLive)
     }
     var loadLiveStatus: @MainActor (any ChatVoiceTurns) async -> LiveVoiceStatus? = { chat in
         await VoiceGateway.liveStatus(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile)
@@ -360,6 +402,22 @@ import UIKit
             let config = await self.loadConfig(conversation.chat)
             guard self.live === conversation else { return }
             Self.gatewayVoiceRead(config)
+            // [gateway live] A gateway with live engines of its own says which can start: this device's choice when the gateway
+            // can run it, else the gateway's own mode (`auto` already resolved by it). Older gateways take the paths below.
+            let core = await self.loadGatewayLiveStatus(conversation.chat)
+            guard self.live === conversation else { return }
+            if let core {
+                let pick = Self.gatewayEngine(chosen: Self.chosenEngine, status: core)
+                if let note = pick.note { VoiceEvents.note(note) }
+                if pick.engine.isLive {
+                    conversation.config = config
+                    conversation.state.stopPhrases = config.stopPhrases
+                    await self.startLive(conversation, engine: pick.engine, gateway: true)
+                } else {
+                    await self.beginStandard(conversation, config: config)
+                }
+                return
+            }
             // [grok-live] only ever this device's choice, and only when the add-on can open a session
             if Self.chosenEngine == .grokLive {
                 let status = await self.loadGrokStatus(conversation.chat)
@@ -370,7 +428,7 @@ import UIKit
                     await self.startLive(conversation, engine: .grokLive)
                     return
                 }
-                VoiceEvents.note("Grok Live isn’t available here (\(status?.reason ?? "no answer")): the standard engine runs")
+                VoiceEvents.note("Grok Live isn’t available here (\(GrokLiveStatus.words(status?.reason))): the standard engine runs")
                 await self.beginStandard(conversation, config: config)
                 return
             }
@@ -597,13 +655,13 @@ import UIKit
             case (.standard, .standard(let input)):
                 let effects = TalkLoop.reduce(&conversation.state, input, now: now(), app: MemoNotice.appName)
                 for effect in effects { perform(effect, in: conversation) }
-            case (.gptLive, .standard(let input)), (.grokLive, .standard(let input)):
+            case (.gptLive, .standard(let input)), (.grokLive, .standard(let input)), (.elevenLabsLive, .standard(let input)):
                 cleanUp(next)
                 guard let input = Self.liveInput(input) else { continue }
                 let effects = LiveTalkLoop.reduce(&conversation.state, &conversation.liveState, input, now: now())
                 syncHeardLiveReplies(in: conversation)
                 performLive(effects, in: conversation)
-            case (.gptLive, .live(let input)), (.grokLive, .live(let input)):
+            case (.gptLive, .live(let input)), (.grokLive, .live(let input)), (.elevenLabsLive, .live(let input)):
                 let effects = LiveTalkLoop.reduce(&conversation.state, &conversation.liveState, input, now: now())
                 syncHeardLiveReplies(in: conversation)
                 performLive(effects, in: conversation)
@@ -709,6 +767,7 @@ import UIKit
         case .submit(let text, let interrupted):
             clearWords(conversation)   // [live words] the words are the person's bubble now
             conversation.chat.sendSpoken(text, interrupted: interrupted)
+            armAck(conversation, text: text)   // [ack filler]
             conversation.lastRunning = conversation.chat.isRunning
             send(.turnRunning(conversation.chat.isRunning))
         case .stopTurn:
@@ -720,6 +779,9 @@ import UIKit
             conversation.session = session
             session.onStarted = { [weak self, weak conversation, weak session] in
                 guard let self, let conversation, self.live === conversation, conversation.session === session else { return }
+                conversation.soundStarted = true   // [ack filler]
+                conversation.ackTask?.cancel()
+                conversation.ack.cancel()
                 self.send(.speechStarted)
             }
             Task { [weak self, weak conversation] in
@@ -739,6 +801,7 @@ import UIKit
         case .finishSpeech:
             conversation.session?.finish()
         case .stopSpeech:
+            conversation.ackTask?.cancel()   // [ack filler]
             conversation.session = nil
             if speaker.owner == .conversation { speaker.stop() }
         case .armBarge:
@@ -750,6 +813,37 @@ import UIKit
             Haptics.play(kind == .error ? .error : .warning)
         case .ended(let reason):
             tearDown(conversation, reason)
+        }
+    }
+
+    // MARK: [ack filler] A short line in the bot's voice when the first sound is slow (docs/spec/3x-talk.md §4.10)
+
+    /// After a spoken turn goes out: renders the language's lines (once a conversation), and when `ackDelay` has passed with no sound
+    /// from the reply, plays one. The standard engine only: a live voice answers by itself. Never twice in a turn.
+    private func armAck(_ conversation: Conversation, text: String) {
+        conversation.ackTask?.cancel()
+        conversation.ackTask = nil
+        conversation.soundStarted = false
+        guard conversation.engine == .standard else { return }
+        conversation.ack.enabled = Self.ackFillerOn
+        conversation.ack.sent(text: text, at: now())
+        guard conversation.ack.enabled else { return }
+        let chat = conversation.chat, render = renderAck, language = conversation.ack.language
+        if conversation.ackClips == nil { conversation.ackClips = AckClips { text in try await render(chat, text) } }
+        guard let clips = conversation.ackClips else { return }
+        let delay = ackDelay, turn = conversation.ack.turn
+        conversation.ackTask = Task { [weak self, weak conversation] in
+            async let prepared: Void = clips.prepare(language)
+            try? await Task.sleep(for: .seconds(delay))
+            await prepared
+            guard !Task.isCancelled, let self, let conversation, self.live === conversation, conversation.ack.turn == turn else { return }
+            let sound = conversation.soundStarted || self.speaker.isAudible
+            guard conversation.ack.fire(soundStarted: sound) else { return }
+            let ready = clips.clips(for: language)
+            guard !ready.isEmpty else { return }
+            let clip = ready[conversation.ack.pick(from: ready.count)]
+            AppLog.note("talk", "ack filler plays after \(Int(delay * 1000)) ms")
+            await self.playAck(clip)
         }
     }
 
@@ -773,6 +867,8 @@ import UIKit
         ticker = nil
         mutedInBackgroundSince = nil
         conversation.session = nil
+        conversation.ackTask?.cancel()   // [ack filler]
+        conversation.ackTask = nil
         if speaker.owner == .conversation { speaker.stop() }
         KeepAwake.release(.conversation)
         chat.voiceClient.holdThroughBackground(false)  // [talk-background]
@@ -1097,13 +1193,35 @@ extension TalkController {
     /// GPT-Live only when the gateway can start it (a key resolves); otherwise the standard engine. A device that chose
     /// Grok Live asks `grokEngine` instead.
     static func engine(config: TalkConfig?, status: LiveVoiceStatus?, chosen: TalkEngine? = chosenEngine) -> TalkEngine {
-        guard status?.available == true, chosen != .grokLive else { return .standard }
-        return chosen ?? config?.chatMode ?? .standard
+        guard status?.available == true, chosen != .grokLive, chosen != .elevenLabsLive else { return .standard }
+        // [gateway live] Only GPT-Live runs through this older route: a gateway that names Grok or ElevenLabs in its mode has the
+        // live status too, and `gatewayEngine` decides there. Asked here (its status didn't answer), they are Standard.
+        return chosen ?? (config?.chatMode == .gptLive ? .gptLive : nil) ?? .standard
     }
 
     /// [grok-live] Grok Live only when this device chose it and the add-on can open a session; no gateway default.
     static func grokEngine(status: GrokLiveStatus?, chosen: TalkEngine? = chosenEngine) -> TalkEngine {
         chosen == .grokLive && status?.available == true ? .grokLive : .standard
+    }
+
+    /// [gateway live] The engine a conversation starts with on a gateway that has live engines of its own, and what to say when
+    /// the one asked for can't run. This device's choice wins when the gateway reports that engine available; no choice follows
+    /// the gateway's mode (`auto` is the gateway picking: GPT-Live, else Grok Live; never ElevenLabs). An engine the gateway
+    /// does not report available is never started: Standard runs, and the note says why.
+    static func gatewayEngine(chosen: TalkEngine?, status: GatewayLiveStatus) -> (engine: TalkEngine, note: String?) {
+        if chosen == .standard { return (.standard, nil) }
+        if let chosen {
+            if status.canStart(chosen) { return (chosen, nil) }
+            return (.standard, Self.unavailableNote(chosen, status))
+        }
+        if let engine = status.gatewayDefault { return (engine, nil) }
+        let named = TalkEngine(mode: status.mode)
+        if named.isLive, !status.isAuto { return (.standard, Self.unavailableNote(named, status)) }
+        return (.standard, nil)
+    }
+
+    private static func unavailableNote(_ engine: TalkEngine, _ status: GatewayLiveStatus) -> String {
+        "\(engine.title) isn’t available on this gateway (\(status.status(of: engine)?.reason ?? "it did not report the engine")): the standard engine runs"
     }
 
     /// What the standard loop's inputs mean to GPT-Live's (nil: nothing).
@@ -1154,10 +1272,11 @@ extension TalkController {
                 "seed too large", "seed is too large"].contains { text.contains($0) }
     }
 
-    fileprivate func startLive(_ conversation: Conversation, engine: TalkEngine) async {
+    fileprivate func startLive(_ conversation: Conversation, engine: TalkEngine, gateway: Bool = false) async {
         let chat = conversation.chat
         conversation.engine = engine
-        conversation.liveState = LiveTalkState(engine: engine)
+        conversation.gateway = gateway
+        conversation.liveState = LiveTalkState(engine: engine, gateway: gateway)
         conversation.liveState.resumeNote = resumes.removeValue(forKey: chat.memoScope)?.note(now: now())
         conversation.liveSince = Date()
         conversation.capture = LiveInertCapture()
@@ -1170,7 +1289,9 @@ extension TalkController {
         VoiceEvents.note("conversation uses \(engine.title)")
         AppLog.trace("talk", "started \(AppLog.tag(chat.memoScope)): \(engine.title) engine")
         sendLive(.start)
-        let transport = engine == .grokLive ? makeGrokTransport() : makeLiveTransport()
+        // [gateway live] Grok Live and ElevenLabs Live through the gateway share the socket transport; GPT-Live is WebRTC either way.
+        let vendor = gateway ? RealtimeVendor.vendor(for: engine) : nil
+        let transport: any LiveVoiceTransport = vendor.map { makeGatewayTransport($0) } ?? (engine == .grokLive ? makeGrokTransport() : makeLiveTransport())
         conversation.transport = transport
         wireLive(conversation, transport)
         // Race optional backfill against transport setup. A valid local page is enough when
@@ -1222,10 +1343,22 @@ extension TalkController {
             AppLog.trace("talk", "voice seed \(AppLog.tag(chat.memoScope)): \(wide.array?.count ?? 0) of \(turns.count) turns")
             return (wide, LiveVoiceWire.history(turns, budget: LiveVoiceWire.narrowSeed))
         }
-        let exchange = exchangeLive, openGrok = openGrokSession
+        let exchange = gateway ? exchangeGatewayGPT : exchangeLive, openGrok = openGrokSession, openGateway = openGatewaySession
         do {
             try validate()
-            if engine == .grokLive {
+            if vendor != nil {
+                // The gateway needs the seed to make its session: the transport hands it over as the exchange's text.
+                let open: @MainActor (String) async throws -> String = { seed in
+                    try validate()
+                    let history = (try? JSONValue.parse(Data(seed.utf8))) ?? .array([])
+                    return try await openGateway(chat, engine, history)
+                }
+                if let socket = transport as? any GrokSeedTransport {
+                    try await socket.start(resolveHistory: { try await resolve().wide }, exchange: open)
+                } else {
+                    try await transport.start(history: try await resolve().wide, exchange: open)
+                }
+            } else if engine == .grokLive {
                 let open: @MainActor (String) async throws -> String = { _ in
                     try validate()
                     return try await openGrok(chat)
@@ -1261,6 +1394,37 @@ extension TalkController {
             case let failure as VoiceFailure: fallBack(conversation, reason: failure.reason)
             default: fallBack(conversation, reason: TalkEngineCapture.describe(error))
             }
+        }
+    }
+
+    /// [gateway live] The service ended its session at the time limit (ElevenLabs: 10 minutes): the same engine opens a new session
+    /// in the same conversation, seeded with the chat (what was said is in it), once the old session has let go of the audio.
+    private func reconnect(_ conversation: Conversation) {
+        guard live === conversation, conversation.engine.isLive, conversation.gateway else { return }
+        let engine = conversation.engine
+        VoiceEvents.note("\(engine.title) reached its session limit: a new session opens")
+        AppLog.note("talk", "\(engine.rawValue) reached its session limit \(AppLog.tag(conversation.chat.memoScope)): reconnecting")
+        syncHeardLiveReplies(in: conversation)
+        conversation.activeSegmentHeardIds = []
+        conversation.chat.setLiveVoiceActive(false)
+        conversation.chat.onDelegationRefused = nil
+        let transport = conversation.transport
+        conversation.seedTask?.cancel()
+        conversation.seedTask = nil
+        conversation.transport = nil
+        let previous = shuttingDown
+        let closeTask = Task {
+            await previous?.value
+            await transport?.close()
+        }
+        shuttingDown = closeTask
+        Task { [weak self, weak conversation] in
+            await closeTask.value
+            guard let self, let conversation, self.live === conversation, !conversation.state.ended else { return }
+            conversation.lastRunning = nil
+            conversation.lastOpen = nil
+            conversation.lastTool = nil
+            await self.startLive(conversation, engine: engine, gateway: true)
         }
     }
 
@@ -1352,6 +1516,8 @@ extension TalkController {
                 self.sendLive(.transcript(fragment))
             case .delegation(let id): self.sendLive(.delegation(id: id))
             case .askAgent(let id, let request): self.sendLive(.askAgent(id: id, request: request))   // [grok-live]
+            case .steerAgent(let id, let message): self.sendLive(.steerAgent(id: id, message: message))   // [gateway live]
+            case .cancelAgent(let id): self.sendLive(.cancelAgent(id: id))
             case .bargeIn: self.sendLive(.bargeIn)
             case .error(let message): self.sendLive(.vendorError(message))
             case .closed(let reason, let seconds): self.sendLive(.closed(reason: reason, usageSeconds: seconds))
@@ -1413,6 +1579,8 @@ extension TalkController {
                 tearDown(conversation, reason)
             case .fallBack(let reason):
                 fallBack(conversation, reason: reason)
+            case .reconnect:
+                reconnect(conversation)
             }
         }
     }

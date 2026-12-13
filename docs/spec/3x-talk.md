@@ -562,6 +562,43 @@ current one plays.
 
 Each is a signpost in `MemoRecorder.signposts`' subsystem, category `talk`, so the stress tester can read them.
 
+### 4.9 The gateway's own live engines (Hermes 1.0+) [gateway live]
+
+Hermes 1.0 runs live voice itself. `GET /api/audio/voice-live/status` answers `{selected, mode, engines{gpt-live, grok-live,
+elevenlabs-live, gemini-live: {available, reason?, source?, model?, voice?}}, greeting}`; `POST /api/audio/voice-live/session` takes
+`{engine, sdp?, history?}` and answers a short-lived secret, the vendor's socket address, the **whole `session_update`** (persona,
+the three hand-off tools, turn detection) and a `greeting`. The phone sends that `session_update` as it is; the vendor keys stay on
+the gateway. A gateway older than 1.0 has no `engines` in its status (a v0.22.5 answer has a top-level `available` and nothing
+else): the app then keeps every path of the earlier specs, GPT-Live through its own route and Grok Live through the HQ add-on.
+
+| | |
+|---|---|
+| Modes read | `auto`, `chained`, `gpt-live`, `grok-live`, `elevenlabs-live` (and the gateway's other spellings: `xai`, `elevenlabs`, `grok_live`…). `auto` names no engine: the status's `mode` says what it resolved to (GPT-Live, else Grok Live, else Gemini Live; never ElevenLabs). Gemini Live is not run by the phone, so it reads as Standard |
+| Who picks | This device's choice (Settings › Voice › Voice Model, or the Talk menu's **Voice Model** submenu) wins **when the gateway reports that engine available**. No choice: the gateway's resolved mode. An engine the gateway reports unavailable is never started: Standard runs and the dock's note says why in the gateway's words |
+| Menus | Settings lists GPT-Live, Grok Live and ElevenLabs Live; one the gateway can't start is greyed with its reason ("Not available: no OpenAI key"); on a gateway without the status ElevenLabs Live is greyed "Needs a gateway running Hermes 1.0 or newer". The Talk menu's Voice Model submenu lists only Standard and the engines the gateway says can start, and shows who receives the voice under each row |
+| Transport | GPT-Live: WebRTC as before, the offer told its engine (`engine: gpt-live`). Grok Live and ElevenLabs Live: one WebSocket transport (`GrokLiveVoice(vendor:)`) speaking OpenAI-Realtime events; `RealtimeVendor` holds the differences (host pin `api.x.ai` / `api.elevenlabs.io`, `wss` and port 443 only, subprotocols `xai-client-secret.<t>` / `realtime`+`openai-insecure-api-key.<t>`, 16 kHz / 24 kHz microphone, a keep-alive for ElevenLabs, how a sentence is forced out: Grok's `force_message`, ElevenLabs' `<system>`-tagged user message + `response.create`) |
+| Hand-off tools | `ask_hermes {request}`, `steer_hermes {message}`, `cancel_hermes`. Each is answered **at once** with `{"status": "working" / "steered" / "cancelled"}`; the bot's reply is said afterwards, one sentence a response (a socket runs one response at a time, the person's own answer first). Ask and steer go to the chat as a spoken turn (steer folds into a running reply, as the standard loop's barge does); cancel stops the running turn and the speech, and the voice confirms it in its own words. A call before the person spoke is answered `not_sent` (a voice seeded with the chat took an old request for a new one). A model that calls a tool without a word gets one turn to restate the task; one that already said two words does not |
+| Greeting | The gateway's `greeting` is spoken once when the session is ready; empty when `voice.greeting` is off |
+| Session limit | ElevenLabs closes at 10 minutes (`max_duration_seconds`). A close within 5 s of the cap on a started session is **not** a lost connection: the same engine opens a new session in the same conversation, seeded with the chat, with one note line ("ElevenLabs Live reached its session limit: a new session opens") and no fall back to Standard. Any other close still falls back to Standard with its note |
+| Privacy | The settings footer and the hints name who receives the voice: OpenAI (GPT-Live), xAI (Grok Live), ElevenLabs (ElevenLabs Live); the Talk menu's rows say "Your voice goes to <company>". Standard sends it only to the gateway's own speech provider, which the person chose there |
+| The old Grok route | Add-on 0.9.103 answers `reason: "use_core_route"` (status) and `410 use_core_route` (session) on a Hermes that has `speech.voice.live_engines`, instead of the old `unsupported_hermes`. The app reads the gateway's own status first, so it never asks the add-on there; when it does see the word (the gateway's status did not answer) the note says Hermes runs Grok Live itself |
+
+Tests: `Tests/Talk/GatewayLiveTests.swift`. What only a real gateway and a real account can prove: the vendors' actual audio
+(Polish quality of Grok's `ara` and ElevenLabs' voices), the cost per minute, the 10-minute reconnect seam, the greeting's timing.
+
+### 4.10 The acknowledgement filler [ack filler]
+
+A slow first word feels like a dead line. After a spoken turn goes out on the **standard** engine (a live voice answers by itself),
+if **nothing has started to sound 700 ms later**, one short pre-made line plays in the bot's own voice: "Mhm, chwilę." / "Mhm, one
+moment." Rules: at most once per turn; never when the reply's first audio has started (`SpeechSession.onStarted`) or the speaker is
+audible; cancelled by the reply starting, a stop, a barge-in or the conversation ending; the reply's audio cuts it off if it
+overlaps. Three lines per language, rendered once per conversation through the gateway's speech route (`VoiceGateway.speak`) in the
+bot's voice, only when the setting is on (so Off costs nothing); a line that fails to render is skipped. The language is the
+person's words (Polish letters or common Polish words say Polish, otherwise English; an empty take uses the phone's language).
+Setting: Settings › Voice › Replies › **Short Acknowledgement**, default On, device-only (`hq.voice.ackFiller`). Core: `AckFiller`,
+`AckLines`, `AckClips` (`HermesKit/Voice/AckFiller.swift`); wiring: `TalkController.armAck`. Tests: `Tests/Talk/TalkAckFillerTests.swift`.
+Model after the Hermes desktop's `voice-acknowledgement.ts` / `voice-ack-cache.ts`; the desktop's spoken progress lines are not built.
+
 ---
 
 ## 5. Ways in
