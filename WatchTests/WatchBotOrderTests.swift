@@ -69,10 +69,8 @@ private func account(_ id: String, sort: String?, _ bots: [(String, Bool, Double
     private func store(_ handoff: WatchHandoff, now: @escaping () -> Date) -> WatchStore {
         let defaults = UserDefaults(suiteName: "WatchOrderTests-\(UUID().uuidString)")!
         let store = WatchStore(source: NoGatewayWatchConversationSource(), appState: .noGateway, defaults: defaults, now: now, live: { account in
-            DemoWatchConversationSource(gateway: account.label, bots: account.bots.enumerated().map { index, bot in
-                WatchBot(id: bot.profile, name: bot.name, unread: 0, activity: account.bots.count - index,
-                         sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive)
-            })
+            // The real source (it never reorders by itself), with a gateway that never answers.
+            LiveWatchConversationSource(account: account, relay: PhoneRelay(), fetch: { _ in throw URLError(.notConnectedToInternet) })
         })
         store.take(handoff)
         return store
