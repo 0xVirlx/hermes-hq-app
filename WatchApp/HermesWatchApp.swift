@@ -223,11 +223,11 @@ private struct WatchRootView: View {
     /// The bar's face as the chat last measured it: the carousel's buttons wait at the bar's places before any chat opened this run.
     @State private var lastFace: CGRect?
     @State private var launch: WatchChatLaunch?
-    @State private var settleTask: Task<Void, Never>?
     /// The carousel keeps the order it first showed (opening a bot moves it to the top of `store.bots`, which would
     /// shift the rows under the flying portrait); bots that appear later are added at the end.
     @State private var carouselOrder: [String] = []
     @State private var epoch = 0
+    @State private var settleTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A plain fade instead of the portrait's flight: Reduce Motion, and the list (its tiles scroll, so a flight has no fixed start).
     private var simpleTransition: Bool { reduceMotion || store.local.botsView == .list }
@@ -241,7 +241,8 @@ private struct WatchRootView: View {
         #endif
         return spring
     }
-    private static let restSpring = Animation.spring(duration: 0.35, bounce: 0.05)
+    /// A short, calm spring without overshoot: the portrait grows and shrinks in about 0.3 s.
+    private static let restSpring = Animation.spring(duration: 0.3, bounce: 0)
     /// Growing and shrinking at rest; Reduce Motion: a short plain ease.
     private var restAnimation: Animation { reduceMotion ? .easeInOut(duration: 0.2) : Self.restSpring }
 
@@ -388,7 +389,6 @@ private struct WatchRootView: View {
 
     private func openChat(_ bot: WatchBot) {
         guard entry == .list else { return }
-        settleTask?.cancel()
         // All Gateways Together: a bot of another gateway makes that gateway the one read, before the chat opens.
         store.focus(bot)
         openCarouselID = bot.id
@@ -452,22 +452,57 @@ private struct WatchRootView: View {
     private func scrollPhaseChanged(_ phase: ScrollPhase) {
         settleTask?.cancel()
         store.carouselMoving(phase != .idle)
-        if phase == .idle {
-            settleTask = Task {
-                try? await Task.sleep(for: .milliseconds(90))
-                guard !Task.isCancelled, carousel.phase != .opening else { return }
-                let id = tracker.centeredID() ?? carousel.centered
-                withAnimation(restAnimation) { carousel.settle(on: id) }
+        switch phase {
+        case .idle:
+            // The snap has stopped: rest on its target at once (normally the portrait has been growing for a while).
+            // The scroll view also reports a brief idle between the finger's lift and the deceleration; that one has
+            // the row still off the middle, so it waits a moment for the next phase before it counts.
+            guard carousel.phase != .opening else { return }
+            let nearest = tracker.centeredID()
+            let off = nearest.flatMap { tracker.midYs[$0] }.map { abs($0 - tracker.viewportMid) } ?? 0
+            if off <= 3 || carousel.phase == .settled {
+                withAnimation(restAnimation) { carousel.finishScroll(nearest: nearest) }
+            } else {
+                settleTask = Task {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard !Task.isCancelled, carousel.phase != .opening else { return }
+                    withAnimation(restAnimation) { carousel.finishScroll(nearest: tracker.centeredID()) }
+                }
             }
-        } else if carousel.phase == .settled {
-            withAnimation(restAnimation) { carousel.scrollingBegan() }
+        case .tracking, .interacting:
+            // A finger (or the crown) is back: small at once, even in the middle of arriving.
+            if carousel.phase == .settled { withAnimation(restAnimation) { carousel.scrollingBegan() } }
+        case .decelerating, .animating:
+            // The portrait that already grows on the snap's target keeps growing; any other moving list is small.
+            if carousel.phase == .settled && !carousel.isArriving { withAnimation(restAnimation) { carousel.scrollingBegan() } }
+            // From the lift on, the target the scroll view reports is where the snap ends.
+            if carousel.phase == .scrolling && !carousel.released { carousel.released(); approachTarget() }
+        @unknown default: break
         }
+    }
+
+    /// The scroll view says which row the snap will end on (called when the finger lifts or the crown stops).
+    private func snapTargetKnown(row: Int) {
+        let ids = carouselBots.map(\.id) + [WatchCarousel.settingsID]
+        guard ids.indices.contains(row) else { return }
+        // Only a moving list takes it, and only a new row is a change (an unchanged @State write would re-run the
+        // scroll behaviour, which calls back here).
+        guard carousel.phase == .scrolling, carousel.target != ids[row] else { return }
+        carousel.snapTarget(ids[row])
+        approachTarget()
+    }
+
+    /// Starts the growth on the target once it is near the middle.
+    private func approachTarget() {
+        guard let id = carousel.target, let midY = tracker.midYs[id],
+              carousel.canApproach(targetOffset: Double(midY - tracker.viewportMid), pitch: Double(pitch)) else { return }
+        withAnimation(restAnimation) { _ = carousel.approach(targetOffset: Double(midY - tracker.viewportMid), pitch: Double(pitch)) }
     }
 
     /// A row moved: the bot nearest the middle changed, one haptic click for each bot passed.
     private func rowMoved() {
-        guard let id = tracker.centeredID(), carousel.center(on: id) else { return }
-        WKInterfaceDevice.current().play(.click)
+        if let id = tracker.centeredID(), carousel.center(on: id) { WKInterfaceDevice.current().play(.click) }
+        approachTarget()
     }
 
     private var ownsCrown: Bool {
@@ -564,7 +599,9 @@ private struct WatchRootView: View {
             // The big portrait reaches under the clock's row: no fade where the list meets it.
             .scrollEdgeEffectHidden(true, for: .top)
             .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
-            .scrollTargetBehavior(.viewAligned)
+            .scrollTargetBehavior(WatchCarouselSnap(pitch: pitch, rows: carouselBots.count + 1) { row in
+                snapTargetKnown(row: row)
+            })
             .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
             .onScrollPhaseChange { _, phase in scrollPhaseChanged(phase) }
             .onAppear {
@@ -668,6 +705,24 @@ private struct WatchRootView: View {
 }
 
 /// Where each carousel row is: changes every frame while scrolling, so not observed.
+/// `.viewAligned` that also tells the carousel which row it snaps to, as soon as the finger lifts, so the portrait can
+/// grow together with the arrival instead of after the deceleration has ended. After the system's own alignment the
+/// target rect starts at `row * pitch` (the content margins lie outside it).
+private struct WatchCarouselSnap: ScrollTargetBehavior {
+    let pitch: CGFloat
+    let rows: Int
+    let known: @MainActor (Int) -> Void
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        ViewAlignedScrollTargetBehavior().updateTarget(&target, context: context)
+        // The system also probes rows at rest (velocity 0) while it lays out; only a real lift counts.
+        guard pitch > 0, rows > 0, context.velocity.dy != 0 else { return }
+        let row = min(max(0, Int((target.rect.origin.y / pitch).rounded())), rows - 1)
+        let known = known
+        DispatchQueue.main.async { MainActor.assumeIsolated { known(row) } }
+    }
+}
+
 private final class CarouselTracker {
     var midYs: [String: CGFloat] = [:]
     var frames: [String: CGRect] = [:]

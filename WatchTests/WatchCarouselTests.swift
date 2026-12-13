@@ -41,6 +41,69 @@ import Testing
         #expect(carousel.phase == .settled && carousel.centered == "scout" && carousel.showsSideButtons)
     }
 
+    @Test func portraitGrowsOnTheSnapTargetBeforeTheScrollStops() {
+        var carousel = WatchCarousel()
+        carousel.settle(on: "atlas")
+        carousel.scrollingBegan()
+        _ = carousel.center(on: "nova")                      // passing rows only click
+        // The scroll view reports the end of the snap, but the finger is still down: nothing grows.
+        carousel.snapTarget("scout")
+        #expect(!carousel.canApproach(targetOffset: 0, pitch: 130) && carousel.phase == .scrolling)
+        carousel.released()
+        // Released, the target is still far away: no growth yet.
+        #expect(!carousel.canApproach(targetOffset: 100, pitch: 130))
+        let tooFar = carousel.approach(targetOffset: 100, pitch: 130)
+        #expect(!tooFar && !carousel.showsSideButtons)
+        // Within 0.4 row of the middle it starts growing, on the target, and the buttons come with it.
+        let grew = carousel.approach(targetOffset: 50, pitch: 130)
+        #expect(grew)
+        #expect(carousel.phase == .settled && carousel.centered == "scout" && carousel.showsSideButtons && carousel.isArriving)
+        // A row passing the middle on the way (a click) does not take the growth away from the target.
+        let again = carousel.center(on: "nova"), clicked = carousel.center(on: "scout")
+        #expect(!again)                                      // already counted
+        #expect(clicked)
+        #expect(carousel.centered == "scout")
+        // The stop only confirms it.
+        carousel.finishScroll(nearest: "scout")
+        #expect(carousel.phase == .settled && carousel.centered == "scout" && carousel.target == nil && !carousel.isArriving)
+    }
+
+    @Test func aFingerBackWhileArrivingShrinksAtOnce() {
+        var carousel = WatchCarousel()
+        carousel.settle(on: "atlas")
+        carousel.scrollingBegan()
+        carousel.snapTarget("nova"); carousel.released()
+        let grew = carousel.approach(targetOffset: 10, pitch: 130)
+        #expect(grew && carousel.showsSideButtons)
+        carousel.scrollingBegan()                           // the finger returns
+        #expect(carousel.phase == .scrolling && !carousel.showsSideButtons && carousel.target == nil && !carousel.released)
+        // The old target does not survive into the next scroll.
+        let stale = carousel.approach(targetOffset: 0, pitch: 130)
+        #expect(!stale)
+    }
+
+    @Test func aStopWithoutAKnownTargetRestsOnTheNearestBot() {
+        var carousel = WatchCarousel()
+        carousel.settle(on: "atlas")
+        carousel.scrollingBegan()
+        carousel.finishScroll(nearest: "nova")
+        #expect(carousel.phase == .settled && carousel.centered == "nova")
+        // A target reported before the lift (a prediction) is not trusted at a stop.
+        carousel.scrollingBegan()
+        carousel.snapTarget("scout")
+        carousel.finishScroll(nearest: "nova")
+        #expect(carousel.centered == "nova")
+        // An opening chat is never undone by a late stop.
+        _ = carousel.open()
+        carousel.finishScroll(nearest: "atlas")
+        #expect(carousel.phase == .opening && carousel.centered == "nova")
+        // Targets are only taken while the list moves.
+        var resting = WatchCarousel()
+        resting.settle(on: "atlas")
+        resting.snapTarget("nova")
+        #expect(resting.target == nil)
+    }
+
     @Test func centredBotIsTheNearestToTheMiddle() {
         let rows: [(id: String, midY: Double)] = [("a", 20), ("b", 130), ("c", 250)]
         #expect(WatchCarousel.centeredID(rows, viewportMid: 125) == "b")
