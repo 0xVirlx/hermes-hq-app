@@ -270,4 +270,19 @@ private let flash = WatchModelChoice(id: "flash-1", name: "Flash", provider: "op
         #expect(sonnetMax == 6.0 / 7)
         #expect(WatchGaugeFeel.strength(level: "odd", index: 1, count: 3) == 0.5)
     }
+
+    /// The wait from the last lit control back to the first matches the step between two controls.
+    @Test func theLoopWaitsOneStepBeforeTheFirstControlAgain() {
+        let count = 8, step = 1.0 / 7
+        for lit in [2, 4, 7] {
+            let length = Double(lit) * step
+            let cycle = WatchGaugeFeel.cycle(length: length, count: count)
+            // In path units the whole cycle is the lit path plus one step of darkness.
+            #expect(abs(cycle * length - (length + step)) < 1e-9)
+            #expect(WatchGaugeFeel.lightPlace(0, length: length, count: count) == 0)
+            #expect(abs(WatchGaugeFeel.lightPlace(1 / cycle, length: length, count: count) - 1) < 1e-9)
+            #expect(WatchGaugeFeel.lightPlace(0.999, length: length, count: count) > 1)   // the dark gap
+        }
+        #expect(WatchGaugeFeel.cycle(length: 0.5, count: 1) == 1)
+    }
 }
