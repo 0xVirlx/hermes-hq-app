@@ -516,6 +516,52 @@ struct MenusSlashTests {
         #expect(f.session.removeQueued(f.session.queuedMessages[0].id) == "/plan x")
     }
 
+    @Test func queueAliasSendsOnlyThePromptWhenIdle() async {
+        let f = MenusFixtureChat()
+        f.script.on("prompt.submit") { _, _ in ["status": "streaming"] }
+        await f.session.performSlash("/q add a note", recordInput: true)
+        #expect(await waitUntil { f.params("prompt.submit").count == 1 })
+        #expect(f.params("prompt.submit").first?["text"] == "add a note")
+        #expect(userBubbles(f) == ["add a note"])
+        #expect(rows(f).isEmpty)
+        #expect(f.client.calls("slash.exec").isEmpty && f.client.calls("command.dispatch").isEmpty)
+    }
+
+    @Test func queueStatusAndControlsStayLocalEvenWithoutARuntime() async {
+        let f = MenusFixtureChat()
+        let s = f.session
+        s.runtimeSessionId = nil
+        await s.performSlash("/queue  ", recordInput: true)
+        #expect(rows(f) == ["slash:/queue\nThe queue is empty. Type /queue followed by a message."])
+
+        s.adoptStashedQueue([QueuedMessage(id: "local", text: "First")], parked: true)
+        s.serverAdmissions = [PendingAdmission(admissionId: "waiting", text: "Second"),
+                              PendingAdmission(admissionId: "task", text: "Internal", automation: true)]
+        await s.performSlash("/q list", recordInput: true)
+        #expect(rows(f).last == "slash:/q\nQueue paused, 2 messages. Type /queue followed by a message.")
+        for action in ["clear", "rm 1", "edit 1 replacement", "move 1 2"] {
+            await s.performSlash("/queue \(action)", recordInput: true)
+            #expect(rows(f).last == "slash:/queue\nManage queued messages above the message field.")
+        }
+        #expect(s.isQueueParked && s.queuedMessages.map(\.text) == ["First"])
+        #expect(s.serverQueuedMessages.map(\.text) == ["Second"])
+        #expect(f.client.calls.isEmpty)
+    }
+
+    @Test func queueDuringReconnectKeepsTheWordsAndOrder() async {
+        let f = MenusFixtureChat()
+        let s = f.session
+        s.keepQueue()
+        defer { QueueStash.shared.purge(accountId: s.account.id) }
+        s.runtimeSessionId = nil
+        s.connection = .reconnecting(attempt: 1)
+        await s.performSlash("/queue edit this file", recordInput: true)
+        await s.performSlash("/q move 3 files", recordInput: true)
+        #expect(s.queueCardMessages.map(\.text) == ["edit this file", "move 3 files"])
+        #expect(rows(f).isEmpty && userBubbles(f).isEmpty)
+        #expect(f.client.calls.isEmpty)
+    }
+
     @Test func localDecisions() async {
         let f = MenusFixtureChat()
         var opened: [String] = []

@@ -284,6 +284,28 @@ struct ServerQueueTests {
         #expect(h.client.calls("prompt.submit").count == 3)
     }
 
+    @Test(arguments: [true, false])
+    func slashQueueWaitsForTheNextTurnWithoutSteeringOrExecuting(holdSupport: Bool) async throws {
+        let (h, s) = try await busy(holdSupport: holdSupport)
+        let prompt = "List the changes\nKeep  this spacing"
+        await s.performSlash(" /QUEUE  \(prompt)  ", recordInput: true)
+        #expect(h.client.calls("slash.exec").isEmpty && h.client.calls("command.dispatch").isEmpty)
+        #expect(h.client.calls("session.redirect").isEmpty && h.client.calls("session.interrupt").isEmpty)
+        #expect(s.isRunning && s.inlineFollowUps.isEmpty)
+        if holdSupport {
+            try #require(await waitUntil { s.serverQueuedMessages.map(\.text) == [prompt] })
+            #expect(s.queuedMessages.isEmpty)
+        } else {
+            #expect(s.queueCardMessages.map(\.text) == [prompt])
+            #expect(h.client.calls("prompt.submit").isEmpty)
+        }
+        await h.emit([h.event("message.complete", ["text": "Done"]), h.event("session.info", ["running": false])])
+        try #require(await waitUntil { !h.client.calls("prompt.submit").isEmpty })
+        let submits = h.client.calls("prompt.submit")
+        #expect(submits.map { $0.params["text"]?.string } == [prompt])
+        #expect(submits.first?.params["queued"] == true)
+    }
+
     @Test func olderGatewayKeepsTheLocalQueueAndDrainsOnlyAfterTheReply() async throws {
         let (h, s) = try await busy(holdSupport: false)
         s.queuesNextSend = true

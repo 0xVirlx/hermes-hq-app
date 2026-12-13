@@ -451,6 +451,14 @@ struct MenusCommandsTests {
         #expect(SlashCatalog.pickAction(.init(command: "/model", description: "", skill: false), catalog: Self.fixtureCatalog()) == .models)
     }
 
+    @Test func queueInsertsOnceEvenWithoutGatewayMetadata() {
+        let catalog = CommandsCatalog(pairs: [("/q", "Alias"), ("/queue", "Queue")])
+        let rows = SlashCatalog.sections(catalog).flatMap(\.rows)
+        #expect(rows.map(\.command) == ["/queue"])
+        #expect(rows.first.map { SlashCatalog.pickAction($0, catalog: catalog) } == .insert)
+        #expect(SlashCatalog.resolve("/q", catalog: nil)?.surface == .action("queue"))
+    }
+
     @Test func catalogWithoutMetadataStillListsAndSends() {
         let catalog = CommandsCatalog(json: ["pairs": [["/usage", "Show usage"], ["/frob", "Frob things"]], "commands": []])
         #expect(catalog.commands == nil)

@@ -401,6 +401,8 @@ public class CommandsTests
         var c = Catalog();
         Assert.Equal(PickAction.Send, SlashCatalog.PickActionFor(new CommandRow("/status", "", false), c));
         Assert.Equal(PickAction.Insert, SlashCatalog.PickActionFor(new CommandRow("/title", "", false), c));
+        Assert.Equal(PickAction.Insert, SlashCatalog.PickActionFor(new CommandRow("/queue", "", false), null));
+        Assert.Equal(new SlashSurface.Action("queue"), SlashCatalog.Resolve("/q", null)?.Surface);
         Assert.Equal(PickAction.Models, SlashCatalog.PickActionFor(new CommandRow("/model", "", false), c));
         Assert.Equal(PickAction.Insert, SlashCatalog.PickActionFor(new CommandRow("/release-notes", "", true), c));
         Assert.Equal("Turn On YOLO?", SlashCatalog.Confirmation("/yolo", yoloOn: false)!.Title);

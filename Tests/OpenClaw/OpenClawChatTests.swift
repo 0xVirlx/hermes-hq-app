@@ -36,6 +36,14 @@ struct OpenClawChatTests {
         #expect(CommandRevision(first) != CommandRevision(second))
     }
 
+    @Test func queueRemainsAnOpenClawTextCommand() async throws {
+        let chat = makeSession()
+        let client = try #require(chat.client as? FakeOpenClawNativeClient)
+        await chat.performSlash("/queue collect", recordInput: true)
+        try #require(await waitUntil { client.recordedCalls.contains { $0.method == "prompt.submit" } })
+        #expect(client.recordedCalls.first { $0.method == "prompt.submit" }?.params["text"] == "/queue collect")
+    }
+
     @Test func queuedReplyCanFinishWithoutDeltasOrHermesRowIDs() {
         let chat = makeSession()
         chat.appendMessage(ChatMessage(id: "queued", role: .user, parts: [.text("Next")]))

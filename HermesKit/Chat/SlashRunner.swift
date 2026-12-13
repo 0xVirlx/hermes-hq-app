@@ -184,6 +184,9 @@ extension LiveChatSession: ChatSlashRunning {
         case .action("help")?:
             menus.hooks.openCommands?()
             return
+        case .action("queue")?:
+            slashQueue(arg, shown: shown)
+            return
         case .action("btw")? where client.account.isOpenClaw:
             let targetKey = readSessionId ?? storedSessionId ?? runtimeSessionId ?? ""
             NotificationCenter.default.post(
@@ -247,6 +250,35 @@ extension LiveChatSession: ChatSlashRunning {
         case .action("compress")?: await slashCompress(name: name, arg: arg, command: command, out)
         case .rpc(let method)?: await slashRPC(method, name: name, arg: arg, command: command, out)
         default: await runExec(name: name, arg: arg, command: command, out)
+        }
+    }
+
+    /// /queue belongs to the composer. A gateway can list it without accepting it through slash.exec.
+    private func slashQueue(_ arg: String, shown: String?) {
+        // Keep CLI controls out of the bot's input. Ordinary requests like "list the files" stay intact.
+        let words = arg.split(maxSplits: 3, whereSeparator: \.isWhitespace)
+        let verb = words.first?.lowercased()
+        let parameters = words.dropFirst()
+        func isIndex(_ word: Substring) -> Bool { word.allSatisfy(\.isNumber) }
+        let manage = switch verb {
+        case "clear": parameters.isEmpty
+        case "rm": parameters.count <= 1 && parameters.allSatisfy(isIndex)
+        case "move": parameters.count <= 2 && parameters.allSatisfy(isIndex)
+        case "edit": parameters.first.map(isIndex) ?? true
+        default: false
+        }
+        let status = words.isEmpty || (verb == "list" && parameters.isEmpty)
+        guard status || manage else {
+            send(arg, mode: .queue)
+            return
+        }
+
+        let count = serverQueuedMessages.count + queueCardMessages.count
+        let summary = count == 0 ? "The queue is empty." : QueueWords.spokenHeader(count: count, paused: showsPausedQueue, running: isRunning) + "."
+        if status {
+            appendSlashRow(command: shown, output: summary + " Type /queue followed by a message.")
+        } else {
+            appendSlashRow(command: shown, output: count == 0 ? summary : "Manage queued messages above the message field.")
         }
     }
 

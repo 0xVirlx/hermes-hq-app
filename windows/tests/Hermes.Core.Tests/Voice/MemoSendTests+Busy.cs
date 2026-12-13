@@ -145,6 +145,62 @@ public sealed partial class MemoSendTests
     }
 
     [Fact]
+    public async Task SlashQueueUsesTheNextTurnEvenInSteerMode()
+    {
+        await using var rig = new Rig(_stores, authority: true, respond: (method, p, attempt) => method switch
+        {
+            "session.resume" => BusyRunning(),
+            "prompt.submit" => BusyReceipt("follow-up"),
+            _ => Loopback.Default(method, p, attempt)
+        });
+        await rig.Ready();
+        var queue = rig.Chat.Outgoing;
+        const string prompt = "list the  files\nThen summarize";
+        queue.WithSendMode(SendMode.Steer, () => rig.Composer.Send("/QUEUE   " + prompt + "  "));
+        Assert.True(await Until(() => queue.ServerItems.Count == 1));
+        Assert.Equal(prompt, Assert.Single(queue.CardItems.Server).Text);
+        var submitted = Assert.Single(rig.Socket.Calls("prompt.submit"));
+        Assert.Equal(prompt, submitted.Str("text"));
+        Assert.True(submitted.Bool("queued"));
+        Assert.Empty(rig.Chat.Messages.SelectMany(m => m.Parts).OfType<SlashOutputPart>());
+        rig.Composer.Send("/q");
+        var status = Assert.Single(rig.Chat.Messages.SelectMany(m => m.Parts).OfType<SlashOutputPart>());
+        Assert.Equal("/q", status.Command);
+        Assert.StartsWith("1 message queued", status.Output);
+        Assert.DoesNotContain(prompt, status.Output);
+        Assert.True(rig.Chat.Busy);
+        Assert.Empty(Users(rig));
+        foreach (var method in new[] { "session.redirect", "session.steer", "session.interrupt", "slash.exec", "command.dispatch" })
+            Assert.Empty(rig.Socket.Calls(method));
+    }
+
+    [Fact]
+    public async Task SlashQueueStatusAndControlsLeaveLocalMessagesAlone()
+    {
+        await using var rig = new Rig(_stores);
+        await rig.Ready();
+        SlashOutputPart LastRow() => rig.Chat.Messages.SelectMany(m => m.Parts).OfType<SlashOutputPart>().Last();
+        rig.Composer.Send("/queue   ");
+        Assert.Equal("The queue is empty. Type /queue followed by a message.", LastRow().Output);
+        rig.Composer.Send("/q add a note");
+        Assert.True(await Until(() => rig.Socket.Calls("prompt.submit").Count == 1));
+        Assert.Equal("add a note", Assert.Single(rig.Socket.Calls("prompt.submit")).Str("text"));
+        rig.Composer.Send("/q edit this file");
+        rig.Composer.Send("/queue move 3 files");
+        rig.Composer.Send("/queue list");
+        Assert.StartsWith("2 messages queued", LastRow().Output);
+        foreach (var action in new[] { "clear", "rm 1", "edit 1 new text", "move 1 2" })
+        {
+            rig.Composer.Send("/queue " + action);
+            Assert.Equal("Manage queued messages above the message field.", LastRow().Output);
+        }
+        Assert.Equal(["edit this file", "move 3 files"], rig.Chat.Outgoing.CardItems.Local.Select(m => m.Text));
+        Assert.Single(rig.Socket.Calls("prompt.submit"));
+        Assert.Empty(rig.Socket.Calls("slash.exec"));
+        Assert.Empty(rig.Socket.Calls("command.dispatch"));
+    }
+
+    [Fact]
     public async Task BusyQueuePreferenceKeepsEvenTheFirstPromptFreeOfGuidance()
     {
         var previous = Hermes.Core.Settings.ChatPrefs.Store;
