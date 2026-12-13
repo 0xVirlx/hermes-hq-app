@@ -45,9 +45,10 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Chat | `.working` | `working.png` | First delta → streaming; task error/cancellation → idle |
 | Chat | `.streaming` | `streaming.png` | End → idle; error/cancellation → idle |
 | Chat | `.awaitingApproval` | `approval-card.png`, `approval-dismissed.png` | The chat shows only the compact approval card. A decision made in the sheet → idle (`approval-resolved.png`); closing the sheet leaves this state; no demo expiry |
+| Chat | `.awaitingAnswer` | `question-card-49.png` | The bot's question (`WatchMessage.question`, `asksQuestion`) waits for an answer; Send and the microphone are off, as with an approval. An answer from the card's sheet or inline → `idle`; closing the sheet leaves it waiting. Demo only (`-WatchDemoScreen question`); a live gateway sends questions over the WebSocket only |
 | Dictation | `WatchDictation.Phase.idle` | `chat-reading.png` | Mic starts capture; initialization-only baseline |
 | Dictation | `.listening` | `dict-listening.png` | Silence, manual Send, Cancel or Back |
-| Dictation | `.countingDown` | `dict-countdown.png` | More speech resets; two seconds of silence auto-sends; Send / Cancel / Back |
+| Dictation | `.countingDown` | `dict-countdown.png` | More speech resets; 4 s of silence (1.5 s grace + 2.5 s ring) auto-sends; Send / Cancel / Back |
 | Dictation | `.transcribing` | `dict-transcribing.png` | Success → sent; Cancel / Back / error → cancelled |
 | Dictation | `.cancelled` | `dict-cancelled.png` | **Quiescent end of this take**, not absorbing: Mic starts another take; no message is added |
 | Dictation | `.sent` | `dict-sent.png` | **Quiescent end of this take**, not absorbing: after chat settles Mic starts another take |
@@ -57,6 +58,8 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Presentation | `.approvalSheet` | `approval-sheet.png` (top), `approval-sheet-buttons.png` (scrolled to Run / Reject / More…) | Run, Reject, More…, close (X) / system dismissal. Full-screen system `.sheet` without the chat bar |
 | Presentation | `.approvalOptions` | `approval-options.png` | Allow for This Chat, Always Allow…, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet, which stays up |
 | Presentation | `.alwaysAllowConfirmation` | `approval-always.png` | Always Allow, Cancel (→ `approvalSheet`), system dismissal. Shown over the sheet |
+| Presentation | `.questionSheet` | `question-sheet-49.png`, `question-sheet-40.png` | Answer frames (a tap sends at once, the chosen frame breaks apart, then the sheet closes), own answer, close (X). Inline Questions off |
+| Presentation | `.approvalMore` | `inline-approval-more-49.png` | Inline Approvals' "…": Allow for This Chat, Always Allow (confirmation), close (X) |
 | Presentation | `.phoneHint` | `phone-hint.png` | OK / system dismissal; no transfer is performed |
 | Navigation | `.settings` | `settings-49.png`, `settings-40.png`, `settings-picker-49.png`, `settings-chosen-49.png` | Back to `bots`. One row: Dictation (system `Picker`, `.navigationLink` style: Hermes / Apple Watch) and a footer saying where the value came from |
 | Dictation setting | `WatchDictationChoice.winner == .phone` | `settings-49.png` | The iPhone's value (`WatchHandoff.dictation`), Apple Watch when none came yet |
@@ -140,10 +143,10 @@ There is **no absorbing application state**. The take outcomes `sent` and `cance
 | `listening` → no speech for 8 s → `cancelled` + No Speech Detected | Dictation — event loop `.noSpeech` → `fail`; Audio — `WatchSilenceDetector.noSpeechLimit` | The recording is deleted (`engine.stop()`) |
 | any active take → programmatic `start` → `cancelled` then `listening` | Dictation — `start(send:)`, `cancel()` | Synchronous cleanup outcome is transient; old completion cannot send |
 | `listening` → speech event → `listening` | Dictation — `start(engine:send:)` event loop; Audio abstraction — `WatchSilenceCountdown.apply(_:)` | Pushes the level into `levels` (the waveform, newest on the right) and resets silence to zero |
-| `listening` → silence event → `countingDown` | Dictation — `start(send:)` event loop | Starts the two-second ring |
-| `countingDown` → silence below two seconds → `countingDown` | Dictation — `start(send:)`; Audio abstraction — `WatchSilenceCountdown` | Accumulates nonnegative elapsed silence; progress clamped to 0...1 |
+| `listening` → silence event → `countingDown` | Dictation — `start(send:)` event loop | Starts the ring (1.5 s grace, then 2.5 s fill) |
+| `countingDown` → silence below 4 s → `countingDown` | Dictation — `start(send:)`; Audio abstraction — `WatchSilenceCountdown` | Accumulates nonnegative elapsed silence; progress clamped to 0...1 |
 | `countingDown` → renewed speech → `listening` | Dictation — `start(send:)` event loop | Resets ring completely |
-| `countingDown` → accumulated silence reaches two seconds → `transcribing` | Dictation — event loop → `finish()` | Cancels level stream; stops the recorder and posts the take once (`engine.transcribe()`) |
+| `countingDown` → accumulated silence reaches 4 s → `transcribing` | Dictation — event loop → `finish()` | Cancels level stream; stops the recorder and posts the take once (`engine.transcribe()`) |
 | `listening` / `countingDown` → up-arrow Send (prominent glass, ring = silence countdown) → `transcribing` | UI — `composer`; Dictation — `finish()` | Same path as auto-send. The bubble shows only the waveform; the "Sending after silence…" and "Demo · no audio" captions are gone |
 | `transcribing` → transcript succeeds → `sent` | Dictation — `finish()` task | Clears callback/task before invoking callback once; UI sends the words as an ordinary message into the same conversation |
 | `listening` / `countingDown` / `transcribing` → X → `cancelled` | UI — `composer`; Dictation — `cancel()` | Cancels task, increments generation, discards callback, removes bubble; sends nothing |

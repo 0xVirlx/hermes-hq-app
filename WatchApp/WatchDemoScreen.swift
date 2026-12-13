@@ -7,6 +7,8 @@ enum WatchDemoScreen: String, CaseIterable {
     /// The demo bots list.
     case bots
     case chat, details, thread, working, streaming, approval
+    /// Scout's chat ends with a question from the bot, with answers to pick from.
+    case question
     /// No gateway from the iPhone yet.
     case empty
     /// The iPhone has only gateways it reaches through SSH.
@@ -33,6 +35,8 @@ enum WatchDemoScreen: String, CaseIterable {
     var isGatewayDemo: Bool { self == .gateways || self == .gatewaySwitched }
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
+    var asksQuestion: Bool { self == .question }
+
     var longHistory: Int? { self == .history || self == .historyCap ? 250 : nil }
 
     init?(arguments: [String]) {
@@ -67,7 +71,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .empty: .noGateway
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
-        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .history, .historyCap, .settings, .botMenu,
+        case .bots, .chat, .details, .thread, .working, .streaming, .approval, .question, .history, .historyCap, .settings, .botMenu,
              .thinkingGauge, .gateways, .gatewaySwitched: .bots
         }
     }
