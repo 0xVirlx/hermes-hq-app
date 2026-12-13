@@ -16,8 +16,7 @@ extension ChatViewController {
         if let reply = composer.replyBanner {
             reply.onCancel?()
         }
-        guard let active = composer.editBanner as? ComposerEditBanner,
-              active.accessibilityIdentifier != ComposerEditBanner.busyThreadIdentifier else { return }
+        guard let active = composer.editBanner as? ComposerEditBanner else { return }
         if leaving, let leave = active.onLeave { leave(); return }
         let words = ComposerKeyboard.sendText(composer.text)
         active.onCancel?()
