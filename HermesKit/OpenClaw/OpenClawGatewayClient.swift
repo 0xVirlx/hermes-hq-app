@@ -834,6 +834,14 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
             let includeSessions = params["include_sessions"]?.bool != false
             return try await fetchProfilesList(includeSessions: includeSessions, timeout: timeout)
 
+        case "profiles.get_asset":
+            return try await OpenClawBotPicture.get(params, on: self, timeout: timeout)
+
+        case "profiles.set_asset":
+            let result = try await OpenClawBotPicture.set(params, on: self, timeout: timeout)
+            eventHub.yield(GatewayEvent(type: "profiles.changed", sessionId: "", seq: nil, payload: .object([:])))
+            return result
+
         case "profiles.create":
             guard let name = RosterText.trimmed(params["name"]), !name.isEmpty else {
                 throw RPCError(code: -32602, message: "missing name", data: nil)

@@ -36,4 +36,16 @@ nonisolated struct MessageOrigin: Codable, Hashable, Sendable {
         let label = safe.name.map { " “\($0)”" } ?? ""
         return (apiText ?? text) + "\n\n[Sent from HQ on \(safe.kind.rawValue)\(label)]"
     }
+
+    private static let suffixRE = try! NSRegularExpression(
+        pattern: "(?:^|(?:\\r?\\n){1,2})\\[Sent from HQ on (?:iPhone|iPad|Mac|Apple Watch)(?: [“\"][^\\[\\]\\n]{1,80}[”\"])?\\][ \\t\\r\\n]*\\z")
+
+    /// `text` without the trailing attribution line `apiText` adds for the model. The stored user row carries it, so every
+    /// place that shows or compares stored user text strips it first. Only the final line, only in the exact format.
+    static func strippingSuffix(_ text: String) -> String {
+        guard text.contains("[Sent from HQ on "),
+              let m = suffixRE.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let r = Range(m.range, in: text) else { return text }
+        return String(text[..<r.lowerBound])
+    }
 }

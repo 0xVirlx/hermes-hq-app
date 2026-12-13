@@ -5,6 +5,19 @@ import Synchronization
 import Testing
 @testable import HermesHQNative
 
+@Test @MainActor func interruptedModelPresentationNeverGrantsConsent() {
+    var gate = ChatMenus.ModelPresentationGate()
+    let interrupted = gate.begin(cancelled: true)
+    let retried = gate.begin(cancelled: false)
+    #expect(!interrupted)
+    #expect(!retried)
+    var ready = ChatMenus.ModelPresentationGate()
+    let first = ready.begin(cancelled: false)
+    let duplicate = ready.begin(cancelled: false)
+    #expect(first)
+    #expect(!duplicate)
+}
+
 /// Scripted RPC answers by method; every call is recorded by the fake client.
 nonisolated final class MenusScript: Sendable {
     typealias Answer = @Sendable (_ params: JSONValue, _ attempt: Int) async throws -> JSONValue

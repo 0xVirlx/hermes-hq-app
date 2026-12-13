@@ -11,13 +11,17 @@ public sealed partial class ChatSession : IQueueHost
 {
     public ComposerQueue Outgoing { get; }
     private string? _activeAdmission;
+    private bool _reportingHelper;
+    internal bool ReportingHelper { get { lock (_lock) return _reportingHelper && _t.Busy; } }
+    bool IQueueHost.ReportingHelper => ReportingHelper;
     private readonly Dictionary<string, (int Epoch, int Turn, string? Admission, long? Generation)> _steerTargets = [];
     internal Func<QueuedMessage, bool, Task<SendOutcome>>? QueueSender { get; set; }
 
     bool IQueueHost.Busy => Busy || (_client.Rpc.SessionAuthority && ExternalWorking);
     Task<SendOutcome> IQueueHost.SendAsync(QueuedMessage message, bool queued) =>
         _closed ? Task.FromResult(SendOutcome.NotSent)
-        : message.Payload is Voice.MemoFile memo ? SendMemoAsync(memo, message.Text, queued)
+        : message.Payload is Voice.MemoFile memo ? SendMemoCoreAsync(memo, message.Text, queued, null, null,
+            ComposerQueue.IsInlineLocalId("local-user-" + message.Id) ? message.Id : null)
         : message.Payload != null && QueueSender is { } sender ? sender(message, queued)
             : SendCoreAsync(message.Text, CancellationToken.None, queued, message.Display,
                 message.Display == null && message.Payload == null && SteerRule.Steerable(message) ? message.Id : null);
@@ -53,11 +57,24 @@ public sealed partial class ChatSession : IQueueHost
         return true;
     }
 
-    private void ApplyQueueSnapshot(JsonNode snapshot)
+    private void ApplyQueueSnapshot(JsonNode snapshot, bool bindingRuntime = false)
     {
         ApplyQueueHeld(snapshot);
         if (!_client.Rpc.SessionAuthority) return;
         var pending = snapshot.Arr("pending");
+        lock (_lock)
+        {
+            if (snapshot.Bool("running") == false) _reportingHelper = false;
+            else if (bindingRuntime)
+            {
+                // A resume can miss message.start. Only the authority's active automation admission
+                // identifies a report; a queued helper or user-supplied text must never opt the turn in.
+                var report = PendingAdmissions.ReportingHelperId(pending, snapshot.Int("execution_generation"));
+                _reportingHelper = report != null || (_reportingHelper && _activeAdmission != null &&
+                    pending?.Any(row => row.Str("status") == "started" && row.Text("admission_id") == _activeAdmission) == true);
+                if (report != null) _activeAdmission = report;
+            }
+        }
         Outgoing.ApplyServerSnapshot(pending, snapshot.Bool("queue_held"));
         if (pending == null) return;
         foreach (var row in pending)
@@ -127,6 +144,8 @@ public sealed partial class ChatSession : IQueueHost
         {
             if (e.Type == "message.start")
             {
+                _reportingHelper = e.Payload.Str("display_kind") == "async_delegation_complete" ||
+                    (_reportingHelper && id != null && id == _activeAdmission);
                 _activeAdmission = id;
                 if (removed is { IsComposerMessage: true } && !TurnInterrupted && removed.InputId.StartsWith("hq-local-user-queued-", StringComparison.Ordinal)
                     && !_t.Messages.Any(m => m.Id == removed.InputId[3..]))
@@ -139,6 +158,7 @@ public sealed partial class ChatSession : IQueueHost
                     (outcome == "cancelled" && e.Generation == null && _activeAdmission != id) ||
                     (_activeAdmission != null && _activeAdmission != id))) return true;
                 _activeAdmission = null;
+                _reportingHelper = false;
             }
         }
         return false;

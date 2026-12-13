@@ -24,6 +24,7 @@ public interface IQueueHost
     bool Busy { get; }
     /// Typed words may go into the running reply now (no Stop unwinding, nothing waiting on another process).
     bool CanSteerNow { get; }
+    bool ReportingHelper => false;
     /// The optimistic bubble, busy at once, then prompt.submit (with `queued:true` for queue drains).
     Task<SendOutcome> SendAsync(QueuedMessage message, bool queued);
     /// Stop, locally first (the chat raises its own Stopped, which parks the queue).
@@ -70,6 +71,8 @@ public sealed partial class ComposerQueue
     public event Action? Changed;
     /// "Couldn’t add this to the running reply…" and the like: the screen shows it under the title.
     public event Action<string>? Notice;
+    /// A normal text or memo follow-up reached the running reply. One-message overrides never qualify.
+    public event Action? DefaultSteerAccepted;
     /// [WIN-MEMO-SEND-HOST] A row left the queue by the card's Remove (`discarded` false: its words go back to the field)
     /// or Delete (true: nothing comes back). A memo row's recording goes back to the draft chip, or leaves the PC.
     public event Action<QueuedMessage, bool>? Taken;
@@ -111,11 +114,10 @@ public sealed partial class ComposerQueue
         finally { _sendChoice = null; }
     }
 
-    internal bool TakeQueueChoice() => TakeSendMode() == SendMode.Queue;
-
-    private SendMode TakeSendMode()
+    internal SendMode TakeSendMode(out Action? onSteered)
     {
         var choice = _sendChoice ?? PreferredMode;
+        onSteered = _sendChoice == null && choice == SendMode.Steer ? DefaultSteerAccepted : null;
         _sendChoice = null;
         return choice;
     }
@@ -155,17 +157,25 @@ public sealed partial class ComposerQueue
     public void Send(string text, string? display = null, int attachments = 0, string? attachedLabel = null, object? payload = null,
         bool steer = true)
     {
-        var mode = TakeSendMode();
+        var mode = TakeSendMode(out var onSteered);
         if (text.Trim().Length == 0 && attachments == 0 && payload == null) return;
         var inline = mode != SendMode.Queue && steer && display == null && attachments == 0 && payload == null
             && !SteerRule.IsSlashCommand(text.Trim());
-        if (inline && InlineMessages.Count == 0 && SteersTyped(text, display, attachments))
+        // A redirect replaces a helper's report. Auto can instead submit a separate, inline follow-up.
+        if (inline && !(mode == SendMode.Auto && _host.ReportingHelper) && InlineMessages.Count == 0 && SteersTyped(text, display, attachments))
         {
-            SteerTyped(text, mode);
+            SteerTyped(text, mode, onSteered);
             return;
         }
+        SendOrWait(new QueuedMessage(NextId(inline ? mode : SendMode.Queue), text, display, false, attachments, attachedLabel, payload));
+    }
+
+    internal void SendMemoOrWait(Voice.MemoFile memo, string typed, bool inline) =>
+        SendOrWait(new QueuedMessage(NextId(inline ? SendMode.Auto : SendMode.Queue), typed, Payload: memo));
+
+    private void SendOrWait(QueuedMessage message)
+    {
         bool waitInLine;
-        var message = new QueuedMessage(NextId(inline ? mode : SendMode.Queue), text, display, false, attachments, attachedLabel, payload);
         lock (_lock)
         {
             // A fresh message is fresh intent: a park left by an earlier Stop never holds it back.
@@ -400,7 +410,7 @@ public sealed partial class ComposerQueue
     /// keep it inline until it starts, unless Stop intervenes and pauses the queue.
     public void SteerTyped(string text) => SteerTyped(text, SendMode.Steer);
 
-    private void SteerTyped(string text, SendMode mode)
+    private void SteerTyped(string text, SendMode mode, Action? onSteered = null)
     {
         var epoch = Volatile.Read(ref _stopEpoch);
         var row = new QueuedMessage(NextId(mode), text);
@@ -413,6 +423,7 @@ public sealed partial class ComposerQueue
                 await previous;
                 var (outcome, unsupported) = await _host.FinishSteerAsync(local, text);
                 if (unsupported) RedirectUnsupported = true;
+                if (outcome == SteerOutcome.Redirected) onSteered?.Invoke();
                 if (outcome != SteerOutcome.Failed) return;
                 NotTaken(row, epoch);
             });
@@ -442,7 +453,7 @@ public sealed partial class ComposerQueue
     /// and `row` (the memo as a queue item) joins the queue as turned-down typed words do, so nothing recorded is lost.
     /// Withdrawn by Stop: nothing (the memo is the draft chip already). Returns the chain's step (tests await it).
     public Task SteerStaged(string local, Task<(string? Prompt, bool Withdrawn)> staged, string typed, object payload,
-        Action<bool> taken)
+        Action<bool> taken, Action? onSteered = null)
     {
         var epoch = Volatile.Read(ref _stopEpoch);
         lock (_lock)
@@ -458,7 +469,12 @@ public sealed partial class ComposerQueue
                     var (outcome, unsupported) = await _host.FinishSteerAsync(local, prompt);
                     if (unsupported) RedirectUnsupported = true;
                     if (outcome == SteerOutcome.Unconfirmed) return; // its bubble and recording were kept by the session
-                    if (outcome != SteerOutcome.Failed) { taken(true); return; }
+                    if (outcome != SteerOutcome.Failed)
+                    {
+                        taken(true);
+                        if (outcome == SteerOutcome.Redirected) onSteered?.Invoke();
+                        return;
+                    }
                 }
                 taken(false);
                 NotTaken(new QueuedMessage(NextId(), typed, Payload: payload), epoch);

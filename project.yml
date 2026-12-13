@@ -303,6 +303,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: $(TEST_HOST)
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/HermesHQNative.app/HermesHQNative
+        "TEST_HOST[sdk=macosx*]": $(BUILT_PRODUCTS_DIR)/HQ.app/Contents/MacOS/HQ
   # End-to-end UI tests against the performance fixture (scripts/e2e.sh starts it and passes the credentials file
   # as TEST_RUNNER_HQN_UI_CREDENTIALS). Without it every test skips.
   HermesHQNativeUITests:
@@ -324,7 +325,7 @@ targets:
     # Foundation-only wire rules shared with the iPhone's Share extension: Hermes's own refusals, Cloudflare Access.
     # And the iPhone's own rules for which stored rows are bubbles (VisibleText), so the chat reads the same on both.
     sources: [WatchApp, HermesKit/Watch, ShareKit/GatewayRefusal.swift, ShareKit/CloudflareAccess.swift,
-              HermesKit/Chat/VisibleText.swift, HermesKit/Chat/TRx.swift, HermesKit/Chat/Transcript/ReasoningTags.swift]
+              ShareKit/MessageOrigin.swift, HermesKit/Chat/VisibleText.swift, HermesKit/Chat/TRx.swift, HermesKit/Chat/Transcript/ReasoningTags.swift]
     dependencies:
       - target: HermesWatchComplication
     settings:

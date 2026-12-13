@@ -45,6 +45,7 @@ public static class PluginPagesService
                 ["plugin", "page", "dashboard", "wiki"]));
         }
         Places.Register(PlaceId, typeof(PluginWebPage));
+        Places.Register(GBrainHome.PlaceId, typeof(PluginWebPage));
 
         AppState.ClientChanged += Use;
         if (AppState.Client is { } client) Use(client);
@@ -223,6 +224,11 @@ public static class PluginPagesService
     public static void Open(PluginDashboardPage page, string? profile = null)
     {
         Register();
+        if (page.Name == GBrainHome.PluginName)
+        {
+            Navigator.Open(GBrainHome.PlaceId, profile);
+            return;
+        }
         var target = BuildTarget(page, profile);
         Navigator.Open(PlaceId, target);
     }

@@ -40,6 +40,8 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
     let profile: String
     let botName: String
     private let client: any GatewayClient
+    private let readOnlyAtOpen: Bool
+    private var readOnly: Bool { readOnlyAtOpen || services?.readOnlyGateway == true }
     private weak var services: AppModel?
     let state = PluginWebPageState()
     private var web: WKWebView?
@@ -56,11 +58,13 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
     /// only this bot has it.
     var otherBots: [(profile: String, name: String)] = []
 
-    init(page: PluginDashboardPage, profile: String, botName: String, client: any GatewayClient, services: AppModel?) {
+    init(page: PluginDashboardPage, profile: String, botName: String, client: any GatewayClient, services: AppModel?,
+         readOnly: Bool = false) {
         self.page = page
         self.profile = profile
         self.botName = botName
         self.client = client
+        self.readOnlyAtOpen = readOnly
         self.services = services
         super.init(nibName: nil, bundle: nil)
         title = page.label
@@ -73,7 +77,7 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
     static func make(page: PluginDashboardPage, model: CapabilitiesModel) -> PluginWebPageController? {
         guard let client = model.store?.client else { return nil }
         return PluginWebPageController(page: page, profile: model.profile, botName: model.botName, client: client,
-                                       services: model.services as? AppModel)
+                                       services: model.services as? AppModel, readOnly: model.readOnly)
     }
 
     isolated deinit {
@@ -114,30 +118,9 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
         reload.accessibilityLabel = "Reload"
         reload.accessibilityIdentifier = "plugin-web-page.reload"
         navigationItem.rightBarButtonItem = reload
-        // [plugin-pages-more] Whose page this is (each bot's plugin reads its own data), and a switch when several have it.
-        #if targetEnvironment(macCatalyst)
-        // [Mac AAA 2026-11-16] On the Mac the bot is a pop-up beside the bold title, as Files' and Changes' "Title  Bot ⌃":
-        // the bar's centred grey subtitle floated alone in the middle of the bar, and the person glyph at the right
-        // didn't say whose page it was.
         if otherBots.count > 1 {
-            let pop = MacToolBar.popUp(identifier: "plugin-web-page.bot")
-            MacToolBar.setTitle(botName, on: pop)
-            pop.menu = botMenu()
-            pop.accessibilityLabel = "Bot: \(botName)"
-            navigationItem.leftBarButtonItem = MacToolBar.lead(title: page.label, popUp: pop)
-            navigationItem.leftItemsSupplementBackButton = true
-            navigationItem.titleView = UIView()   // the middle stays empty; `title` still names the page (VoiceOver)
+            Self.addBotMenu(botMenu(), to: navigationItem, title: page.label, bot: botName, identifier: "plugin-web-page.bot")
         }
-        #else
-        if otherBots.count > 1 {
-            navigationItem.subtitle = botName
-            let bots = UIBarButtonItem(image: UIImage(systemName: "person.crop.circle"), menu: botMenu())
-            bots.accessibilityLabel = "Bot"
-            bots.accessibilityValue = botName
-            bots.accessibilityIdentifier = "plugin-web-page.bot"
-            navigationItem.rightBarButtonItems = [reload, bots]
-        }
-        #endif
 
         let host = UIHostingController(rootView: HQScaledRoot(PluginWebPageStatus(state: state, page: page, botName: botName,
                                                                                    retry: { [weak self] in self?.reload() },
@@ -179,7 +162,8 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
         bar.view.isHidden = true
         troubleBar = bar
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self]) { (self: PluginWebPageController, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self, UITraitPreferredContentSizeCategory.self,
+                                 UITraitAccessibilityContrast.self]) { (self: PluginWebPageController, _) in
             self.restyle()
         }
         load()
@@ -315,6 +299,26 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
         UIEdgeInsets(top: 0, left: max(0, safeArea.left), bottom: max(0, safeArea.bottom), right: max(0, safeArea.right))
     }
 
+    /// Keep the bot next to the tool title on Mac and in the trailing menu on iPhone.
+    static func addBotMenu(_ menu: UIMenu, to item: UINavigationItem, title: String, bot: String, identifier: String) {
+        #if targetEnvironment(macCatalyst)
+        let pop = MacToolBar.popUp(identifier: identifier)
+        MacToolBar.setTitle(bot, on: pop)
+        pop.menu = menu
+        pop.accessibilityLabel = "Bot: \(bot)"
+        item.leftBarButtonItem = MacToolBar.lead(title: title, popUp: pop)
+        item.leftItemsSupplementBackButton = true
+        item.titleView = UIView()
+        #else
+        item.subtitle = bot
+        let button = UIBarButtonItem(image: UIImage(systemName: "person.crop.circle"), menu: menu)
+        button.accessibilityLabel = "Bot"
+        button.accessibilityValue = bot
+        button.accessibilityIdentifier = identifier
+        item.rightBarButtonItems = (item.rightBarButtonItems ?? []) + [button]
+        #endif
+    }
+
     /// [plugin-pages-more] The bots that have this page; picking one shows its page in this one's place.
     private func botMenu() -> UIMenu {
         UIMenu(title: "Show For", children: otherBots.map { bot in
@@ -359,7 +363,8 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
     // MARK: The shell
 
     func shellHTML() -> Data {
-        let info: [String: String] = ["name": page.name, "label": page.label, "profile": profile == "default" ? "" : profile]
+        let info: [String: Any] = ["name": page.name, "label": page.label, "profile": profile == "default" ? "" : profile,
+                                   "readOnly": readOnly]
         let infoJSON = (try? JSONSerialization.data(withJSONObject: info)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let entry = PluginDashboardPage.assetPath(name: page.name, file: page.entry, profile: profile)
         let hostCSS = Self.resource("plugin-host", "css").flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -426,6 +431,10 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
             return
         }
         let method = (body["method"] as? String ?? "GET").uppercased()
+        guard PluginPageBridge.permits(method: method, plugin: page.name, readOnly: readOnly) else {
+            replyHandler(["status": 403, "body": "{\"detail\":\"This gateway is read-only.\"}"], nil)
+            return
+        }
         guard PluginPageBridge.methods.contains(method),
               let path = PluginPageBridge.allowedPath(raw, plugin: page.name, profile: profile) else {
             AppLog.note("plugin-pages", "\(page.name) asked for a route outside its own: refused")
@@ -564,12 +573,12 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
     // MARK: Restart
 
     private var canAskRestart: Bool {
-        guard let services else { return false }
+        guard let services, !readOnly else { return false }
         return !CloudGatewayFlow.isCloud(services.account?.baseURL) && (try? MainBotRequest.mainBot(services.bots)) != nil
     }
 
     private func askToRestart() {
-        guard let services, !state.asking else { return }
+        guard let services, !readOnly, !state.asking else { return }
         do { try services.canAskMainBot() } catch {
             state.askNote = (error as? LocalizedError)?.errorDescription ?? MainBotRequest.couldNotSend
             return
@@ -746,7 +755,7 @@ extension PluginWebPageController {
     var clientForAssets: any GatewayClient { client }
 
     /// Shows or clears the foot's Try Again (only over a page that's up: a notice of its own has one already).
-    fileprivate func noteTrouble(_ words: String?) {
+    func noteTrouble(_ words: String?) {
         guard state.trouble != words else { return }
         state.trouble = words
         troubleBar?.view.isHidden = words == nil

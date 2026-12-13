@@ -39,22 +39,86 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         #endif
     }
 
+    // Pin titles, layout and learnt metadata can change without replacing the page.
+    struct Source: Equatable {
+        let id, path, profile, session: String
+        let pinnedAt: Double
+        let context: MediaContext
+
+        init(_ pin: ArtifactPin, _ context: MediaContext) {
+            id = pin.id
+            path = pin.gatewayPath ?? pin.value
+            profile = pin.profile
+            session = pin.sessionId
+            pinnedAt = pin.pinnedAt
+            self.context = context
+        }
+    }
+
+    struct Reads {
+        private var active: [String: (source: Source, token: UUID)] = [:]
+        func contains(_ id: String) -> Bool { active[id] != nil }
+        mutating func start(_ source: Source) -> UUID? {
+            guard active[source.id]?.source != source else { return nil }
+            let token = UUID()
+            active[source.id] = (source, token)
+            return token
+        }
+        mutating func finish(_ source: Source, token: UUID) -> Bool {
+            guard active[source.id]?.token == token else { return false }
+            active[source.id] = nil
+            return true
+        }
+        mutating func cancel(_ id: String) { active[id] = nil }
+        mutating func cancelAll() { active.removeAll() }
+    }
+
+    struct Document {
+        let token = UUID()
+        var committed = false
+        func address(_ channel: String) -> String {
+            channel + "_" + token.uuidString.replacingOccurrences(of: "-", with: "")
+        }
+        func scope(_ script: String, channel: String) -> String {
+            script.replacingOccurrences(of: "window.webkit.messageHandlers.\(channel).postMessage",
+                                        with: "window.webkit.messageHandlers.\(address(channel)).postMessage")
+        }
+        func accepts(_ candidate: UUID) -> Bool { committed && candidate == token }
+    }
+
     private struct Live {
+        let source: Source
         let web: WKWebView
         var file: URL
         /// The theme the page was drawn with (a change of look or mode updates it).
         var themeKey: String
         var readAt = Date()
         var lastIntent = Date.distantPast
+        var document = Document()
+        var navigation: WKNavigation?
+        var queued: UILabel?
         var shownAt = Date()
         /// The page's buttons by their words, as last drawn (VoiceOver presses them from the tile's actions).
         var buttons: [String] = []
     }
 
     private var tiles: [String: Live] = [:]
-    private var reading: [String: Task<Void, Never>] = [:]
+    private var reading = Reads()
+    private var readTasks: [String: Task<Void, Never>] = [:]
     private var loading: [String: Task<Void, Never>] = [:]
     private var suspended = false
+
+    private func source(_ id: String) -> Source? {
+        guard let pin = pin?(id), pin.isPage, pin.gatewayPath != nil,
+              let context = context?(pin), !context.accountId.isEmpty else { return nil }
+        return Source(pin, context)
+    }
+
+    private func accepts(_ id: String, _ token: UUID) -> Bool {
+        guard !suspended, !reading.contains(id), let live = tiles[id], live.document.accepts(token),
+              live.source == source(id), let pin = pin?(id) else { return false }
+        return isLive(pin)
+    }
     private var watch: Task<Void, Never>?
     /// [battery] Releases kept warm live tile WebViews shortly after leaving the Tiles page on Mac.
     private var idleDropTask: Task<Void, Never>?
@@ -98,11 +162,12 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     isolated deinit {
-        stopReads()
+        readTasks.values.forEach { $0.cancel() }
         loading.values.forEach { $0.cancel() }
         watch?.cancel()
         idleDropTask?.cancel()
         for live in tiles.values {
+            live.queued?.removeFromSuperview()
             live.web.stopLoading()
             live.web.pauseAllMediaPlayback()
             live.web.loadHTMLString("", baseURL: nil)
@@ -121,17 +186,23 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     /// Its live view is up (it takes the tile's taps then).
-    func isRunning(_ id: String) -> Bool { tiles[id] != nil }
+    func isRunning(_ id: String) -> Bool {
+        guard let live = tiles[id] else { return false }
+        return live.source == source(id)
+    }
 
     /// [tiles-v2] True when this tile wants to run live but is currently shown as a static picture because the
     /// `limit` (8) live web views on screen are full.
     func isCapped(_ pin: ArtifactPin) -> Bool {
-        isLive(pin) && !isRunning(pin.id) && reading[pin.id] == nil && !hasRoom()
+        isLive(pin) && !isRunning(pin.id) && !reading.contains(pin.id) && !hasRoom()
     }
 
     /// The live web view for a tile (made and loaded the first time), or nil while its page is read.
     func view(for pin: ArtifactPin, traits: UITraitCollection) -> WKWebView? {
-        guard !suspended, isLive(pin) else { return nil }
+        guard !suspended, !AppVisibility.shared.isOccludedOrAway,
+              let context = context?(pin), Source(pin, context) == source(pin.id) else { return nil }
+        if let live = tiles[pin.id], live.source != Source(pin, context) { drop(pin.id, notify: false) }
+        guard isLive(pin) else { drop(pin.id, notify: false); return nil }
         if var live = tiles[pin.id] {
             live.shownAt = Date()
             let themeKey = HTMLPageSheet.themeKey(traits)
@@ -163,16 +234,16 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let web = live.web
         let expectedKey = live.themeKey
         let file = live.file
+        let token = live.document.token
         web.overrideUserInterfaceStyle = traits.userInterfaceStyle == .dark ? .dark : .light
-        handTheme(web, traits: traits)
         guard !web.isLoading, web.alpha >= 0.01 else {
-            load(id, file: file)
+            replaceDocument(id, file: file, traits: traits)
             return
         }
         web.evaluateJavaScript(HTMLPageSheet.applyThemeScript(traits)) { [weak self, weak web] value, error in
-            guard let self, let web, self.tiles[id]?.web === web, self.tiles[id]?.themeKey == expectedKey else { return }
+            guard let self, let web, self.tiles[id]?.web === web, self.accepts(id, token), self.tiles[id]?.themeKey == expectedKey else { return }
             if error != nil || (value as? String) == "reload" || (value as? Bool) == true {
-                self.load(id, file: self.tiles[id]?.file ?? file)
+                self.replaceDocument(id, file: self.tiles[id]?.file ?? file, traits: traits)
             }
         }
     }
@@ -191,27 +262,33 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// Reads the page's file (again) and loads it in its web view, making one when there is none.
     private func read(_ pin: ArtifactPin, fresh: Bool) {
-        guard let path = pin.gatewayPath, let context = context?(pin), !suspended, reading[pin.id] == nil else { return }
-        reading[pin.id] = Task { [weak self] in
+        guard !suspended, let path = pin.gatewayPath, let context = context?(pin),
+              let expected = source(pin.id), expected == Source(pin, context), isLive(pin),
+              let token = reading.start(expected) else { return }
+        let document = tiles[pin.id]?.document.token
+        readTasks[pin.id]?.cancel()
+        readTasks[pin.id] = Task { [weak self] in
             let url = try? await MediaLoader.shared.file(path: path, name: pin.label, context: context,
                                                          progressKey: "live-tile|" + path, fresh: fresh)
-            guard let self, !Task.isCancelled else { return }
-            self.reading[pin.id] = nil
-            guard !self.suspended, !AppVisibility.shared.isOccludedOrAway,
-                  let current = self.pin?(pin.id), current.gatewayPath == path, self.context?(current) == context else { return }
+            guard let self, self.reading.finish(expected, token: token) else { return }
+            self.readTasks[pin.id] = nil
+            guard !Task.isCancelled, !self.suspended, !AppVisibility.shared.isOccludedOrAway,
+                  self.source(pin.id) == expected, self.tiles[pin.id]?.document.token == document, self.isLive(pin) else { return }
             guard let url else { AppLog.note("pages", "live tile not read"); return }
-            if var live = self.tiles[pin.id] {
+            if var live = self.tiles[pin.id], live.source == expected {
                 live.file = url
                 live.readAt = Date()
                 self.tiles[pin.id] = live
-                self.load(pin.id, file: url)
+                self.replaceDocument(pin.id, file: url)
                 return
             }
-            self.make(pin.id, file: url)
+            self.drop(pin.id, notify: false)
+            self.make(expected, file: url)
         }
     }
 
-    private func make(_ id: String, file: URL) {
+    private func make(_ expected: Source, file: URL) {
+        let id = expected.id
         // The oldest shown off screen gives way past the limit; with every live tile on screen this one stays a picture.
         while tiles.count >= Self.limit {
             guard let oldest = leastRecent() else { return }
@@ -221,11 +298,13 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let themeKey = HTMLPageSheet.themeKey(traits)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(LiveTileHandler(self), name: "hermes")
-        config.userContentController.add(LiveTileHandler(self), name: "hermesTile")
+        guard source(id) == expected, !suspended else { return }
         WebSandboxPolicy.harden(config.userContentController, addCSPScript: false)
         let web = LiveTileWeb(frame: .zero, configuration: config)
-        web.openTile = { [weak self] in self?.open?(id) }
+        web.openTile = { [weak self, weak web] in
+            guard let self, let web, self.tiles[id]?.web === web, self.isRunning(id), !self.suspended else { return }
+            self.open?(id)
+        }
         web.isOpaque = false
         web.backgroundColor = .clear
         web.scrollView.backgroundColor = .clear
@@ -236,47 +315,65 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         web.alpha = 0                                     // the picture shows until the page has drawn
         web.navigationDelegate = self
         web.accessibilityIdentifier = "live-tile"
-        handTheme(web, traits: traits)
-        tiles[id] = Live(web: web, file: file, themeKey: themeKey)
-        load(id, file: file)
+        tiles[id] = Live(source: expected, web: web, file: file, themeKey: themeKey)
+        replaceDocument(id, file: file, traits: traits)
         AppLog.trace("pages", "live tile started (\(tiles.count) live)")
         onChange?(id)
     }
 
-    private func handTheme(_ web: WKWebView, traits: UITraitCollection) {
+    private func replaceDocument(_ id: String, file: URL, traits: UITraitCollection? = nil) {
+        guard var live = tiles[id], live.source == source(id) else { return }
+        live.queued?.removeFromSuperview()
+        live.queued = nil
+        live.buttons = []
+        live.document = Document()
+        live.navigation = nil
+        tiles[id] = live
+        let web = live.web
+        let traits = traits ?? host?.traitCollection ?? web.traitCollection
         let content = web.configuration.userContentController
         content.removeAllUserScripts()
+        content.removeAllScriptMessageHandlers()
         content.addUserScript(WebSandboxPolicy.cspMetaUserScript())
-        content.addUserScript(WKUserScript(source: HTMLPageSheet.prelude(traits, talks: true), injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        content.addUserScript(WKUserScript(source: Self.tileScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    }
-
-    private func load(_ id: String, file: URL) {
+        // A queued message from the old JS world can arrive even *after* the new navigation commits.
+        // Give each document its own bridge addresses, never stamped with the receiver's current token.
+        for (channel, script) in [("hermes", HTMLPageSheet.prelude(traits, talks: true)), ("hermesTile", Self.tileScript)] {
+            let name = live.document.address(channel)
+            content.add(LiveTileHandler(self), name: name)
+            let stamp = "window.__hqTileDocument='\(live.document.token.uuidString)';"
+            let scoped = stamp + live.document.scope(script, channel: channel)
+            content.addUserScript(WKUserScript(source: scoped, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        let token = live.document.token
         loading[id]?.cancel()
         loading[id] = Task { [weak self] in
             let bytes = await PageEncoding.prepare(file)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, let current = self.tiles[id], current.document.token == token else { return }
             self.loading[id] = nil
-            guard let live = self.tiles[id], live.file == file else { return }
-            live.web.loadPageFile(file, utf8: bytes)
+            guard !self.suspended, !AppVisibility.shared.isOccludedOrAway,
+                  current.source == self.source(id), current.file == file else { return }
+            self.tiles[id]?.navigation = current.web.loadPageFile(file, utf8: bytes)
         }
     }
 
     private func stopReads() {
-        reading.values.forEach { $0.cancel() }
-        reading.removeAll()
+        reading.cancelAll()
+        readTasks.values.forEach { $0.cancel() }
+        readTasks.removeAll()
     }
 
-    private func drop(_ id: String) {
-        reading.removeValue(forKey: id)?.cancel()
+    private func drop(_ id: String, notify: Bool = true) {
+        reading.cancel(id)
+        readTasks.removeValue(forKey: id)?.cancel()
         loading.removeValue(forKey: id)?.cancel()
         guard let live = tiles.removeValue(forKey: id) else { return }
+        live.queued?.removeFromSuperview()
         live.web.stopLoading()
         live.web.pauseAllMediaPlayback()
         live.web.loadHTMLString("", baseURL: nil)
         live.web.removeFromSuperview()
         live.web.configuration.userContentController.removeAllScriptMessageHandlers()
-        onChange?(id)
+        if notify { onChange?(id) }
     }
 
     /// The tile's file read again and drawn (its bot answered a button, its job ran, the person pulled to refresh).
@@ -291,8 +388,7 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     @discardableResult
     func catchUp(olderThan seconds: TimeInterval, now: Date = Date()) -> Bool {
         if watch == nil { watch(true) }
-        let any = refreshDue(now: now, olderThan: seconds)
-        return any
+        return refreshDue(now: now, olderThan: seconds)
     }
 
     // MARK: While the Tiles page shows
@@ -301,13 +397,15 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// [tiles-v2] On tab switch (`on == false`), keep up to `warmLimit` recently visible live views warm instead of
     /// tearing down every WebContent process; `dropAll()` releases all on backgrounding or memory warnings.
     func watch(_ on: Bool) {
-        suspended = !on
-        if !on { stopReads() }
         watch?.cancel()
         watch = nil
         idleDropTask?.cancel()
         idleDropTask = nil
+        suspended = !on
         guard on else {
+            stopReads()
+            // A partially prepared page has no committed document to keep warm.
+            for id in Array(loading.keys) { drop(id, notify: false) }
             let ranked = tiles.sorted { $0.value.shownAt > $1.value.shownAt }.map(\.key)
             for id in ranked.dropFirst(Self.warmLimit) { drop(id) }
             for live in tiles.values {
@@ -337,7 +435,9 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// Releases every live web view (called on app backgrounding, Mac occlusion, idle timeout, or memory warnings).
     func dropAll() {
         stopReads()
-        suspended = AppVisibility.shared.isOccludedOrAway || suspended
+        let wasSuspended = suspended
+        suspended = true
+        defer { suspended = wasSuspended }
         watch?.cancel()
         watch = nil
         idleDropTask?.cancel()
@@ -371,16 +471,19 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard message.frameInfo.isMainFrame, let web = message.webView,
               let id = tiles.first(where: { $0.value.web === web })?.key else { return }
         let body = message.body as? [String: Any] ?? [:]
-        if message.name == "hermesTile" {
+        guard let bridge = tiles[id]?.document, accepts(id, bridge.token) else { return }
+        let document = bridge.token
+        if message.name == bridge.address("hermesTile") {
             if body["open"] as? Bool == true { open?(id) }
             if body["refresh"] as? Bool == true { reload(id) }
             return
         }
-        guard message.name == "hermes", let intent = body["id"] as? Int else { return }
+        guard message.name == bridge.address("hermes"), let intent = body["id"] as? Int else { return }
         let prompt = (body["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let ack: (Bool, String?) -> Void = { ok, error in
+        let ack: (Bool, String?) -> Void = { [weak self] ok, error in
+            guard self?.accepts(id, document) == true else { return }
             let result = ok ? "{ok:true}" : "{ok:false,error:'\(error ?? "undelivered")'}"
-            web.evaluateJavaScript("window.__hermesAck && window.__hermesAck(\(intent), \(result))")
+            web.evaluateJavaScript("window.__hqTileDocument==='\(document.uuidString)' && window.__hermesAck && window.__hermesAck(\(intent), \(result))")
         }
         guard !prompt.isEmpty else { ack(false, "empty"); return }
         // Refuse internal card-approval and system wire prefixes so a live tile can never spoof approvals or system notes.
@@ -395,22 +498,44 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard !confirmingPrompt else { PagesHaptics.error(); ack(false, "busy"); return }
         guard let live = tiles[id] else { ack(false, "undelivered"); return }
         // One a second: a second tap sooner waits out the second (one at most; any more are refused with a buzz).
+        guard live.queued == nil else { PagesHaptics.error(); ack(false, "throttled"); return }
         let wait = 1 - Date().timeIntervalSince(live.lastIntent)
         guard wait > 0 else { confirmAndDeliver(id, prompt, web: web, ack: ack); return }
-        guard !waiting.contains(id) else { PagesHaptics.error(); ack(false, "throttled"); return }
-        waiting.insert(id)
+        // Native feedback only: the page's promise remains unresolved through confirmation.
+        let badge = Self.showQueued(on: web)
+        tiles[id]?.queued = badge
+        let complete: (Bool, String?) -> Void = { [weak self] ok, error in
+            badge.removeFromSuperview()
+            if self?.tiles[id]?.queued === badge { self?.tiles[id]?.queued = nil }
+            ack(ok, error)
+        }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
-            guard let self else { return }
-            self.waiting.remove(id)
-            guard self.tiles[id]?.web === web else { ack(false, "undelivered"); return }
-            guard self.isWorking?(id) != true else { PagesHaptics.error(); ack(false, "busy"); return }
-            self.confirmAndDeliver(id, prompt, web: web, ack: ack)
+            guard let self, self.accepts(id, document), self.tiles[id]?.queued === badge else {
+                complete(false, "undelivered"); return
+            }
+            guard self.isWorking?(id) != true else { PagesHaptics.error(); complete(false, "busy"); return }
+            self.confirmAndDeliver(id, prompt, web: web, ack: complete)
         }
     }
 
-    /// Tiles with a button's prompt waiting out the one-a-second limit.
-    private var waiting: Set<String> = []
+    static func showQueued(on web: WKWebView) -> UILabel {
+        let badge = UILabel()
+        badge.text = "  Queued…  "
+        badge.font = HQFont.preferred(.caption1)
+        badge.backgroundColor = .secondarySystemBackground
+        badge.textColor = HQPalette.label
+        badge.isUserInteractionEnabled = false
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        web.addSubview(badge)
+        NSLayoutConstraint.activate([
+            badge.centerXAnchor.constraint(equalTo: web.centerXAnchor),
+            badge.bottomAnchor.constraint(equalTo: web.bottomAnchor, constant: -6)
+        ])
+        HQAnnounce.say(badge.text)
+        return badge
+    }
+
     private var confirmingPrompt = false
 
     /// SECURITY: Requires an explicit native confirmation alert showing the exact prompt text and tile/bot context
@@ -421,6 +546,7 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             ack(false, "undelivered")
             return
         }
+        guard let document = tiles[id]?.document.token, accepts(id, document) else { ack(false, "undelivered"); return }
         confirmingPrompt = true
         let tilePin = pin?(id)
         let tileLabel = (tilePin?.label.isEmpty == false ? tilePin?.label : nil) ?? "This tile"
@@ -442,7 +568,7 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         alert.addAction(UIAlertAction(title: "Send", style: .default) { [weak self] _ in
             guard let self else { ack(false, "undelivered"); return }
             self.confirmingPrompt = false
-            guard self.tiles[id]?.web === web else { ack(false, "undelivered"); return }
+            guard self.tiles[id]?.web === web, self.accepts(id, document) else { ack(false, "undelivered"); return }
             guard self.isWorking?(id) != true else { PagesHaptics.error(); ack(false, "busy"); return }
             self.deliver(id, prompt, ack: ack)
         })
@@ -462,19 +588,30 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
-        let file = tiles.first(where: { $0.value.web === webView })?.value.file
-        if url.isFileURL, let file,
+        guard let (id, live) = tiles.first(where: { $0.value.web === webView }), live.source == source(id),
+              action.targetFrame?.isMainFrame == true else { decisionHandler(.cancel); return }
+        let file = live.file
+        if url.isFileURL, !live.document.committed || (url.fragment != nil && url.query == webView.url?.query),
            url.resolvingSymlinksInPath().standardizedFileURL.path == file.resolvingSymlinksInPath().standardizedFileURL.path {
             decisionHandler(.allow)
             return
         }
-        if action.navigationType == .linkActivated, let host { LinkOpener.open(url, from: host) }
+        if action.navigationType == .linkActivated, accepts(id, live.document.token), let host { LinkOpener.open(url, from: host) }
         // Disallow all non-allowlisted subframe navigations (blocks loopback, LAN, data:, javascript:, and external URLs).
         decisionHandler(.cancel)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A same-file reload initiated by the page can reuse the entire WKWebView.
+        guard let (id, live) = tiles.first(where: { $0.value.web === webView }), let navigation else { return }
+        guard live.navigation === navigation, live.source == source(id) else { return }
+        tiles[id]?.document.committed = true
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        readButtons(webView)
+        guard let (id, live) = tiles.first(where: { $0.value.web === webView }), let navigation,
+              live.navigation === navigation, live.source == source(id), live.document.committed else { return }
+        readButtons(webView, id: id, token: live.document.token)
         fitZoom(webView)
         guard webView.alpha < 1 else { return }
         UIView.animate(withDuration: HQMotion.reduced ? 0 : 0.2) { webView.alpha = 1 }
@@ -490,17 +627,19 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     // MARK: VoiceOver
 
     /// The tile is one element for VoiceOver (its name, its menu's actions): the page's buttons are actions on it too.
-    func buttons(_ id: String) -> [String] { tiles[id]?.buttons ?? [] }
+    func buttons(_ id: String) -> [String] { isRunning(id) ? tiles[id]?.buttons ?? [] : [] }
 
     /// Presses the page's button with these words, as a tap on it would.
     func press(_ id: String, button words: String) {
-        guard let web = tiles[id]?.web else { return }
-        web.callAsyncJavaScript(Self.pressScript, arguments: ["words": words], in: nil, in: .page) { _ in }
+        guard let live = tiles[id], accepts(id, live.document.token) else { return }
+        let web = live.web
+        web.callAsyncJavaScript("if(window.__hqTileDocument!==token)return false;" + Self.pressScript,
+                                arguments: ["words": words, "token": live.document.token.uuidString], in: nil, in: .page) { _ in }
     }
 
-    private func readButtons(_ web: WKWebView) {
+    private func readButtons(_ web: WKWebView, id: String, token: UUID) {
         web.evaluateJavaScript(Self.buttonsScript) { [weak self, weak web] value, _ in
-            guard let self, let web, let id = self.tiles.first(where: { $0.value.web === web })?.key else { return }
+            guard let self, let web, self.tiles[id]?.web === web, self.accepts(id, token) else { return }
             let words = value as? [String] ?? []
             guard self.tiles[id]?.buttons != words else { return }
             self.tiles[id]?.buttons = words

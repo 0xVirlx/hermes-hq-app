@@ -17,6 +17,133 @@ public sealed partial class MemoSendTests
         ["execution_generation"] = 41
     };
 
+    private static JsonObject HelperAdmission() => new()
+    {
+        ["status"] = "started", ["admission_id"] = "report", ["automation"] = true,
+        ["input_id"] = """["async_delegation","helper-test",""]""", ["execution_generation"] = 41
+    };
+
+    [Fact]
+    public void HelperReportRequiresAUniqueActiveAuthorityProducerOnResume()
+    {
+        static string? Identify(JsonObject row) => PendingAdmissions.ReportingHelperId(new JsonArray(row), 41);
+        Assert.Equal("report", Identify(HelperAdmission()));
+        Assert.Null(PendingAdmissions.ReportingHelperId(new JsonArray(HelperAdmission(), HelperAdmission()), 41));
+        foreach (var field in new[] { "status", "admission_id", "automation", "input_id" })
+        {
+            var row = HelperAdmission();
+            row.Remove(field);
+            row["text"] = "async_delegation_complete";
+            Assert.Null(Identify(row));
+        }
+        foreach (var value in new[] { "invalid", "[", """["completion","task",""]""", """["async_delegation","task"]""",
+            """["async_delegation","",""]""", """["async_delegation","task",null]""", """["async_delegation","task","",1]""" })
+        {
+            var row = HelperAdmission();
+            row["input_id"] = value;
+            Assert.Null(Identify(row));
+        }
+        var queued = HelperAdmission();
+        queued["status"] = "queued";
+        Assert.Null(Identify(queued));
+        var steering = HelperAdmission();
+        steering["steering"] = true;
+        Assert.Null(Identify(steering));
+        var stale = HelperAdmission();
+        stale["execution_generation"] = 40;
+        Assert.Null(Identify(stale));
+    }
+
+    [Theory]
+    [InlineData(SendMode.Auto, true)]
+    [InlineData(SendMode.Auto, false)]
+    [InlineData(SendMode.Steer, false)]
+    [InlineData(SendMode.Queue, false)]
+    public async Task HelperReportOnlyDefersAutoInline(SendMode mode, bool resume)
+    {
+        var running = BusyRunning();
+        if (resume) running["pending"] = new JsonArray(HelperAdmission());
+        await using var rig = new Rig(_stores, authority: true, respond: (method, p, attempt) => method switch
+        {
+            "session.resume" => running.DeepClone(),
+            "prompt.submit" => BusyReceipt("follow-up"),
+            _ => Loopback.Default(method, p, attempt)
+        });
+        await rig.Ready();
+        if (!resume) await rig.Socket.Emit("message.start", new JsonObject
+            { ["admission_id"] = "report", ["display_kind"] = "async_delegation_complete" });
+        Assert.True(await Until(() => rig.Chat.ReportingHelper));
+        await rig.Socket.Emit("message.delta", new JsonObject { ["text"] = "Report in progress" });
+        Assert.True(await Until(() => rig.Chat.Messages.Any(m => m.Text == "Report in progress")));
+        var queue = rig.Chat.Outgoing;
+        queue.WithSendMode(mode, () => rig.Composer.Send("separate question"));
+        if (mode == SendMode.Steer)
+        {
+            Assert.True(await Until(() => rig.Socket.Calls("session.redirect").Count == 1));
+            Assert.Empty(rig.Socket.Calls("prompt.submit"));
+            return;
+        }
+        Assert.True(await Until(() => rig.Socket.Calls("prompt.submit").Count == 1 && queue.Items.Count == 0));
+        var submitted = Assert.Single(rig.Socket.Calls("prompt.submit"));
+        Assert.True(submitted.Bool("queued"));
+        Assert.Empty(rig.Socket.Calls("session.redirect"));
+        Assert.Empty(rig.Socket.Calls("session.steer"));
+        Assert.Empty(rig.Socket.Calls("session.interrupt"));
+        if (mode == SendMode.Queue)
+        {
+            Assert.Equal("separate question", Assert.Single(queue.CardItems.Server).Text);
+            Assert.Empty(Users(rig));
+            return;
+        }
+        Assert.True(ComposerQueue.IsAutoSubmission(submitted.Str("submission_id")));
+        Assert.Empty(queue.CardItems.Server);
+        var waiting = Assert.Single(rig.Chat.Messages, m => m.WaitingForReply);
+        Assert.Equal(["separate question"], Users(rig));
+        // Completion also refreshes stored history. Keep the fixture consistent with that event.
+        rig.Socket.History = new JsonArray(new JsonObject { ["role"] = "assistant", ["content"] = "Report finished", ["row_id"] = 40 });
+        await rig.Socket.Emit("message.complete", new JsonObject { ["admission_id"] = "report", ["text"] = "Report finished", ["row_id"] = 40 });
+        Assert.True(await Until(() => !rig.Chat.ReportingHelper));
+        await rig.Socket.Emit("message.start", new JsonObject { ["admission_id"] = "follow-up" });
+        Assert.True(await Until(() => rig.Chat.Messages.Any(m => m.Id == waiting.Id && !m.IsPending)));
+        Assert.Equal(["separate question"], Users(rig));
+        Assert.Contains(rig.Chat.Messages, m => m.Text == "Report finished");
+        queue.WithSendMode(SendMode.Auto, () => rig.Composer.Send("one correction"));
+        Assert.True(await Until(() => rig.Socket.Calls("session.redirect").Count == 1));
+    }
+
+    [Fact]
+    public async Task HelperReportKeepsAutoMemoPlayableAndDeliversItExactlyOnce()
+    {
+        await using var rig = new Rig(_stores, authority: true, respond: (method, p, attempt) => method switch
+        {
+            "session.resume" => BusyRunning(),
+            _ => Loopback.Default(method, p, attempt)
+        });
+        await rig.Ready();
+        await rig.Socket.Emit("message.start", new JsonObject
+            { ["admission_id"] = "report", ["display_kind"] = "async_delegation_complete" });
+        Assert.True(await Until(() => rig.Chat.ReportingHelper));
+        var memo = _stores.Recording(rig.Client.AccountId);
+        var queue = rig.Chat.Outgoing;
+        queue.WithSendMode(SendMode.Auto, () => rig.Composer.SendMemo(memo, ""));
+        var shown = Assert.Single(rig.Chat.Messages, m => m.Role == Role.User);
+        Assert.True(shown.WaitingForReply);
+        Assert.Equal(memo.Path, MemoPathOf(shown));
+        Assert.Empty(queue.CardItems.Local);
+        Assert.Empty(rig.Chat.MemoSendIds);
+        Assert.Empty(rig.Socket.Calls("prompt.submit"));
+        await rig.Socket.Emit("message.complete", new JsonObject { ["admission_id"] = "report", ["text"] = "Report finished" });
+        await rig.Socket.Emit("session.info", new JsonObject { ["running"] = false });
+        Assert.True(await Until(() => rig.Socket.Calls("prompt.submit").Count == 1 && rig.Chat.MemoSendIds.Count == 0));
+        var submitted = Assert.Single(rig.Socket.Calls("prompt.submit"));
+        Assert.Equal("hq-" + shown.Id, submitted.Str("submission_id"));
+        Assert.True(submitted.Bool("queued"));
+        Assert.Contains("voice-memo.wav", submitted.Str("text"));
+        Assert.Empty(rig.Socket.Calls("session.redirect"));
+        Assert.Equal(shown.Id, Assert.Single(rig.Chat.Messages, m => m.Role == Role.User).Id);
+        Assert.Empty(queue.Items);
+    }
+
     [Fact]
     public async Task BusyQueuePreferenceKeepsEvenTheFirstPromptFreeOfGuidance()
     {

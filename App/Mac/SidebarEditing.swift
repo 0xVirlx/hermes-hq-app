@@ -198,18 +198,12 @@ import UIKit
             ? UIAction(title: "Add to Sidebar", image: UIImage(systemName: "plus"), attributes: .disabled) { _ in }
             : UIMenu(title: "Add to Sidebar", image: UIImage(systemName: "plus"), children: addGroups(places))
         let settings = UIAction(title: "Sidebar Settings…", image: UIImage(systemName: "gearshape")) { _ in openSettings() }
-        // [bots-place] The bots in the sidebar, or a Bots row whose list opens beside it (while Bots is a place).
         var view: [UIMenuElement] = []
-        if currentTabs.contains(.main(.bots)) {
-            view.append(UIAction(title: "Bots in Sidebar", state: MacSidebar.botsInSidebar ? .on : .off) { _ in
-                MacSidebar.botsInSidebar.toggle()
+        // Settings › Appearance › Sidebar controls placement. The menu can filter an existing list.
+        if MacSidebar.botsInSidebar && currentTabs.contains(.main(.bots)) {
+            view.append(UIAction(title: "Pinned Bots Only", state: MacSidebar.pinnedOnly ? .on : .off) { _ in
+                MacSidebar.pinnedOnly.toggle()
             })
-            // [pinned-only] Only the pinned bots (and one that wants you), while the bots are in the sidebar.
-            if MacSidebar.botsInSidebar {
-                view.append(UIAction(title: "Pinned Bots Only", state: MacSidebar.pinnedOnly ? .on : .off) { _ in
-                    MacSidebar.pinnedOnly.toggle()
-                })
-            }
         }
         // [sidebar-usage] What is left on each plan, at the sidebar's foot.
         view.append(UIAction(title: "Plan Usage", state: SidebarUsageStore.shown ? .on : .off) { _ in

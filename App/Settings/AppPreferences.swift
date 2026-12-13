@@ -1,14 +1,33 @@
 // App-side preferences Settings controls on this iPhone (not the gateway): In-App Tips (`vendor/.../store/tips.ts`,
-// default on; it gates the app's tips, today the voice memo tips) and the completion sound picker
+// default on; it gates the app's tips) and the completion sound picker
 // (`CompletionCue.variant`). Rows the web has but this app has no behaviour for are left out (see SettingsRootView).
 
 import Foundation
 
+/// A local display choice. Saved progress stays available in the conversation's info.
+enum ChatProgressPreference {
+    static let key = "hqn.showTaskProgress"
+    static let didChange = Notification.Name("hqn.showTaskProgress.changed")
+
+    static var isEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        set {
+            guard newValue != isEnabled else { return }
+            UserDefaults.standard.set(newValue, forKey: key)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+}
+
 enum InAppTips {
     static let key = "hqn.inAppTips"
 
+    static func isOn(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
     static var isOn: Bool {
-        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        get { isOn(in: .standard) }
         set {
             guard newValue != isOn else { return }
             UserDefaults.standard.set(newValue, forKey: key)
@@ -267,14 +286,22 @@ enum SendWhileBusy: String, CaseIterable, Identifiable {
     var pickerTitle: String { self == .auto ? "Auto (recommended)" : title }
     var explanation: String {
         switch self {
-        case .auto: "Hermes can work in the background while you keep chatting."
-        case .steer: "Add follow-ups to the current reply."
-        case .queue: "Send follow-ups when the current reply finishes."
+        case .auto: ChatRowNotes.sendAuto
+        case .steer: ChatRowNotes.sendSteer
+        case .queue: ChatRowNotes.sendQueue
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .auto: "sparkles"
+        case .steer: "arrow.turn.down.right"
+        case .queue: "clock"
         }
     }
 
     static let key = "hqn.sendWhileBusy"
     private static let installKey = "hqn.sendWhileBusy.installDefault"
+    static let autoTipSeenKey = "hqn.sendWhileBusy.autoTipSeen"
 
     /// Capture this before onboarding marks a new user as returning. Implicit defaults stay
     /// local so signing in on a new device cannot overwrite a choice from another device.
@@ -286,6 +313,15 @@ enum SendWhileBusy: String, CaseIterable, Identifiable {
     static func chosen(in defaults: UserDefaults) -> SendWhileBusy {
         defaults.string(forKey: key).flatMap(Self.init(rawValue:))
             ?? defaults.string(forKey: installKey).flatMap(Self.init(rawValue:)) ?? .auto
+    }
+
+    /// Only an upgraded installation still using its original default. A saved or synced Steer is intentional.
+    static func canEnableAutoFromTip(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil && chosen(in: defaults) == .steer && InAppTips.isOn(in: defaults)
+    }
+
+    static func canInviteToAuto(in defaults: UserDefaults = .standard) -> Bool {
+        !defaults.bool(forKey: autoTipSeenKey) && canEnableAutoFromTip(in: defaults)
     }
 
     static var chosen: SendWhileBusy {
@@ -372,7 +408,7 @@ enum ChatSwipeLeft: String, CaseIterable, Identifiable {
     /// Short description shown under each choice in Settings › Chat.
     var subtitle: String {
         switch self {
-        case .chats: "Other chats with this bot"
+        case .chats: "This bot’s chats and projects"
         case .sideQuestion: "Ask a side question without interrupting"
         case .threads: "This chat's threads"
         case .browser: "Watch this chat's browser"
@@ -394,7 +430,7 @@ enum ChatSwipeLeft: String, CaseIterable, Identifiable {
     /// The edge tab's VoiceOver hint.
     var hint: String {
         switch self {
-        case .chats: "Shows this bot's other chats."
+        case .chats: "Shows this bot’s chats and projects."
         case .sideQuestion: "Asks a side question without interrupting this chat."
         case .threads: "Shows this chat's threads."
         case .browser: "Opens this chat's browser."

@@ -92,17 +92,27 @@ extension LiveChatSession: ChatVoiceMemos {
     }
 
     func sendMemo(_ memo: MemoFile, text: String, attachments: [DraftAttachment]) {
-        sendMemo(memo, text: text, attachments: attachments, origin: .current())
+        sendMemo(memo, text: text, attachments: attachments, mode: .steer, origin: .current())
     }
 
     func sendMemo(_ memo: MemoFile, text: String, attachments: [DraftAttachment], origin: MessageOrigin?) {
-        let toQueue = queuesNextSend
+        sendMemo(memo, text: text, attachments: attachments, mode: .steer, origin: origin)
+    }
+
+    func sendMemo(_ memo: MemoFile, text: String, attachments: [DraftAttachment], mode: SendWhileBusy) {
+        sendMemo(memo, text: text, attachments: attachments, mode: mode, origin: .current())
+    }
+
+    func sendMemo(_ memo: MemoFile, text: String, attachments: [DraftAttachment], mode: SendWhileBusy, origin: MessageOrigin?) {
+        let toQueue = queuesNextSend || mode == .queue
+        let auto = !toQueue && mode == .auto && !client.account.isOpenClaw
+        let protectReport = auto && turn.reportingHelper && attachments.isEmpty
         queuesNextSend = false
         sendFailure = nil
         sessionProblem = nil
         flushDeltas()
-        if !toQueue, attachments.isEmpty, memoSteers(typed: text) {
-            steerMemo(memo, typed: text)
+        if !toQueue, !protectReport, attachments.isEmpty, memoSteers(typed: text) {
+            steerMemo(memo, typed: text, auto: auto)
             return
         }
         // [threads] §9 proactive routing: when the chat is already known to be unavailable (external run or latched
@@ -116,7 +126,8 @@ extension LiveChatSession: ChatVoiceMemos {
         let waitInLine = turn.busy || (!queuedMessages.isEmpty && !isQueueParked)
         unparkQueue()   // verify round 3: a fresh message resumes a parked queue (as `send`)
         if waitInLine {
-            queuedMessages.append(QueuedMessage(id: nextQueuedId(), text: text, attachments: attachments, memo: memo, origin: origin))
+            let id = nextQueuedId(inline: protectReport, auto: protectReport)
+            queuedMessages.append(QueuedMessage(id: id, text: text, attachments: attachments, memo: memo, origin: origin))
             changes.markState()
             scheduleFlush()
             if !turn.busy { drainQueueHead() }
@@ -139,8 +150,8 @@ extension LiveChatSession: ChatVoiceMemos {
     /// with its prompt after any steer still in flight (sending order). Stop while it stages hands it back as the draft
     /// (`memoStopWhileStaging`). Not taken, or staging failed: it joins the queue as a memo item (the drain reuses this
     /// staging), so nothing recorded is lost.
-    func steerMemo(_ memo: MemoFile, typed: String) {
-        let steer = beginSteer(shown: MemoText.optimistic(localPath: memo.path, words: memo.words, typed: typed))
+    func steerMemo(_ memo: MemoFile, typed: String, auto: Bool = false) {
+        let steer = beginSteer(shown: MemoText.optimistic(localPath: memo.path, words: memo.words, typed: typed), auto: auto)
         let localId = steer.localId
         let epoch = stopEpoch
         memoSends[localId] = MemoSendContext(memo: memo, origin: .current(), typed: typed, epoch: epoch, accountId: account.id)
@@ -216,10 +227,11 @@ extension LiveChatSession: ChatVoiceMemos {
         queueRefusedSteer(steer, text: context.typed, memo: context.memo, origin: context.origin)
     }
 
-    func beginMemoSend(_ memo: MemoFile, typed: String, queued: Bool, attachments: [DraftAttachment] = [], origin: MessageOrigin? = .current()) {
+    func beginMemoSend(_ memo: MemoFile, typed: String, queued: Bool, attachments: [DraftAttachment] = [], origin: MessageOrigin? = .current(),
+                       inlineItem: QueuedMessage? = nil) {
         beginSend(MemoText.optimistic(localPath: memo.path, words: memo.words, typed: typed), queued: queued, attachments: attachments,
                   memo: MemoSendContext(memo: memo, origin: origin, typed: typed, attachments: attachments, epoch: stopEpoch, accountId: account.id),
-                  origin: origin)
+                  retryItem: inlineItem, origin: origin)
     }
 
     /// A memo of this Stop epoch is staging: the watchdog waits for its `prompt.submit` (spec §4.2 step 0).

@@ -178,6 +178,13 @@ public sealed partial class MessageView : ContentControl
             root.Children.Add(ScheduledWakeRow(item.Id, wake.Title, wake.Detail));
             return;
         }
+        if (item.Message.Sender == null && item.Parts is [TextPart] && item.Owner?.Session is { } session
+            && item.Text.StartsWith(Hermes.Core.PhoneCalls.PhoneMark.ResultPrefix, StringComparison.Ordinal)
+            && Features.PhoneCalls.PhoneCallsFeature.ResultInChat(session, item.Text) is { } callResult)
+        {
+            root.Children.Add(callResult);
+            return;
+        }
         // Collapsed expandable "Voice Chat · M:SS" card for stored voice chat transcripts (never a plain user bubble).
         if (item.Message.Sender == null && !item.Parts.Any(p => p is AttachmentPart)
             && Hermes.Core.Voice.VoiceChatRecordCodec.IsVoiceChatRecord(item.Text)
@@ -777,7 +784,7 @@ public sealed partial class MessageView : ContentControl
             ?? Hermes.Core.Shopping.ShoppingCards.RewriteMarkerBubble(item.Text)
             ?? Hermes.Core.Travel.TravelCards.RewriteMarkerBubble(item.Text);
         TextBlock? words = item.Text.Trim().Length > 0 && !photoOnly
-            ? new TextBlock { Text = rewritten ?? Hermes.Core.Questions.ClarifyLate.BubbleWords(item.Text) ?? item.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = Type.Body.Size, LineHeight = Type.BodyLine,
+            ? new TextBlock { Text = rewritten ?? Hermes.Core.Questions.ClarifyLate.BubbleWords(item.Text) ?? Hermes.Core.PhoneCalls.PhoneChatNote.Strip(item.Text), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = Type.Body.Size, LineHeight = Type.BodyLine,
                 FontWeight = new Windows.UI.Text.FontWeight { Weight = Type.Body.Weight }, Foreground = Res<Brush>("HQMeTextBrush") }
             : null;
         if (words != null) findable.Add(words);
@@ -917,7 +924,8 @@ public sealed partial class MessageView : ContentControl
                     // [transcript] §3.7: a settled reply's lone web address draws as a link chip (Features/Transcript).
                     HermesHQ.Features.Transcript.ReplyWords.Render(w.Text, body, plain ? time : null,
                         settled: LinkChips.Shows(mine: false, streaming: m.IsStreaming),
-                        page: (item.Owner, m.Id));   // [page-cards] a lone page draws as its card
+                        page: (item.Owner, m.Id),   // [page-cards] a lone page draws as its card
+                        phoneChat: item.Role == Role.Assistant && !m.IsStreaming && m.Sender == null ? item.Owner?.Session : null);
                     _findable.Add(body);
                     var h = plain ? 0 : ChatVisualTokens.PadH;
                     if (last && time == null && stamp != null && !m.IsStreaming)

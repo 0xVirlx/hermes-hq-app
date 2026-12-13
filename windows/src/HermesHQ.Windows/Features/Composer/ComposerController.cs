@@ -1,5 +1,6 @@
 using Hermes.Core.Composer;
 using Hermes.Core.Net;
+using Hermes.Core.Settings;
 using HermesHQ.Services;
 using HermesHQ.Shell;
 using Microsoft.UI.Dispatching;
@@ -102,6 +103,7 @@ internal sealed class ComposerController : IModelSwitchUi
         ProviderPrefsStore.ActiveChanged += OnProviderPrefsChanged;
         _c.StateChanged += Refresh;
         _c.Queue.Changed += Refresh;
+        _c.Queue.DefaultSteerAccepted += OfferAuto;
         _c.Notice += text => Enqueue(() => SwitchNotice(text, TimeSpan.FromSeconds(5), false));
         ctx.Session.Changed += Refresh;
         ctx.Closed += Close;
@@ -142,6 +144,7 @@ internal sealed class ComposerController : IModelSwitchUi
         ProviderPrefsStore.ActiveChanged -= OnProviderPrefsChanged;
         _ctx.Session.Changed -= Refresh;
         _c.Queue.Changed -= Refresh;
+        _c.Queue.DefaultSteerAccepted -= OfferAuto;
         _ctx.Composer.TextChanged -= OnTextChanged;
         _ctx.Composer.SelectionChanged -= OnTextChanged;
         _noticeTimer.Stop();
@@ -165,6 +168,18 @@ internal sealed class ComposerController : IModelSwitchUi
     }
 
     // ------------------------------------------------------------------ sending and keys
+
+    private void OfferAuto() => Enqueue(() =>
+    {
+        if (_ctx.Page is not Pages.ChatPage { IsLoaded: true, NoticeText: null } page || !SelectionMark.WindowActive ||
+            _ctx.WaitsOnUser || _noticeBox.Visibility == Visibility.Visible || !ChatPrefs.TryShowAutoTip()) return;
+        var duration = TimeSpan.FromSeconds(8);
+        page.ShowNotice("Keep chatting while Hermes works.", duration, action: ("Turn On Auto", () =>
+        {
+            if (ChatPrefs.EnableAutoFromTip() is { } undo)
+                page.ShowNotice("Auto is on for future messages.", duration, action: ("Undo", undo));
+        }));
+    });
 
     private bool OnSend(string text)
     {

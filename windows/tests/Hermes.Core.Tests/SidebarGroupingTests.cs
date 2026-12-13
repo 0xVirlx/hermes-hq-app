@@ -53,6 +53,25 @@ public class SidebarGroupingTests
     }
 
     [Fact]
+    public void GBrainIsOneExtensionsToolOrOnePin()
+    {
+        var all = RegisteredTools().Append(new PlaceInfo("sessions", "Sessions", false)).ToList();
+        var layout = new SidebarLayout();
+        Assert.Equal(["sessions"], layout.Shown(all));
+        var group = Assert.Single(SidebarToolGroups.Partition(layout.Tools(all)), g => g.PlaceIds.Contains("gbrain"));
+        Assert.Equal("Apps & Extensions", group.Title);
+        Assert.Contains(layout.AddRows(all), p => p.Id == "gbrain");
+        layout.Add("gbrain", all);
+        var store = new MemoryDeviceStore();
+        layout.Save(store);
+        var loaded = SidebarLayout.Load(store);
+        Assert.Equal(["sessions", "gbrain"], loaded.Shown(all));
+        Assert.DoesNotContain("gbrain", loaded.Tools(all));
+        loaded.Remove("gbrain", all);
+        Assert.Contains("gbrain", loaded.Tools(all));
+    }
+
+    [Fact]
     public void ToolsExcludesSettingsPlace()
     {
         var all = new List<PlaceInfo>

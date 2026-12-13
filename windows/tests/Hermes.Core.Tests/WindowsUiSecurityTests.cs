@@ -413,6 +413,7 @@ public sealed class WindowsUiSecurityTests
 
         var preview = WinSource("Features", "Browser", "PreviewTabView.cs");
         Assert.Contains("WebViewEnv.PreviewProfile", preview);
+        Assert.Contains("tab.Id.ToString(\"N\"), inPrivate: true", preview);
         Assert.Contains("core.Settings.AreDevToolsEnabled = false;", preview);
         Assert.Contains("core.Settings.AreHostObjectsAllowed = false;", preview);
         Assert.Contains("core.NavigationStarting +=", preview);

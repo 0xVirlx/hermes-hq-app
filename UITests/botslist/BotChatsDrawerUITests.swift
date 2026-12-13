@@ -97,7 +97,7 @@ final class BotChatsDrawerUITests: XCTestCase {
         XCTAssertTrue(panel.waitForNonExistence(timeout: 5), "Tapping the header close button closes the drawer")
     }
 
-    @MainActor private func launch(swipeLeft: String?, openChat: Bool = true) -> XCUIApplication {
+    @MainActor private func launch(swipeLeft: String?, openChat: Bool = true, bot: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         // A launch argument outranks the saved setting, so the Settings leg passes none (its pick must stick).
         app.launchArguments = ["-HQDebugResetAccounts", "YES", "-HQDebugNoPushOffer", "YES",
@@ -112,12 +112,91 @@ final class BotChatsDrawerUITests: XCTestCase {
         app.launch()
         let botsTab = app.buttons["tab-bots"]
         if botsTab.waitForExistence(timeout: 15) { botsTab.tap() }
-        let botRow = app.cells["bot-row-\(env["HQN_DRAWER_BOT"] ?? "app")"]
+        let botRow = app.cells["bot-row-\(bot ?? env["HQN_DRAWER_BOT"] ?? "app")"]
         XCTAssertTrue(botRow.waitForExistence(timeout: 20), "Bots list loaded")
         guard openChat else { return app }
         botRow.tap()
         Thread.sleep(forTimeInterval: 0.9)
         return app
+    }
+
+    @MainActor func testSharedProjectInDrawer() throws {
+        let app = launch(swipeLeft: "chats", bot: "herald")
+        swipeFromRightEdge(app)
+        let panel = app.otherElements["bot-chats-drawer.panel"]
+        let website = app.cells.matching(identifier: "bot-chats-drawer.project./home/hermes/site")
+        let heraldChat = app.cells["bot-chats-drawer.chat.e-12"]
+        let otherBotChat = app.cells["bot-chats-drawer.chat.e-08"]
+        let podcastChat = app.cells["bot-chats-drawer.chat.e-03"]
+        XCTAssertTrue(website.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(website.count, 1, "One Website row even though two bots share the project")
+        XCTAssertTrue(heraldChat.waitForExistence(timeout: 5))
+        XCTAssertTrue(podcastChat.exists)
+        XCTAssertFalse(otherBotChat.exists, "Only Herald's chats belong at the top level")
+        shot(app, "10-bot-projects")
+
+        website.firstMatch.tap()
+        let back = app.buttons["bot-chats-drawer.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(panel.exists)
+        XCTAssertTrue(otherBotChat.waitForExistence(timeout: 5), "Website includes the other bot's chat")
+        XCTAssertTrue(heraldChat.exists)
+        XCTAssertFalse(podcastChat.exists, "Podcast has its own chats")
+        shot(app, "11-shared-project")
+
+        back.tap()
+        XCTAssertTrue(website.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(podcastChat.exists)
+        XCTAssertFalse(otherBotChat.exists)
+        website.firstMatch.tap()
+        XCTAssertTrue(otherBotChat.waitForExistence(timeout: 5))
+        otherBotChat.tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+        shot(app, "12-shared-project-chat")
+
+        // The next swipe should show the selected chat as current among its own bot's other chats.
+        swipeFromRightEdge(app)
+        XCTAssertTrue(app.cells["bot-chats-drawer.chat.e-02"].waitForExistence(timeout: 5))
+        XCTAssertTrue(otherBotChat.isSelected || (otherBotChat.value as? String)?.contains("Current") == true)
+        XCTAssertFalse(heraldChat.exists)
+        shot(app, "13-project-chat-owner")
+    }
+
+    @MainActor func testNewChatInSharedProject() throws {
+        let fixture = try FixtureAccount.load(path: XCTUnwrap(env["HQN_CHATS_CRED"]))
+        let app = launch(swipeLeft: "chats", bot: "herald")
+        swipeFromRightEdge(app)
+        let project = app.cells["bot-chats-drawer.project./home/hermes/site"]
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.tap()
+        XCTAssertTrue(app.buttons["bot-chats-drawer.back"].waitForExistence(timeout: 5))
+        let compose = app.buttons["bot-chats-drawer.new"]
+        XCTAssertEqual(compose.label, "New Chat with Herald in Website")
+        func creates() throws -> [[String: Any]] {
+            let calls = try fixture.control("/__fixture/state")["rpc"] as? [[String: Any]] ?? []
+            return calls.filter { $0["method"] as? String == "session.create" }.compactMap { $0["params"] as? [String: Any] }
+        }
+        let before = try creates().count
+        compose.tap()
+        XCTAssertTrue(app.otherElements["bot-chats-drawer.panel"].waitForNonExistence(timeout: 5))
+        let title = app.descendants(matching: .any)["chat.title"].firstMatch
+        let inProject = expectation(for: NSPredicate(format: "label CONTAINS 'Project: Website'"), evaluatedWith: title)
+        wait(for: [inProject], timeout: 10)
+        let calls = try creates()
+        XCTAssertEqual(calls.count, before + 1)
+        XCTAssertEqual(calls.last?["profile"] as? String, "herald")
+        XCTAssertEqual(calls.last?["cwd"] as? String, "/home/hermes/site")
+        shot(app, "15-new-project-chat")
+    }
+
+    @MainActor func testDrawerWithoutProjects() throws {
+        let app = launch(swipeLeft: "chats", bot: "juno")
+        swipeFromRightEdge(app)
+        XCTAssertTrue(app.cells["bot-chats-drawer.chat.e-10"].waitForExistence(timeout: 5))
+        let projects = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'bot-chats-drawer.project.'"))
+        XCTAssertFalse(projects.firstMatch.waitForExistence(timeout: 2), "Home alone gives Juno no project rows")
+        XCTAssertFalse(app.staticTexts["Projects"].exists)
+        shot(app, "14-no-projects")
     }
 
     /// [swipe-left] Each setting does its own thing from the same edge, and Off leaves the edge alone.

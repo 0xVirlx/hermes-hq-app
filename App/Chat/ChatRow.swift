@@ -571,8 +571,16 @@ nonisolated enum ChatRowBuilder {
             // Pending follow-ups are ordinary outgoing bubbles. Build them separately so an
             // unsent message can never become the anchor for the currently streaming reply.
             for item in input.inlineFollowUps {
-                rows.append(userTextRow(id: "\(item.bubbleID)|b0", messageId: inlineTailMessageId, text: item.text,
-                                        pending: true, input: input))
+                if let file = item.memo {
+                    let transcript = file.words.map { VoiceMemo.Transcript.text($0) } ?? .pending
+                    let memo = VoiceMemo(path: file.path, transcript: transcript, rest: item.text)
+                    rows.append(memoRow(memo, id: "\(item.bubbleID)|b0", messageId: inlineTailMessageId,
+                                        pending: true, failed: false, input: input))
+                }
+                if item.memo == nil || !item.text.isEmpty {
+                    rows.append(userTextRow(id: "\(item.bubbleID)|b\(item.memo == nil ? 0 : 1)", messageId: inlineTailMessageId,
+                                            text: item.text, pending: true, input: input))
+                }
                 let words = "Waiting…"
                 rows.append(ChatRow(id: "\(item.bubbleID)|send", messageId: inlineTailMessageId, scope: input.scope,
                                     fingerprint: RowHash.of(words), kind: .sendState(SendStateRow(text: words, actionable: false)),
@@ -603,6 +611,19 @@ nonisolated enum ChatRowBuilder {
                                streaming: false, speaker: "You", expanded: input.expanded.contains(id))
         return ChatRow(id: id, messageId: messageId, scope: input.scope, fingerprint: bubbleFingerprint(text, mine: true, speaker: "You"),
                        kind: .bubble(bubble), gapAbove: ChatMetrics.turnGap, variant: waiting ? bubble.expanded.hashValue : 0)
+    }
+
+    private static func memoRow(_ memo: VoiceMemo, id: String, messageId: String, pending: Bool, failed: Bool, input: Input) -> ChatRow {
+        let info = MemoBubbleInfo.make(memo, pending: pending, failed: failed, open: input.expanded.contains(id))
+        var bubble = BubbleRow(mine: true, text: info.wordsText, markdown: false, partIndex: 0, joinsAbove: false,
+                               joinsBelow: false, tail: false, time: nil, pending: pending, streaming: false,
+                               speaker: "You", expanded: true)
+        bubble.memo = info
+        var hasher = Hasher()
+        hasher.combine(bubbleFingerprint(bubble.text, mine: true, speaker: "You"))
+        hasher.combine(info)
+        return ChatRow(id: id, messageId: messageId, scope: input.scope, fingerprint: hasher.finalize(),
+                       kind: .bubble(bubble), gapAbove: ChatMetrics.turnGap, variant: 0)
     }
 
     private static func waitingRow(input: Input) -> ChatRow {
@@ -893,18 +914,8 @@ nonisolated enum ChatRowBuilder {
             if let memo = VoiceMemo.parse(text) {
                 // A voice memo: an audio message with its transcript in your bubble (VOICE, spec 1x-voice §5), anything
                 // typed or attached with it as the next bubble (#521).
-                let memoId = "\(m.id)|b0"
-                let info = MemoBubbleInfo.make(memo, pending: m.isPending, failed: m.error != nil,
-                                               open: input.expanded.contains(memoId))
-                var bubble = BubbleRow(mine: true, text: info.wordsText, markdown: false, partIndex: 0, joinsAbove: false,
-                                       joinsBelow: false, tail: false, time: nil, pending: m.isPending, streaming: false,
-                                       speaker: "You", expanded: true)
-                bubble.memo = info
-                var hasher = Hasher()
-                hasher.combine(bubbleFingerprint(bubble.text, mine: true, speaker: "You"))
-                hasher.combine(info)
-                rows.append(ChatRow(id: memoId, messageId: m.id, scope: input.scope, fingerprint: hasher.finalize(),
-                                    kind: .bubble(bubble), gapAbove: ChatMetrics.turnGap, variant: 0))
+                rows.append(memoRow(memo, id: "\(m.id)|b0", messageId: m.id, pending: m.isPending,
+                                    failed: m.error != nil, input: input))
                 if !attachments.isEmpty {
                     rows.append(ChatMediaRows.userBubble(m, text: memo.rest, attachments: attachments, input: input, partIndex: 1))
                 } else if !memo.rest.isEmpty {

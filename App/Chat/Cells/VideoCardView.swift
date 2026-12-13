@@ -115,6 +115,7 @@ final class VideoCardView: UIView {
     private let playerView = VideoPlayerLayerView()
     private let skeleton = PageSkeletonView()
 
+    private let badgeButton = UIButton(type: .custom).hqPad()
     private let playBadge = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let playGlyph = UIImageView()
     private let downloadRing = ProgressRingView()
@@ -172,7 +173,7 @@ final class VideoCardView: UIView {
         playBadge.clipsToBounds = true
         playBadge.layer.borderWidth = 1
         playBadge.layer.borderColor = UIColor.white.withAlphaComponent(HQAlpha.borderStrong).cgColor
-        playBadge.isUserInteractionEnabled = false
+        playBadge.isUserInteractionEnabled = true
         stageView.addSubview(playBadge)
 
         playGlyph.contentMode = .center
@@ -184,6 +185,12 @@ final class VideoCardView: UIView {
         downloadRing.isHidden = true
         downloadRing.isUserInteractionEnabled = false
         playBadge.contentView.addSubview(downloadRing)
+        badgeButton.accessibilityIdentifier = "chat.video.action"
+        badgeButton.isAccessibilityElement = true
+        badgeButton.accessibilityTraits.insert(.button)
+        badgeButton.accessibilityLabel = "Play video"
+        badgeButton.addTarget(self, action: #selector(badgePressed(_:event:)), for: .touchUpInside)
+        playBadge.contentView.addSubview(badgeButton)
 
         // Duration pill
         durationPill.backgroundColor = UIColor.black.withAlphaComponent(0.68)
@@ -221,7 +228,13 @@ final class VideoCardView: UIView {
         playPauseButton.setImage(UIImage(systemName: "pause.fill", withConfiguration: controlConfig), for: .normal)
         playPauseButton.accessibilityLabel = "Play or pause"
         playPauseButton.addTarget(self, action: #selector(togglePlayPauseTapped), for: .touchUpInside)
-        controlsBar.addSubview(playPauseButton)
+        // Pause stays reachable even after the scrubber and its gradient fade away.
+        playPauseButton.isHidden = true
+        playPauseButton.layer.shadowColor = UIColor.black.cgColor
+        playPauseButton.layer.shadowOpacity = 0.85
+        playPauseButton.layer.shadowRadius = 2
+        playPauseButton.layer.shadowOffset = .zero
+        stageView.addSubview(playPauseButton)
 
         scrubber.minimumValue = 0
         scrubber.maximumValue = 1
@@ -497,7 +510,16 @@ final class VideoCardView: UIView {
         }
     }
 
+    @objc private func badgePressed(_ button: UIButton, event: UIEvent?) {
+        // A rapid second release on the same button must not undo a just-started download.
+        guard (event?.allTouches?.first?.tapCount ?? 1) <= 1 else { return }
+        stageTapped()
+    }
+
     @objc private func stageDoubleTapped() {
+        // Only expand a local video. A double tap is not permission to fetch or cancel.
+        if case .downloading = state { return }
+        guard let fileURL, FileManager.default.fileExists(atPath: fileURL.path) else { return }
         expandTapped()
     }
 
@@ -507,8 +529,6 @@ final class VideoCardView: UIView {
             showControls(autoHide: false)
         } else if state == .paused {
             resumeInline()
-        } else {
-            startOrDownloadToPlay()
         }
     }
 
@@ -558,13 +578,14 @@ final class VideoCardView: UIView {
                 let url = try await MediaLoader.shared.file(path: path, name: name, context: context, progressKey: pKey)
                 guard let self, !Task.isCancelled, self.ref?.attachment.gatewayPath == path else { return }
                 self.progressToken = nil
-                self.downloadTask = nil
                 self.fileURL = url
+                self.downloadTask = nil
                 // As on a cache hit, start playback before generating a poster.
                 self.beginInlinePlayback(url: url)
                 self.posterTask = Task { [weak self] in
                     let poster = await VideoThumbnails.shared.extract(from: url, path: path, context: context)
                     guard let self, !Task.isCancelled, self.ref?.attachment.gatewayPath == path else { return }
+                    self.posterTask = nil
                     self.applyPoster(poster)
                     if !poster.meta.playable { self.expandTapped() }
                 }
@@ -682,6 +703,7 @@ final class VideoCardView: UIView {
         playerView.playerLayer.player = nil
         playerView.isHidden = true
         controlsBar.isHidden = true
+        playPauseButton.isHidden = true
         controlsBar.alpha = 0
         controlsVisible = false
         scrubber.value = 0
@@ -766,7 +788,7 @@ final class VideoCardView: UIView {
     private func scheduleControlsAutoHide() {
         hideControlsWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.state == .playing, !self.isHoveringStage, !self.isScrubbing else { return }
+            guard let self, self.state == .playing, !HQAccessibility.voiceOver, !self.isHoveringStage, !self.isScrubbing else { return }
             self.controlsVisible = false
             HQMotion.animate(HQMotion.fade, changes: { self.controlsBar.alpha = 0 }, completion: { _ in
                 if !self.controlsVisible { self.controlsBar.isHidden = true }
@@ -815,7 +837,8 @@ final class VideoCardView: UIView {
             skeleton.vanish(animated: false)
             playBadge.isHidden = false
             playBadge.alpha = 1
-            playGlyph.isHidden = true
+            playGlyph.isHidden = false
+            playGlyph.image = UIImage(systemName: "stop.fill", withConfiguration: cfg)
             downloadRing.isHidden = false
             downloadRing.progress = fraction
             let pct = Int((fraction * 100).rounded())
@@ -872,6 +895,15 @@ final class VideoCardView: UIView {
             durationPill.isHidden = true
         }
 
+        badgeButton.accessibilityLabel = switch state {
+        case .downloading: "Cancel video download"
+        case .needsTapToLoad: "Download and play video"
+        case .unplayable: "Open video in player"
+        case .failed: "Retry video"
+        default: "Play video"
+        }
+        playPauseButton.isHidden = state != .playing && state != .paused
+        playPauseButton.accessibilityLabel = state == .playing ? "Pause video" : "Play video"
         footerButton.accessibilityLabel = "Video, \(file), \(detailLabel.text ?? "")"
         setNeedsLayout()
     }
@@ -894,6 +926,7 @@ final class VideoCardView: UIView {
         playBadge.bounds = CGRect(x: 0, y: 0, width: badgeSize, height: badgeSize)
         playBadge.layer.cornerRadius = badgeSize / 2
         playBadge.center = CGPoint(x: sb.midX, y: sb.midY)
+        badgeButton.frame = playBadge.bounds
         let showsPlayTriangle = state == .loadingPoster || state == .idle || state == .ready || state == .paused
         let opticalX: CGFloat = showsPlayTriangle ? 1.5 : 0
         playGlyph.frame = playBadge.contentView.bounds.offsetBy(dx: opticalX, dy: 0)
@@ -918,7 +951,7 @@ final class VideoCardView: UIView {
         let btnW: CGFloat = 32
         let btnH: CGFloat = 32
         let btnY = (barH - btnH) / 2 + 2
-        playPauseButton.frame = CGRect(x: 6, y: btnY, width: btnW, height: btnH)
+        playPauseButton.frame = CGRect(x: 0, y: controlsBar.frame.minY, width: barH, height: barH)
         expandStageButton.frame = CGRect(x: sb.width - btnW - 6, y: btnY, width: btnW, height: btnH)
         muteButton.frame = CGRect(x: expandStageButton.frame.minX - btnW - 2, y: btnY, width: btnW, height: btnH)
 
@@ -949,6 +982,7 @@ final class VideoCardView: UIView {
 extension VideoCardView: UIGestureRecognizerDelegate {
     /// Let the playback controls bar (scrubber & buttons) receive touches without the stage tap swallowing them.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let view = touch.view, view.isDescendant(of: playBadge) || view.isDescendant(of: playPauseButton) { return false }
         if !controlsBar.isHidden && controlsBar.alpha > 0.05 {
             let p = touch.location(in: controlsBar)
             if controlsBar.bounds.contains(p) { return false }

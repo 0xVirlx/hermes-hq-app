@@ -17,7 +17,11 @@ import UIKit
         #expect(ordered("workspace") == ["tasks"])
         #expect(ordered("files") == ["files", "review", "terminal"])
         #expect(ordered("channels") == ["profiles", "messaging", "import-sessions"])
-        #expect(ordered("apps") == ["webhooks"])
+        #expect(ordered("apps") == [PluginCatalogEntry.gbrainRowID, "webhooks"])
+        #expect(!MorePages.openClawPageIDs.contains(PluginCatalogEntry.gbrainRowID))
+        #if targetEnvironment(macCatalyst)
+        #expect(PagesTabs.toolPages.contains(PluginCatalogEntry.gbrainRowID))
+        #endif
         #expect(ordered("insights") == ["command-center", "usage", "spawn-tree", "star-map"])
         for (id, group) in pages {
             #expect(PagesTabs.sectionOrder.contains(id))
@@ -103,6 +107,59 @@ import UIKit
     }
 
     #if DEBUG
+    @Test func chatBackgroundSearchOpensAppearance() throws {
+        let services = FakeAppServices()
+        services.account = FakeOpenClawNativeClient().account
+        let root = SettingsRootController(services: services)
+        let navigation = UINavigationController(rootViewController: root)
+        root.router.navigation = navigation
+        let look = SettingsSearch.openClawIndex(connected: false, openClawLook: true)
+        let target = try #require(SettingsSearch.results("Contour Lines", in: look).first?.target)
+        #expect(target == .root(AppearanceRows.chatBackground))
+        root.open(target: target)
+        #expect(navigation.viewControllers.count == 2)
+        #expect(navigation.topViewController?.title == AppearancePage.title)
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController === root)
+    }
+
+    @Test func nativeChatBackgroundSearchKeepsBackgroundsAsParent() async throws {
+        let services = FakeAppServices()
+        services.account = FakeOpenClawNativeClient().account
+        let root = SettingsRootController(services: services)
+        let navigation = UINavigationController(rootViewController: root)
+        root.router.navigation = navigation
+        navigation.loadViewIfNeeded()
+        let native = SettingsSearch.openClawIndex(connected: false, openClawLook: false)
+        let target = try #require(SettingsSearch.results("Chat Background", in: native).first?.target)
+        #expect(target == .root("background:chats"))
+        root.open(target: target)
+        // UIKit can install a batch of view controllers on the next run loop turn.
+        for _ in 0..<50 where navigation.viewControllers.count < 3 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(navigation.viewControllers.map(\.title) == [root.title, "Backgrounds", "Chat Background"])
+        #expect(navigation.topViewController?.title == "Chat Background")
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController?.title == "Backgrounds")
+    }
+
+    @Test func taskProgressSearchOpensChatAndBackReturnsToSettings() throws {
+        let services = FakeAppServices()
+        services.account = FakeOpenClawNativeClient().account
+        let root = SettingsRootController(services: services)
+        let navigation = UINavigationController(rootViewController: root)
+        root.router.navigation = navigation
+        let entries = SettingsRootModel.searchEntries(services: services, kanbanTabShown: false)
+        let target = try #require(SettingsSearch.results("Show Task Progress", in: entries).first?.target)
+        #expect(target == .root(ChatSettingsRows.showTaskProgress))
+        root.open(target: target)
+        #expect(navigation.viewControllers.count == 2)
+        #expect(navigation.topViewController?.title == ChatSettingsPage.title)
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController === root)
+    }
+
     @Test func searchUsesTheSameHeadingsAndAvailabilityAsTheList() {
         let services = FakeAppServices()
         let entries = SettingsRootModel.searchEntries(services: services, kanbanTabShown: false)
@@ -132,10 +189,50 @@ import UIKit
     }
     #endif
 
+    @Test func taskProgressDefaultsOnAndNotifiesOpenChatsOncePerChange() {
+        let key = ChatProgressPreference.key
+        let defaults = UserDefaults.standard
+        let before = defaults.object(forKey: key)
+        defer { defaults.set(before, forKey: key) }
+        defaults.removeObject(forKey: key)
+        #expect(ChatProgressPreference.isEnabled)
+        var changes: [Bool] = []
+        let observer = NotificationCenter.default.addObserver(forName: ChatProgressPreference.didChange,
+                                                               object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { changes.append(ChatProgressPreference.isEnabled) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        ChatProgressPreference.isEnabled = false
+        ChatProgressPreference.isEnabled = false
+        #expect(defaults.object(forKey: key) as? Bool == false)
+        ChatProgressPreference.isEnabled = true
+        #expect(changes == [false, true])
+    }
+
     @Test func macSettingsCategoriesAreBalanced() {
         #expect(SettingsCategory.allCases == [.general, .appearance, .chat, .gateway, .accounts, .tools, .about])
         #expect(SettingsCategory.accounts.title == "Accounts & Keys")
     }
+
+    #if targetEnvironment(macCatalyst)
+    @Test func sidebarMenusLinkToSettingsWithoutSwitchingBotLayouts() {
+        func titles(in menu: UIMenu) -> [String] {
+            menu.children.flatMap { element -> [String] in
+                if let submenu = element as? UIMenu { return titles(in: submenu) }
+                return [element.title]
+            }
+        }
+        for menu in [SidebarEditing.spaceMenu(), SidebarEditing.rowMenu(for: .main(.sessions))] {
+            let actions = titles(in: menu)
+            #expect(!actions.contains("Bots in Sidebar"))
+            #expect(actions.contains("Sidebar Settings…"))
+            #expect(actions.contains("Plan Usage"))
+        }
+        let sidebar = SettingsSearch.results("Sidebar", in: SettingsSearch.index())
+        #expect(sidebar.first?.target == .root("tab-order"))
+        #expect(SettingsDestination.section(forRootID: "tab-order") == .appearance)
+    }
+    #endif
 
     @Test func navigatorCategoriesMatchNewHomes() {
         for id in ["vault", "providers", "keys", "billing"] {
@@ -162,6 +259,7 @@ import UIKit
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.resumeLastChat) == .general)
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.tips) == .general)
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.showFileChanges) == .chat)
+        #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.showTaskProgress) == .chat)
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.sendWhileBusy) == .chat)
         #expect(SettingsRootModel.category(ofRow: "row:tasks") == .gateway)
         #expect(SettingsRootModel.category(ofRow: "row:plugin-update-checks") == .tools)
@@ -176,7 +274,10 @@ import UIKit
         #expect(SettingsSearch.results("frosted", in: index).contains { $0.target == .root(AppearanceRows.windowTransparency) })
         #endif
         #expect(SettingsSearch.results("tasks", in: index).first?.context == "Workspace & Tasks")
-        #expect(SettingsSearch.results("phone calls", in: index).first?.target == .root("phone-calls"))
+        for query in ["phone calls", "samplehost API key", "samplehst", "voice connection"] {
+            #expect(SettingsSearch.results(query, in: index).first?.target == .root("phone-calls"))
+        }
+        #expect(!TabChoice.pageIDs.contains("phone-calls"))
         #expect(SettingsSearch.results("backup", in: index).contains { $0.target == .root("backup-reset") })
         #expect(SettingsSearch.results("export", in: index).first?.target == .action("export"))
     }
@@ -224,7 +325,9 @@ import UIKit
         #expect(MacSettingsSection.section(forRootID: "diagnostics") == .about)
         // Row IDs land on their owning section
         #expect(MacSettingsSection.section(forRowID: AppearanceRows.thinkingBar) == .appearance)
+        #expect(MacSettingsSection.section(forRowID: AppearanceRows.chatBackground) == .appearance)
         #expect(MacSettingsSection.section(forRowID: ChatSettingsRows.showFileChanges) == .chat)
+        #expect(MacSettingsSection.section(forRowID: ChatSettingsRows.showTaskProgress) == .chat)
         #expect(MacSettingsSection.section(forRowID: "row:share-menu") == .chat)
         #expect(MacSettingsSection.section(forRowID: SoundsHapticsRows.completionSound) == .sounds)
         #expect(MacSettingsSection.section(forRowID: "row:plugin-update-checks") == .capabilities)

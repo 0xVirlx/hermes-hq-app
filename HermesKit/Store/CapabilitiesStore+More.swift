@@ -418,9 +418,11 @@ extension CapabilitiesStore {
                 }
                 do {
                     let value = try await self.client.call("plugins.manage", ["action": "list", "profile": .string(profile)], timeout: .seconds(30))
-                    let list = (value["plugins"]?.array ?? []).compactMap(PluginInfo.read)
+                    // A missing list is not evidence that the bot has no plugins. Do not offer installation on a bad reply.
+                    guard let rows = value["plugins"]?.array else { throw URLError(.cannotParseResponse) }
+                    let list = rows.compactMap(PluginInfo.read)
                     self.pluginListTimedOutAt = nil
-                    if value["plugins"]?.array != nil, self.pluginListGeneration[profile, default: 0] == generation {
+                    if self.pluginListGeneration[profile, default: 0] == generation {
                         self.recentPluginLists[profile] = (self.pluginListNow(), list)
                         self.pluginLists.store(list, account: self.client.account, profile: profile)
                         // [plugin-updates] Every list read says which of the bot's plugins have an update (none to make on a

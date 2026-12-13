@@ -39,6 +39,8 @@ extension LiveChatSession {
 
     /// §9: routes a send to the app's thread handler (rich `onBusyThreadSend` first, legacy `onBusyThread` fallback).
     func deliverToBusyThread(_ payload: BusyThreadPayload) -> Bool {
+        // Consent covers the original chat only, including a result queued by an older app build.
+        guard !payload.text.hasPrefix(PhoneResultMessage.header) else { return false }
         if let rich = onBusyThreadSend { return rich(payload) }
         guard payload.attachments.isEmpty, payload.display == nil, payload.memo == nil, let legacy = onBusyThread else { return false }
         return legacy(payload.text, payload.localId ?? "")
