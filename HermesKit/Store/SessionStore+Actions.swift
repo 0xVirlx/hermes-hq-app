@@ -662,6 +662,7 @@ extension SessionStore {
     /// Move to Project: `session.workspace.move {cwd, session_key, profile}`; the row takes the new folder.
     func move(_ session: SessionSummary, to project: SessionProject) async throws {
         try refuseWhenReadOnly()
+        let source = SessionProjects.key(cwd: session.cwd, profile: session.profile, projectsByProfile: displayProjectsByProfile)
         let tag = AppLog.tag(session.id)
         let started = ContinuousClock.now
         AppLog.trace("sessions", "move \(tag) to project \(AppLog.tag(project.id)): started")
@@ -674,6 +675,9 @@ extension SessionStore {
             throw error
         }
         let moved = RosterText.trimmed(answer["cwd"]) ?? project.root
+        if source != SessionProjects.key(cwd: moved, profile: session.profile, projectsByProfile: displayProjectsByProfile) {
+            setProjectPinned(session, project: source, false)
+        }
         update(session) { $0.cwd = moved }
         AppLog.trace("sessions", "move \(tag): succeeded in \(AppLog.ms(since: started)) ms")
     }
@@ -911,35 +915,111 @@ extension SessionStore {
 
     /// `search`, and whether any profile's request failed (UX study 2026-10-19 #28: an empty result after a failure
     /// is not "No Results").
-    func searchReporting(_ query: String, profiles: [String], partial: (([SessionSearchHit]) -> Void)? = nil) async -> (hits: [SessionSearchHit], failed: Bool) {
-        let owners = Array(Set(profiles.isEmpty ? ["default"] : profiles)).sorted()
-        var lists = [[SessionSearchHit]](repeating: [], count: owners.count)
+    func searchReporting(_ query: String, profiles: [String],
+                         partial: (@MainActor ([SessionSearchHit]) -> Void)? = nil) async -> (hits: [SessionSearchHit], failed: Bool) {
+        let batch: SearchBatch
+        if let partial {
+            batch = await progressiveSearch(query, profiles: profiles, known: nil) { partial($0.hits) }
+        } else {
+            batch = await progressiveSearch(query, profiles: profiles, known: nil)
+        }
+        return (batch.hits, batch.failed)
+    }
+
+    nonisolated struct SearchBatch: Sendable {
+        var hits: [SessionSearchHit] = []
+        var details: [String: SessionSummary] = [:]
         var failed = false
+    }
+
+    private nonisolated enum SearchEvent: Sendable {
+        case profile(Int, [SessionSearchHit]?)
+        case detail(SessionSearchHit, SidebarSessionRow?)
+        case flush
+    }
+
+    @concurrent private static func rankedSearch(_ lists: [[SessionSearchHit]], query: String) async -> [SessionSearchHit] {
+        SessionSearch.rank(SessionSearch.merge(lists).filter { !SessionSearch.isHidden($0) }, query: query)
+    }
+
+    /// Separate bounded lanes so a slow profile cannot block scoped details or vice versa.
+    /// nil means global (no detail reads); an empty set means resolve every scoped miss.
+    func progressiveSearch(_ query: String, profiles: [String], known: Set<String>?,
+                           publish: (@MainActor (SearchBatch) -> Void)? = nil) async -> SearchBatch {
+        let owners = Array(Set(profiles.isEmpty ? ["default"] : profiles)).sorted()
         let client = self.client
-        await withChildTasks(of: (Int, [SessionSearchHit]?).self) { group in
-            var pending = owners.enumerated().makeIterator()
-            var lastPublished: ContinuousClock.Instant?
-            for _ in 0..<min(4, owners.count) {
-                if let (index, profile) = pending.next() {
-                    group.addTask { (index, try? await Self.searchHits(client: client, query: query, profile: profile)) }
+        var batch = SearchBatch()
+        var lists = [[SessionSearchHit]](repeating: [], count: owners.count)
+        var requested = known ?? []
+        await withChildTasks(of: SearchEvent.self) { group in
+            var profilesLeft = owners.enumerated().makeIterator()
+            var detailsLeft = ArraySlice<SessionSearchHit>()
+            var fetching = 0
+            var sentHits = false, sentDetails = false, dirty = false, scheduled = false
+            func enqueueProfile() {
+                guard !Task.isCancelled, let (index, profile) = profilesLeft.next() else { return }
+                group.addTask {
+                    let hits = try? await Self.searchHits(client: client, query: query, profile: profile)
+                    return .profile(index, hits)
                 }
             }
-            while let (index, hits) = await group.next() {
-                guard !Task.isCancelled else { group.cancelAll(); return }
-                if let hits { lists[index] = hits } else { failed = true }
-                if let (next, profile) = pending.next() {
-                    group.addTask { (next, try? await Self.searchHits(client: client, query: query, profile: profile)) }
+            for _ in 0..<4 { enqueueProfile() }
+            while let event = await group.next() {
+                guard !Task.isCancelled else { break }
+                var flushing = false
+                switch event {
+                case let .profile(index, hits):
+                    enqueueProfile()
+                    if let hits {
+                        lists[index] = hits
+                        // Keep fixed profile slots, never completion order. Reprioritize
+                        // outstanding detail reads toward the first displayable rows.
+                        if known != nil || publish != nil {
+                            batch.hits = await Self.rankedSearch(lists, query: query)
+                            if known != nil { detailsLeft = batch.hits[...] }
+                        }
+                    } else { batch.failed = true }
+                    dirty = true
+                case let .detail(hit, fetched):
+                    fetching -= 1
+                    if var row = fetched {
+                        if !SessionRules.isBotChat(row), row.id == hit.sessionId {
+                            row.profile = hit.profile
+                            batch.details[Self.writeKey(id: row.id, profile: row.profile)] = shortcutSummary(row)
+                        }
+                    } else { batch.failed = true }
+                    dirty = true
+                case .flush:
+                    flushing = true
+                    scheduled = false
                 }
-                if owners.count > 1, let partial, hits?.isEmpty == false,
-                   lastPublished.map({ ContinuousClock.now - $0 >= .milliseconds(100) }) ?? true {
-                    lastPublished = .now
-                    partial(SessionSearch.rank(SessionSearch.merge(lists).filter { !SessionSearch.isHidden($0) }, query: query))
+                guard !Task.isCancelled else { break }
+                while fetching < 4, let hit = detailsLeft.popFirst() {
+                    guard requested.insert(Self.writeKey(id: hit.sessionId, profile: hit.profile)).inserted else { continue }
+                    fetching += 1
+                    group.addTask { [self] in
+                        let row = await self.fetchRow(id: hit.sessionId, profile: hit.profile)
+                        return .detail(hit, row)
+                    }
+                }
+                guard let publish, dirty, !group.isEmpty else { continue }
+                let first = (!sentHits && !batch.hits.isEmpty) || (!sentDetails && !batch.details.isEmpty)
+                if first || flushing {
+                    publish(batch)
+                    sentHits = !batch.hits.isEmpty
+                    sentDetails = !batch.details.isEmpty
+                    dirty = false
+                } else if !scheduled {
+                    scheduled = true
+                    group.addTask {
+                        try? await Task.sleep(for: .milliseconds(65))
+                        return .flush
+                    }
                 }
             }
         }
-        let ranked = SessionSearch.rank(SessionSearch.merge(lists).filter { !SessionSearch.isHidden($0) }, query: query)
-        AppLog.trace("sessions", "search: \(owners.count) profiles, \(ranked.count) hits, failed=\(failed)")
-        return (ranked, failed)
+        if publish == nil, known == nil, !Task.isCancelled { batch.hits = await Self.rankedSearch(lists, query: query) }
+        return batch
     }
 
     // MARK: - OpenClaw native session actions

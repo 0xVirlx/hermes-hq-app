@@ -144,8 +144,12 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
     private var unavailableOpen = false
     private var opening: (id: String, task: Task<Void, Never>)?
     private var openingRow: String?
-    /// The placeholder rows after `skeletonWait` (the one delayed show, `HQDelayedShow`).
-    private lazy var skeleton = HQDelayedShow(after: Self.skeletonWait, onShow: { [weak self] in self?.reload(animated: false) })
+    private lazy var slowClock: SlowLoadClock = {
+        let clock = SlowLoadClock()
+        clock.onSlow = { [weak self] in self?.reload(animated: false) }
+        return clock
+    }()
+    private lazy var skeleton = HQDelayedShow(after: RosterStateCopy.indicatorAfter, onShow: { [weak self] in self?.reload(animated: false) })
 
     init(store: ArtifactsStore, scope: PagesScope, services: PagesServices, pinnedOnly: Bool = false, fixedProfile: String? = nil,
          makeChat: @escaping (any ChatSessionModel) -> UIViewController) {
@@ -1174,8 +1178,19 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
             cell.accessibilityIdentifier = "artifacts.all-pins"
             cell.configurationUpdateHandler = actionRowBackground
         }
-        let skeletonCell = UICollectionView.CellRegistration<SoftCardListCell, Int> { cell, _, _ in
-            cell.contentConfiguration = UIHostingConfiguration { PageSkeletonRow(tile: true) }.hqMargins().margins(.all, 0)
+        let skeletonCell = UICollectionView.CellRegistration<SoftCardListCell, Int> { [weak self] cell, _, stage in
+            cell.contentConfiguration = UIHostingConfiguration {
+                if stage == 0 {
+                    ProgressView().padding().accessibilityLabel("Loading")
+                } else {
+                    PageSlowNote(retry: { [weak self] in
+                        guard let self else { return }
+                        self.slowClock.restart()
+                        self.reload(animated: false)
+                        self.store.refresh(explicit: true)
+                    }, identifier: "artifacts.slow")
+                }
+            }.hqMargins().margins(.all, 0)
             cell.backgroundConfiguration = .clear()
         }
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
@@ -2228,7 +2243,7 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
             NotificationCenter.default.post(name: DetailPlaceholderViewController.listStateChanged, object: self)
         }
         updateBarItems(extra: tilesBarItems())
-        if collectionView.refreshControl?.isRefreshing == true { collectionView.refreshControl?.endRefreshing() }
+        pull.finishCurrent()
     }
 
     func reload(animated: Bool) {
@@ -2327,11 +2342,12 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
             snapshot.appendItems([.count(count)], toSection: .count)
         }
         let view = ArtifactIndex.view(loaded: store.loaded, visible: shownCount + missing.count, refreshing: store.refreshing, error: store.loadError)
+        skeleton.update(waiting: view == .loading)
+        slowClock.update(loading: view == .loading)
         if view != .list {
             snapshot.appendSections([.state])
             if view == .loading {
-                if skeleton.isShown { snapshot.appendItems((0..<8).map { .skeleton($0) }, toSection: .state) }
-                else { skeleton.arm() }
+                if skeleton.isShown { snapshot.appendItems([.skeleton(slowClock.slow ? 1 : 0)], toSection: .state) }
             } else {
                 snapshot.appendItems([.state], toSection: .state)
             }
@@ -2364,7 +2380,7 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
             NotificationCenter.default.post(name: DetailPlaceholderViewController.listStateChanged, object: self)
         }
         updateBarItems()
-        if collectionView.refreshControl?.isRefreshing == true, !store.refreshing { collectionView.refreshControl?.endRefreshing() }
+        if !store.refreshing { pull.finishCurrent() }
     }
 
     /// Pre-warms locally cached page tiles in the opposite light/dark mode once the current view settles.
@@ -2410,10 +2426,7 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
     private var listShowsState = false
     private var tilesRounded = true
 
-    /// [mac] Mac polish #115: how long a first read runs before its placeholder rows show. At 0.4 s a quick read that
-    /// found nothing flashed eight grey rows, then "No Artifacts"; most reads answer well inside 1.5 s. The iPhone and
-    /// iPad keep 0.4 s.
-    private static var skeletonWait: TimeInterval { DeviceWord.isMac ? 1.5 : 0.4 }
+    private let pull = ListPullCycle()
 
     private func stateConfiguration() -> UIContentConfiguration {
         if pinnedOnly {
@@ -2612,6 +2625,7 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
     }
 
     private func pulled() {
+        _ = pull.begin(collectionView, timeout: 15)
         previews.clearFailures()
         pinPictures.redraw(visiblePins())   // [pins] pages the bot rewrote are drawn again
         if pinnedOnly {
@@ -2622,7 +2636,7 @@ final class ArtifactsViewController: UIViewController, UICollectionViewDelegate,
             return
         }
         store.refresh(explicit: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.collectionView.refreshControl?.endRefreshing() }
+        if !store.refreshing { pull.finishCurrent() }
     }
 
     func updateSearchResults(for searchController: UISearchController) {

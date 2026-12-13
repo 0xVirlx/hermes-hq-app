@@ -82,6 +82,28 @@ nonisolated struct ThemeTokens: Sendable, Hashable {
     /// [message-colour] What the Mac's chosen row is tinted with (`MacSelection.accent`).
     var chosenRow: RGBA { rowAccent ?? tint }
 
+    /// On near-white chat pages, lift asks and their receipts with neutral ink without changing draft cards,
+    /// notification cards or the dividers inside an ask.
+    struct AskSurface: Sendable, Hashable {
+        let fill, edge, detail: RGBA
+    }
+    private(set) var lightAsk: AskSurface?
+    var ask: AskSurface { lightAsk ?? AskSurface(fill: decisionCard, edge: decisionEdge, detail: label2) }
+
+    /// Most skins can keep the question dock's ring. System tertiary labels can disappear on the card.
+    var askMark: RGBA {
+        ThemeMath.readable(label3, text: label, on: [ask.fill.over(page.over(.white))], ratio: 3)
+    }
+
+    mutating func resolveAskSurface(increasedContrast: Bool = false) {
+        let ground = page.over(.white)
+        guard ground.labL > 96, decisionCard.over(ground).labDistance(to: ground) < 5 else { return }
+        let fill = label.alpha(0.08).over(ground)
+        let edge = ThemeMath.readable(strokePrimary, text: label, on: [fill, ground], ratio: increasedContrast ? 4.5 : 3)
+        lightAsk = AskSurface(fill: fill, edge: edge, detail: ThemeMath.readable(label2, text: label, on: [fill]))
+        decisionTagFg = ThemeMath.readable(decisionTagFg, text: label, on: [decisionTagBg.over(fill), fill])
+    }
+
     /// [portal] The accent as a FILL where the look keeps one colour for fills and another for words (Portal dark: the
     /// desktop's switch track, primary button, selected segment and send button are its brand fill, raw.css:6, and
     /// `tint` is the brand ink lightened for text on navy, raw.css:8); nil: `tint`, as ever.
@@ -145,6 +167,14 @@ nonisolated struct ThemeSet: Sendable, Hashable {
 
     func tokens(dark wantsDark: Bool) -> ThemeTokens { wantsDark ? dark : light }
 
+    /// Haze pairs a darker window frame with a lavender selection in both looks.
+    /// Other skins keep the Mac's standard frame shading and selection rules.
+    func macSidebarPalette(dark: Bool) -> (frame: RGBA, selection: RGBA)? {
+        guard state.skinID == "factory-dark" else { return nil }
+        let palette = state.skin.seeds(dark: dark)
+        return (palette.sidebarBackground ?? palette.background, palette.accent)
+    }
+
     /// The tokens to draw with: iOS Increase Contrast turns the Desktop Look's High Contrast on.
     func tokens(dark wantsDark: Bool, increaseContrast: Bool) -> ThemeTokens {
         guard increaseContrast, let strong = wantsDark ? systemContrastDark : systemContrastLight else { return tokens(dark: wantsDark) }
@@ -199,6 +229,7 @@ nonisolated enum ThemeResolver {
             // dark when Light is asked for.
             let dark = skin.id == SkinCatalog.defaultID && !state.desktopLook ? wantsDark : seeds.rendersDark
             var t = state.desktopLook ? desktop(seeds, dark: dark, contrast: contrast, skinID: skin.id, side: state.side) : ios(skin, seeds, dark: dark)
+            if !state.desktopLook && !dark { t.resolveAskSurface() }
             paintMessage(&t, state.appliedMessageColour, dark: dark)
             if let own = skin.syntax?.pick(dark) { t.syntax = syntax(own, on: t.codeFillOnBubble.over(t.botBubble.over(t.page.over(.white))), dark: dark) }
             return t

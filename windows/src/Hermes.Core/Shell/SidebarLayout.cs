@@ -165,7 +165,7 @@ public static class SidebarToolGroups
         ("tools:workspace", "Workspace", ["files", "review", "terminal", "coding-pipeline", "coding-repository"]),
         ("tools:monitor", "Monitor", ["command-center", "usage", "spawn-tree", "star-map"]),
         ("tools:channels", "Bots & Channels", ["profiles", "messaging", "phone-calls", "import-sessions"]),
-        ("tools:setup", "Apps & Extensions", ["capabilities", "marketplace", "connect-apps", "webhooks"]),
+        ("tools:setup", "Apps & Extensions", ["capabilities", "marketplace", "gbrain", "connect-apps", "webhooks"]),
     ];
 
     internal static IEnumerable<string> GroupedToolIds => Definitions.SelectMany(group => group.Ids);

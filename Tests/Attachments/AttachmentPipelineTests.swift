@@ -212,6 +212,38 @@ struct AttachmentUploadQueueTests {
         } catch let error as MediaLoadError { #expect(error == .tooLarge) }
     }
 
+    @Test func removingDuringThumbnailAndUploadDefersOnlyPhysicalDeletion() async throws {
+        let (center, client) = center()
+        let gate = Latch()
+        defer { gate.open() }
+        client.onUpload { _, _ in try await gate.wait(); throw CancellationError() }
+        let photo = try makeFile(center, kind: .image, name: "photo.jpg", upload: .preparing(fraction: nil))
+        center.add(photo, scope: "s", profile: "default")
+        #expect(center.debugCurrent == nil)
+        center.finishPreparing(photo)
+        #expect(center.debugCurrent == photo.id)
+        let preview = try #require(center.staging.lease(photo.id))
+        #expect(await waitUntil { client.uploads.count == 1 })
+        center.remove(photo.id, scope: "s")
+        #expect(!preview.canPublish)
+        #expect(center.staging.lease(photo.id) == nil)
+        #expect(center.items[photo.id] == nil)
+        gate.open()
+        #expect(await waitUntil { center.debugCurrent == nil })
+        #expect(center.staging.exists(photo))
+        preview.end()
+        #expect(!center.staging.exists(photo))
+    }
+
+    @Test func finishingPreparationStillDefersAudio() throws {
+        let (center, client) = center()
+        let audio = try makeFile(center, kind: .file, name: "voice.m4a", upload: .preparing(fraction: nil))
+        center.add(audio, scope: "s", profile: "default")
+        center.finishPreparing(audio)
+        #expect(center.debugCurrent == nil && center.debugQueue.isEmpty && client.uploads.isEmpty)
+        center.remove(audio.id, scope: "s")
+    }
+
     @Test func uploadsStartAtOnceOneAtATimeOldestFirst() async throws {
         let (center, client) = center()
         let gate = Latch()
@@ -621,6 +653,35 @@ struct AttachmentPipelineTests {
         #expect(t.h.client.calls("image.attach_bytes").map { $0.params["filename"]?.string } == ["photo.jpg", "photo.jpg", "chart.jpg"])
         #expect(await waitUntil { t.center.items[t.photo1.id] == nil && t.center.items[t.photo2.id] == nil })
         #expect(!t.center.debugQueue.contains(t.photo1.id))
+    }
+
+    @Test func failedPhotoAmongFiveClearsProgressAndRestoresOrder() async throws {
+        let t = try await setup()
+        for name in ["four.jpg", "five.jpg"] {
+            let photo = try makeFile(t.center, kind: .image, name: name, upload: .uploaded(path: "/r/\(name)", folder: "/r"))
+            t.center.add(photo, scope: t.scope, profile: "default")
+        }
+        let taken = t.center.takeForSend(t.scope).attachments
+        let resume = try ChatFixtures.json("perf-resume.json")["result"]!
+        let failed = t.photo2.gatewayPath
+        t.h.client.onCall { method, params in
+            if method == "image.attach", params["path"]?.string == failed { return [:] }
+            return try Self.answer(method, params, resume: resume)
+        }
+        var stages: [String] = []
+        let observation = t.center.observeItems { id in
+            if id == taken[0].id, let stage = t.center.sendStage[id], stages.last != stage { stages.append(stage) }
+        }
+        defer { observation.cancel() }
+        t.s.send("look", attachments: taken)
+        #expect(await waitUntil { t.h.drafts.count == 1 })
+        #expect(stages.filter { $0.hasPrefix("Attaching") } == ["Attaching 1 of 5", "Attaching 2 of 5", "Attaching 3 of 5"])
+        #expect(methods(t.h) == ["image.attach", "file.attach", "image.attach", "image.detach"])
+        #expect(t.h.client.calls("image.attach").map { $0.params["path"]?.string } == [t.photo1.gatewayPath, failed])
+        #expect(t.center.sendStage.isEmpty)
+        #expect(t.center.draft(t.scope).attachments.map(\.id) == taken.map(\.id))
+        #expect(t.h.client.calls("image.detach").count == 1)
+        #expect(t.h.client.calls("prompt.submit").isEmpty)
     }
 
     @Test func refusalReturnsUploadedAttachments() async throws {

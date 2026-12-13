@@ -319,7 +319,7 @@ final class ProactivityBetaModel {
             let pages = try? await DashboardPagesAPI.list(client, profile: asked)
             guard asked == profile else { return }
             dashboardPage = pages?.first { $0.name == ProactivityBeta.pluginName }
-            if let pages { PluginPagesMore.note(pages, profile: asked) }
+            if let pages { PluginPagesMore.note(pages, profile: asked, account: client.account.id) }
             return
         } catch {
             guard asked == profile else { return }

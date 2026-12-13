@@ -376,7 +376,7 @@ private extension AttachmentPrepareError {
                     prepared = try await Self.prepareDetached(.file(copy, name: copy.lastPathComponent), id: id, staging: staging)
                 }
                 try Task.checkCancellation()
-                await Self.seedThumbnail(prepared, staging: staging)
+                // Only sanitized results reach the queue. Its item notification starts the tray decode.
                 center.finishPreparing(prepared)
                 AppLog.trace("attach", "import finished: \(prepared.kind.rawValue), \(prepared.byteSize) bytes")
             } catch is CancellationError {
@@ -401,16 +401,6 @@ private extension AttachmentPrepareError {
 
     nonisolated private static func prepareDetached(_ source: AttachmentImporter.Source, id: String, staging: AttachmentStaging) async throws -> DraftAttachment {
         try await Task.detached(priority: .userInitiated) { try await AttachmentImporter.prepare(source, id: id, staging: staging) }.value
-    }
-
-    /// The tray thumbnail, made once off the main thread (spec §5.2).
-    private static func seedThumbnail(_ a: DraftAttachment, staging: AttachmentStaging) async {
-        guard a.kind == .image else { return }
-        let scale = UITraitCollection.current.displayScale
-        let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            AttachmentImporter.thumbnail(a, staging: staging, scale: scale).map { UIImage(cgImage: $0) }
-        }.value
-        if let image { MediaMemoryCache.shared.set(image, key: "l|" + a.id, bucket: 256) }
     }
 
     /// Imports files by path (the DEBUG attach hook; the same code as the pickers).

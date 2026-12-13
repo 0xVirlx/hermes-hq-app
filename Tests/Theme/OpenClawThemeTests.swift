@@ -168,7 +168,8 @@ private func defaults() -> UserDefaults {
         #expect(SettingsSearch.results("nous portal", in: index).isEmpty)
         #expect(SettingsSearch.results("theme", in: index).contains { $0.id == "app:theme" })
         #expect(SettingsSearch.results("gateway theme sync", in: index).contains { $0.id == "app:theme" })
-        #expect(SettingsSearch.results("contour lines", in: index).contains { $0.id == "app:chat-background" })
+        let lookIndex = SettingsSearch.openClawIndex(connected: false, openClawLook: true)
+        #expect(SettingsSearch.results("contour lines", in: lookIndex).map(\.id) == ["app:chat-background"])
         // The Hermes side still finds its themes by name.
         let hermes = SettingsSearch.index(side: .hermes)
         #expect(SettingsSearch.results("hermes portal", in: hermes).contains { $0.id == "app:theme" })

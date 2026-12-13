@@ -295,8 +295,9 @@ nonisolated private final class SSHExec: ChannelDuplexHandler {
 /// Buffers the initial HTTP/1.x request head (bounded by `maxHeaderBytes` and `headerTimeout`), verifies the per-launch
 /// `X-Hermes-Tunnel-Auth` header in constant time, strips it before forwarding, and only then triggers SSH
 /// `direct-tcpip` channel creation. Any unauthorized, malformed, oversized, or timed-out local connection receives
-/// `HTTP/1.1 403 Forbidden` and is closed immediately without touching the remote SSH connection.
-nonisolated private final class SSHTunnelAuthGate: ChannelDuplexHandler {
+/// a 403 (or a preview-only 401 for WebKit) and is closed without touching the remote SSH connection.
+/// All callbacks run on the channel's event loop.
+nonisolated final class SSHTunnelAuthGate: ChannelDuplexHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias InboundOut = ByteBuffer
     typealias OutboundIn = ByteBuffer
@@ -314,12 +315,14 @@ nonisolated private final class SSHTunnelAuthGate: ChannelDuplexHandler {
     }
 
     private let expectedToken: String
+    private let previewRealm: String?
     private let onAuthorized: (Channel, SSHTunnelAuthGate) -> Void
     private var state: State = .readingHead(buffer: ByteBuffer(), timeout: nil)
     private var context: ChannelHandlerContext?
 
-    init(expectedToken: String, onAuthorized: @escaping (Channel, SSHTunnelAuthGate) -> Void) {
+    init(expectedToken: String, previewRealm: String? = nil, onAuthorized: @escaping (Channel, SSHTunnelAuthGate) -> Void) {
         self.expectedToken = expectedToken
+        self.previewRealm = previewRealm
         self.onAuthorized = onAuthorized
     }
 
@@ -364,7 +367,10 @@ nonisolated private final class SSHTunnelAuthGate: ChannelDuplexHandler {
                     return
                 }
                 buffer.moveReaderIndex(forwardBy: 4)
-                guard let sanitized = SSHTunnelAuth.authenticateAndStrip(head: Data(headBytes), expectedToken: expectedToken) else {
+                let previewPort = previewRealm == nil ? nil : context.channel.localAddress?.port
+                guard previewRealm == nil || previewPort != nil,
+                      let sanitized = SSHTunnelAuth.authenticateAndStrip(head: Data(headBytes), expectedToken: expectedToken,
+                                                                       previewPort: previewPort) else {
                     reject(context: context)
                     return
                 }
@@ -426,9 +432,12 @@ nonisolated private final class SSHTunnelAuthGate: ChannelDuplexHandler {
 
     private func reject(context: ChannelHandlerContext) {
         state = .rejected
-        let response = context.channel.allocator.buffer(string: Self.forbiddenResponse)
-        context.writeAndFlush(wrapOutboundOut(response)).whenComplete { _ in
-            context.close(promise: nil)
+        let denial = previewRealm.map {
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"\($0)\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        } ?? Self.forbiddenResponse
+        let response = context.channel.allocator.buffer(string: denial)
+        context.writeAndFlush(wrapOutboundOut(response)).whenComplete { [channel = context.channel] _ in
+            channel.close(promise: nil)
         }
     }
 
@@ -644,10 +653,13 @@ nonisolated final class SSHLink: @unchecked Sendable {
     }
 
     /// An authorized local connection: one channel to Hermes's port over the SSH connection, glued behind `gate`.
-    private func connectAndGlue(_ inbound: Channel, gate: SSHTunnelAuthGate) {
-        connected().flatMap { [self] ssh -> EventLoopFuture<Channel> in
-            guard inbound.isActive else { return loop.makeFailedFuture(SSHFailure.unreachable) }
-            return channel(on: ssh, from: inbound.remoteAddress) { child in
+    private func connectAndGlue(_ inbound: Channel, gate: SSHTunnelAuthGate, preview: SSHPreviewForward? = nil) {
+        let connection = preview.map { loop.makeSucceededFuture($0.ssh) } ?? connected()
+        connection.flatMap { [self] ssh -> EventLoopFuture<Channel> in
+            guard inbound.isActive, ssh.isActive, !stopped, preview == nil || session === ssh else {
+                return loop.makeFailedFuture(SSHFailure.unreachable)
+            }
+            return channel(on: ssh, from: inbound.remoteAddress, preview: preview?.target) { child in
                 let (near, far) = SSHGlue.pair()
                 try child.pipeline.syncOperations.addHandlers([SSHDataWrap(), far])
                 try inbound.pipeline.syncOperations.addHandler(near)
@@ -666,6 +678,21 @@ nonisolated final class SSHLink: @unchecked Sendable {
         }
     }
 
+    /// A preview may borrow an already authenticated connection only. It cannot start or replace one, run a
+    /// command, or use the gateway's own loopback port (which can return its bearer token without signing in).
+    func openPreview(_ target: SSHPreviewTarget, idleSeconds: Int) async throws -> SSHPreviewForward {
+        try await loop.flatSubmit { [self] in
+            guard !stopped, listener?.isActive == true, let session, session.isActive,
+                  target.port != tunnel.remotePort, target.port != tunnel.port else {
+                return loop.makeFailedFuture(SSHFailure.unreachable)
+            }
+            return SSHPreviewForward(ssh: session, target: target, idleSeconds: idleSeconds).start { [weak self] inbound, gate, preview in
+                guard let self else { gate.failForwarding(); return }
+                self.connectAndGlue(inbound, gate: gate, preview: preview)
+            }
+        }.get()
+    }
+
     /// Signed in: is Hermes's port answering there? Opens a channel to it and closes it again.
     func checkRemote() -> EventLoopFuture<Void> {
         loop.flatSubmit { [self] in
@@ -673,12 +700,14 @@ nonisolated final class SSHLink: @unchecked Sendable {
         }
     }
 
-    private func channel(on ssh: Channel, from origin: SocketAddress?, setup: @escaping (Channel) throws -> Void) -> EventLoopFuture<Channel> {
+    private func channel(on ssh: Channel, from origin: SocketAddress?, preview: SSHPreviewTarget? = nil,
+                         setup: @escaping (Channel) throws -> Void) -> EventLoopFuture<Channel> {
         let promise = loop.makePromise(of: Channel.self)
         do {
             let handler = try ssh.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
             let from = try origin ?? SocketAddress(ipAddress: "127.0.0.1", port: 0)
-            let target = SSHChannelType.DirectTCPIP(targetHost: "127.0.0.1", targetPort: tunnel.remotePort, originatorAddress: from)
+            let target = SSHChannelType.DirectTCPIP(targetHost: preview?.sshHost ?? "127.0.0.1",
+                                                     targetPort: preview?.port ?? tunnel.remotePort, originatorAddress: from)
             handler.createChannel(promise, channelType: .directTCPIP(target)) { child, kind in
                 guard case .directTCPIP = kind else { return child.eventLoop.makeFailedFuture(SSHFailure.failed("channel kind")) }
                 return child.eventLoop.makeCompletedFuture { try setup(child) }
@@ -689,6 +718,8 @@ nonisolated final class SSHLink: @unchecked Sendable {
         // A connection that died without a word (the app was suspended) never answers: give up and dial again next time.
         let limit = loop.scheduleTask(in: SSHLoop.channelTimeout) { [weak self] in
             promise.fail(SSHFailure.timeout)
+            // One slow development server must never take down the signed-in gateway.
+            guard preview == nil else { return }
             ssh.close(promise: nil)
             if let self, self.session === ssh { self.session = nil; self.attempt = nil }
         }

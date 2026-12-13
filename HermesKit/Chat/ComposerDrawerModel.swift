@@ -6,6 +6,23 @@
 
 import Foundation
 
+/// Compare the whole gateway value, including order and hidden/argument metadata, without
+/// rebuilding the ranked drawer sections on every keystroke.
+nonisolated struct CommandRevision: Equatable {
+    let value: CommandsCatalog
+    init(_ value: CommandsCatalog) { self.value = value }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        let a = lhs.value, b = rhs.value
+        return a.openClaw == b.openClaw && a.commands == b.commands && a.canon == b.canon && a.skills == b.skills
+            && a.retired == b.retired && a.pluginBusyCommands == b.pluginBusyCommands && a.warning == b.warning
+            && (a.pairs ?? []).elementsEqual(b.pairs ?? [], by: { $0 == $1 })
+            && (a.categories ?? []).elementsEqual(b.categories ?? []) { left, right in
+                left.name == right.name && left.pairs.elementsEqual(right.pairs, by: { $0 == $1 })
+            }
+    }
+}
+
 nonisolated enum ComposerDrawerModel {
     // MARK: - Triggers
 
@@ -190,6 +207,7 @@ nonisolated enum ComposerDrawerModel {
         var items: [Item]
         /// Python code-point offset into the asked text; nil when absent or not a usable number.
         var replaceFrom: Int?
+        var incomplete = false
     }
 
     static let maxItems = 200
@@ -203,7 +221,7 @@ nonisolated enum ComposerDrawerModel {
                         kind: item["kind"]?.string)
         }
         var replaceFrom: Int?
-        if case .number(let n)? = json?["replace_from"], n.isFinite, n == n.rounded(), n >= 0, Int(n) <= asked.unicodeScalars.count {
+        if case .number(let n)? = json?["replace_from"], n.isFinite, n == n.rounded(), n >= 0, n <= Double(asked.unicodeScalars.count) {
             replaceFrom = Int(n)
         }
         return Answer(items: items, replaceFrom: replaceFrom)
@@ -270,7 +288,13 @@ nonisolated enum ComposerDrawerModel {
         }
         var sections: [Section] = []
         if let remote {
-            sections = remoteCommandSections(remote, catalog: catalog, isBotChat: isBotChat)
+            // A completion cannot reintroduce a command or skill removed from this scope.
+            let listed = Dictionary(grouping: all.flatMap(\.rows)) { SlashCatalog.normalize($0.command) }
+            var allowed = remote
+            allowed.items = remote.items.filter { item in
+                listed[SlashCatalog.normalize(commandName(item))]?.contains { $0.skill == (item.kind == "skill") } == true
+            }
+            sections = remoteCommandSections(allowed, catalog: catalog, isBotChat: isBotChat)
         }
         // [Mac UI check 2026-11-13] V2: a gateway answer with nothing usable (no items, or only ones the filters drop)
         // said "No matches." for "/s" while the catalog held /status and /stop; the commands already held are ranked.
@@ -579,12 +603,11 @@ nonisolated struct CompletionGate: Equatable, Sendable {
 
 // MARK: - What the drawer remembers
 
-/// The drawer's gateway answers and failures, by query ("slash|/mo", "path|@src/"). A slash answer is kept while the
-/// chat is open (the commands don't change under it); an @ answer lists files, which the bot may add meanwhile, so it
-/// is asked again after `pathAnswerFor` (the old rows show until the new ones come). A failed query (a timeout on a
-/// slow link) is asked again after `failureFor`, never left dead for the rest of the chat.
+/// A scope-local preview. Exact hits can paint immediately, but the drawer still asks
+/// for the exact query; neither prefix nor exact rows survive a denial or a scope change.
 nonisolated struct CompletionMemory: Sendable {
     static let pathAnswerFor: TimeInterval = 30
+    static let slashAnswerFor: TimeInterval = 60
     static let failureFor: TimeInterval = 5
     static let maxAnswers = 100
 
@@ -594,16 +617,36 @@ nonisolated struct CompletionMemory: Sendable {
     /// The newest answer for `key`, fresh or not (shown while a fresh one is asked for).
     func answer(_ key: String) -> ComposerDrawerModel.Answer? { answers[key]?.answer }
 
+    /// Never replay a selection range or a command argument offset for another query.
+    /// Only narrow within one directory; an empty exact response supersedes broader hits.
+    func suggestion(_ key: String, now: Date = Date()) -> ComposerDrawerModel.Answer? {
+        let slash = key.hasPrefix("slash|/")
+        func fresh(_ at: Date) -> Bool {
+            (0..<(slash ? Self.slashAnswerFor : Self.pathAnswerFor)).contains(now.timeIntervalSince(at))
+        }
+        if let exact = answers[key] { return fresh(exact.at) ? exact.answer : nil }
+        guard !key.contains(where: \.isWhitespace), slash || key.hasPrefix("path|@") else { return nil }
+        let query = String(key.dropFirst(slash ? 6 : 5))
+        let boundary = key.lastIndex(where: { $0 == "/" || $0 == ":" }).map { key.distance(from: key.startIndex, to: $0) + 1 } ?? 0
+        guard let source = answers.keys.filter({ candidate in
+            candidate.count >= boundary && key.hasPrefix(candidate)
+        }).max(by: { $0.count < $1.count }), let entry = answers[source], fresh(entry.at) else { return nil }
+        let matches = entry.answer.items.filter { item in
+            slash ? ComposerDrawerModel.commandName(item).lowercased().hasPrefix(query.lowercased()) : item.text.hasPrefix(query)
+        }
+        return matches.isEmpty ? nil : .init(items: matches, replaceFrom: nil, incomplete: true)
+    }
+
     /// Whether `key` failed lately (the drawer says so instead of waiting).
     func failed(_ key: String, now: Date = Date()) -> Bool {
         failures[key].map { now.timeIntervalSince($0) < Self.failureFor } ?? false
     }
 
     /// Whether the gateway should be asked for `key` now.
-    func wantsAsk(_ key: String, now: Date = Date()) -> Bool {
+    func wantsAsk(_ key: String, now: Date = Date(), revalidate: Bool = false) -> Bool {
         if failed(key, now: now) { return false }
-        guard let kept = answers[key] else { return true }
-        return key.hasPrefix("path|") && now.timeIntervalSince(kept.at) >= Self.pathAnswerFor
+        guard !revalidate, let kept = answers[key] else { return true }
+        return now.timeIntervalSince(kept.at) >= (key.hasPrefix("path|") ? Self.pathAnswerFor : Self.slashAnswerFor)
     }
 
     mutating func remember(_ key: String, _ answer: ComposerDrawerModel.Answer, now: Date = Date()) {
@@ -612,5 +655,18 @@ nonisolated struct CompletionMemory: Sendable {
         failures[key] = nil
     }
 
-    mutating func fail(_ key: String, now: Date = Date()) { failures[key] = now }
+    mutating func discardSlash() {
+        answers = answers.filter { !$0.key.hasPrefix("slash|") }
+        failures = failures.filter { !$0.key.hasPrefix("slash|") }
+    }
+
+    mutating func discardPaths() {
+        answers = answers.filter { !$0.key.hasPrefix("path|") }
+        failures = failures.filter { !$0.key.hasPrefix("path|") }
+    }
+
+    mutating func fail(_ key: String, now: Date = Date()) {
+        if failures.count >= Self.maxAnswers { failures.removeAll() }
+        failures[key] = now
+    }
 }

@@ -83,6 +83,9 @@ final class SessionsHeaderModel {
     var botPicked = false
     /// [mac-top] The Mac shows a project's page: its header carries the counts, so the row under the bar leaves them out.
     var onPage = false
+    /// In Projects, show only the active filters. Search supplies its own scope switch.
+    var mobileProjects = false
+    var projectSearch = false
     /// Wide-window reading-column padding computed by `SessionsViewController.layoutHeader()` so Mac header controls
     /// and filter strips line up pixel-for-pixel with the centered list below.
     var macLeadingPad: CGFloat = 0
@@ -132,11 +135,13 @@ final class SessionsHeaderModel {
     var macBarHoldsScope = false
     /// Unread chat count shown as a quiet count pill next to the `Chats` underline tab on Mac.
     var macUnreadCount: Int = 0
-    /// Option 3B hides the header rail on iPhone Project Page (reclaiming ~86pt); Mac keeps its compact 1-row queue
-    /// triage bar off a Project Page (`1A`). On iPhone, only Row 1 exists (no second triage pill row).
+    /// Keep the directory itself as the picker. Show an active scope so it can be cleared in place.
     var hasRail: Bool {
-        if DeviceWord.isMac { return !onPage }
+        if DeviceWord.isMac {
+            return !onPage && (pills != .projects || botPicked || !pickedProjects.isEmpty || status != nil)
+        }
         if onPage { return false }
+        if projectSearch { return botPicked || status != nil }
         if UIDevice.current.userInterfaceIdiom == .phone {
             return showsSwitch || !bots.isEmpty || showsInlineNew
         }
@@ -332,7 +337,7 @@ struct SessionsHeaderView: View {
                                 if let emoji = model.projectLooks[project.key]?.emoji, !emoji.isEmpty {
                                     Text(emoji).font(Font.hqSystem(size: HQFont.scaled(11)))
                                 }
-                                Text(project.label)
+                                Text(project.entry.displayName)
                                     .lineLimit(1)
                             }
                             .font(Font.hq(.footnote, weight: picked ? .semibold : .medium))
@@ -647,7 +652,7 @@ struct SessionsHeaderView: View {
     private var inlineNew: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
     private var triageStatus: [SessionStatusChip] {
-        inlineNew ? [] : model.shownStatus
+        inlineNew || model.mobileProjects ? [] : model.shownStatus
     }
 
     private var pillRail: some View {
@@ -666,7 +671,21 @@ struct SessionsHeaderView: View {
 
     private var iosPrimaryBar: some View {
         Group {
-            if inlineNew && model.archiveSwitch {
+            if model.projectSearch {
+                projectFilters
+            } else if model.mobileProjects {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: dp(8)) {
+                        projectSwitch
+                        Spacer(minLength: 0)
+                        projectFilters
+                    }
+                    VStack(alignment: .leading, spacing: dp(4)) {
+                        projectSwitch
+                        projectFilters
+                    }
+                }
+            } else if inlineNew && model.archiveSwitch {
                 // An unread count and large text can leave only the chevron of the bot
                 // picker visible. Keep the two sides together and wrap the filters as a unit.
                 ViewThatFits(in: .horizontal) {
@@ -703,6 +722,23 @@ struct SessionsHeaderView: View {
         .padding(.horizontal, Theme.isDesktop ? DesktopRows.gutter : 16)
         .padding(.top, DesktopRows.underBar)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var projectSwitch: some View {
+        SessionsPillsSwitch(model: model, phoneIcons: false)
+            .fixedSize()
+            .id("sessions.chip.switch")
+    }
+
+    /// Keep a selected bot or a live status carried over from Chats visible and removable.
+    @ViewBuilder private var projectFilters: some View {
+        if model.botPicked || model.status != nil {
+            HStack(spacing: dp(8)) {
+                if model.botPicked { iosBotScopeDropdown(leading: true).id("sessions.scope") }
+                if let status = model.status { iosStatusPill(status, words: true) }
+            }
+            .hqPickGlassRow()
+        }
     }
 
     private func iosPrimaryBarContent(phoneIcons: Bool, shortScope: Bool = false) -> some View {
@@ -826,7 +862,7 @@ struct SessionsHeaderView: View {
         } label: {
             HStack(spacing: words ? dp(6) : dp(4)) {
                 StatusChipMark(chip: chip, picked: picked && !oc)   // [openclaw-look] on the wash, its own colour
-                Text(caption ?? (inlineNew && chip == .new ? (SessionsNewChip.caption(count) ?? "") : (words ? "\(count) \(shortWord)" : "\(count)")))
+                Text(caption ?? (inlineNew && chip == .new ? (SessionsNewChip.caption(count) ?? shortWord) : (words ? "\(count) \(shortWord)" : "\(count)")))
                     .font(Font.hq(Theme.isDesktop ? .footnote : .subheadline, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(picked && !oc ? Theme.pickedPillInk : Color.hqLabel)
@@ -1650,7 +1686,7 @@ extension SessionsHeaderModel {
             let one = pickedProjects.count == 1 ? pickedProjects.first : nil
             let all = UIAction(title: "All Projects", image: UIImage(systemName: "square.stack"), state: one == nil ? .on : .off) { [weak self] _ in self?.onPickProject(nil) }
             func row(_ project: SessionProjectPill) -> UIAction {
-                let action = UIAction(title: project.label, image: UIImage(systemName: "folder"),
+                let action = UIAction(title: project.entry.displayName, image: UIImage(systemName: projectLooks[project.key]?.symbol ?? "folder"),
                                       state: one == project.key ? .on : .off) { [weak self] _ in self?.onPickProject(project.key) }
                 if let words = Self.projectWords(project) { action.accessibilityHint = words }
                 return action

@@ -17,6 +17,7 @@ enum BackdropWords {
     }
 
     @MainActor static func value(of backdrop: Backdrop) -> String {
+        if backdrop.place == .chats, BackdropLines.offered { return BackdropLines.name(backdrop.lookLines) }
         if backdrop.followsApp { return "Same as App" }
         return name(backdrop.chosen)
     }
@@ -190,6 +191,35 @@ private enum CardChoice: String, Hashable, CaseIterable {
     }
 }
 
+/// The OpenClaw Look and the Chat Background deep link share this choice. The saved Native
+/// picture remains independent, and an existing Contour lines preference still applies.
+struct OpenClawChatBackgroundRow: View {
+    private let title = BackdropWords.title(.chats)
+
+    private var picker: some View {
+        HQSegmentedPicker(title, options: [(BackdropLines.name(false), false), (BackdropLines.name(true), true)],
+                          selection: Binding(get: { Backdrop.chats.lookLines }, set: { Backdrop.chats.setLookLines($0) }),
+                          wholeLabels: true, segmentIdentifier: { $0 ? "theme.backgroundLines" : "theme.backgroundPlain" })
+            .labelsHidden()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: dp(12)) {
+                SettingsRowLabel(title: title, systemImage: "map").fixedSize()
+                Spacer(minLength: 0)
+                picker.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: dp(10)) {
+                SettingsRowLabel(title: title, systemImage: "map")
+                picker
+            }
+            .hqRowPadding(4)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct BackgroundPage: View {
     var place: Backdrop.Place
     @State private var busy = false
@@ -202,6 +232,21 @@ struct BackgroundPage: View {
     private var backdrop: Backdrop { place == .app ? .app : .chats }
 
     var body: some View {
+        if place == .chats, BackdropLines.offered {
+            List {
+                Section {
+                    OpenClawChatBackgroundRow()
+                } footer: { HQSectionFooter { Text(BackdropLines.note) } }
+            }
+            .hqMacForm(settings: true)
+            .hqGroupedPage()
+            .listStyle(.insetGrouped)
+        } else {
+            pictureSettings
+        }
+    }
+
+    @ViewBuilder private var pictureSettings: some View {
         let _ = (backdrop.revision, Backdrop.app.revision)
         let dim = Int((draftDim ?? Double(backdrop.dim)).rounded())
         let side: CGFloat = DeviceWord.isMac ? dp(20) : 16
@@ -231,21 +276,6 @@ struct BackgroundPage: View {
                     .accessibilityIdentifier("theme.backgroundSame")
                 }
 
-                if place == .chats, BackdropLines.offered {
-                    // [openclaw-chat] The OpenClaw Look's own chat background, on until turned off.
-                    Toggle(isOn: Binding(get: { backdrop.lookLines }, set: { on in
-                        Haptics.play(.selection)
-                        backdrop.setLookLines(on)
-                    })) {
-                        Text(BackdropLines.title).foregroundStyle(Color.hqLabel)
-                    }
-                    .tint(Color.hqTint)
-                    .padding(.horizontal, dp(14))
-                    .padding(.vertical, dp(10))
-                    .background(Color(uiColor: HQPalette.card), in: RoundedRectangle(cornerRadius: dp(14), style: .continuous))
-                    .accessibilityIdentifier("theme.backgroundLines")
-                }
-
                 if !backdrop.followsApp {
                     categoryChips
                 }
@@ -273,7 +303,7 @@ struct BackgroundPage: View {
                         .background(Color(uiColor: HQPalette.card), in: RoundedRectangle(cornerRadius: dp(16), style: .continuous))
                     }
                     if Theme.isDesktop {
-                        Text(place == .chats && BackdropLines.offered ? BackdropLines.note : BackdropWords.desktopNote)
+                        Text(BackdropWords.desktopNote)
                             .font(Font.hq(.footnote))
                             .foregroundStyle(Color.hqLabel2)
                             .padding(.horizontal, dp(4))
