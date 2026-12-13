@@ -165,3 +165,50 @@ watchOS has no Speech framework, so the watch can't hear words itself the way th
 - Not checked in the simulator: real recording, levels and the permission prompt on a watch, AAC accepted by the
   gateway's Speech to Text from a watch take, and the system's dictation inside `TextFieldLink` (the simulator shows
   only its keyboard).
+
+## Rich content and Open on iPhone
+
+What the iPhone draws in a bubble, the watch draws as far as a small screen allows (`WatchApp/WatchRichView.swift`).
+The iPhone's own renderer (`MarkdownRenderer`) is swift-markdown into UIKit attributed strings, so it isn't shared;
+`HermesKit/Watch/WatchRichText.swift` is a Foundation-only block parser (headings, lists, code, quotes, tables, rules,
+images, display math, links) and `AttributedString(markdown:)` does the words inside a block.
+
+| iPhone chat | Watch |
+| --- | --- |
+| Paragraphs, bold, italic, strike, inline code | Same (`WatchInline`); unfinished markers hidden while a reply arrives |
+| Headings | Small, semibold (level 1 bold) |
+| Lists (bullets, numbers, tasks, nesting) | Same, with markers and indent |
+| Code (fenced, with language) | Monospace 11 pt, scrolls sideways, language label, 120 lines |
+| Block quote, GitHub alerts | Bar at the side; alert name above |
+| Links, bare addresses, a link alone on a line | Tinted; a tap opens a sheet: Open on iPhone (browser Handoff) or Open here; other schemes go nowhere |
+| Tables | ≤ 3 columns: grid. More: a card per row (`WatchTableLayout`) |
+| Images (https) | Inline picture; a relative or failed one: Open on iPhone card |
+| Math (`$$ … $$`, `\[ … \]`, ```math) | The source in monospace (the iPhone's typesetter is UIKit); inline `$…$` stays as text |
+| Mermaid, `MEDIA:` files, pages, videos | Open on iPhone card |
+| Alert, draft, product, flight, hotel cards | Small cards from the stored tool call (`WatchCards`), at most three per call, then an "N more" Open on iPhone card |
+| Order, task deck, goal/tasks offers, plugin cards | Open on iPhone card |
+| Ask and approval cards | Not here: the watch's own question and approval cards |
+
+A card message has the id `row-<id>-cards`; `WatchHistory.row` reads the number from it.
+
+**Open on iPhone.** A tap on one of those cards, or on a link, puts an `NSUserActivity` on offer
+(`WatchOpenTarget`, type `ai.hermes.hq.watch.open-chat`, carrying the gateway id, the profile, the chat's stored id and the
+message's stored row) and the watch says what to do: wake the iPhone and swipe up from the Hermes HQ icon at the bottom
+of the Lock Screen, or tap it in the app switcher. Needs Handoff on and both devices near each other. The iPhone lists the
+type in `NSUserActivityTypes` (`App/Info.plist`); `AppDelegate.scene(_:continue:)`, and `willConnectTo` on a cold
+launch, hand it to `WatchOpenRouting`, which opens the chat as a tapped alert does (`NotificationHub.openScoped` for
+another gateway, with the usual switching) and sets `ChatViewController.revealsRow`. The chat that opens finds the
+message holding that stored row (`WatchRowAnchor`: its own row, or the last message before it, since a turn folds its
+tool rows into its first) and scrolls to it as Find does. A link goes as a web-page activity, which opens the iPhone's
+browser.
+
+Why Handoff, not a notification: the other road is `WCSession.sendMessage` waking the iPhone app, which posts a local
+notification whose tap opens the chat. That needs the iPhone reachable and the app awake, and it shows a banner on the iPhone (with the iPhone locked and the watch on the wrist, the system
+mirrors it back to the watch, which is where the person already is). Handoff is silent, works with no WatchConnectivity
+session, and the Lock Screen icon is the system's own, but it has to be noticed. Both need the devices near; neither
+can force the iPhone's screen on.
+
+Limits: a message older than what the iPhone's chat has loaded leaves the chat at its newest end (the watch holds the
+latest 200; the iPhone's first page may hold fewer). Handoff can't be checked in the simulator (no Handoff between paired
+simulators): the activity's content, the iPhone's parsing and the row lookup are unit-tested (`WatchOpenTargetTests`,
+`WatchOpenRoutingTests`).
