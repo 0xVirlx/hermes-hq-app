@@ -35,6 +35,8 @@ nonisolated struct CommandsCatalog: Sendable {
     var retired: [String: String] = [:]
     var warning: String?
     var openClaw: OpenClawCommands?
+    /// Negotiated by this connection, never inferred from optional catalog fields.
+    var sessionAuthority = false
 
     init(categories: [(name: String, pairs: [(String, String)])]? = nil, pairs: [(String, String)]? = nil,
          commands: [String: CommandCatalogMeta]? = nil, canon: [String: String]? = nil,
@@ -222,6 +224,34 @@ nonisolated enum SlashCatalog {
         return commands[c] ?? commands[n]
     }
 
+    /// Local/dedicated routes do not need permission from the generic executor.
+    static func authorityRefusal(_ command: String, catalog: CommandsCatalog?) -> String? {
+        guard catalog?.sessionAuthority == true else { return nil }
+        let name = canonical(command, catalog: catalog)
+        if ["/logs", "/mouse", "/density", "/details"].contains(name) {
+            return "\(name) is only available in the terminal interface."
+        }
+        // Text supplied to these dedicated actions is not an executor subcommand.
+        if ["/steer", "/s", "/title", "/save", "/compress", "/queue"].contains(name) { return nil }
+        let arg = SlashCommand.parse(command).arg
+        let meta = catalogMeta(name, catalog: catalog)
+        if let allowed = meta?.desktopSubcommands, !arg.isEmpty,
+           !allowed.contains(arg.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)?.lowercased() ?? "") {
+            return "\(name) only supports \(allowed.isEmpty ? "no subcommands" : allowed.joined(separator: ", ")) here."
+        }
+        // These read commands advertise CLI-only write forms without a narrower catalog slice.
+        if ["/usage", "/suggestions", "/suggest"].contains(name), !arg.isEmpty {
+            return "Use \(name) without arguments here. Its subcommands aren’t available on this gateway."
+        }
+        if let surface = resolve(name, catalog: catalog)?.surface {
+            switch surface {
+            case .action, .picker, .rpc: return nil
+            default: break
+            }
+        }
+        return meta?.slashExec == false ? "\(name) isn’t available in this app on this gateway. Use the relevant app control or terminal instead." : nil
+    }
+
     private static let unavailableReasons: Set<String> = ["advanced", "composer-voice", "messaging", "settings", "terminal"]
     private static let argumentModes: Set<String> = ["options", "text", "mixed"]
 
@@ -261,6 +291,7 @@ nonisolated enum SlashCatalog {
     /// Offered in the list (`isDesktopSlashSuggestion`): not retired, not an alias, not unavailable, not hidden — or an extension.
     static func isSuggestion(_ command: String, catalog: CommandsCatalog?) -> Bool {
         let n = normalize(command)
+        if authorityRefusal(command, catalog: catalog) != nil { return false }
         if retiredNotice(n, catalog: catalog) != nil { return false }
         if isAlias(n, catalog: catalog) { return false }
         if let spec = resolve(n, catalog: catalog) {

@@ -160,7 +160,16 @@ extension LiveChatSession: ChatSlashRunning {
                 return
             }
         }
-        let catalog = latestCommandsCatalog
+        var catalog = latestCommandsCatalog
+        if !account.isOpenClaw, ModelMutation.isAuthority(client) {
+            // Local controls (especially Stop) must not wait for command discovery.
+            if catalog == nil, SlashCatalog.resolve(command, catalog: nil) == nil,
+               name != "steer", name != "s" {
+                catalog = try? await loadCommandsCatalog()
+            }
+            if catalog == nil { catalog = CommandsCatalog() }
+            catalog?.sessionAuthority = true
+        }
         // [v0.23.6] Retired commands answer the backend's redirect notice and run nothing.
         if let retiredNotice = SlashCatalog.retiredNotice("/\(name)", catalog: catalog) {
             appendSlashRow(command: shown, output: retiredNotice)
@@ -172,8 +181,16 @@ extension LiveChatSession: ChatSlashRunning {
         }
         // A bot's own chat keeps its "Bot Chat" title: renaming it would start the bot over in a new, empty chat (the
         // reason ⋯ offers no Rename there, spec 1x §4.1).
-        if name == "title", !arg.isEmpty, isBotChat {
+        if SlashCatalog.canonical(command, catalog: catalog) == "/title", !arg.isEmpty, isBotChat {
             appendSlashRow(command: shown, output: SlashResults.botChatTitle)
+            return
+        }
+        if let refusal = SlashCatalog.authorityRefusal(command, catalog: catalog) {
+            appendSlashRow(command: shown, output: refusal)
+            return
+        }
+        if catalog?.sessionAuthority == true, name == "steer" || name == "s" || SlashCatalog.canonical(command, catalog: catalog) == "/steer" {
+            await slashAuthoritySteer(arg, shown: shown)
             return
         }
         let spec = SlashCatalog.resolve("/\(name)", catalog: catalog)
@@ -470,6 +487,11 @@ extension LiveChatSession: ChatSlashRunning {
         do {
             var queued = false
             let final = try await titleWrites.rename(to: arg) { [self] in
+                if ModelMutation.isAuthority(client) {
+                    guard let session = runtimeSessionId else { throw MenusError.loading }
+                    let result = try await TitleMutation.send(client, session: session, profile: profileParam, title: arg)
+                    return result["title"]?.string ?? arg
+                }
                 let result = try await sessionCall("session.title", timeout: .seconds(30), runtime: .resumeFirst) { _ in
                     ["title": .string(arg)]
                 }
