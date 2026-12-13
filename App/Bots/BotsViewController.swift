@@ -5,6 +5,39 @@
 import SwiftUI
 import UIKit
 
+/// The completion and watchdog belong to a particular pull, never to a list redraw.
+@MainActor final class ListPullCycle {
+    private var generation = 0
+    private weak var scroll: UIScrollView?
+    private var releasePending = false
+
+    func begin(_ scroll: UIScrollView, timeout: TimeInterval = 8) -> Int {
+        generation &+= 1
+        self.scroll = scroll
+        releasePending = false
+        let token = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in self?.finish(token) }
+        return token
+    }
+
+    func finish(_ token: Int) {
+        guard token == generation, let scroll, !releasePending else { return }
+        if scroll.isDragging {
+            releasePending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                guard let self, token == self.generation else { return }
+                self.releasePending = false
+                self.finish(token)
+            }
+            return
+        }
+        self.scroll = nil
+        scroll.refreshControl?.endRefreshing()
+    }
+
+    func finishCurrent() { finish(generation) }
+}
+
 /// [botslist] Filter › Show and Activity for this run of the app. A gateway switch rebuilds the tabs
 /// (`MainTabController.gatewayDidSwitch`); the filters picked on the list carry over it, as the web list keeps Activity
 /// when its Gateway choice changes (`S/ui-bots/roster-filters.ts`, parity §3 L240). Signing out clears them.
@@ -152,15 +185,13 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     private var signatures: [Item: Int] = [:]
     /// The rows wearing the working ring, whose hairlines the list hides.
     private var ringedRows: Set<Item> = []
-    private var refreshStarted: Date?
-    /// Which pull the 8 s fallback belongs to (a second pull must not be ended by the first pull's timer).
-    private var refreshGeneration = 0
+    private let pull = ListPullCycle()
     private var reloadPending = false
     /// The roster changed while the list was off screen; reloaded when it comes back.
     private(set) var needsReload = false
     /// [perf] A reload is waiting for the navigation transition in flight to end (one per transition).
     private var reloadAfterTransition = false
-    // [offline] §4.1: when the skeleton came on show, and whether its 15 s have passed (the slow card).
+    // [offline] §4.1: when the skeleton came on show, and whether the slow delay has passed (the slow card).
     private lazy var slowDelay = HQDelayedShow(after: RosterStateCopy.slowAfter, onShow: { [weak self] in
         guard let self else { return }
         HQAnnounce.say(RosterStateCopy.slowLoad)
@@ -405,7 +436,22 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         super.viewDidAppear(animated)
         PresenceHooks.botsListShown?(self, true)
         if inMore { services.setBotsListShown(true) }
+        prioritizeVisibleDetails()
         schedulePeek()
+    }
+
+    private func prioritizeVisibleDetails() {
+        guard viewIfLoaded?.window != nil, let store = (services as? AppModel)?.botStore, store.phase == .slim else { return }
+        // Diffable applies a new roster on the next layout pass.
+        DispatchQueue.main.async { [weak self, weak store] in
+            guard let self, self.viewIfLoaded?.window != nil else { return }
+            store?.prioritizeVisibleDetails(self.collectionView.indexPathsForVisibleItems.sorted().compactMap { path in
+                switch self.dataSource.itemIdentifier(for: path) {
+                case .row(let id), .tile(let id): return id
+                default: return nil
+                }
+            })
+        }
     }
 
     // MARK: - One-time swipe peek [botslist] (parity §3 L161, docs/spec/3x-botslist.md §6)
@@ -1111,7 +1157,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
             snapshot.appendItems(withChats(results.map { .row($0.id) }, shortcutsOnly: true) + roomResults.map { .room($0.id) })
         } else if bots.isEmpty, showsSkeleton, rooms.isEmpty || kind == .bots {
             sections = []
-            // [offline] §4.1: after 15 s of skeleton the slow card stands over a shorter skeleton.
+            // [offline] §4.1: after a stalled first load the slow card stands over a shorter skeleton.
             if slowShown { snapshot.appendSections([.notice]); snapshot.appendItems([.notice("slow")]) }
             snapshot.appendSections([.loading])
             snapshot.appendItems((0..<(slowShown ? RosterStateCopy.slowSkeletonRows : RosterStateCopy.skeletonRows)).map { .skeleton($0) })
@@ -1221,7 +1267,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         updateEmptyState(bots: bots)
         updateBar()
         updateSubtitle()
-        finishRefreshIfNeeded()
+        prioritizeVisibleDetails()
         if !bots.isEmpty, view.window != nil { schedulePeek() }   // [botslist] the rows may arrive after the list showed
         armSlowTimer(skeleton: snapshot.sectionIdentifiers.contains(.loading))
     }
@@ -1385,7 +1431,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
 
     private var rosterStates: (any RosterStateServices)? { services as? any RosterStateServices }
 
-    /// §4.1: the skeleton gets 15 s, then the list says the gateway is slow. The old 10 s recheck is gone: the
+    /// §4.1: the skeleton gets a short grace period, then the list says the gateway is slow. The old 10 s recheck is gone: the
     /// connection now calls back (`onConnectionChange`), and a failed load ends on "Couldn’t Load Bots" by itself.
     private func armSlowTimer(skeleton: Bool) {
         slowDelay.update(waiting: skeleton)
@@ -2256,28 +2302,18 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     }
 
     private func pulledToRefresh() {
-        refreshStarted = Date()
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        services.refreshBots()
         if isAllGatewaysActive { appModel?.gatewayPool.refreshAll() }
-        BotFaces.shared.refreshAll()       // [photoheads] a pull also looks at the bots' pictures again
-        // Never spin forever if the roster doesn't answer.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.refreshGeneration == generation else { return }
-            self.endRefreshing()
+        let generation = pull.begin(collectionView)
+        if let store = (services as? AppModel)?.botStore {
+            Task { [weak self] in
+                await store.refresh()
+                self?.pull.finish(generation)
+            }
+        } else {
+            services.refreshBots()
+            pull.finish(generation)
         }
-    }
-
-    private func finishRefreshIfNeeded() {
-        guard let started = refreshStarted else { return }
-        let wait = max(0, 0.6 - Date().timeIntervalSince(started))
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.endRefreshing() }
-    }
-
-    private func endRefreshing() {
-        refreshStarted = nil
-        if collectionView.refreshControl?.isRefreshing == true { collectionView.refreshControl?.endRefreshing() }
+        BotFaces.shared.refreshAll()
     }
 
     func showAccount() {

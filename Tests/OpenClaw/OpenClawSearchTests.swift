@@ -5,6 +5,37 @@ import UIKit
 @MainActor
 @Suite("OpenClaw page search")
 struct OpenClawSearchTests {
+    @Test("Chat Background finds the active look's control online and offline")
+    func chatBackgroundSetting() {
+        let picker = SettingsSearchEntry.Target.root(AppearanceRows.chatBackground)
+        for connected in [false, true] {
+            let look = SettingsSearch.openClawIndex(connected: connected, openClawLook: true)
+            let native = SettingsSearch.openClawIndex(connected: connected, openClawLook: false)
+            for query in ["Chat Background", "Plain", "Contour Lines", "OpenClaw plain background", "hide pattern"] {
+                let hits = SettingsSearch.results(query, in: look).filter { $0.label == "Chat Background" }
+                #expect(hits.map(\.target) == [picker], "\(query)")
+                #expect(hits.first?.context == "Appearance")
+            }
+            #expect(SettingsSearch.results("chat background", in: native).first?.target == .root("background:chats"))
+            #expect(SettingsSearch.results("contour lines", in: native).isEmpty)
+            #expect(!native.contains { $0.target == picker })
+        }
+        #expect(!SettingsSearch.index(side: .hermes).contains { $0.target == picker })
+    }
+
+    @Test("Show Task Progress is a local OpenClaw chat setting, even offline")
+    func taskProgressSetting() {
+        let target = SettingsSearchEntry.Target.root(ChatSettingsRows.showTaskProgress)
+        #expect(!SettingsSearch.index(side: .hermes).contains { $0.target == target })
+        for connected in [false, true] {
+            let index = SettingsSearch.openClawIndex(connected: connected)
+            #expect(index.filter { $0.target == target }.map(\.context) == ["Chat"])
+            for query in ["Show Task Progress", "OpenClaw task progress", "hide progress card", "progress pill"] {
+                #expect(SettingsSearch.results(query, in: index).map(\.target) == [target])
+            }
+        }
+    }
+
     @Test("Connected search resolves every native page, while disconnected search keeps local settings")
     func gatewayScope() {
         let connected = SettingsSearch.openClawIndex(connected: true)
@@ -16,7 +47,8 @@ struct OpenClawSearchTests {
         }
         #expect(disconnected.contains { $0.id == "app:theme" })
         #expect(!SettingsSearch.index(side: .hermes).contains { $0.id.hasPrefix("openclaw:") })
-        for query in ["update hermes", "hermes desktop", "dictate with hermes", "nous portal", "composio"] {
+        for query in ["update hermes", "hermes desktop", "dictate with hermes", "nous portal", "haze", "factory light", "factory dark",
+                      "composio", "gbrain", "g brain", "samplehost", "samplehst"] {
             #expect(SettingsSearch.results(query, in: connected).isEmpty)
         }
     }

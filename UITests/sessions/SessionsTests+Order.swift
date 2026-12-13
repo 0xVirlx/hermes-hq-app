@@ -93,7 +93,7 @@ extension SessionsTests {
         XCTAssertTrue(autoRow.exists, "the discovered folder is listed")
         XCTAssertFalse(app.buttons["Delete checkout"].exists, "an automatically discovered folder cannot be deleted")
         delete.tap()
-        let alert = app.alerts["Delete “Website”?"]
+        let alert = app.alerts["Remove “Website”?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 3))
         XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS 'kept'")).firstMatch.exists)
         XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS '/home/hermes/site'")).firstMatch.exists,
@@ -108,15 +108,15 @@ extension SessionsTests {
         XCTAssertTrue(delete.waitForExistence(timeout: 6), "cancel keeps the project")
         delete.tap()
         fixture("/__fixture/fail", ["rpc": "projects.delete", "message": "try again", "count": 1])
-        press(app.alerts["Delete “Website”?"].buttons["Delete Project"])
-        let failure = app.alerts["Couldn’t Delete Project"]
+        press(app.alerts["Remove “Website”?"].buttons["Remove Saved Project"])
+        let failure = app.alerts["Couldn’t Remove Saved Project"]
         XCTAssertTrue(failure.waitForExistence(timeout: 8), "failure is shown")
         failure.buttons["OK"].tap()
         openFilter(app)
         tapFilter(app, "group", "group.reorder")
         XCTAssertTrue(delete.waitForExistence(timeout: 6), "failure keeps the project")
         delete.tap()
-        press(app.alerts["Delete “Website”?"].buttons["Delete Project"])
+        press(app.alerts["Remove “Website”?"].buttons["Remove Saved Project"])
         XCTAssertTrue(waitUntil(8) { self.rpc("projects.delete").filter {
             $0["profile"] as? String == "default" && $0["id"] as? String == "p_site"
         }.count == 2 }, "the saved project is retried")
@@ -269,6 +269,7 @@ extension SessionsTests {
         // Research's Trip to Lisbon (in Reading) onto App, which Research has no project for: Research is given App
         // first (same name and folder), then the chat moves into it.
         dragRow(app, row(app, "s-trip"), ontoHeader: header(app, "App"))
+        press(app.alerts["Move to App?"].buttons["Move Chat"])
         XCTAssertTrue(waitUntil(6) { self.rpc("projects.create").contains {
             $0["profile"] as? String == "research" && ($0["folders"] as? [String]) == ["/home/hermes/app"] && $0["name"] as? String == "App" } },
             "\(rpc("projects.create"))")
@@ -280,6 +281,7 @@ extension SessionsTests {
         // Hermes's Garden plan (in App) onto Website's header: its own bot's project.
         openProject(app, "Website")
         dragRow(app, row(app, "s-garden"), ontoHeader: header(app, "Website"))
+        press(app.alerts["Move to Website?"].buttons["Move Chat"])
         XCTAssertTrue(waitUntil(6) { self.rpc("session.workspace.move").contains {
             $0["session_key"] as? String == "s-garden" && $0["cwd"] as? String == "/home/hermes/site" } }, "\(rpc("session.workspace.move"))")
         XCTAssertTrue(app.descendants(matching: .any)["menus.hud"].waitForExistence(timeout: 4), "Moved to Website")
@@ -314,6 +316,7 @@ extension SessionsTests {
         XCTAssertTrue(waitUntil(3) { !app.buttons["Rename…"].firstMatch.exists })
 
         dragRow(app, garden, ontoHeader: header(app, "Website"))
+        press(app.alerts["Move to Website?"].buttons["Move Chat"])
         XCTAssertTrue(waitUntil(6) { self.rpc("session.workspace.move").contains {
             $0["session_key"] as? String == "s-garden" && $0["cwd"] as? String == "/home/hermes/site" } }, "\(rpc("session.workspace.move"))")
         shot(app, "drag-project-moved-desktoplook")

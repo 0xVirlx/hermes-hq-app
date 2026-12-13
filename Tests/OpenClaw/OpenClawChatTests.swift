@@ -17,6 +17,41 @@ struct OpenClawChatTests {
         return chat
     }
 
+    @Test func commandReadsAndRevisionsIncludeNativeArgumentChoices() async throws {
+        let chat = makeSession()
+        let client = try #require(chat.client as? FakeOpenClawNativeClient)
+        client.on("commands.list") { _, _ in
+            ["commands": [["name": "think", "args": [["choices": [["value": "high"]]]]]]]
+        }
+        let first = try await chat.requestCommandsCatalog()
+        #expect(first.openClaw?.options(for: "/think ")?.items.first?.text == "high")
+        let call = try #require(client.recordedCalls.first)
+        #expect(call.viaNative && call.method == "commands.list")
+        #expect(call.params["sessionKey"]?.string == session)
+        #expect(call.params["includeArgs"]?.bool == true)
+        client.on("commands.list") { _, _ in
+            ["commands": [["name": "think", "args": [["choices": [["value": "low"]]]]]]]
+        }
+        let second = try await chat.requestCommandsCatalog()
+        #expect(CommandRevision(first) != CommandRevision(second))
+    }
+
+    @Test func queuedReplyCanFinishWithoutDeltasOrHermesRowIDs() {
+        let chat = makeSession()
+        chat.appendMessage(ChatMessage(id: "queued", role: .user, parts: [.text("Next")]))
+        chat.turn.busy = true
+        chat.turn.userAnchorId = "queued"
+        chat.protectedAnchor = "queued"
+        var runs = OpenClawChatRuns()
+        let final: JSONValue = ["runId": "second", "state": "final", "message": ["content": "Ready"]]
+        for update in runs.receive(final, session: session) {
+            chat.dispatch(GatewayEvent(type: update.type, sessionId: session, seq: nil, payload: update.payload))
+        }
+        #expect(chat.messages.last?.plainText == "Ready")
+        #expect(!chat.turn.busy)
+        #expect(runs.receive(final, session: session).isEmpty)
+    }
+
     @Test func streamCorrectionDoesNotDuplicateWordsOrLoseSteps() throws {
         var runs = OpenClawChatRuns()
         let chat = makeSession()

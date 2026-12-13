@@ -154,8 +154,8 @@ struct TabOrderPage: View {
                         title: "Bots in Sidebar",
                         systemImage: "person.2",
                         subtitle: botsInSidebar
-                            ? "Your bots are listed in the sidebar. Turn this off to have a Bots row that opens the list beside the sidebar, as Sessions does."
-                            : "Bots is a row in the sidebar, and the list of bots opens beside it, as Sessions does."
+                            ? "Click a bot in the sidebar to open its chat. Turn this off to show the list in a separate column."
+                            : "Click Bots to open the list beside the sidebar. Turn this on to move the list into the sidebar."
                     )
                 }
                 .accessibilityIdentifier("tab-order.bots-in-sidebar")

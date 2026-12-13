@@ -39,6 +39,8 @@ extension LiveChatSession {
 
     /// §9: routes a send to the app's thread handler (rich `onBusyThreadSend` first, legacy `onBusyThread` fallback).
     func deliverToBusyThread(_ payload: BusyThreadPayload) -> Bool {
+        // Consent covers the original chat only, including a result queued by an older app build.
+        guard !payload.text.hasPrefix(PhoneResultMessage.header) else { return false }
         if let rich = onBusyThreadSend { return rich(payload) }
         guard payload.attachments.isEmpty, payload.display == nil, payload.memo == nil, let legacy = onBusyThread else { return false }
         return legacy(payload.text, payload.localId ?? "")
@@ -59,7 +61,10 @@ extension LiveChatSession {
         if !isQueueParked, !queuedMessages.isEmpty {
             var remaining: [QueuedMessage] = []
             for item in queuedMessages {
+                // A different payload (for example, a photo) may need a thread even though
+                // the running reply can still take a typed follow-up in this chat.
                 let canDrain = !item.hidden && !VoiceChatRecord.isRecord(item.text)
+                    && !(reason == .runningReply && item.isInlineFollowUp)
                 if canDrain, deliverToBusyThread(BusyThreadPayload(text: item.text, display: item.display,
                                                                    attachments: item.attachments, memo: item.memo,
                                                                    localId: nil, reason: reason, proactive: true)) {

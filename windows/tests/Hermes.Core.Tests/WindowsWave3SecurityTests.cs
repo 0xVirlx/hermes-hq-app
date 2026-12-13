@@ -192,10 +192,12 @@ public class WindowsWave3SecurityTests
             Assert.Empty(new FilePhoneHistoryStore(dir).Load("acct-demo"));
             Assert.Empty(new FilePhoneHistoryStore(dir, new XorPhoneProtector(0xA5)).Load("acct-demo"));
 
-            // 4. PlatformNotSupportedException falls back gracefully to plaintext JSON.
-            var fallbackStore = new FilePhoneHistoryStore(dir, new UnsupportedPhoneProtector());
-            fallbackStore.Save("acct-fallback", [sample]);
-            Assert.Single(fallbackStore.Load("acct-fallback"));
+            // 4. An unavailable protector must not create a plaintext file or overwrite sealed history.
+            var unavailable = new FilePhoneHistoryStore(dir, new UnsupportedPhoneProtector());
+            Assert.False(unavailable.Save("acct-fallback", [sample]));
+            Assert.False(File.Exists(unavailable.FilePathFor("acct-fallback")));
+            Assert.False(unavailable.Save("acct-demo", []));
+            Assert.Single(sealedStore.Load("acct-demo"));
         }
         finally
         {

@@ -86,8 +86,10 @@ nonisolated enum OpenClawTranslation {
             }()
             let workspace = RosterText.trimmed(agent["workspace"])
             let emoji = RosterText.trimmed(identity?["emoji"])
-            let avatarUrl = RosterText.trimmed(identity?["avatarUrl"])
-            let hasAvatar = avatarUrl != nil || RosterText.trimmed(identity?["avatar"]) != nil
+            let avatarUrl = RosterText.nonBlank(identity?["avatarUrl"]?.string)
+            let avatar = RosterText.nonBlank(identity?["avatar"]?.string)
+            // An OpenClaw avatar can also be just an initial or emoji.
+            let hasAvatar = avatarUrl != nil || (avatar?.prefix(2).count ?? 0) > 1
 
             let mainSessionKey = canonicalSessionKey(agentId: id, mainKey: mainKey)
             let canonicalRow = sessionByKey[mainSessionKey]
@@ -106,7 +108,15 @@ nonisolated enum OpenClawTranslation {
             if let rawModel { obj["model"] = .string(rawModel) }
             if let provider { obj["provider"] = .string(provider) }
             if let emoji { obj["emoji"] = .string(emoji) }
-            if let avatarUrl { obj["avatar_url"] = .string(avatarUrl) }
+            // Keep inline images out of the disk roster. OpenClaw has no ui_meta revisions, so compare the
+            // image's fingerprint with the photo store's copy to notice replacements from other devices.
+            if let dataURL = OpenClawBotPicture.imageDataURL(agent["identity"]) {
+                if let bytes = BotPicture.bytes(of: dataURL) {
+                    obj["avatar_fingerprint"] = .string(BotPicture.fingerprint(bytes))
+                }
+            } else if let avatarUrl {
+                obj["avatar_url"] = .string(avatarUrl)
+            }
             if let fallbacks = agent["model"]?["fallbacks"]?.array, !fallbacks.isEmpty {
                 obj["fallbacks"] = .array(fallbacks)
             }

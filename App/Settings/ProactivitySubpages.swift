@@ -540,6 +540,7 @@ struct ProactivitySourcesPage: View {
                         }
                         .accessibilityHint(gbrainHelp)
                         .help(gbrainHelp)
+                        .disabled(!status.gbrainAvailable && !status.gbrainEnabled)
                         .accessibilityIdentifier("proactivity.source-gbrain")
                     }
                 } header: {

@@ -60,7 +60,17 @@ public sealed partial class ChatPage : Page
         SessionStripRules.Store ??= Features.Transcript.FilePreferences.Shared;
         _composerFit = new(ComposerRow, ComposerMetrics, Composer, ComposerModel);
         Composer.GotFocus += (_, _) => App.Window?.DismissToolTips();
+        SendButton.ContextRequested += (_, e) =>
+        {
+            if (_vm?.Session is not { } session || !CanSend() || CurrentViewOnlyReason() != null
+                || _sendOverride != null || _context?.HasDraftContent.Any(has => has()) == true) return;
+            e.Handled = Features.Composer.SendModeMenu.Show(SendButton, session, Composer.Text, () =>
+            {
+                if (_vm?.Session == session) Send();
+            });
+        };
         SessionTabs.OpenAllChatsRequested += OpenInspectorChats;
+        SizeChanged += (_, _) => FitInspector();
         SessionTabs.NewChatRequested += StartNewChatFromStrip;
         CodeBanner.SendRequested += OnVerificationCodeSend;
         CodeBanner.DismissRequested += OnVerificationCodeDismiss;
@@ -155,7 +165,12 @@ public sealed partial class ChatPage : Page
             }
             if (!Owns(opening)) return;
             if (Features.Transcript.ChatInspector.FromView(Inspector.Content) is { } inspector)
+            {
                 inspector.IsBotChat = args.BotChat;
+                inspector.HideRequested += () => ShowInspector(false);
+                inspector.WidthChanged += FitInspector;
+                opening.Closed += () => inspector.WidthChanged -= FitInspector;
+            }
             MoreButton.Visibility = MoreMenu.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             InspectorToggle.Visibility = Inspector.Content != null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -691,10 +706,25 @@ public sealed partial class ChatPage : Page
 
     /// The inspector is open beside the chat (Help › Keyboard Shortcuts names Ctrl+I "Hide Inspector" then).
     internal bool InspectorShown => InspectorColumn.Width.Value > 0;
+    internal Action<Uri>? PreviewLink { get; set; }
+
+    private void FitInspector()
+    {
+        if (!InspectorShown || ActualWidth <= 0) return;
+        var inspector = Features.Transcript.ChatInspector.FromView(Inspector.Content);
+        var compact = ActualWidth < 660 && inspector != null;
+        ChatBody.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        inspector?.SetCompact(compact);
+        var width = inspector?.Expanded == true ? Math.Clamp(ActualWidth * 0.56, 340, 960) : 342;
+        InspectorColumn.Width = new GridLength(compact ? ActualWidth : Math.Min(width, Math.Max(280, ActualWidth - 320)));
+    }
 
     private void ShowInspector(bool show)
     {
-        InspectorColumn.Width = show ? new GridLength(300) : new GridLength(0);
+        Inspector.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        InspectorColumn.Width = show ? new GridLength(342) : new GridLength(0);
+        if (show) FitInspector();
+        else ChatBody.Visibility = Visibility.Visible;
         InspectorToggle.IsChecked = show;
         if (show && Inspector.Content is FrameworkElement) _context?.RaiseTranscriptChanged();
     }

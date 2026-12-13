@@ -94,7 +94,13 @@ final class SignInModel {
     }
     private var openClawLimitedAccess = false
     private(set) var openClawDetected = false
-    private(set) var pendingPairing: OpenClawPairingPrompt?
+    private(set) var pendingPairing: OpenClawPairingPrompt? {
+        didSet {
+            if pendingPairing == nil { pairingChecks = 0; lastPairingAutoRetryAt = nil }
+        }
+    }
+    @ObservationIgnored private var pairingChecks = 0
+    @ObservationIgnored private var pairingNotBefore = Date.distantPast
     /// Reused across pairing retries for the same address so the device id approved on the gateway matches.
     @ObservationIgnored private var pendingOpenClawKey: Data?
     @ObservationIgnored private var lastPairingAutoRetryAt: Date?
@@ -260,17 +266,44 @@ final class SignInModel {
         ways != nil && !checking && asked == address.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    // TextField does not distinguish Edit > Paste / Command-V from typing. Flush a bulk
+    // insertion or replacement, never a deletion, or an incomplete service token.
+    nonisolated static func bulkEdit(_ before: String, _ after: String) -> Bool {
+        let prefix = zip(before, after).prefix { $0 == $1 }.count
+        let oldTail = before.dropFirst(prefix), newTail = after.dropFirst(prefix)
+        let suffix = zip(oldTail.reversed(), newTail.reversed()).prefix { $0 == $1 }.count
+        return newTail.count - suffix > 1
+    }
+
+    func editAddress(_ value: String) {
+        guard Self.bulkEdit(address, value) else { address = value; return }
+        fill(address: SignInAddress.pasted(value))
+    }
+
+    func editAccess(_ value: String, secret: Bool) {
+        let flush = Self.bulkEdit(secret ? accessSecret : accessId, value)
+        if secret { accessSecret = value } else { accessId = value }
+        if flush, access != nil { ask() }
+    }
+
+    private func invalidateDiscovery(continuingCheck: Bool = false) {
+        debounce?.cancel()
+        probeTask?.cancel()
+        asked = ""
+        if !continuingCheck { checking = false }
+        reachable = false
+    }
+
     /// [cf-access] The token changed: the next probe and sign-in carry it, and the address is asked about again
     /// (after the same pause as typing an address), since what it offers shows only with the right token.
     private func accessChanged() {
         guard !fillingAccess else { return }
+        invalidateDiscovery()
         driver.useAccess(access)
         guard !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, busy == nil else { return }
-        debounce?.cancel()
         debounce = Task { [weak self, delay] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
-            self.asked = ""
             self.ask()
         }
     }
@@ -278,8 +311,10 @@ final class SignInModel {
     private func addressChanged() {
         if engine == .openclaw, addressInvalid { error = nil }
         addressInvalid = false
-        debounce?.cancel()
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Keep an existing spinner through a replacement probe's debounce, without
+        // allowing the cancelled answer to publish or announcing each keystroke.
+        invalidateDiscovery(continuingCheck: checking && busy == nil && SignInAddress.looksLikeAddress(text))
         if text.isEmpty {
             lastNormalizedAddress = ""
             clearAccess()
@@ -294,6 +329,7 @@ final class SignInModel {
         }
         // [openclaw] Pasting a `/pair qr` setup code or `openclaw://gateway?...` link directly into the address field.
         if let setup = OpenClawSetupCode.structuredResult(text) {
+            checking = false
             switch setup {
             case .success(let link):
                 applyOpenClawSetupLink(link, connectImmediately: true)
@@ -311,6 +347,7 @@ final class SignInModel {
         }
         let normalized = Self.normalizedAddressKey(text)
         if normalized != lastNormalizedAddress {
+            pairingNotBefore = .distantPast
             lastNormalizedAddress = normalized
             resetOpenClawAddress()
             clearAccess()
@@ -345,7 +382,7 @@ final class SignInModel {
     func ask() {
         debounce?.cancel()
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text != asked else { return }
+        guard busy == nil, !text.isEmpty, text != asked else { return }
         asked = text
         autofillOrigin = LoginWebFields.gatewayAddress(text)
         guard SignInAddress.looksLikeAddress(text) else {
@@ -359,6 +396,7 @@ final class SignInModel {
         prepareAccess(for: normalized)
         probeTask?.cancel()
         probeTask = Task { [weak self, driver] in
+            guard !Task.isCancelled else { return }
             let options = await driver.probe(normalized)
             // A newer ask is in flight: it owns `checking`.
             guard !Task.isCancelled, let self, self.asked == text else { return }
@@ -540,6 +578,10 @@ final class SignInModel {
     /// Ed25519 keypair across device-pairing retries for the same address.
     func signInWithOpenClaw(silent: Bool = false) {
         guard busy == nil else { return }
+        if !silent, Date() < pairingNotBefore {
+            error = SignInCopy.messages["rate-limited"]
+            return
+        }
         if !silent {
             error = nil; notice = nil; addressInvalid = false; passwordInvalid = false
         }
@@ -560,6 +602,7 @@ final class SignInModel {
         let token: String? = openClawAuthMode == .token && !secret.isEmpty ? secret : nil
         let pwd: String? = openClawAuthMode == .password && !secret.isEmpty ? secret : nil
         let bootstrap = (token == nil && pwd == nil) ? openClawBootstrapToken : nil
+        invalidateDiscovery()
         // QR and paste can connect before the debounced probe has loaded saved Access headers.
         prepareAccess(for: normalized)
         busy = .openclaw
@@ -588,11 +631,20 @@ final class SignInModel {
         }
     }
 
-    /// [openclaw] Background auto-retry while waiting for device pairing approval (foreground return or 8s timer).
+    // The burst belongs to the request, not the scene. Returning to foreground cannot reset it.
+    nonisolated static func pairingInterval(checks: Int) -> TimeInterval {
+        switch checks { case 0: 1; case 1: 3; case 2: 6; default: 8 }
+    }
+
+    var nextPairingDelay: TimeInterval {
+        max(Self.pairingInterval(checks: pairingChecks), pairingNotBefore.timeIntervalSinceNow)
+    }
+
     func retryPendingOpenClawPairingIfNeeded(now: Date = Date()) {
-        guard engine == .openclaw, pendingPairing != nil, !behindAccess, busy == nil else { return }
-        if let last = lastPairingAutoRetryAt, now.timeIntervalSince(last) < 6 { return }
+        guard engine == .openclaw, pendingPairing != nil, !behindAccess, busy == nil, now >= pairingNotBefore else { return }
+        if let last = lastPairingAutoRetryAt, now.timeIntervalSince(last) < Self.pairingInterval(checks: pairingChecks) { return }
         lastPairingAutoRetryAt = now
+        pairingChecks += 1
         signInWithOpenClaw(silent: true)
     }
 
@@ -635,6 +687,12 @@ final class SignInModel {
                 if code == "nous-cancelled" {
                     AppLog.trace("signin", "sign-in (\(method)) cancelled by the user")
                     return
+                }
+                if method == "openclaw" {
+                    let hint = (error as? SignInError)?.retryAfter ?? (error as? RetryLater)?.after
+                    if let seconds = hint ?? (code == "rate-limited" ? 60 : nil), seconds > 0 {
+                        self.pairingNotBefore = max(self.pairingNotBefore, Date().addingTimeInterval(seconds))
+                    }
                 }
                 if code == "pairing-required" {
                     let reqId = (error as? SignInError)?.pairingRequestId ?? self.pendingPairing?.requestId
@@ -900,8 +958,8 @@ struct SignInView: View {
         .task(id: openClawPairingPollID) {
             guard openClawPairingPollID != "inactive" else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(8))
-                guard !Task.isCancelled else { break }
+                try? await Task.sleep(for: .seconds(model.nextPairingDelay))
+                guard !Task.isCancelled, scenePhase == .active else { break }
                 model.retryPendingOpenClawPairingIfNeeded()
             }
         }
@@ -996,7 +1054,7 @@ struct SignInView: View {
         return VStack(alignment: .leading, spacing: dp(6)) {
             Text(label).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
             HStack(spacing: dp(8)) {
-                TextField(placeholder, text: $model.address)
+                TextField(placeholder, text: Binding(get: { model.address }, set: { model.editAddress($0) }))
                     .keyboardType(.URL)
                     .textContentType(.URL)
                     .textInputAutocapitalization(.never)
@@ -1037,18 +1095,18 @@ struct SignInView: View {
         VStack(alignment: .leading, spacing: dp(12)) {
             VStack(alignment: .leading, spacing: dp(6)) {
                 Text("\(SignInCopy.Access.title) \(SignInCopy.Access.clientId)").font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
-                TextField(SignInCopy.Access.clientId, text: $model.accessId)
+                TextField(SignInCopy.Access.clientId, text: Binding(get: { model.accessId }, set: { model.editAccess($0, secret: false) }))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.next)
                     .focused($focus, equals: .accessId)
-                    .onSubmit { focus = .accessSecret }
+                    .onSubmit { if model.access != nil { model.ask() }; focus = .accessSecret }
                     .fieldStyle(height: fieldHeight, invalid: false)
                     .accessibilityIdentifier("sign-in-access-id")
             }
             VStack(alignment: .leading, spacing: dp(6)) {
                 Text(SignInCopy.Access.clientSecret).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
-                SecureField(SignInCopy.Access.clientSecret, text: $model.accessSecret)
+                SecureField(SignInCopy.Access.clientSecret, text: Binding(get: { model.accessSecret }, set: { model.editAccess($0, secret: true) }))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.next)

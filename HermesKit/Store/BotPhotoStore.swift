@@ -443,7 +443,8 @@ final class BotPhotoStore {
             }
             guard fetching != name else { continue }
             if let entry = entries[name] {
-                if entry.bots != pair.bots || entry.head != pair.head {
+                let avatarChanged = profile.raw["avatar_fingerprint"]?.string.map { $0 != entry.fingerprint } ?? false
+                if avatarChanged || entry.bots != pair.bots || entry.head != pair.head {
                     pending[name] = Pending(due: now + timing.revisionDelay, reason: .revision)
                 }
             } else if !exhausted.contains(name) {

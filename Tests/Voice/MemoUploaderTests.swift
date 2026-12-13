@@ -354,6 +354,36 @@ struct MemoUploaderTests {
         #expect(FileManager.default.fileExists(atPath: memo.path), "the recording stays on the phone")
     }
 
+    @Test func autoMemoPreservesTheHelperReportAndShowsOnePlayableBubble() async throws {
+        let (client, memo) = try setUp()
+        let s = await session(client)
+        s.graftInflight(["running": true, "inflight": ["user": "[ASYNC DELEGATION COMPLETE — deleg_demo]",
+            "display_kind": "async_delegation_complete", "assistant": "", "streaming": true]])
+        #expect(s.turn.reportingHelper)
+        let memos: ChatVoiceMemos = s
+        memos.sendMemo(memo, text: "", attachments: [], mode: .auto)
+        let item = try #require(s.inlineFollowUps.first)
+        #expect(item.memo == memo && s.queueCardMessages.isEmpty)
+        let chat = ChatViewController(session: s)
+        chat.loadViewIfNeeded()
+        var model = ChatRowModel()
+        model.rebuildAll(chat.input(), syncMessages: 100, oldestShown: nil)
+        let pending = model.allRows.filter { $0.id == item.bubbleID + "|b0" }
+        #expect(pending.count == 1)
+        guard case .bubble(let bubble) = pending.first?.kind else { Issue.record("Missing waiting memo"); return }
+        #expect(bubble.pending && bubble.memo?.path == memo.path)
+        #expect(client.entries("rpc session.redirect").isEmpty && client.entries("rpc prompt.submit").isEmpty)
+        s.settleFlags()
+        s.drainQueueHead()
+        #expect(!s.turn.reportingHelper && s.inlineFollowUps.isEmpty)
+        #expect(s.messages.last?.id == item.bubbleID)
+        #expect(await waitUntil(timeout: .seconds(5)) { client.entries("rpc prompt.submit").count == 1 })
+        let submit = try #require(client.entries("rpc prompt.submit").first?.params)
+        #expect(submit["queued"] == true && submit["text"]?.string?.contains("Voice memo transcript:") == true)
+        #expect(client.entries("rpc session.redirect").isEmpty)
+        #expect(client.entries("rpc file.attach").count == 1)
+    }
+
     /// Send While Replying set to Queue (or Send › Queue): the memo waits behind the reply (V13).
     @Test func aQueuedMemoWaitsWhileAReplyRuns() async throws {
         let (client, memo) = try setUp()

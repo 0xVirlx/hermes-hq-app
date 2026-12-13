@@ -93,7 +93,8 @@ final class SignInServiceDriver: SignInDriving {
     static func signInError(_ error: any Error) -> SignInError {
         let failure = GatewayFailure.from(error)
         let pairingId: String? = if case .pairingRequired(let id) = failure { id } else { nil }
-        return SignInError(failure.code, detail: failure.message, pairingRequestId: pairingId)
+        let retry = (error as? RetryLater)?.after ?? OpenClawErrors.retryAfterMs(for: error).map { Double($0) / 1000 }
+        return SignInError(failure.code, detail: failure.message, pairingRequestId: pairingId, retryAfter: retry)
     }
 
     /// The system sign-in sheet is presented over the key window.

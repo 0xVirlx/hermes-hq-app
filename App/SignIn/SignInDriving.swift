@@ -101,7 +101,9 @@ nonisolated struct SignInError: Error, Sendable, Equatable {
     var detail: String?
     /// [openclaw] When `code == "pairing-required"`, the gateway's pairing request id to approve.
     var pairingRequestId: String? = nil
-    init(_ code: String, detail: String? = nil, pairingRequestId: String? = nil) {
+    var retryAfter: TimeInterval?
+    init(_ code: String, detail: String? = nil, pairingRequestId: String? = nil, retryAfter: TimeInterval? = nil) {
+        self.retryAfter = retryAfter
         self.code = code; self.detail = detail; self.pairingRequestId = pairingRequestId
     }
 }

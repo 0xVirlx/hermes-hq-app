@@ -92,7 +92,8 @@ nonisolated enum SettingsSearch {
     /// backgrounds' words are their own rows', which open their own pages: a search never leads to a page without what
     /// was typed. The Desktop Look's row is only there where its controls are shown.
     /// [macpass-settings2] And each skin's own name ("rose pine", "midnight" found nothing).
-    static let themeKeywords = ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine", "high contrast", "light owl"]
+    static let themeKeywords = ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine",
+                                "high contrast", "light owl", "factory dark", "factory light"]
         + SkinCatalog.all.map { $0.label.lowercased() }
     /// [openclaw-themes] On OpenClaw's side the grid holds OpenClaw's themes, and no Hermes desktop app's rows.
     static let openClawThemeKeywords = ["theme", "skin", "colours", "colors", "openclaw themes", "accent", "accent color",
@@ -103,6 +104,7 @@ nonisolated enum SettingsSearch {
     /// Row names the pages and this index share (UX study #68, #69, #71: they say what the row does, and the old names
     /// stay searchable as keywords).
     static let introSplashLabel = "Greeting on Empty Chats"
+    static let showTaskProgressLabel = "Show Task Progress"
     static let fileBrowserLabel = "Files Button in Chats"
     /// [working-ring] Theme › Working Ring: the ring that travels round a working bot or chat.
     static let workingRingLabel = "Working Ring"
@@ -144,6 +146,12 @@ nonisolated enum SettingsSearch {
         .init(id: "app:desktop-radius", label: "Corners", context: "Appearance", keywords: ["border radius", "corner radius", "corners", "rounded", "boxy", "square", "hermes look", "desktop look"], target: .root("row:desktop-radius")),
     ] : [])
 
+    private static func busySendKeywords(allowAuto: Bool) -> [String] {
+        ["steer", "queue", "send mode", "busy", "while running", "interrupt", "busy input mode", "command return",
+         "default send", "follow-ups", "follow up", ChatRowNotes.sendSteer, ChatRowNotes.sendQueue, ChatRowNotes.sendOverride()]
+            + (allowAuto ? ["auto", "automatic", "background work", "delegate", ChatRowNotes.sendAuto] : [])
+    }
+
     /// [openclaw-themes] The rows for a side: on OpenClaw's, the look is the OpenClaw Look and Theme finds its themes.
     static func appRows(for side: ThemeSide) -> [SettingsSearchEntry] {
         guard side == .openClaw else { return appRows }
@@ -153,7 +161,7 @@ nonisolated enum SettingsSearch {
             if row.id == "app:dictation-shortcut" { row.label = "Dictation Shortcut" }
             if row.id == "app:app-icon" { row.keywords.removeAll { $0 == "hermes" } }
             if row.id == "app:theme" { row.keywords = themeKeywords(for: side) }
-            if row.id == "app:chat-background" { row.keywords.append("contour lines") }
+            if row.id == "app:send-while-busy" { row.keywords = busySendKeywords(allowAuto: false) }
             row.keywords = row.keywords.map { $0 == "hermes look" ? "openclaw look" : $0 == "desktop app" ? "control ui" : $0 }
             return row
         }
@@ -204,7 +212,7 @@ nonisolated enum SettingsSearch {
         .init(id: "app:live-activities-group", label: groupLiveActivitiesLabel, context: "Notifications", keywords: ["group", "grouped", "combine", "live activity", "live activities", "lock screen", "dynamic island", "one card", "stack"], target: .root("notifications")),
         .init(id: "app:tool-call-style", label: "Tool Call Style", context: "Chat", keywords: ["tool calls", "steps", "bubbles", "rows", "telegram", "commands"], target: .root("tool-calls")),
         .init(id: "app:tool-calls", label: "Tool Calls After Reply", context: "Chat", keywords: ["tool calls", "steps", "hide steps", "keep"], target: .root("tool-calls")),
-        .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: ["steer", "queue", "send mode", "busy", "while running", "interrupt", "busy input mode", "command return", "default send", ChatRowNotes.sendWhileBusy()], target: .root("row:send-while-busy")),   // [send-while-busy]
+        .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
         .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
         .init(id: "app:composer-style", label: composerStyleLabel, context: "Chat", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
         .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
@@ -268,7 +276,8 @@ nonisolated enum SettingsSearch {
         ("shopping", "Shopping & Payments", ["shopping", "payments", "checkout", "wallet", "stripe", "link", "stripe link", "shop pay", "shop", "shopify", "buy", "order", "orders", "cards", "credit card", "pay"]),
         ("billing", "Billing", ["balance", "credits", "plan", "nous portal", "usage"]),
         ("browser-use-cloud", "Browser Use Cloud", ["browser use", "cloud browser", "api key", "all bots", "watch", "take over"]),
-        ("phone-calls", "Phone Calls (Beta)", ["phone", "calls", "samplehost", "voicemail", "voice calls"]),
+        ("phone-calls", "Phone Calls (Beta)", ["phone", "calls", "samplehost", "samplehst", "api key", "calling", "dial", "caller id",
+                                               "voicemail", "voice calls", "voice connection", "call control", "call history", "record calls"]),
         ("sessions", sessionsPageTitle, ["sessions", "archive", "chats", "project folder", "chat folder", "retention"]),
         ("capabilities", "Capabilities", ["abilities", "what bots can do"]),   // [cap-pages]
         // [tile-models] The model the tiles' jobs run, and their fallback.
@@ -395,12 +404,12 @@ nonisolated enum SettingsSearch {
         "about:whats-new", "about:detailed-log", "about:mark",
         "appearance", "chat", "sounds", "theme", "chat-bubbles", "backgrounds", "background:app", "background:chats",
         "tab-order", "app-icon", "tool-calls", "sound-picker", "attachment-limit",
-        "row:desktop-look", "row:high-contrast", "row:desktop-radius",
+        "row:desktop-look", "row:high-contrast", "row:desktop-radius", "row:chat-background",
         "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
         "row:haptics", "row:completion-sound", "row:thinking-drive",
         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:composer-style",
         "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",
-        "row:tips", "row:session-strip", "row:intro-splash", "row:swipe-left",
+        "row:tips", "row:session-strip", "row:intro-splash", "row:swipe-left", "row:show-task-progress",
         "row:share-menu", "row:window-transparency",
     ]
 
@@ -515,12 +524,27 @@ nonisolated enum SettingsSearch {
         (moreID(forOpenClawPage: page), ["OpenClaw", page.label] + page.keywords)
     })
 
-    // The shared rows have no gateway schema. Avoid rebuilding the full config catalog on every keystroke.
-    private static let openClawSharedRows = index(side: .openClaw).filter(isAvailableOnOpenClaw)
+    // Local controls remain available offline. Keep OpenClaw-only preferences out of the Hermes catalog
+    // even if the saved theme side has not yet caught up with the selected gateway.
+    private static let openClawLocalRows = index(side: .openClaw).filter(isAvailableOnOpenClaw) + [
+        SettingsSearchEntry(id: "app:show-task-progress", label: showTaskProgressLabel, context: "Chat",
+                            keywords: ["OpenClaw", "progress cards", "progress pill", "task plan", "checklist", "hide"],
+                            target: .root("row:show-task-progress")),
+    ]
 
-    static func openClawIndex(connected: Bool, excludingMoreIDs: Set<String> = []) -> [SettingsSearchEntry] {
-        guard connected else { return openClawSharedRows }
-        return openClawSharedRows + openClawPages.compactMap { page in
+    // Keep a single search result across looks. Native opens the picture chooser, while the OpenClaw Look
+    // has its own picker directly on Appearance. Cache both so changing looks never leaves a stale target.
+    private static let openClawLookRows = openClawLocalRows.map { entry in
+        guard entry.id == "app:chat-background" else { return entry }
+        return SettingsSearchEntry(id: entry.id, label: entry.label, context: "Appearance",
+                                   keywords: ["OpenClaw Look", "plain", "contour lines", "wallpaper", "no background", "hide pattern"],
+                                   target: .root("row:chat-background"))
+    }
+
+    static func openClawIndex(connected: Bool, excludingMoreIDs: Set<String> = [], openClawLook: Bool = false) -> [SettingsSearchEntry] {
+        let local = openClawLook ? openClawLookRows : openClawLocalRows
+        guard connected else { return local }
+        return local + openClawPages.compactMap { page in
             guard !excludingMoreIDs.contains(moreID(forOpenClawPage: page)) else { return nil }
             var page = page
             page.keywords.append("OpenClaw")

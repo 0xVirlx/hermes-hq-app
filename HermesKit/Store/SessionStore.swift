@@ -391,7 +391,9 @@ final class SessionStore {
     @ObservationIgnored var projectReads: Set<String> = []
     /// Bots whose projects wait their turn (at most `projectsWindow` asks in the air).
     @ObservationIgnored var projectQueue: [String] = []
-    /// The recents limit the last full read asked for (50, or 300 while a filter is on), and a deeper read owed.
+    /// Open bot chat drawers share the deeper page without changing the Sessions tab's filters.
+    @ObservationIgnored var botChatsDrawers: Set<ObjectIdentifier> = []
+    /// The recents limit the last full read asked for (50 or 300), and a deeper read owed.
     @ObservationIgnored private(set) var lastFullLimit = 0
     @ObservationIgnored var deepReadOwed = false
     // [/sessions-m9]
@@ -435,9 +437,15 @@ final class SessionStore {
     /// [pr-manage] The repositories chats' branches are looked for in; nil until a gateway that takes links said
     /// (SessionStore+PRManage.swift).
     @ObservationIgnored var prRepos: [SessionPRRepo]? {
-        didSet { if prRepos != oldValue { projectKeyCache.removeAll() } }
+        didSet {
+            if prRepos != oldValue {
+                projectKeyCache.removeAll()
+                displayProjectsCache = nil
+            }
+        }
     }
     @ObservationIgnored private var projectKeyCache: [String: [String: String]] = [:]
+    @ObservationIgnored private var displayProjectsCache: [String: [SessionProject]]?
     @ObservationIgnored var prReposState: SessionPRReposState = .unknown
     /// Projects whose folder failed auto-linking (`not_a_repository`) when Coding Project turned on.
     @ObservationIgnored var prAutoLinkFailed: Set<String> = []
@@ -511,7 +519,34 @@ final class SessionStore {
     @ObservationIgnored var keepNew: Set<String> = []
     /// Projects per profile (Move to Project ›), as last read.
     @ObservationIgnored var projectsByProfile: [String: [SessionProject]] = [:] {
-        didSet { if projectsByProfile != oldValue { projectKeyCache.removeAll(); projectsChanged() } }      // [sessions-m9] kept for the next launch; the list regroups
+        didSet {
+            if projectsByProfile != oldValue {
+                projectKeyCache.removeAll()
+                displayProjectsCache = nil
+                projectsChanged()
+            }
+        }
+    }
+
+    /// Include linked repository chats in the directory, scoped search and project counters.
+    /// A gateway's existing folder assignment always wins. Never add bots or change a project's
+    /// working root, saved record, or the folders offered when registering a new link.
+    var displayProjectsByProfile: [String: [SessionProject]] {
+        guard let prRepos, !prRepos.isEmpty else { return projectsByProfile }
+        if let displayProjectsCache { return displayProjectsCache }
+        var result = projectsByProfile
+        for (profile, projects) in projectsByProfile {
+            for repo in prRepos {
+                guard let key = repo.project, let index = projects.firstIndex(where: {
+                    SessionProjects.key($0, profile: profile) == key
+                }) else { continue }
+                let path = SessionProjects.folderKey(repo.path)
+                guard path.hasPrefix("/"), path != "/", SessionProject.owner(of: path, in: projects) == nil else { continue }
+                result[profile]?[index].paths.append(path)
+            }
+        }
+        displayProjectsCache = result
+        return result
     }
     @ObservationIgnored private var running: Set<String> = []
     /// [toolnow] Stored id → the running turn's newest step in a few words (LiveSteps).
@@ -699,6 +734,7 @@ final class SessionStore {
         isRefreshing = false
         forceNextNotify = false
         chatFocused = false
+        botChatsDrawers.removeAll()
         startedRows.removeAll()                         // [#440]
         lastProbeMatchAt = nil
         latestQueue = []

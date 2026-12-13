@@ -1,26 +1,24 @@
-// More search opens above the iPhone tab bar or in the navigation bar on larger screens.
-// Both use the same results in Go To, Bots, Sessions,
-// Settings and Actions (`MoreSearch`); emptying the field or Cancel brings More back. A result opens on More's own
-// stack and the query stays, so Back returns to the same results. Return opens the first result.
+// The magnifier in More's navigation bar opens the same folding search as Bots and Sessions.
+// Clearing search brings More back. Opening a result keeps the query so Back restores the results.
+// Return opens the first result.
 
 import UIKit
 
 @MainActor
-final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate, UICollectionViewDelegate {
+final class MoreSearchUI: NSObject, UISearchResultsUpdating, UICollectionViewDelegate {
     private weak var host: UIViewController?
     private let sections: () -> [MoreSection]
     private(set) var capsule: PageBarCapsule?
-    private var dock: MoreSearchDock?
     private weak var menu: UICollectionView?
-    var dockHeight: CGFloat { dock.map { $0.bounds.height + 16 + $0.pillClearance } ?? 0 }
-    func updateTalkPill() { dock?.updateTalkPill() }
-    var dockOpen: Bool { dock?.bar.isHidden == false }
     private var list: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<String, String>!
     private var groups: [MoreSearch.Group] = []
     private var rows: [String: MoreRow] = [:]          // the More rows on show, by id
+    private let worker = PaletteWorker()
+    private var pending: Task<Void, Never>?
+    private var flight = MoreSearch.Flight()
+    private var revision: MoreSearchUI.Revision?
     private var allSessions = false
-    private var index = MoreSearch.Index()
     private var query = ""
     private var queryTerms: [String] = []
     private static let showAll = "sessions/__show-all"
@@ -29,15 +27,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         self.host = host
         self.sections = sections
         super.init()
-        if MoreLauncher.phone {
-            self.menu = menu
-            let dock = MoreSearchDock()
-            self.dock = dock
-            dock.bar.delegate = self
-            dock.install(in: host.view, over: menu) { [weak self] in self?.cancelDock() }
-            build(in: host.view)
-            return
-        }
+        if MoreLauncher.phone { self.menu = menu }
         let capsule = PageBarCapsule.search(on: host, page: "more", placeholder: MoreSearch.fieldPlaceholder, updater: self)
         capsule.searchItem?.accessibilityLabel = MoreSearch.placeholder
         capsule.searchController?.searchBar.searchTextField.accessibilityLabel = MoreSearch.placeholder
@@ -52,13 +42,10 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     /// The page shows again: a typed query unfolds the field with its results.
     func restore() { capsule?.restoreIfTyped() }
 
-    func openSearch() {
-        if let dock { dock.open() } else { capsule?.openSearch() }
-    }
+    func openSearch() { capsule?.openSearch() }
 
     func refreshIfNeeded() {
-        dock?.fade.isHidden = PageBackdrop.showsPicture(on: host)
-        guard dock != nil, !query.isEmpty else { return }
+        guard MoreLauncher.phone, !query.isEmpty else { return }
         refresh()
     }
 
@@ -99,7 +86,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         view.addSubview(list)
         NSLayoutConstraint.activate([
             list.topAnchor.constraint(equalTo: view.topAnchor), list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            list.trailingAnchor.constraint(equalTo: view.trailingAnchor), list.bottomAnchor.constraint(equalTo: dock?.topAnchor ?? view.bottomAnchor)])
+            list.trailingAnchor.constraint(equalTo: view.trailingAnchor), list.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
             guard let self else { return }
             if id == Self.showAll {
@@ -225,20 +212,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     func updateSearchResults(for searchController: UISearchController) {
         capsule?.updateSearchState()
         returnKey(searchController.searchBar)
-        updateQuery(searchController.searchBar.text ?? "")
-    }
-
-    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) { updateQuery(searchText) }
-    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { openFirst() }
-    func cancelDock() {
-        updateQuery("")
-        dock?.close()
-    }
-    func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
-        if query.isEmpty { dock?.close() }
-    }
-
-    private func updateQuery(_ text: String) {
+        let text = searchController.searchBar.text ?? ""
         if text != query { allSessions = false }
         query = text
         refresh()
@@ -253,22 +227,37 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     }
 
     private func openFirst() {
+        if flight.pending { flight.requestReturn(); return }
         guard let first = MoreSearch.first(groups) else { return }
         open(first.kind, first.item)
     }
 
     private func refresh() {
+        pending?.cancel()
+        pending = nil
+        flight = MoreSearch.Flight()
+        revision = nil
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, MorePages.context != nil else {
             groups = []
-            index = MoreSearch.Index()
             list.isHidden = true
             menu?.isHidden = false
             list.backgroundView = nil
             return
         }
-        queryTerms = MoreSearch.normalize(trimmed).split(separator: " ").map(String.init)
-        groups = distinguishingSessionTimes(in: results(for: trimmed, allSessions: allSessions))
+        let id = flight.begin()
+        pending = results(for: trimmed, allSessions: allSessions) { [weak self] groups, terms, revision in
+            guard let self, let submit = self.flight.finish(id, accepted: revision != nil) else { return }
+            self.pending = nil
+            self.revision = revision
+            self.groups = groups
+            self.queryTerms = terms
+            self.showResults(trimmed)
+            if submit { self.openFirst() }
+        }
+    }
+
+    private func showResults(_ trimmed: String) {
         var snapshot = NSDiffableDataSourceSnapshot<String, String>()
         for group in groups {
             snapshot.appendSections([group.kind.rawValue])
@@ -288,38 +277,40 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         }
     }
 
-    /// What `query` finds, grouped; also what Open Quickly shows on the Mac (`MacOpenQuickly`).
-    func results(for trimmed: String, allSessions: Bool = false) -> [MoreSearch.Group] {
-        guard let context = MorePages.context else { return [] }
-        let isOpenClaw = context.account.isOpenClaw
-        func pageKeywords(_ id: String) -> [String] {
-            MorePages.keywords(for: id) + (isOpenClaw ? SettingsSearch.openClawMoreKeywords[id] ?? [] : [])
-        }
-        let shown = sections().flatMap { $0.rows() }.filter { $0.card == nil }
-        rows = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let tabs = MainTabController.current?.placedTabs ?? []   // [mac-sidebar] every sidebar place
-        // [macpass r4 tools] A place that is a More page (on the Mac every Tool is one) keeps that page's glyph and search
-        // words: Open Quickly showed Status, Usage, Star Map… with a plain arrow, and "memory" did not find Star Map.
-        let pageRows = Dictionary((MainTabController.current?.pages?.moreSections() ?? []).flatMap { $0.rows() }.map { ($0.id, $0) },
-                                  uniquingKeysWith: { first, _ in first })
-        var placedPageIDs: Set<String> = []
-        var pages: [MoreSearch.Item] = tabs.enumerated().compactMap { index, tab in
-            guard let title = tab.tabBarItem.title, title != "More" else { return nil }
-            let tag = tab.tabBarItem.accessibilityIdentifier ?? ""
-            let pageID = tag.hasPrefix("tab-page-") ? String(tag.dropFirst("tab-page-".count)) : nil
-            if let pageID { placedPageIDs.insert(pageID) }
-            let symbol = Self.tabSymbols[title] ?? pageID.flatMap { pageRows[$0]?.symbol }.map(PagesTabs.outlineSymbol)
-            let keywords = pageID.map { pageKeywords($0) + (MoreSearch.pageKeywords[$0] ?? []) } ?? []
-            // On the Mac a place is a sidebar row, not a tab (Mac polish: no iPhone words on the Mac).
-            return MoreSearch.Item(id: "tab-\(index)", title: title, detail: DeviceWord.isMac ? "Sidebar" : "Tab",
-                                   keywords: keywords, symbol: symbol, tabPageID: pageID)
-        }
-        // Audit 863 (08d-4): each page's own search words ("telegram" finds Messaging, "memory" Star Map).
-        pages += shown.filter { !placedPageIDs.contains($0.id) }.map {
-            MoreSearch.Item(id: $0.id, title: $0.title, keywords: pageKeywords($0.id))
-        }
+    /// Capture values, not live services: a permission change can occur on the same account.
+    struct Access: Equatable {
+        let account: String
+        let services, client: ObjectIdentifier
+        let capabilities: GatewayCapabilities
+        let readOnly, allGateways: Bool
+        let tabs: [String]
+    }
+
+    struct Revision: Equatable {
+        let access: Access
+        let bots, pages, actions: [MoreSearch.Item]
+        let settings: [SettingsSearchEntry]
+        let sessions: [SessionSummary]
+        let recent: Bool
+    }
+
+    static func tabID(_ tab: UIViewController) -> String {
+        tab.tabBarItem.accessibilityIdentifier ?? "tab-\(ObjectIdentifier(tab))"
+    }
+
+    static var access: Access? {
+        guard let context = MorePages.context else { return nil }
+        return Access(account: context.account.id, services: ObjectIdentifier(context.services), client: ObjectIdentifier(context.client),
+                      capabilities: context.client.capabilities, readOnly: context.readOnly,
+                      allGateways: (context.services as? AppModel)?.isAllGatewaysActive == true,
+                      tabs: (MainTabController.current?.placedTabs ?? []).map { tabID($0) })
+    }
+
+    private func snapshot(recent: Bool) -> Revision? {
+        guard let context = MorePages.context else { return nil }
+        guard let access = Self.access else { return nil }
         let bots: [MoreSearch.Item]
-        if let appModel = context.services as? AppModel, appModel.isAllGatewaysActive {
+        if !recent, access.allGateways, let appModel = context.services as? AppModel {
             // [all-gateways] Include bots across every saved gateway (pinned + gateway groups), qualified by gateway title
             // and searchable by gateway name or host.
             let unified = appModel.unifiedRoster()
@@ -355,9 +346,56 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
                                 keywords: [bot.id, bot.role ?? ""])
             }
         }
-        let sessions = context.services.sessions.filter { !Self.hiddenSession($0) }.map { session in
-            MoreSearch.Item(id: session.profile + "|" + session.id, title: Self.sessionTitle(session),
-                            detail: Self.sessionDetail(session, context: context), keywords: [session.preview ?? ""])
+        let allowed: (pages: [MoreSearch.Item], settings: [SettingsSearchEntry], actions: [MoreSearch.Item]) =
+            recent ? ([], [], []) : authorizedRows(context)
+        return Revision(access: access, bots: bots, pages: allowed.pages, actions: allowed.actions, settings: allowed.settings,
+                        sessions: context.services.sessions, recent: recent)
+    }
+
+    func isCurrent(_ revision: Revision) -> Bool { snapshot(recent: revision.recent) == revision }
+
+    func results(for trimmed: String, allSessions: Bool, commands: [MoreSearch.Item] = [],
+                 completion: @escaping @MainActor ([MoreSearch.Group], [String], Revision?) -> Void) -> Task<Void, Never> {
+        let source = snapshot(recent: trimmed.isEmpty)
+        let query = MoreSearch.Query(trimmed)
+        return Task { [weak self, worker] in
+            guard let source, !Task.isCancelled else { completion([], [], nil); return }
+            let result = await worker.search(query, account: source.access.account, pages: source.pages, bots: source.bots,
+                                             sessions: source.sessions, settings: source.settings, actions: source.actions,
+                                             commands: commands, expand: allSessions)
+            guard !Task.isCancelled, self?.isCurrent(source) == true else { completion([], [], nil); return }
+            completion(result, query.terms, source)
+        }
+    }
+
+    // Recent chats need neither the settings schema nor the visible page/menu factories.
+    private func authorizedRows(_ context: MorePages.Context) -> (pages: [MoreSearch.Item], settings: [SettingsSearchEntry], actions: [MoreSearch.Item]) {
+        let isOpenClaw = context.account.isOpenClaw
+        func pageKeywords(_ id: String) -> [String] {
+            MorePages.keywords(for: id) + (isOpenClaw ? SettingsSearch.openClawMoreKeywords[id] ?? [] : [])
+        }
+        let shown = sections().flatMap { $0.rows() }.filter { $0.card == nil }
+        rows = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let tabs = MainTabController.current?.placedTabs ?? []   // [mac-sidebar] every sidebar place
+        // [macpass r4 tools] A place that is a More page (on the Mac every Tool is one) keeps that page's glyph and search
+        // words: Open Quickly showed Status, Usage, Star Map… with a plain arrow, and "memory" did not find Star Map.
+        let pageRows = Dictionary((MainTabController.current?.pages?.moreSections() ?? []).flatMap { $0.rows() }.map { ($0.id, $0) },
+                                  uniquingKeysWith: { first, _ in first })
+        var placedPageIDs: Set<String> = []
+        var pages: [MoreSearch.Item] = tabs.compactMap { tab in
+            guard let title = tab.tabBarItem.title, title != "More" else { return nil }
+            let tag = tab.tabBarItem.accessibilityIdentifier ?? ""
+            let pageID = tag.hasPrefix("tab-page-") ? String(tag.dropFirst("tab-page-".count)) : nil
+            if let pageID { placedPageIDs.insert(pageID) }
+            let symbol = Self.tabSymbols[title] ?? pageID.flatMap { pageRows[$0]?.symbol }.map(PagesTabs.outlineSymbol)
+            let keywords = pageID.map { pageKeywords($0) + (MoreSearch.pageKeywords[$0] ?? []) } ?? []
+            // On the Mac a place is a sidebar row, not a tab (Mac polish: no iPhone words on the Mac).
+            return MoreSearch.Item(id: Self.tabID(tab), title: title, detail: DeviceWord.isMac ? "Sidebar" : "Tab",
+                                   keywords: keywords, symbol: symbol, tabPageID: pageID)
+        }
+        // Audit 863 (08d-4): each page's own search words ("telegram" finds Messaging, "memory" Star Map).
+        pages += shown.filter { !placedPageIDs.contains($0.id) }.map {
+            MoreSearch.Item(id: $0.id, title: $0.title, keywords: pageKeywords($0.id))
         }
         let hasKanban = Self.kanbanTab() != nil
         let facts = MoreSearch.ActionFacts(writable: !context.readOnly, kanban: !isOpenClaw && hasKanban,
@@ -366,8 +404,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
                                            commandCenter: rows["command-center"] != nil || placedPageIDs.contains("command-center"),
                                            version: (context.services as? SettingsServices)?.gatewayVersion,
                                            openClaw: isOpenClaw)
-        return MoreSearch.results(query: trimmed, pages: pages, bots: bots, sessions: sessions, settings: Self.settingsEntries(for: context),
-                                  actions: MoreSearch.actions(facts), allSessions: allSessions, index: index)
+        return (pages, Self.settingsEntries(for: context), MoreSearch.actions(facts))
     }
 
     /// Resolve again on selection in case a feature or gateway changed while the results were up.
@@ -380,67 +417,8 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         }
     }
 
-    /// [mac] Stress test 2026-10-28 #61: what Open Quickly offers before anything is typed, the latest chats first.
-    func recent(limit: Int = 8) -> [MoreSearch.Group] {
-        guard let context = MorePages.context else { return [] }
-        let latest = context.services.sessions.filter { !Self.hiddenSession($0) }
-            .sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
-            .prefix(limit)
-            .map { session in
-                MoreSearch.Item(id: session.profile + "|" + session.id, title: Self.sessionTitle(session),
-                                detail: Self.sessionDetail(session, context: context))
-            }
-        return latest.isEmpty ? [] : [MoreSearch.Group(kind: .sessions, rows: Array(latest), total: latest.count)]
-    }
-
-    /// Only overlapping session subtitles need a clock time in addition to their date.
-    func distinguishingSessionTimes(in result: [MoreSearch.Group]) -> [MoreSearch.Group] {
-        guard let section = result.firstIndex(where: { $0.kind == .sessions }),
-              let context = MorePages.context else { return result }
-        let counts = Dictionary(grouping: result[section].rows, by: \.detail)
-        let duplicates = result[section].rows.filter { (counts[$0.detail]?.count ?? 0) > 1 }
-        guard !duplicates.isEmpty else { return result }
-        let ids = Set(duplicates.map(\.id))
-        var times: [String: Date] = [:]
-        for session in context.services.sessions {
-            let id = session.profile + "|" + session.id
-            if ids.contains(id) { times[id] = session.lastActive }
-        }
-        var groups = result
-        for index in groups[section].rows.indices {
-            if let date = times[groups[section].rows[index].id] {
-                groups[section].rows[index].detail += ", " + date.formatted(date: .omitted, time: .shortened)
-            }
-        }
-        return groups
-    }
-
     private static let tabSymbols = ["Bots": "person.2", "Sessions": "bubble.left.and.bubble.right", "Jobs": "calendar.badge.clock",
                                      "Kanban": "rectangle.split.3x1", "Artifacts": "photo.on.rectangle"]
-
-    private static func hiddenSession(_ session: SessionSummary) -> Bool {
-        let title = session.title
-        return title == RosterRules.botChatTitle || title.hasPrefix("Group: ")
-    }
-
-    private static func sessionTitle(_ session: SessionSummary) -> String {
-        let title = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "Untitled Chat" : title
-    }
-
-    private static let day: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        formatter.doesRelativeDateFormatting = true
-        return formatter
-    }()
-
-    private static func sessionDetail(_ session: SessionSummary, context: MorePages.Context) -> String {
-        let bot = context.botName(session.profile)
-        guard let date = session.lastActive else { return bot }
-        return bot + " · " + day.string(from: date)
-    }
 
     private static func kanbanTab() -> (index: Int, page: KanbanViewController)? {
         for (index, tab) in (MainTabController.current?.placedTabs ?? []).enumerated() {
@@ -453,7 +431,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: true)
-        guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
+        guard pending == nil, let id = dataSource.itemIdentifier(for: indexPath) else { return }
         if id == Self.showAll {
             allSessions = true
             refresh()
@@ -463,15 +441,20 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
         open(kind, item)
     }
 
-    func open(_ kind: MoreSearch.Kind, _ item: MoreSearch.Item) {
+    private func open(_ kind: MoreSearch.Kind, _ item: MoreSearch.Item) {
+        guard let revision else { refresh(); return }
+        open(kind, item, revision: revision)
+    }
+
+    func open(_ kind: MoreSearch.Kind, _ item: MoreSearch.Item, revision: Revision) {
+        guard isCurrent(revision) else { refresh(); return }
         guard let host, let navigation = host.navigationController, let context = MorePages.context,
               navigation.topViewController === host, navigation.transitionCoordinator == nil else { return }
         capsule?.searchController?.searchBar.resignFirstResponder()
-        dock?.bar.searchTextField.resignFirstResponder()
         switch kind {
         case .goTo:
-            if item.id.hasPrefix("tab-"), let index = Int(item.id.dropFirst(4)) {
-                selectTab(index)
+            if let root = MainTabController.current, let tab = root.placedTabs.first(where: { Self.tabID($0) == item.id }) {
+                root.show(tab)
             } else if let page = rows[item.id]?.make() {
                 navigation.pushViewController(page, animated: true)
             }
@@ -495,7 +478,7 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
             guard let session = context.services.sessions.first(where: { $0.profile + "|" + $0.id == item.id }) else { return }
             MorePages.openChat(session, on: navigation)
         case .settings:
-            guard let entry = Self.settingsEntries(for: context).first(where: { $0.id == item.id }) else { return }
+            guard let entry = revision.settings.first(where: { $0.id == item.id }) else { return }
             openSettings(on: navigation, services: context.services, target: entry.target)
         case .actions:
             run(item.id, context: context, navigation: navigation)
@@ -538,7 +521,11 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
             guard let kanban = Self.kanbanTab() else { return }
             selectTab(kanban.index)
             kanban.page.navigationController?.popToRootViewController(animated: false)
-            DispatchQueue.main.async { kanban.page.newTask() }
+            DispatchQueue.main.async {
+                guard let live = MorePages.context, live.services === context.services, !live.readOnly,
+                      Self.kanbanTab()?.page === kanban.page else { return }
+                kanban.page.newTask()
+            }
         case "restart-gateway", "update-hermes":
             // A promoted Status & Maintenance page lives on its own stack and has no More row.
             if let root = MainTabController.current, let tab = root.placedTabs.first(where: {
@@ -557,128 +544,114 @@ final class MoreSearchUI: NSObject, UISearchResultsUpdating, UISearchBarDelegate
     }
 }
 
-/// Search is always in thumb's reach on the phone. Keep the field and its results in More's view
-/// hierarchy so a push and Back restore the exact query without presenting a second controller.
-private final class MoreSearchDock: UIView {
-    // The list scrolls beneath both pieces of glass. Fade the row labels before they reach
-    // the search placeholder and tab names, leaving the user's picture alone on Soft Cards.
-    final class Fade: UIView {
-        private let ramp = CAGradientLayer()
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isUserInteractionEnabled = false
-            backgroundColor = HQPalette.paneGroupedPage
-            ramp.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
-            layer.mask = ramp
-        }
+/// One cache per palette, scoped to the current gateway. Only immutable, permission-filtered
+/// values cross the actor boundary. Never carry an old row forward just because its ID matches.
+private actor PaletteWorker {
+    private struct Cached {
+        let title: String
+        let date: Date?
+        let bot: String
+        let item: MoreSearch.Item
+    }
+    private struct Source: Equatable {
+        let pages, bots, actions: [MoreSearch.Item]
+        let sessions: [SessionSummary]
+    }
+    private var source: Source?
+    private var indexedSettings: (entries: [SettingsSearchEntry], index: MoreSearch.SettingsIndex)?
+    private var previous: MoreSearch.Catalog?
+    private var cache: [String: Cached] = [:]
+    private var accountID: String?
+    private var today: Date?
+    private let day: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        formatter.doesRelativeDateFormatting = true
+        return formatter
+    }()
 
-        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            ramp.frame = bounds
-            ramp.endPoint = CGPoint(x: 0.5, y: min(1, 46 / max(1, bounds.height)))
+    func search(_ query: MoreSearch.Query, account: String, pages: [MoreSearch.Item], bots: [MoreSearch.Item],
+                sessions: [SessionSummary], settings: [SettingsSearchEntry], actions: [MoreSearch.Item], commands: [MoreSearch.Item],
+                expand: Bool) -> [MoreSearch.Group] {
+        let now = Calendar.current.startOfDay(for: Date())
+        if accountID != account || today != now {
+            cache = [:]
+            previous = nil
+            source = nil
+            indexedSettings = nil
+            accountID = account
+            today = now
         }
+        let current = Source(pages: pages, bots: bots, actions: actions, sessions: sessions)
+        let groups: [MoreSearch.Group]
+        if query.name.isEmpty {
+            let items = sessionItems(sessions, bots: bots)
+            let latest = items.sorted { (cache[$0.id]?.date ?? .distantPast) > (cache[$1.id]?.date ?? .distantPast) }.prefix(8)
+            groups = latest.isEmpty ? [] : [.init(kind: .sessions, rows: Array(latest), total: latest.count)]
+            source = nil
+        } else {
+            // Array equality short-circuits for the same value buffer. No session mapping,
+            // date formatting or index construction on an unchanged catalog.
+            if source != current {
+                let items = sessionItems(sessions, bots: bots)
+                let catalog = MoreSearch.Catalog(pages: pages, bots: bots, sessions: items, actions: actions, previous: previous)
+                guard !Task.isCancelled else { source = nil; return [] }
+                previous = catalog
+                source = current
+            }
+            if indexedSettings?.entries != settings { indexedSettings = (settings, MoreSearch.SettingsIndex(settings)) }
+            guard let previous, let indexedSettings, !Task.isCancelled else { return [] }
+            let matches = previous.results(query, settings: indexedSettings.index, allSessions: expand)
+            groups = MoreSearch.addingCommands(commands, to: matches, query: query)
+        }
+        return withTimes(groups)
     }
 
-    let fade = Fade()
-    let bar = UISearchBar()
-    private let button = UIButton(type: .system)
-    private let cancel = SheetCloseButton(.close, action: nil)
-    private var restingBottom: NSLayoutConstraint!
-    var pillClearance: CGFloat { TalkAwayPill.isShowing ? TalkAwayPill.clearance : 0 }
-
-    func updateTalkPill() { restingBottom.constant = -8 - pillClearance }
-
-    func install(in view: UIView, over menu: UICollectionView, onCancel: @escaping () -> Void) {
-        view.addSubview(fade)
-        fade.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(self)
-        let edge = UIScrollEdgeElementContainerInteraction()
-        edge.scrollView = menu
-        edge.edge = .bottom
-        addInteraction(edge)
-        translatesAutoresizingMaskIntoConstraints = false
-        let safe = view.safeAreaLayoutGuide
-        restingBottom = bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8 - pillClearance)
-        restingBottom.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            fade.topAnchor.constraint(equalTo: topAnchor, constant: -36),
-            fade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            fade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            fade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
-            trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
-            bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
-            restingBottom,
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
-        ])
-        bar.searchBarStyle = .minimal
-        bar.placeholder = MoreSearch.fieldPlaceholder
-        bar.autocapitalizationType = .none
-        bar.autocorrectionType = .no
-        bar.returnKeyType = .go
-        bar.searchTextField.accessibilityIdentifier = "more.search.field"
-        bar.searchTextField.accessibilityLabel = MoreSearch.placeholder
-        bar.isHidden = true
-        // The system Cancel button disables itself when the keyboard goes away on a drag.
-        cancel.accessibilityIdentifier = "more.search.cancel"
-        cancel.isHidden = true
-        cancel.addAction(UIAction { _ in onCancel() }, for: .primaryActionTriggered)
-        button.accessibilityIdentifier = "more.search"
-        button.accessibilityLabel = MoreSearch.placeholder
-        button.contentHorizontalAlignment = .leading
-        button.addAction(UIAction { [weak self] _ in self?.open() }, for: .primaryActionTriggered)
-        for item in [button, bar, cancel] {
-            addSubview(item)
-            item.translatesAutoresizingMaskIntoConstraints = false
+    private func sessionItems(_ sessions: [SessionSummary], bots: [MoreSearch.Item]) -> [MoreSearch.Item] {
+        // Sessions belong to the active account; other gateways can reuse its profile IDs.
+        var names: [String: String] = [:]
+        for bot in bots where bot.accountId == nil || bot.accountId == accountID {
+            let profile = bot.profile ?? bot.id
+            if names[profile] == nil { names[profile] = bot.title }
         }
-        NSLayoutConstraint.activate([
-            button.leadingAnchor.constraint(equalTo: leadingAnchor),
-            button.trailingAnchor.constraint(equalTo: trailingAnchor),
-            button.topAnchor.constraint(equalTo: topAnchor),
-            button.bottomAnchor.constraint(equalTo: bottomAnchor),
-            bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -8),
-            bar.trailingAnchor.constraint(equalTo: cancel.leadingAnchor),
-            bar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            cancel.trailingAnchor.constraint(equalTo: trailingAnchor),
-            cancel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            cancel.widthAnchor.constraint(equalToConstant: SheetCloseDisc.side),
-            cancel.heightAnchor.constraint(equalToConstant: SheetCloseDisc.side)
-        ])
-        style()
-        registerForTraitChanges([ThemeGenerationTrait.self, UITraitPreferredContentSizeCategory.self]) { (dock: MoreSearchDock, _) in
-            dock.style()
+        var next: [String: Cached] = [:], items: [MoreSearch.Item] = []
+        for session in sessions {
+            guard !Task.isCancelled else { return [] }
+            guard session.title != RosterRules.botChatTitle, !session.title.hasPrefix("Group: ") else { continue }
+            let id = session.profile + "|" + session.id
+            guard next[id] == nil else { continue }
+            let bot = session.profile.isEmpty ? "No One" : names[session.profile] ?? SessionsViewController.readableProfileName(session.profile)
+            let row: Cached
+            if let old = cache[id], old.title == session.title, old.date == session.lastActive,
+               old.bot == bot, old.item.keywords.first == (session.preview ?? "") {
+                row = old
+            } else {
+                let title = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let detail = bot + (session.lastActive.map { " · " + day.string(from: $0) } ?? "")
+                let item = MoreSearch.Item(id: id, title: title.isEmpty ? "Untitled Chat" : title,
+                                           detail: detail, keywords: [session.preview ?? ""])
+                row = Cached(title: session.title, date: session.lastActive, bot: bot, item: item)
+            }
+            next[id] = row
+            items.append(row.item)
         }
+        cache = next
+        return items
     }
 
-    private func style() {
-        var config = UIButton.Configuration.hqGlass()
-        config.image = UIImage(systemName: "magnifyingglass")
-        config.imagePadding = 10
-        config.title = "Search HQ"
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var result = attributes
-            result.font = HQFont.preferred(.body)
-            return result
+    private func withTimes(_ result: [MoreSearch.Group]) -> [MoreSearch.Group] {
+        var groups = result
+        // Add a clock only to overlapping subtitles, without walking the roster again.
+        if let i = groups.firstIndex(where: { $0.kind == .sessions }) {
+            let counts = Dictionary(grouping: groups[i].rows, by: \.detail)
+            for j in groups[i].rows.indices {
+                let item = groups[i].rows[j]
+                if (counts[item.detail]?.count ?? 0) > 1, let date = cache[item.id]?.date {
+                    groups[i].rows[j].detail += ", " + date.formatted(date: .omitted, time: .shortened)
+                }
+            }
         }
-        config.contentInsets = .init(top: 8, leading: 16, bottom: 8, trailing: 16)
-        config.baseForegroundColor = HQPalette.label2
-        button.configuration = config
-    }
-
-    func open() {
-        button.isHidden = true
-        bar.isHidden = false
-        cancel.isHidden = false
-        PageBarCapsule.focus(bar, tries: 10)
-    }
-
-    func close() {
-        bar.text = ""
-        bar.isHidden = true
-        cancel.isHidden = true
-        button.isHidden = false
-        bar.searchTextField.resignFirstResponder()
+        return groups
     }
 }

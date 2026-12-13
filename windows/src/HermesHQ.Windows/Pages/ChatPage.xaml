@@ -10,7 +10,7 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition x:Name="InspectorColumn" Width="0" />
         </Grid.ColumnDefinitions>
-        <Grid>
+        <Grid x:Name="ChatBody">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -23,9 +23,17 @@
             <StackPanel Grid.Row="0">
                 <!-- Header: the bot's name, project subtitle and status in the middle, as the Mac's; actions on the right. -->
                 <Grid Padding="16,8,10,8" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
-                    <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid HorizontalAlignment="Center" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
                         <controls:BotHead x:Name="Head" Width="22" Height="22" VerticalAlignment="Center" />
-                        <StackPanel VerticalAlignment="Center">
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock x:Name="TitleText" FontWeight="Medium" FontSize="13" CharacterSpacing="40"
                                        TextTrimming="CharacterEllipsis" HorizontalAlignment="Center" />
                             <StackPanel x:Name="SubtitleRow" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
@@ -43,8 +51,8 @@
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
                         </StackPanel>
-                    </StackPanel>
-                    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2">
+                    </Grid>
+                    <StackPanel Grid.Column="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2">
                         <!-- [WIN-62] Buttons features add before the ⋯ (the Mac's Read Replies Aloud speaker). -->
                         <StackPanel x:Name="HeaderTrailing" Orientation="Horizontal" Spacing="2" />
                         <!-- [WIN-55] VoiceOver names: ChatViewController.swift "Chat Actions" (the ⋯) and "Inspector". -->
@@ -58,7 +66,7 @@
                         <ToggleButton x:Name="InspectorToggle" Style="{StaticResource DefaultToggleButtonStyle}"
                                       Background="Transparent" BorderThickness="0" Padding="8,6" Click="InspectorToggle_Click"
                                       KeyboardAcceleratorPlacementMode="Hidden"
-                                      ToolTipService.ToolTip="Info, Steps, Files, Helpers, Chats (Ctrl+I)" AutomationProperties.Name="Inspector">
+                                      ToolTipService.ToolTip="Chat details and workspace tools (Ctrl+I)" AutomationProperties.Name="Inspector">
                             <FontIcon Glyph="&#xE8A0;" FontSize="14" />
                             <ToggleButton.KeyboardAccelerators>
                                 <KeyboardAccelerator Key="I" Modifiers="Control" />
@@ -173,9 +181,9 @@
             <Grid x:Name="StartFooter" Grid.Row="4" Margin="12,0,12,0" Visibility="Collapsed" />
         </Grid>
 
-        <!-- The inspector (Info, Steps, Files, Helpers, Chats) -->
+        <!-- Chat details and workspace tools -->
         <Border Grid.Column="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
-            <ContentControl IsTabStop="False" x:Name="Inspector" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+            <ContentControl IsTabStop="False" x:Name="Inspector" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
         </Border>
     </Grid>
 </Page>

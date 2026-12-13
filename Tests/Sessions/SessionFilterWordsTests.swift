@@ -302,6 +302,39 @@ import UIKit
         #expect(SessionProjects.key(cwd: nil, profile: "a", projectsByProfile: by) == SessionProjects.homeKey)
     }
 
+    @Test func identityUsesWholeCharactersAndTheShortestUnambiguousPath() {
+        #expect(SessionProjects.initials("  Field-guide   notes") == "FG")
+        #expect(SessionProjects.initials("École") == "É")
+        #expect(SessionProjects.initials("東京 旅行") == "東旅")
+        #expect(SessionProjects.initials("🌊 . 🌗") == nil)
+        let rows = [
+            SessionProjectEntry(key: "/work/web/site", label: "Website"),
+            SessionProjectEntry(key: "/personal/web/site", label: "website"),
+            SessionProjectEntry(key: "/scratch/site", label: "WEBSITE"),
+            SessionProjectEntry(key: "/site", label: "Website"),
+            SessionProjectEntry(key: "/elsewhere", label: "Field Guide")
+        ]
+        let suffixes = SessionProjects.pathSuffixes(rows)
+        #expect(suffixes["/work/web/site"] == "work/web/site")
+        #expect(suffixes["/personal/web/site"] == "personal/web/site")
+        #expect(suffixes["/scratch/site"] == "scratch/site")
+        #expect(suffixes["/site"] == "/site" && suffixes["/elsewhere"] == nil)
+        #expect(rows.filter { $0.matches(" WEBSITE Personal ") }.map(\.key) == ["/personal/web/site"])
+        #expect(!SessionProjectEntry(key: "id:ivy/1", label: "Website").matches("ivy"))
+        let filtered = state {
+            $0.projects = rows.map { row in
+                var entry = row
+                entry.pathSuffix = suffixes[entry.key]
+                return entry
+            }
+            $0.prefs.projectFilter = ["/work/web/site"]
+        }
+        #expect(SessionFilterWords.token(filtered) == "Website · work/web/site")
+        #expect(SessionFilterWords.projectSubtitle(filtered) == "Website · work/web/site")
+        let menu = SessionFilterMenuModel.nodes(filtered)
+        #expect(node("sessions.filter.project.0", in: menu)?.title == "Website · work/web/site")
+    }
+
     /// [project-pills] Owner 2026-11-15: the pills can be the projects, and that replaces Group By Project: Group By ›
     /// Project is the project pills (no separate Pills choice). A project pill's pick is not counted on the button or the
     /// strip (the lit pill says it), but Clear Filters and the empty state still see it; moving into or out of Group By

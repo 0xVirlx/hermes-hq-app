@@ -94,6 +94,19 @@ nonisolated final class SSHTunnels: @unchecked Sendable {
         lock.withLock { Set(links.values.compactMap(\.boundPort)) }
     }
 
+    /// Limit a development preview to this saved gateway's established SSH transport. Never transfer an
+    /// in-flight request to a new account if the same logical port is reassigned while binding.
+    func openPreview(_ target: SSHPreviewTarget, forSavedPort savedPort: Int, idleSeconds: Int) async throws -> SSHPreviewForward {
+        func owner() -> SSHLink? { lock.withLock { pending.contains(savedPort) ? nil : links[savedPort] } }
+        guard let link = owner() else { throw SSHFailure.unreachable }
+        let forward = try await link.openPreview(target, idleSeconds: idleSeconds)
+        guard owner() === link, !Task.isCancelled else {
+            forward.close()
+            throw SSHFailure.unreachable
+        }
+        return forward
+    }
+
     /// Verifies this process actively owns the tunnel for `savedLocalPort`, rewrites the loopback request URL onto the
     /// live OS-chosen ephemeral port, and attaches the per-launch `X-Hermes-Tunnel-Auth` secret header.
     /// Fails closed with `.ssh(.portBusy)` whenever the listener is missing, unbound, or the URL targets anything else.

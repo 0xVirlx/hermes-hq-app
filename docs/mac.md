@@ -86,15 +86,13 @@ Mac window, scaled to Mac size. No separate code base; every iPhone and iPad cha
     a pushed page;
   - **sheets** (`SheetStyle`) keep the iPad's 620 pt width but are as tall as the window allows (window − 120, up to
     1100), not a fixed 700.
-- **Bots rail** (owner 2026-11-02, a mockup of bot heads down the window's edge): with the sidebar folded (its button
-  or ⌃⌘S), the Bots list folds into it. The sidebar's top is the bots as heads in the list's order (pinned, each
-  section, the rest, a faint line between groups; hidden bots left out; + for New Bot), its foot the other places as
-  icons and the fold button, and the chat takes the rest of the window. A head opens its bot's chat as its row does,
-  with the same unread dot, working arc, badges and right-click menu; its name shows under the pointer. Picking
-  Sessions, Kanban, Jobs or More brings that list back beside the rail; a head folds it away again. The layout is
-  `PaneLayout.double(sidebar: 0)` (`RootSplitController.listFolded`): the tab controller stays alive, hidden just
-  off the window, so routing, notifications and launch-reopen are unchanged (`App/Mac/MacBotsRail.swift`,
-  `MacSidebar.botsChanged`). `-HQDebugMacShots <name> -HQDebugMacShotsRail YES` photographs it.
+- **Bots rail** appears when **Bots in Sidebar** is on and the sidebar is folded (⌃⌘S). Bot icons follow the
+  list’s order, with pinned bots first. The other destinations and the sidebar button sit at the bottom.
+  Each icon shows the bot’s status and unread badge. Hover for its name or right-click for the bot’s menu.
+  Clicking a bot opens its chat in the remaining space. Clicking Chats brings the list back beside the rail.
+  While the list is folded, `PaneLayout.double(sidebar: 0)` keeps the tab controller alive just off the window
+  so routing, notifications and launch restoration still work. To capture this layout, use
+  `-HQMacBotsInSidebar YES -HQDebugMacShots <name> -HQDebugMacShotsRail YES`.
 - **Rail extras** (Mac audit #25, 2026-11-02): the heads are the list's own blocks (`BotsViewController.railSections`:
   tiles and Pinned as one group, each section, the rest, Group Chats and its sub-blocks; Hidden left out), so the
   manual order shows. A bot's head drags to a new place with the open sidebar's drop line: within its block it is
@@ -245,9 +243,9 @@ Owner, after the layout study (docs/studies/2026-11-03-mac-layout.md): "Yes I li
 Activity place / "I'd like to see it all built". Mac only; the iPhone and iPad keep their layout.
 
 - **Start page** (owner 2026-12-09: "loads on a page where a user can just start a task"): a cold launch opens on a new
-  chat in the Bots place, whose list is the sidebar, so the page has the whole card: the bot's face and name, and the
-  message box in the middle of the pane with the caret in it (`MainTabController.startLaunchPage`,
-  `ChatViewController.startPage`). The bot is ⌘N's (Settings › Chat › New Chat, Hermes while that asks every time); a
+  chat in the Bots place. The bot’s face and name appear above the focused message box in the middle of the pane
+  (`MainTabController.startLaunchPage`, `ChatViewController.startPage`). The bot is ⌘N's
+  (Settings › Chat › New Chat, Hermes while that asks every time). A
   click on the face or name lists the other bots. No chat is made on the gateway until the first message
   (`AppModel.startChat`, `LiveChatSession.opensOnFirstSend`, as a task's chat), so a launch leaves nothing behind; on that
   message the box settles to the foot and the page is a chat like any other. Until then it has no tab in the strip, the
@@ -257,27 +255,19 @@ Activity place / "I'd like to see it all built". Mac only; the iPhone and iPad k
   page instead of "No Chat Open" (`RootSplitController.closeDetail`); closing an untouched start page leaves the pane
   empty. A launch from an alert, a link or a shortcut opens what it names. `-HQDemoLists -HQDemoStartPage YES` shows it
   with no gateway. Not on the iPhone or iPad. ⌘N and the sidebar's New Chat are unchanged.
-- **Sidebar**: Search (⌘K) and New Chat at the top, then the places, then **Tools** (`MacSidebar.addTools`), then the
-  bots in their folding groups (`MacSidebarHeading`, folds kept in `HQMacSidebarFoldedGroups`). No Bots list column:
-  `RootSplitController.listFolded` is true while Bots is on show, open or folded.
-- **Bots in Sidebar** (owner 2026-11-18, the Mac UX review: "I don't like having the bots visible with the sessions
-  visible … now I have 2 paths to do a thing"; then "an option inside the app to have your bot faces in the sidebar or
-  have them in an icon where you open them up into the first panel where the sessions are now"). On, as it was and
-  unless turned off: the bots are in the sidebar. Off (`MacSidebar.botsInSidebar`, kept in `HQMacBotsInSidebar`): Bots
-  is a row among the places, where Settings › Sidebar orders it (above Sessions by default), the sidebar draws no bots
-  open or folded, and the Bots list is a list column beside the sidebar as Sessions' is (`listFolded` no longer counts
-  Bots), so one list shows at a time. Sessions keeps its Chats | Projects switch. The switch is in Settings › Sidebar
-  and in the sidebar's own menu (a right click between rows, the foot's +), only while Bots is a place. Check:
-  `-HQMacBotsInSidebar NO` with `-HQDebugMacShots <name>`.
-- **Pinned Bots Only** (owner 2026-11-22: "I'd like to have the ability to pin only certain bots to the sidebar on
-  Mac"). Off, as it was and unless turned on: every bot. On (`MacSidebar.pinnedOnly`, kept in `HQMacSidebarPinnedOnly`,
-  this Mac only): the sidebar, open or folded, lists the pinned bots and group chats, and any other only while it
-  wants the person (working, waiting for an answer, unread) or is the chat on show (`BotList.pinnedOnly`, applied to
-  `railSections` in `MacSidebar.botsChanged`); a group left with nothing has no heading. Hidden follows Show Hidden
-  Bots as before, and with nothing pinned every bot shows (an empty sidebar would read as no bots). The pins are the
-  list's own, shared with the iPhone's tiles: there is no second, Mac-only set. The bots left out are in ⌘K and the
-  Bots list. The switch is in Settings › Sidebar and in the sidebar's own menu, under Bots in Sidebar and only while
-  that is on. Check: `-HQMacSidebarPinnedOnly YES` with `-HQDemoLists -HQDebugMacShots <name>`.
+- **Sidebar** starts as a slim strip of icons. Chats and Bots open their lists in a separate column, one at a time.
+  Press ⌃⌘S to expand or fold the sidebar. Drag the expanded sidebar’s edge to resize it. Releasing the mouse
+  saves the width that fits in the window. Double-click the edge to restore the default width.
+- **Bots in Sidebar** is off by default. Change it in Settings › Appearance › Sidebar when Bots is a visible
+  destination. Right-click empty sidebar space and choose **Sidebar Settings…** to open that same page.
+  The switch moves the bot list into the sidebar for one-click access. When Bots is selected,
+  `RootSplitController.listFolded` hides the separate list. HQ remembers this Mac’s choice in `HQMacBotsInSidebar`.
+- **Pinned Bots Only** is available in Settings › Appearance › Sidebar and the sidebar’s right-click menu when
+  the sidebar shows bots. It filters the list to pinned bots and group chats, plus any that are working, waiting
+  for input, unread or open. With no pins the full list stays visible. The filter is local to this Mac
+  (`HQMacSidebarPinnedOnly`). The pins themselves are shared with the iPhone’s tiles. Filtered bots are
+  still available in search (⌘K). To check the filter with demo data, use
+  `-HQMacBotsInSidebar YES -HQMacSidebarPinnedOnly YES -HQDemoLists -HQDebugMacShots <name>`.
 - **Tools** = More's Workspace and Insights pages (`PagesTabs.toolSections`, `toolIDs`, `isTool`). Each is a page tab
   as one added from More is; `MainTabController.setViewControllers` places them after the Settings › Tabs places.
   A tool's menu has Move to Places. Folded, Tools is one button whose menu clicks the hidden rows.

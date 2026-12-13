@@ -30,6 +30,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         Signposts.begin(.launch, "Launch")             // [diagnostics] §10: ends where the launch screen lets go
+        SendWhileBusy.prepareForLaunch(returningUser: OnboardingGate.signedInBefore)
         DeviceWord.name = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"   // [m9/ipad] before any wording is read
         #if targetEnvironment(macCatalyst)
         DeviceWord.name = "Mac"                           // [mac] the iPad idiom, but not an iPad
@@ -395,7 +396,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, LaunchHost {
         if PhoneProposal.refusesOutside(url) {
             AppLog.note("link", "phone-call refused: from outside the app")
             if let top = window?.rootViewController {
-                LinkOpener.notice(DeepLink.unavailable(device: DeviceWord.name), from: LinkOpener.noticeHost(root: top))
+                LinkOpener.notice("Open this call suggestion in your HQ chat.", from: LinkOpener.noticeHost(root: top))
             }
             return
         }

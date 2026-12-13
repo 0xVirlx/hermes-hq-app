@@ -117,7 +117,9 @@ public sealed partial class ChatComposer : IDisposable
             Queue.Send(prompt, display: trimmed);
             return;
         }
-        Queue.Send(trimmed);
+        if (PhoneCalls.PhoneChatNote.ShouldAttach(trimmed, Session.PhoneCallingReady))
+            Queue.Send(PhoneCalls.PhoneChatNote.Attach(trimmed), display: trimmed);
+        else Queue.Send(trimmed);
     }
 
     // ------------------------------------------------------------------ model state (spec 1x §2.1)
