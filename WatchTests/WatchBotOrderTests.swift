@@ -93,8 +93,9 @@ private func account(_ id: String, sort: String?, _ bots: [(String, Bool, Double
         handoff.gatewayOrder = ["b", "a"]
         let s = store(handoff) { Date(timeIntervalSince1970: 2_000) }
         #expect(s.isAllGateways)
-        #expect(s.bots.map(\.profile) == ["zed", "juno", "otto", "pin", "ivy", "otto", "wren"])
-        #expect(s.bots.map(\.gateway) == ["b", "b", "b", "a", "a", "a", "a"])
+        // v8: a pin is first even over another gateway's group; the rest keeps the groups.
+        #expect(s.bots.map(\.profile) == ["pin", "zed", "juno", "otto", "ivy", "otto", "wren"])
+        #expect(s.bots.map(\.gateway) == ["a", "b", "b", "b", "a", "a", "a"])
     }
 
     @Test func aMessageSentHereMovesTheBotWhenTheCarouselStands() {

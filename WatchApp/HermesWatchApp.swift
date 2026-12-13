@@ -176,7 +176,10 @@ private struct WatchCarouselRow: View {
                     }
                 }
             VStack(spacing: 0) {
-                Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                HStack(spacing: 3) {
+                    Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                    if bot.showsPin { WatchPinMark() }
+                }
                 // All Gateways Together: where the bot lives, small under its name.
                 if let gateway = bot.gatewayName {
                     Text(gateway).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)

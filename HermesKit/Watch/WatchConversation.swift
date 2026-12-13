@@ -22,6 +22,8 @@ nonisolated struct WatchBot: Identifiable, Hashable, Sendable {
     var preview: String? = nil
     /// The iPhone's section for the bot (`WatchBotGroups`); nil: unassigned.
     var section: String? = nil
+    /// The small pin by the name (list and carousel): only for a bot pinned on the iPhone.
+    var showsPin: Bool { pinned }
     /// The chat's id on its gateway.
     var conversation: String { profile ?? id }
     var initial: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased() }
@@ -314,9 +316,11 @@ extension WatchConversationSource {
     /// sending, as an approval does).
     /// The bots filed in made-up sections, as the iPhone's Bots list files them (DEBUG `-WatchDemoGroups`): two in Work,
     /// two in Home, two unassigned. Only the first three have a picture; the others show their initial.
-    func fileInSections() {
+    /// `pinned`: Juno and Scout are pinned (Scout first), as on the iPhone's Pinned tiles.
+    func fileInSections(pinned: Bool = false) {
         func demo(_ id: String, _ name: String, _ unread: Int, _ activity: Int, _ section: String?, face: String? = nil, preview: String) -> WatchBot {
-            WatchBot(id: id, name: name, avatar: face.map { .asset($0) }, unread: unread, activity: activity, preview: preview, section: section)
+            WatchBot(id: id, name: name, avatar: face.map { .asset($0) }, unread: unread, activity: activity,
+                     pinned: pinned && (id == "juno" || id == "scout"), preview: preview, section: section)
         }
         bots = [
             demo("atlas", "Atlas", 2, 6, "Work", face: "AvatarAtlas", preview: "If the weather changes, swap the walk for a small museum."),

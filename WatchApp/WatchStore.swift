@@ -86,7 +86,10 @@ import WatchKit
             if screen == .historyError { demo.failingPages = 1 }
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
             // DEBUG `-WatchDemoGroups`: made-up sections for the bots list's Group By.
-            if arguments.contains("-WatchDemoGroups") { demo.fileInSections() }
+            // `-WatchDemoGroups pinned` also pins two of them.
+            if let flag = arguments.firstIndex(of: "-WatchDemoGroups") {
+                demo.fileInSections(pinned: arguments.indices.contains(flag + 1) && arguments[flag + 1] == "pinned")
+            }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.
             let defaults = UserDefaults(suiteName: "WatchDemo") ?? .standard
@@ -386,9 +389,11 @@ import WatchKit
 
     /// The order the iPhone's Sort By asks for, with what this watch knows of newer activity (`WatchBotOrder`).
     private var idealBots: [WatchBot] {
-        if isAllGateways { return allBots }
+        // Pinned bots are first whatever the sort and the view (`WatchBotOrder.pinnedFirst`); in All Gateways Together
+        // the pins of every gateway come first, then each gateway's group.
+        if isAllGateways { return WatchBotOrder.pinnedFirst(allBots, pinned: \.pinned) }
         let base = source.bots.sorted { $0.activity == $1.activity ? $0.id < $1.id : $0.activity > $1.activity }
-        guard let sort = base.first?.sort else { return base }   // the demo, or an iPhone that sent no sort: as it was
+        guard let sort = base.first?.sort else { return WatchBotOrder.pinnedFirst(base, pinned: \.pinned) }   // the demo, or an iPhone that sent no sort
         let gateway = selectedGateway?.id ?? ""
         var mine: [String: Double] = [:]
         for bot in base { if let t = localActivity[WatchAllGateways.id(gateway: gateway, profile: bot.id)] { mine[bot.id] = t } }

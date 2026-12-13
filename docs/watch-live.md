@@ -161,6 +161,14 @@ Filter › Sort By (`BotSortOrder`), which the iPhone keeps **per gateway**:
   (`AppModel.botsChanged` → `WatchSync.rosterChanged`, which skips a change the watch has no use for).
 - All Gateways Together: gateways stay in groups in the iPhone's group order, each group in its own gateway's sort, as on
   the iPhone.
+- **Pinned first (v8).** In both views (carousel and list), under Recent Activity and Manual and with an iPhone that sends no
+  sort, pinned bots are on top, in the order the iPhone sent them (`WatchBotOrder.pinnedFirst`, a stable partition; Manual
+  used to leave a pin wherever it was dragged). A message sent here never moves a pinned bot nor goes above one. In All
+  Gateways Together the pins of every gateway come first (gateway order), then each gateway's group. In the list under Sections
+  the first block is **Pinned**, as on the iPhone; under None the pins are on top with no header. A pinned bot wears a small
+  `pin.fill` (8 pt, accent colour) right of its name, in the list and under the portrait in the carousel (`WatchPinMark`): it
+  is fixed size, so a long name is cut, not the pin, and it is clear of the unread badge, which stays on the portrait's rim.
+  VoiceOver says "pinned" after the name. Screens `pinned-list-49.png`, `pinned-carousel-49.png`; DEBUG `-WatchDemoGroups pinned`.
 - Sections: the order sent is the iPhone's list order as it is (pins, then sections), so with Group By › Sections the
   watch keeps it until it has news of its own.
 
