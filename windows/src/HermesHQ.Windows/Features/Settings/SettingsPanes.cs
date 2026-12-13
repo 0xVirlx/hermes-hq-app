@@ -1028,15 +1028,22 @@ internal static class SettingsPanes
     private static FrameworkElement SendWhileReplying()
     {
         const string id = "row:send-while-busy";
-        var selected = ComposerQueue.PreferredMode;
-        var choices = Enum.GetValues<SendMode>().Select(mode =>
+        var modes = Enum.GetValues<SendMode>();
+        var choices = modes.Select(mode =>
         {
             var value = mode.ToString().ToLowerInvariant();
             var title = mode == SendMode.Auto ? "Auto (recommended)" : mode.ToString();
-            return Radio(id, title, mode.Explanation(), mode == selected,
-                () => ChatPrefs.SendWhileBusy = value, id + "." + value);
+            var radio = Radio(id, title, mode.Explanation(), mode == ComposerQueue.PreferredMode,
+                () => { if (mode != ComposerQueue.PreferredMode) ChatPrefs.SendWhileBusy = value; }, id + "." + value);
+            // A click on the already checked install default also makes it an explicit choice.
+            radio.Click += (_, _) => { if (ChatPrefs.Store?.Get(ChatPrefs.SendWhileBusyKey) == null) ChatPrefs.SendWhileBusy = value; };
+            return radio;
         }).ToArray();
         var section = Kit.Section(SettingsWords.SendWhileBusyLabel, SettingsWords.SendWhileBusyShortcut, choices);
+        // The chat can turn Auto on or undo it while the Settings window stays open.
+        void Refresh() => choices[Array.IndexOf(modes, ComposerQueue.PreferredMode)].IsChecked = true;
+        section.Loaded += (_, _) => { ChatPrefs.Changed += Refresh; Refresh(); };
+        section.Unloaded += (_, _) => ChatPrefs.Changed -= Refresh;
         section.Tag = id;
         AutomationProperties.SetAutomationId(section, id);
         return section;
@@ -1069,7 +1076,7 @@ internal static class SettingsPanes
         return host;
     }
 
-    private static UIElement Radio(string group, string title, string? detail, bool on, Action pick, string id)
+    private static RadioButton Radio(string group, string title, string? detail, bool on, Action pick, string id)
     {
         var words = new StackPanel { Spacing = 3 };
         words.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap });

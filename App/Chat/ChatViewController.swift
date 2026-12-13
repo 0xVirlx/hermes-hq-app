@@ -6353,6 +6353,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             }
         }
         guard let sent = session.messages.last, sent.id != before, sent.role == .user else { return }
+        considerAutoTip(for: sent.id)
         // The bubble lifts out of the draft (spec 06 §5.2), from a reader already at the end (a send from higher up
         // glides down to it instead).
         if atEnd, let source { pendingLift = (sent.id, source, CACurrentMediaTime()) }
@@ -6413,6 +6414,36 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// For logs only: a quoted title or file name inside a UI string is not the app's own words.
     private static func logSafe(_ text: String) -> String {
         text.replacingOccurrences(of: "“[^”]*”|\"[^\"]*\"", with: "“…”", options: .regularExpression)
+    }
+
+    /// Typed follow-ups and voice memos both start a correction synchronously. Wait for that specific
+    /// send to finish so a failed send, a queued draft or an important notice always takes precedence.
+    private func considerAutoTip(for id: String) {
+        guard composer.offersAuto, composer.pickedSendMode == nil, let live = session as? LiveChatSession,
+              live.turn.correctionIds.contains(id), let delivery = live.typedSteerChain,
+              SendWhileBusy.canInviteToAuto() else { return }
+        Task { [weak self, weak live] in
+            await delivery.value
+            guard let self, let live, live.turn.correctionIds.contains(id), let index = live.indexById[id],
+                  !live.messages[index].isPending, live.messages[index].error == nil,
+                  self.viewOnScreen, self.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+                  self.presentedViewController == nil, !self.chatUnavailable, !self.progressHeld, !self.noticeToast.isShowing,
+                  SendWhileBusy.canInviteToAuto() else { return }
+            UserDefaults.standard.set(true, forKey: SendWhileBusy.autoTipSeenKey)
+            self.noticeToast.show("Keep chatting while Hermes works.", duration: 8, spinner: false,
+                                  action: ("Turn On Auto", { [weak self] in self?.enableAutoFromTip() }),
+                                  lines: 0, dismissOnTap: true)
+        }
+    }
+
+    private func enableAutoFromTip() {
+        // A choice may have arrived from Settings or another device while the invitation was visible.
+        guard SendWhileBusy.canEnableAutoFromTip() else { return }
+        SendWhileBusy.chosen = .auto
+        noticeToast.show("Auto is on for future messages.", duration: 8, spinner: false, action: ("Undo", {
+            guard UserDefaults.standard.string(forKey: SendWhileBusy.key) == SendWhileBusy.auto.rawValue else { return }
+            UserDefaults.standard.removeObject(forKey: SendWhileBusy.key)
+        }), lines: 0, dismissOnTap: true)
     }
 
     /// A one-line notice under the title for 3 s (Stop that came too late, a refused send's reason). [questions] With an
@@ -6483,6 +6514,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             syncApply = false
         }
         guard let sent = session.messages.last, sent.id != before, sent.role == .user else { return }
+        considerAutoTip(for: sent.id)
         let id = sent.id
         DispatchQueue.main.asyncAfter(deadline: .now() + ChatRowBuilder.sendingDelay + 0.05) { [weak self] in
             guard let self, self.session.messages.last(where: { $0.id == id })?.isPending == true else { return }

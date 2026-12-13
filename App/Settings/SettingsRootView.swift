@@ -126,8 +126,6 @@ final class SettingsRootModel {
     var sessionStrip = SessionStripPref.isOn
     /// Message Reactions (default Off): Tapbacks in a message's menu.
     var messageReactions = MessageReactionsPref.isOn
-    /// [send-while-busy] What Send does with typed words while a reply runs.
-    var sendWhileBusy = SendWhileBusy.chosen
     /// [compact-composer] Message bar layout: Compact (single-row pill, default) or Classic (two-row bar).
     var composerStyle = ComposerStyle.chosen
     /// [links-browser] Open Links In: the browsers on this device, and the one web links open in.

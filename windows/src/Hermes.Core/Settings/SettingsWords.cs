@@ -290,6 +290,7 @@ public static class ChatPrefs
     public const string InAppTipsKey = "hqn.inAppTips";
     public const string SendWhileBusyKey = "hqn.sendWhileBusy";
     private const string SendInstallDefaultKey = SendWhileBusyKey + ".installDefault";
+    private const string AutoTipSeenKey = "hqn.sendWhileBusy.autoTipSeen";
     public const string NewChatAsksProjectKey = "hqn.newChatAsksProject";
     public const string ResumeLastSessionKey = "hqn.resumeLastSession";
 
@@ -325,6 +326,29 @@ public static class ChatPrefs
     {
         get => SendChoice(Store?.Get(SendWhileBusyKey)) ?? SendChoice(Store?.Get(SendInstallDefaultKey)) ?? "auto";
         set { Store?.Set(SendWhileBusyKey, SendChoice(value)); Changed?.Invoke(); }
+    }
+
+    private static bool CanInviteToAuto => InAppTips && Store?.Get(SendWhileBusyKey) == null && SendWhileBusy == "steer";
+
+    /// Called on the UI thread only when the chat has room to show a tip. Ignoring it retires it too.
+    public static bool TryShowAutoTip()
+    {
+        if (Store is not { } store || !CanInviteToAuto || store.Get(AutoTipSeenKey) != null) return false;
+        store.Set(AutoTipSeenKey, "true");
+        return true;
+    }
+
+    /// Settings can change in another window while either notice is visible.
+    public static Action? EnableAutoFromTip()
+    {
+        if (Store is not { } store || !CanInviteToAuto) return null;
+        SendWhileBusy = "auto";
+        return () =>
+        {
+            if (Store != store || store.Get(SendWhileBusyKey) != "auto") return;
+            store.Set(SendWhileBusyKey, null);
+            Changed?.Invoke();
+        };
     }
 
     /// On by default (AppPreferences.swift `NewChatProjectChoice`).

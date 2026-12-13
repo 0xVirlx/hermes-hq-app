@@ -106,6 +106,7 @@ struct ChatSections: View {
 
     @AppStorage(CameraPreferences.rememberFlashKey) private var rememberFlash = false
     @AppStorage(ChatProgressPreference.key) private var showTaskProgress = true
+    @AppStorage(SendWhileBusy.key) private var savedSendMode: SendWhileBusy?
 
     private var notes: Bool { DeviceWord.isMac }
 
@@ -308,13 +309,12 @@ struct ChatSections: View {
 
     private var sendWhileReplyingSection: some View {
         let modes = SendWhileBusy.options(running: true, allowAuto: !model.isOpenClaw)
-        let chosen = model.sendWhileBusy.available(allowAuto: !model.isOpenClaw)
+        let chosen = (savedSendMode ?? SendWhileBusy.chosen).available(allowAuto: !model.isOpenClaw)
         return Section {
             ForEach(modes) { mode in
                 ChatChoiceRow(title: mode.pickerTitle, symbol: mode.symbol, subtitle: mode.explanation, selected: mode == chosen) {
                     guard mode != chosen else { return }
                     Haptics.play(.selection)
-                    model.sendWhileBusy = mode
                     SendWhileBusy.chosen = mode
                 }
                 .accessibilityIdentifier("settings.send-while-busy.\(mode.rawValue)")

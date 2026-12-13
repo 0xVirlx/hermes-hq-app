@@ -608,6 +608,104 @@ public class QueueTests
     }
 
     [Fact]
+    public void AutoTipIsOncePerInstallAndOnlyForImplicitSteer()
+    {
+        var previous = ChatPrefs.Store;
+        try
+        {
+            ChatPrefs.Store = new MemoryPrefs();
+            ChatPrefs.InitializeSendWhileBusy(signedInBefore: false);
+            Assert.False(ChatPrefs.TryShowAutoTip());
+
+            var prefs = new MemoryPrefs();
+            ChatPrefs.Store = prefs;
+            ChatPrefs.InitializeSendWhileBusy(signedInBefore: true);
+            ChatPrefs.InAppTips = false;
+            Assert.False(ChatPrefs.TryShowAutoTip());
+            ChatPrefs.InAppTips = true;
+            foreach (var saved in new[] { "steer", "auto", "queue", "unknown" })
+            {
+                prefs.Set(ChatPrefs.SendWhileBusyKey, saved);
+                Assert.False(ChatPrefs.TryShowAutoTip());
+                Assert.Null(ChatPrefs.EnableAutoFromTip());
+            }
+            prefs.Set(ChatPrefs.SendWhileBusyKey, null);
+            Assert.True(ChatPrefs.TryShowAutoTip());
+            Assert.Null(prefs.Get(ChatPrefs.SendWhileBusyKey));
+            ChatPrefs.InitializeSendWhileBusy(signedInBefore: true);
+            Assert.False(ChatPrefs.TryShowAutoTip());
+            Assert.Equal(SendMode.Steer, ComposerQueue.PreferredMode);
+            var undo = Assert.IsType<Action>(ChatPrefs.EnableAutoFromTip());
+            Assert.Equal(SendMode.Auto, ComposerQueue.PreferredMode);
+            undo();
+            Assert.Null(prefs.Get(ChatPrefs.SendWhileBusyKey));
+            Assert.Equal(SendMode.Steer, ComposerQueue.PreferredMode);
+            Assert.False(ChatPrefs.TryShowAutoTip());
+        }
+        finally { ChatPrefs.Store = previous; }
+    }
+
+    [Fact]
+    public void AutoTipAndUndoRespectChangesInSettings()
+    {
+        var previous = ChatPrefs.Store;
+        try
+        {
+            var prefs = new MemoryPrefs();
+            ChatPrefs.Store = prefs;
+            ChatPrefs.InitializeSendWhileBusy(signedInBefore: true);
+            Assert.True(ChatPrefs.TryShowAutoTip());
+            ChatPrefs.SendWhileBusy = "steer";
+            Assert.Null(ChatPrefs.EnableAutoFromTip());
+            Assert.Equal("steer", prefs.Get(ChatPrefs.SendWhileBusyKey));
+            prefs.Set(ChatPrefs.SendWhileBusyKey, null);
+            var undo = Assert.IsType<Action>(ChatPrefs.EnableAutoFromTip());
+            ChatPrefs.SendWhileBusy = "queue";
+            undo();
+            Assert.Equal("queue", prefs.Get(ChatPrefs.SendWhileBusyKey));
+        }
+        finally { ChatPrefs.Store = previous; }
+    }
+
+    [Fact]
+    public async Task OnlyAnAcceptedNormalFollowUpCanTriggerTheAutoTip()
+    {
+        var previous = ChatPrefs.Store;
+        try
+        {
+            ChatPrefs.Store = new MemoryPrefs();
+            ChatPrefs.InitializeSendWhileBusy(signedInBefore: true);
+            var (host, queue) = Make();
+            var accepted = 0;
+            queue.DefaultSteerAccepted += () => Interlocked.Increment(ref accepted);
+            queue.Send("first");
+            Assert.True(host.Busy);
+            queue.WithSendMode(SendMode.Auto, () => queue.Send("once"));
+            queue.WithSendMode(SendMode.Steer, () => queue.Send("also once"));
+            queue.WithAlternateSend(() => queue.Send("later"));
+            queue.Send("ordinary");
+            // A withdrawn memo waits for the preceding redirects without sending anything else.
+            Task WaitForSteers() => queue.SteerStaged("memo", Task.FromResult<(string?, bool)>((null, true)), "", new object(), _ => { });
+            await WaitForSteers();
+            Assert.Equal(["once", "also once", "ordinary"], host.Steered);
+            Assert.Equal(1, accepted);
+            foreach (var outcome in new[] { SteerOutcome.NextTurn, SteerOutcome.Unconfirmed, SteerOutcome.Failed })
+            {
+                host.Steer = outcome;
+                queue.Send("not accepted");
+                await WaitForSteers();
+                Assert.Equal(1, accepted);
+            }
+            host.Steer = SteerOutcome.Redirected;
+            Assert.Equal(SendMode.Steer, queue.TakeSendMode(out var onSteered));
+            var staged = Task.FromResult<(string?, bool)>(("voice follow-up", false));
+            await queue.SteerStaged("memo", staged, "", new object(), Assert.True, onSteered);
+            Assert.Equal(2, accepted);
+        }
+        finally { ChatPrefs.Store = previous; }
+    }
+
+    [Fact]
     public void MenuOffersDirectChoicesForIdleTextAndQueueWhenBusy()
     {
         Assert.Equal([SendMode.Auto, SendMode.Steer], ComposerQueue.SendOptions("question", busy: false));

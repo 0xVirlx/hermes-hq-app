@@ -46,11 +46,11 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         let clean = SelectionQuotes.trim(comment)
         if !clean.isEmpty { text += (text.isEmpty || text.hasSuffix("\n\n") ? "" : "\n\n") + clean }
         textView.becomeFirstResponder()
-        send(mode: SendWhileBusy.mode(command: command, chosen: SendWhileBusy.chosen))
+        send(command: command)
     }
     /// Scoped to the synchronous submit callback. Holding Send or pressing ⌘Return never
     /// changes the saved choice or the next message.
-    private var pickedSendMode: SendWhileBusy?
+    private(set) var pickedSendMode: SendWhileBusy?
     var sendMode: SendWhileBusy {
         (pickedSendMode ?? SendWhileBusy.chosen).available(allowAuto: offersAuto)
     }
@@ -859,7 +859,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
                 self.primaryTapped()
                 return
             }
-            self.send(mode: SendWhileBusy.mode(command: command, chosen: SendWhileBusy.chosen))
+            self.send(command: command)
         }
         // [m9/composer] Return in the empty field: the chat sends a waiting queue row (docs/spec/3x-composer.md §1.2).
         // Never while dictation is active or a memo holds the circle.
@@ -900,7 +900,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         heardView.onEdited = { [weak self] words in self?.onHeardEdited?(words) }
         heardView.onHardwareReturn = { [weak self] command in
             guard let self, self.primary == .send else { return }
-            self.send(mode: SendWhileBusy.mode(command: command, chosen: SendWhileBusy.chosen))
+            self.send(command: command)
         }
         heardView.onResize = { [weak self] in
             guard let self, self.heardShown else { return }
@@ -2463,6 +2463,11 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
             return action
         }
         return UIMenu(children: actions)
+    }
+
+    private func send(command: Bool) {
+        if command { send(mode: SendWhileBusy.mode(command: true, chosen: SendWhileBusy.chosen)) }
+        else { primaryTapped() }
     }
 
     private func send(mode: SendWhileBusy) {
