@@ -8,6 +8,13 @@ nonisolated struct WatchBot: Identifiable, Hashable, Sendable {
     var avatar: WatchAvatar? = nil
     var unread: Int
     var activity: Int
+    /// All Gateways Together: the gateway the bot is on (`WatchAccount.id`), its name for the small label, and the
+    /// bot's profile (its chat's id) while `id` is made unique across gateways. nil in the one-gateway list.
+    var gateway: String? = nil
+    var gatewayName: String? = nil
+    var profile: String? = nil
+    /// The chat's id on its gateway.
+    var conversation: String { profile ?? id }
     var initial: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased() }
 }
 

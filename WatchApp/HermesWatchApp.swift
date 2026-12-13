@@ -135,9 +135,16 @@ private struct WatchCarouselRow: View {
                             .accessibilityLabel("\(bot.unread) unread")
                     }
                 }
-            Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
-                .opacity(showsName ? 1 : 0)
-                .accessibilityHidden(true)
+            VStack(spacing: 0) {
+                Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                // All Gateways Together: where the bot lives, small under its name.
+                if let gateway = bot.gatewayName {
+                    Text(gateway).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        .accessibilityIdentifier("watch.bot.gateway")
+                }
+            }
+            .opacity(showsName ? 1 : 0)
+            .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity)
         .frame(height: pitch)
@@ -152,7 +159,7 @@ private struct WatchCarouselRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(bot.unread > 0 ? "\(bot.name), \(bot.unread) unread" : bot.name)
+        .accessibilityLabel(bot.spokenLabel)
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -173,6 +180,8 @@ private struct WatchRootView: View {
     /// into the bar (a system push cannot carry one view across two screens). Threads and Settings still push.
     @State private var entry: WatchChatEntry = .list
     @State private var openRoute: WatchRoute?
+    /// The carousel row of the open chat (its id differs from the chat's own in All Gateways Together).
+    @State private var openCarouselID: String?
     @State private var carousel = WatchCarousel()
     @State private var carouselPosition = ScrollPosition(idType: String.self)
     @State private var tracker = CarouselTracker()
@@ -202,8 +211,10 @@ private struct WatchRootView: View {
     private var portraitSize: CGFloat {
         CGFloat(WatchCarousel.portraitSize(screenWidth: Double(WatchScreen.bounds.width), button: Double(side)))
     }
-    private var pitch: CGFloat { portraitSize + 26 }
+    private var pitch: CGFloat { portraitSize + (store.isAllGateways ? 36 : 26) }
     private var carouselBots: [WatchBot] {
+        // All Gateways Together keeps the iPhone's order of gateways and bots as it is.
+        if store.isAllGateways { return store.bots }
         let known = carouselOrder.compactMap { id in store.bots.first { $0.id == id } }
         return known + store.bots.filter { !carouselOrder.contains($0.id) }
     }
@@ -316,10 +327,13 @@ private struct WatchRootView: View {
     private func openChat(_ bot: WatchBot) {
         guard entry == .list else { return }
         settleTask?.cancel()
+        // All Gateways Together: a bot of another gateway makes that gateway the one read, before the chat opens.
+        store.focus(bot)
+        openCarouselID = bot.id
         carousel.settle(on: bot.id)
         _ = carousel.open()
         epoch += 1
-        openRoute = WatchRoute(bot: bot.id, conversation: bot.id, title: bot.name)
+        openRoute = WatchRoute(bot: bot.conversation, conversation: bot.conversation, title: bot.name)
         barFrames = [:]
         if reduceMotion {
             withAnimation(.easeInOut(duration: 0.25)) { entry = .open }
@@ -348,7 +362,7 @@ private struct WatchRootView: View {
         let mine = epoch
         launch = nil
         // The opened bot moved to the top of the list: put the carousel back on it, unseen, before it returns.
-        if let id = openRoute?.bot {
+        if let id = openCarouselID ?? openRoute?.bot {
             carousel.settle(on: id)
             carouselPosition.scrollTo(id: id, anchor: .center)
         }
@@ -402,7 +416,7 @@ private struct WatchRootView: View {
                             resting: carousel.phase == .settled,
                             showsName: carousel.phase == .settled && carousel.centered == bot.id,
                             reduceMotion: reduceMotion,
-                            portraitHidden: entry.showsChat && openRoute?.bot == bot.id,
+                            portraitHidden: entry.showsChat && (openCarouselID ?? openRoute?.bot) == bot.id,
                             onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id); rowMoved() },
                             onPortraitFrame: { frame in
                                 tracker.frames[bot.id] = frame
@@ -431,6 +445,13 @@ private struct WatchRootView: View {
             .onAppear {
                 if carouselOrder.isEmpty { carouselOrder = store.bots.map(\.id) }
                 if carousel.centered == nil { carousel.settle(on: carouselBots.first?.id) }
+            }
+            .onChange(of: store.bots.map(\.id)) { _, ids in
+                // The mode was switched or another gateway's bots came in: a centred bot that is gone gives way to the first.
+                guard entry == .list, let centered = carousel.centered, !ids.contains(centered) else { return }
+                carouselOrder = ids
+                carousel.settle(on: ids.first)
+                if let first = ids.first { carouselPosition.scrollTo(id: first, anchor: .center) }
             }
             .coordinateSpace(name: "carousel")
         }
@@ -497,7 +518,7 @@ private struct WatchRootView: View {
                 case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge, .rich, .richScrolled, .richTable, .richWide, .richCards,
                      .richUnsupported: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
-                case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched: break
+                case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched, .allGateways: break
                 }
             }
             #endif
@@ -615,6 +636,8 @@ private struct WatchChatView: View {
     /// The bot's face in the bottom bar's centre, and the down arrow that takes its place: as small as the corner
     /// buttons beside them.
     private var face: CGFloat { WatchCornerIcon.side }
+    /// The glass ring around the portrait in the bar.
+    private static let facePadding: CGFloat = 3
     /// How far from the end still counts as "at the end" (the bar's own room is the scroll view's safe area).
     private let endSlack: CGFloat = 24
 
@@ -1007,9 +1030,17 @@ private struct WatchChatView: View {
 
     @ViewBuilder private func messageView(_ message: WatchMessage) -> some View {
         if message.note {
-            Text(message.text).font(.caption2).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center)
-                .accessibilityIdentifier("watch.note")
+            // The watch's own line (not sent, not changed): a little brighter than the transcript's grey, with a mark.
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Image(systemName: "exclamationmark.circle").font(.system(size: 10)).accessibilityHidden(true)
+                Text(message.text).multilineTextAlignment(.leading)
+            }
+            .font(.caption2).foregroundStyle(.primary.opacity(0.8))
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("watch.note")
         } else if message.approval {
             switch store.local.approvalStyle {
             case .card: approvalCard(message)
@@ -1075,10 +1106,25 @@ private struct WatchChatView: View {
                 .barPart(.keyboard, stage).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
-        Button { botMenu = true } label: { WatchAvatarView(bot: bot, name: route.title, size: face) }
+        Button { botMenu = true } label: {
+            // The portrait sits inside a glass circle as big as the side buttons (Liquid Glass, like theirs). The flight
+            // lands on the portrait; the glass comes up after it, so nothing flies with a ring it hasn't earned yet.
+            ZStack {
+                Color.clear.frame(width: face, height: face)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .opacity(stage.holdsFace ? 0 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: stage.holdsFace)
+                    .accessibilityHidden(true)
+                WatchAvatarView(bot: bot, name: route.title, size: face - 2 * Self.facePadding)
+                    .barPart(.face, stage)
+                    .opacity(stage.holdsFace ? 0 : 1)
+                    .transaction(value: stage.holdsFace) { $0.animation = nil }
+            }
+            .frame(width: face, height: face)
+            .contentShape(Circle().inset(by: -6))
+        }
             .buttonStyle(.plain)
-            .barPart(.face, stage)
-            .opacity(stage.holdsFace ? 0 : barFade)
+            .opacity(barFade)
             .offset(y: barsOut && !reduceMotion ? 90 : 0)
             .allowsHitTesting(!barsOut)
             .accessibilityLabel("\(route.title) menu").accessibilityIdentifier("watch.chat.avatar")
@@ -1206,6 +1252,12 @@ private struct WatchSettingsView: View {
                 Toggle("Auto-Send After Silence", isOn: Binding(get: { store.local.autoSend }, set: store.setAutoSend))
                     .accessibilityHint("Off: a dictation is sent only with Send; X throws it away.")
                     .accessibilityIdentifier("watch.settings.autoSend")
+                // Only with two gateways to combine; off until the iPhone's switch is on (or this one is flipped).
+                if store.offersAllGateways {
+                    Toggle(WatchAllGateways.title, isOn: Binding(get: { store.isAllGateways }, set: store.setAllGateways))
+                        .accessibilityHint("On: the bots of all your gateways in one list, each with its gateway's name. \(store.allChoice.origin)")
+                        .accessibilityIdentifier("watch.settings.allGateways")
+                }
             }
             Section {
                 Picker("Dictation", selection: Binding(get: { store.dictation }, set: { store.chooseDictation($0) })) {

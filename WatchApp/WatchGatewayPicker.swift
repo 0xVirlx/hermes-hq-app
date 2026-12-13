@@ -84,10 +84,14 @@ private struct WatchGatewayList: View {
         NavigationStack {
             List(store.gatewayRows) { row in
                 Button {
-                    store.selectGateway(row.id)
+                    store.pickGatewayRow(row.id)
                     close()
                 } label: {
                     HStack(spacing: 4) {
+                        if row.id == WatchAllGateways.rowID {
+                            Image(systemName: "square.stack.3d.up").font(.system(size: 11)).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(row.name).font(.footnote).lineLimit(1)
                             if let note = row.note {

@@ -31,7 +31,8 @@ enum WatchDemoScreen: String, CaseIterable {
     case gateways
     /// The same, with the list closed after picking Studio: its bots.
     case gatewaySwitched
-
+    /// The same gateways with All Gateways Together on: one carousel, each bot with its gateway under its name.
+    case allGateways
     /// Atlas's chat is the rich-content sample (headings, lists, code, quote, link, tables, cards): `rich` shows the first
     /// message from its top, `richScrolled` its lower half, `richTable` the two-column table, `richWide` the five-column
     /// one as cards, `richCards` the alert, draft, product, flight and hotel cards, `richUnsupported` an "Open on iPhone" card.
@@ -51,7 +52,7 @@ enum WatchDemoScreen: String, CaseIterable {
         }
     }
 
-    var isGatewayDemo: Bool { self == .gateways || self == .gatewaySwitched }
+    var isGatewayDemo: Bool { [.gateways, .gatewaySwitched, .allGateways, .settings].contains(self) }
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var asksQuestion: Bool { self == .question }
@@ -91,7 +92,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .emptySSH: .sshOnly
         case .unreachable, .unreachableTailscale: .noAnswer(from: host)
         case .bots, .chat, .details, .thread, .working, .streaming, .approval, .question, .history, .historyCap, .settings, .botMenu,
-             .thinkingGauge, .gateways, .gatewaySwitched, .rich, .richScrolled, .richTable, .richWide, .richCards,
+             .thinkingGauge, .gateways, .gatewaySwitched, .allGateways, .rich, .richScrolled, .richTable, .richWide, .richCards,
              .richUnsupported: .bots
         }
     }

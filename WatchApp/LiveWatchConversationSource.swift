@@ -199,7 +199,9 @@ import Foundation
                 do {
                     try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id))
                 } catch {
-                    let words = (error as? WatchRelayError)?.message ?? WatchRelayError.phoneAway.message
+                    var words = (error as? WatchRelayError)?.message ?? WatchRelayError.phoneAway.message
+                    // The iPhone sends only to its own current gateway: say which one to switch to, by its name.
+                    if words == WatchRelayMessage.otherGateway { words = WatchRelayMessage.notSent(toGateway: self.account.label) }
                     if self.openConversation == conversation {
                         self.echoes.append(WatchMessage(id: "note-" + UUID().uuidString, isUser: false, text: words, note: true))
                         self.changed()

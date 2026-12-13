@@ -13,6 +13,7 @@ WatchConnectivity's application context, only while a paired watch has the app (
   it is reached through the iPhone's SSH tunnel;
 - which gateway is current (the watch starts on it and follows it when it changes);
 - the starred models (`models`) of every gateway, each gateway's own;
+- the iPhone's All Gateways Together switch and its group order (`allGateways`, `gatewayOrder`; the watch's own switch defaults to it);
 - the bots of **every** gateway, in Bots list order, without hidden bots: profile, name, the stored id of its Bot Chat,
   the unread dot, and `rosterKnown`. The current gateway sends its live Bots list. The others send the roster the Bots
   list last saved to disk for that gateway (`RosterDisk` files, read by `WatchParkedRoster`, laid out by the same
@@ -92,6 +93,34 @@ The pick is the watch's own and is kept in its defaults (`WatchGatewayChoice`) u
 changes; then the watch follows the iPhone. The last real change wins; the same handoff sent again is not a change, and
 a pick made before the iPhone ever named a current gateway survives its first word. A gateway the iPhone removed falls
 back to its current one. No saved roster: "No bots yet · Open this gateway once on your iPhone."
+
+### All Gateways Together (v4)
+
+The iPhone has the same mode (Settings › Gateways › Show All Gateways Together, and an "All Gateways" row at the top of
+its gateway menu, `AllGatewaysMode`): its Bots list then shows every Hermes gateway's bots in groups, in the order
+the person gave them (`GatewayGroupPrefs.order`, else the saved order; picking a gateway in the menu leaves the mode).
+The watch does the same with the rosters it already has:
+
+- The handoff carries the iPhone's switch (`allGateways`) and its group order (`gatewayOrder`, renamed from
+  `GatewayAccount.id` to `StoredAccount.key` by `WatchSync.handoff`; a gateway it doesn't name follows in saved order).
+  `WatchSync` sends again when either changes. An older iPhone sends neither: the mode stays off.
+- The watch's own switch is **All Gateways** in Settings (shown only with two gateways the watch can use; SSH ones don't
+  count). Its default is the iPhone's value, off if the iPhone never said. It follows the dictation rule
+  (`WatchAllGatewaysChoice`, in the watch's defaults): the watch's flip stays until the iPhone's switch changes again,
+  and the same value sent again with every handoff is not a change.
+- On: the carousel lists every usable gateway's bots, gateways in the iPhone's order, bots in each roster's order
+  (`WatchAllGateways.bots`). A bot's row id is `<gateway>␟<profile>` (two gateways can have an `atlas`); its chat id is
+  still the profile. The centred bot shows its gateway's name in 10 pt grey under its own. A gateway without a saved
+  roster adds nothing. The clock's row says "All"; the arrow and list stay, with **All Gateways** as the first row,
+  ticked in the mode and then no single gateway is. **Picking a gateway in the list ends the mode** (as on the iPhone);
+  picking All Gateways turns it on. The Settings switch does the same.
+- Opening a bot of another gateway makes that gateway the one the live source reads (`WatchStore.focus`, the same
+  switch as picking it in the list: running replies stop, chat memory is cleared) while the mode stays on. A gateway the
+  watch can't read from (signed out, SSH) doesn't blank the carousel: another one is read.
+- A send for a gateway that is not the iPhone's current one is still refused by the iPhone. The watch shows its
+  answer in a small glass note in the chat with the gateway's name: "Not sent. Switch to Studio on your iPhone first."
+  A model or thinking change says the same in the bot menu.
+- DEBUG: `-WatchDemoScreen allGateways` (and `settings`, which now runs on the three demo gateways so the switch shows).
 
 ## Screens
 

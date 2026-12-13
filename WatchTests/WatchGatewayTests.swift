@@ -144,7 +144,7 @@ private let three = handoff(gateway("a", "Demo", bots: ["otto", "ivy"]),
         #expect(store.appState == .bots)
         #expect(store.environmentName == "Studio")
         #expect(store.bots.map(\.id) == ["juno"])
-        #expect(store.gatewayRows.map(\.selected) == [false, true, false])
+        #expect(store.gatewayRows.map(\.selected) == [false, false, true, false])   // "All Gateways" is the first row
     }
 
     @Test func switchingLeavesNothingOfTheLastGateway() async {

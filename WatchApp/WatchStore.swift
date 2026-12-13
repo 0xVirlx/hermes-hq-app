@@ -28,10 +28,19 @@ import WatchKit
     private(set) var gatewayChoice: WatchGatewayChoice
     /// The watch's own switches (Settings): Inline Approvals, Inline Questions, Auto-Send After Silence.
     private(set) var local: WatchLocalSettings
+    /// All Gateways Together: the iPhone's switch until the person flips the watch's own (`WatchAllGatewaysChoice`).
+    private(set) var allChoice: WatchAllGatewaysChoice
+    /// Bots of the combined carousel that were opened here (`WatchAllGateways.id`), so their unread badge stays gone.
+    private var readInAll: Set<String> = []
+    /// The picture of a bot on a gateway for the combined carousel (the demo draws bundled ones).
+    private let faces: (WatchAccount, WatchRosterBot) -> WatchAvatar?
 
     init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots,
          defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil,
-         live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) }) {
+         live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) },
+         faces: @escaping (WatchAccount, WatchRosterBot) -> WatchAvatar? = {
+             WatchFaces.url(ifPresent: $1.profile, gateway: $0.id).map(WatchAvatar.remote)
+         }) {
         self.source = source
         self.appState = appState
         self.defaults = defaults
@@ -40,7 +49,12 @@ import WatchKit
         self.handoff = handoff
         self.local = WatchLocalSettings.load(defaults)
         self.live = live
-        if let handoff { gatewayChoice.phoneSent(current: handoff.active?.id) }
+        self.faces = faces
+        self.allChoice = WatchAllGatewaysChoice.load(defaults)
+        if let handoff {
+            gatewayChoice.phoneSent(current: handoff.active?.id)
+            allChoice.phoneSent(handoff.allGateways)
+        }
         watch(source)
     }
 
@@ -125,7 +139,40 @@ import WatchKit
             // The iPhone's current gateway changing is a real change: the watch follows it (docs/watch-live.md).
             gatewayChoice.phoneSent(current: handoff.active?.id)
             gatewayChoice.save(defaults)
+            allChoice.phoneSent(handoff.allGateways)
+            allChoice.save(defaults)
         }
+        useSelectedGateway()
+    }
+
+    // MARK: All Gateways Together
+
+    /// The mode is in effect: the switch is on and there are two gateways the watch can use to combine.
+    var isAllGateways: Bool { allChoice.effective && WatchAllGateways.isAvailable(handoff) }
+    /// The Settings switch and the list's first row exist only with two gateways.
+    var offersAllGateways: Bool { WatchAllGateways.isAvailable(handoff) }
+
+    /// The switch in Settings, or the list's "All Gateways" row.
+    func setAllGateways(_ on: Bool) {
+        guard on != allChoice.effective else { return }
+        allChoice.choose(on)
+        allChoice.save(defaults)
+        useSelectedGateway()
+    }
+
+    /// The combined carousel, in the iPhone's order of gateways.
+    private var allBots: [WatchBot] {
+        guard let handoff else { return [] }
+        return WatchAllGateways.bots(handoff, read: readInAll, avatar: faces)
+    }
+
+    /// A bot tapped in the combined carousel on another gateway than the one being read: that gateway's own source
+    /// takes over, as when it is picked in the list, but the mode stays on.
+    func focus(_ bot: WatchBot) {
+        guard isAllGateways, let id = WatchAllGateways.gatewayToOpen(bot, current: selectedGateway?.id),
+              let handoff, let account = handoff.accounts.first(where: { $0.id == id }), !account.overSSH else { return }
+        gatewayChoice.choose(id, in: handoff)
+        gatewayChoice.save(defaults)
         useSelectedGateway()
     }
 
@@ -137,14 +184,26 @@ import WatchKit
 
     var gatewayRows: [WatchGatewayRow] {
         guard let handoff else { return [] }
-        return WatchGateways.rows(handoff, selected: selectedGateway?.id)
+        return WatchGateways.rows(handoff, selected: selectedGateway?.id, allActive: offersAllGateways ? isAllGateways : nil)
+    }
+
+    /// A row of the gateway list: "All Gateways" turns the mode on; a gateway turns it off and is read from now on.
+    func pickGatewayRow(_ id: String) {
+        if id == WatchAllGateways.rowID { setAllGateways(true); return }
+        selectGateway(id)
     }
 
     /// Picked in the gateway list. The other gateway's own session reads it from now on, and nothing of the last one
     /// stays: running replies stop, chats and chat states are cleared, errors are the new gateway's.
     func selectGateway(_ id: String) {
-        guard let handoff, let account = handoff.accounts.first(where: { $0.id == id }), !account.overSSH,
-              account.id != selectedGateway?.id else { return }
+        guard let handoff, let account = handoff.accounts.first(where: { $0.id == id }), !account.overSSH else { return }
+        // A gateway picked in the list is that gateway alone: the combined list goes away (as on the iPhone).
+        let wasAll = isAllGateways
+        if allChoice.effective { allChoice.choose(false); allChoice.save(defaults) }
+        guard account.id != selectedGateway?.id else {
+            if wasAll { useSelectedGateway() }
+            return
+        }
         gatewayChoice.choose(id, in: handoff)
         gatewayChoice.save(defaults)
         useSelectedGateway()
@@ -152,6 +211,12 @@ import WatchKit
 
     private func useSelectedGateway() {
         retryPhase = .idle
+        // In the combined list the bots show whichever gateway is being read: one the watch can't read from doesn't
+        // blank the carousel while another has bots.
+        if isAllGateways, let handoff, let account = allReadable(handoff) {
+            replace(live(account), state: .bots)
+            return
+        }
         guard let handoff, let account = selectedGateway else {
             replace(NoGatewayWatchConversationSource(), state: .noGateway)
             return
@@ -169,6 +234,14 @@ import WatchKit
             return
         }
         replace(live(account), state: .bots)
+    }
+
+    /// The gateway read in the mode: the one picked or the iPhone's current one if the watch can use it, else the
+    /// first one in the combined list that it can.
+    private func allReadable(_ handoff: WatchHandoff) -> WatchAccount? {
+        func ok(_ account: WatchAccount) -> Bool { !account.overSSH && account.hasSession }
+        if let selected = selectedGateway, ok(selected) { return selected }
+        return WatchAllGateways.ordered(handoff).first(where: ok)
     }
 
     private func replace(_ next: any WatchConversationSource, state: WatchAppState) {
@@ -207,6 +280,7 @@ import WatchKit
 
     /// The gateway's name beside the clock; a notice screen has no source of its own, so the chosen gateway names it.
     var environmentName: String {
+        if isAllGateways { return WatchAllGateways.shortTitle }
         let name = source.environmentName
         return name.isEmpty ? selectedGateway?.label ?? "" : name
     }
@@ -237,9 +311,15 @@ import WatchKit
     }
     var bots: [WatchBot] {
         _ = revision
+        if isAllGateways { return allBots }
         return source.bots.sorted { $0.activity == $1.activity ? $0.id < $1.id : $0.activity > $1.activity }
     }
-    func bot(_ id: String) -> WatchBot? { _ = revision; return source.bots.first { $0.id == id } }
+    /// A bot of the gateway being read by its profile (a chat's route names it so), or of the combined list by its id.
+    func bot(_ id: String) -> WatchBot? {
+        _ = revision
+        if let found = source.bots.first(where: { $0.id == id }) { return found }
+        return isAllGateways ? allBots.first { $0.id == id } : nil
+    }
     func messages(in conversation: String) -> [WatchMessage] {
         _ = revision
         return source.messages(in: conversation)
@@ -249,7 +329,11 @@ import WatchKit
     func open(_ conversation: String) { source.open(conversation); revision += 1 }
     func close(_ conversation: String) { source.close(conversation); revision += 1 }
     func loadOlder(in conversation: String) { source.loadOlder(in: conversation) }
-    func markRead(_ bot: String) { source.markRead(bot); revision += 1 }
+    func markRead(_ bot: String) {
+        source.markRead(bot)
+        if let gateway = selectedGateway?.id { readInAll.insert(WatchAllGateways.id(gateway: gateway, profile: bot)) }
+        revision += 1
+    }
     func approve(_ choice: String, in conversation: String) {
         source.approve(choice, in: conversation)
         revision += 1
