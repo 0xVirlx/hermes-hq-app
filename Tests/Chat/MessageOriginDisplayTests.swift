@@ -106,4 +106,91 @@ struct MessageOriginDisplayTests {
     @Test func lostSendMatchesStoredRowWithSuffix() {
         #expect(Hydration.userDisplayKey("Demo request\n\n[Sent from HQ on iPhone]") == Hydration.userDisplayKey("Demo request"))
     }
+
+    // MARK: Attachments: Hermes appends its photo hints and attached context after the attribution line
+
+    private let photo = "/Users/me/.hermes/image_cache/upload_demo.jpg"
+    private let otherPhoto = "/Users/me/.hermes/image_cache/upload_demo2.png"
+    private let hint = "(Hermes HQ: the person is replying from the app.)"
+
+    /// The shapes Hermes stores (or its history reports) for a photo sent with `api_text`, and the words the bubble shows.
+    private var photoRows: [(stored: String, shown: String, photos: Int)] {
+        let q = AttachmentSender.defaultQuestion
+        return [
+            ("what is this?\n\n[Sent from HQ on iPhone]\n\n[Image attached at: \(photo)]", "what is this?", 1),
+            ("what is this?\n\n[Sent from HQ on iPhone]\n\n@image:\(photo)", "what is this?", 1),
+            ("what is this?\n\n[Sent from HQ on iPhone “Demo phone”]\n\n[Image attached at: \(photo)]\n[Image attached at: \(otherPhoto)]", "what is this?", 2),
+            ("what is this?\n\n[Sent from HQ on iPad]\n\n[Image attached at: \(photo)]\n\n\(hint)", "what is this?", 1),
+            ("\(q)\n\n[Sent from HQ on iPhone]\n\n[Image attached at: \(photo)]", q, 1),
+            ("\(q)\n\n[Sent from HQ on iPhone]\n\n@image:\(photo)\n\(hint)", q, 1),
+        ]
+    }
+
+    @Test func photoRowsHideTheAttributionAndKeepTheirPhotos() {
+        for row in photoRows {
+            let clean = Hydration.strippingTurnContext(row.stored)
+            #expect(!clean.contains("Sent from HQ"), "\(row.stored)")
+            let lifted = AttachmentHydration.liftText(clean)
+            #expect(lifted.text == row.shown, "\(row.stored)")
+            #expect(lifted.attachments.filter { $0.kind == .image }.count == row.photos, "\(row.stored)")
+            #expect(Hydration.userDisplayKey(row.stored) == Hydration.userDisplayKey(row.shown), "\(row.stored)")
+        }
+    }
+
+    @Test func storedNativePhotoTurnFoldsToTheSentBubble() {
+        let rows: [JSONValue] = photoRows.enumerated().map { index, row in
+            ["role": "user", "id": .number(Double(index + 1)), "timestamp": .number(Double(index + 1)),
+             "content": [["type": "text", "text": .string(row.stored)], ["type": "image_url", "image_url": ["url": .string(png)]]]]
+        }
+        let folded = Hydration.fold(rows, pageSeq: 1)
+        let users = folded.messages.filter { $0.role == .user }
+        #expect(users.count == photoRows.count)
+        for (message, row) in zip(users, photoRows) {
+            #expect(!message.plainText.contains("Sent from HQ"), "\(row.stored)")
+            #expect(message.plainText == row.shown, "\(row.stored)")
+            #expect(folded.meta[message.id]?.attachments.isEmpty == false, "\(row.stored)")
+        }
+        // The plain string form (a history page without content parts) reads the same.
+        let flat = Hydration.fold(photoRows.enumerated().map { index, row in
+            ["role": "user", "id": .number(Double(index + 1)), "timestamp": .number(Double(index + 1)), "content": .string(row.stored)]
+        }, pageSeq: 1).messages.filter { $0.role == .user }
+        #expect(flat.map(\.plainText) == photoRows.map(\.shown))
+    }
+
+    @Test func fileTurnHidesTheAttributionBeforeItsAttachedContext() {
+        let file = "/Users/me/demo/notes.txt"
+        let stored = "@file:\(file)\n\nSummarize this\n\n[Sent from HQ on iPhone]\n\n--- Attached Context ---\n\n"
+            + "📄 @file:\(file) (3 tokens)\n```\nhello there\n```"
+        let shown = Hydration.displayContent(role: "user", content: .string(stored))
+        #expect(!shown.contains("Sent from HQ"))
+        #expect(!shown.contains("hello there"))
+        let folded = Hydration.fold([["role": "user", "id": 1, "timestamp": 1, "content": .string(stored)]], pageSeq: 1)
+        let users = folded.messages.filter { $0.role == .user }
+        #expect(users.first?.plainText == "Summarize this")
+        #expect(users.first.flatMap { folded.meta[$0.id]?.attachments.map(\.kind) } == [.file])
+        #expect(Hydration.userDisplayKey(shown) == Hydration.userDisplayKey("@file:\(file)\n\nSummarize this"))
+        #expect(MessageOrigin.strippingSuffix("Summarize this\n\n[Sent from HQ on iPhone]\n\n[Image attached: https://example.com/demo.png]")
+                == "Summarize this\n\n[Image attached: https://example.com/demo.png]")
+        let warned = "Summarize this\n\n[Sent from HQ on Mac]\n\n--- Context Warnings ---\n- @file:missing.txt: not found"
+        #expect(Hydration.displayContent(role: "user", content: .string(warned)) == "Summarize this")
+    }
+
+    @Test func attributionInsideThePersonsOwnWordsStaysWithAttachmentsToo() {
+        for text in ["Demo\n\n[Sent from HQ on iPhone]\n\nmy own words",
+                     "Demo\n\n[Sent from HQ on iPhone]\n\n[Image attached at: \(photo)]\nand then I said this",
+                     "Demo\n\n[Sent from HQ on iPhone]\n(Hermes HQ: typed by me)\nmore",
+                     "Demo\n\n[Sent from HQ on iPhone]\n\n--- Attached Context --- inline words"] {
+            #expect(MessageOrigin.strippingSuffix(text) == text, "\(text)")
+        }
+    }
+
+    @Test func autoNoteStaysInFrontOfTheAttribution() throws {
+        let defaults = try #require(UserDefaults(suiteName: "origin-auto-\(UUID().uuidString)"))
+        let scope = ConversationGuidance(account: "demo", profile: "default", session: "demo-session", defaults: defaults)
+        let sent = try #require(MessageOrigin.apiText("Any news?", origin: MessageOrigin(kind: .iPhone), authority: true))
+        let model = try #require(scope.modelText(sent))
+        #expect(model.hasPrefix("[Hermes HQ Auto]"))
+        #expect(model.hasSuffix("\n\nAny news?\n\n[Sent from HQ on iPhone]"))
+        #expect(MessageOrigin.strippingSuffix(model).hasSuffix("\n\nAny news?"))
+    }
 }
