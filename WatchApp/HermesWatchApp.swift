@@ -433,6 +433,10 @@ private struct WatchRootView: View {
 
     private func openChat(_ bot: WatchBot) {
         guard entry == .list else { return }
+        WatchTrace.event("chat.open")
+        #if DEBUG
+        WatchPerfMonitor.begin("chat.open")
+        #endif
         // All Gateways Together: a bot of another gateway makes that gateway the one read, before the chat opens.
         store.focus(bot)
         openCarouselID = bot.id
@@ -465,6 +469,10 @@ private struct WatchRootView: View {
 
     private func closeChat() {
         guard entry == .open || entry == .entering else { return }
+        WatchTrace.event("chat.back")
+        #if DEBUG
+        WatchPerfMonitor.begin("chat.back")
+        #endif
         epoch += 1
         let mine = epoch
         launch = nil
@@ -513,6 +521,10 @@ private struct WatchRootView: View {
             }
             return false
         }
+        WatchTrace.event("chat.back")
+        #if DEBUG
+        WatchPerfMonitor.begin("chat.back.swipe")
+        #endif
         epoch += 1
         let mine = epoch
         launch = nil
@@ -539,6 +551,9 @@ private struct WatchRootView: View {
     // MARK: the carousel
 
     private func scrollPhaseChanged(_ phase: ScrollPhase) {
+        #if DEBUG
+        if phase != .idle { WatchPerfMonitor.beginIfNone("carousel") }
+        #endif
         settleTask?.cancel()
         store.carouselMoving(phase != .idle)
         switch phase {
@@ -707,7 +722,14 @@ private struct WatchRootView: View {
             })
             .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
             .onScrollPhaseChange { _, phase in scrollPhaseChanged(phase) }
+            #if DEBUG
+            .onChange(of: carousel.phase) { _, phase in WatchPerfMonitor.mark("carousel.phase \(phase.rawValue)") }
+            #endif
             .onAppear {
+                WatchTrace.event("carousel.appear")
+                #if DEBUG
+                WatchPerfMonitor.firstFrame("launch")
+                #endif
                 if carouselOrder.isEmpty { carouselOrder = store.bots.map(\.id) }
                 takeCrown()
                 if carousel.centered == nil { carousel.settle(on: carouselBots.first?.id ?? WatchCarousel.settingsID) }
