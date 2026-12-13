@@ -231,7 +231,7 @@ extension LiveChatSession: ChatVoiceMemos {
                        inlineItem: QueuedMessage? = nil) {
         beginSend(MemoText.optimistic(localPath: memo.path, words: memo.words, typed: typed), queued: queued, attachments: attachments,
                   memo: MemoSendContext(memo: memo, origin: origin, typed: typed, attachments: attachments, epoch: stopEpoch, accountId: account.id),
-                  origin: origin, retryItem: inlineItem)
+                  retryItem: inlineItem, origin: origin)
     }
 
     /// A memo of this Stop epoch is staging: the watchdog waits for its `prompt.submit` (spec §4.2 step 0).
