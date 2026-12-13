@@ -1,41 +1,32 @@
 import SwiftUI
 import WatchKit
 
-/// The gateway's name in the clock's row (top leading). With more than one gateway on the iPhone, a small grey arrow
-/// sits on the name's left and a tap on the name opens a compact list of the iPhone's gateways; with one, it is only the
-/// name. Small things on a small screen: footnote text, an arrow of eight points, two-line rows at most.
-private struct WatchGatewaySwitcher: ViewModifier {
-    let store: WatchStore
-    /// The bots list always names its gateway; a notice screen only when there is a list to open from it.
-    let namesAlways: Bool
-    /// False while a chat covers the list: the chat has its own bar and the name is not drawn twice.
-    let shown: Bool
-    /// The gateway list was closed (the bots list below takes the Digital Crown back).
-    let onDismiss: () -> Void
-    @State private var showing: Bool
-
-    init(store: WatchStore, namesAlways: Bool, shown: Bool, onDismiss: @escaping () -> Void) {
-        self.onDismiss = onDismiss
-        self.store = store
-        self.shown = shown
-        self.namesAlways = namesAlways
-        #if DEBUG
-        _showing = State(initialValue: WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) == .gateways)
-        #else
-        _showing = State(initialValue: false)
-        #endif
+/// The gateway's name; with more than one gateway on the iPhone, a small arrow sits on its left and a tap opens a
+/// compact list of the iPhone's gateways. Small things on a small screen: footnote text, an arrow of eight points,
+/// two-line rows at most. It owns the list's sheet.
+struct WatchGatewayButton: View {
+    enum Style {
+        /// In the clock's row (notice screens): small, dimmed, at most a quarter of the screen wide so the system keeps the time.
+        case clockRow
+        /// The bots list's own header: a little larger and brighter, as wide as the room it is given.
+        case header
     }
+    let store: WatchStore
+    var style: Style = .clockRow
+    /// The gateway list was closed (the bots list below takes the Digital Crown back).
+    var onDismiss: () -> Void = {}
+    @State private var showing = false
 
-    func body(content: Content) -> some View {
-        content
-            .toolbar {
-                if shown && (namesAlways || store.showsGatewaySwitcher) {
-                    ToolbarItem(placement: .topBarLeading) { label }
-                }
-            }
+    var body: some View {
+        label
             .sheet(isPresented: $showing, onDismiss: onDismiss) {
                 WatchGatewayList(store: store) { showing = false }
             }
+            #if DEBUG
+            .onAppear {
+                if WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) == .gateways { showing = true }
+            }
+            #endif
     }
 
     @ViewBuilder private var label: some View {
@@ -53,20 +44,41 @@ private struct WatchGatewaySwitcher: ViewModifier {
     private static var itemWidth: CGFloat { (WKInterfaceDevice.current().screenBounds.width * 0.25).rounded(.down) }
 
     private func name(arrow: Bool) -> some View {
-        // The clock sits between this and the gear; the system drops the time when this item is wider than it leaves
-        // (measured on the 40 mm: 42 pt shows it, 44 pt hides it, whatever the text), so the whole item, arrow
-        // included, stops at a quarter of the screen's width and the name is cut with an ellipsis.
-        HStack(spacing: 2) {
+        // In the clock's row the clock sits between this and the gear; the system drops the time when this item is wider
+        // than it leaves (measured on the 40 mm: 42 pt shows it, 44 pt hides it, whatever the text), so the whole item,
+        // arrow included, stops at a quarter of the screen's width and the name is cut with an ellipsis.
+        let header = style == .header
+        return HStack(spacing: 3) {
             if arrow {
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 7, weight: .semibold))
-                    .foregroundStyle(.gray).accessibilityHidden(true)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: header ? 8 : 7, weight: .semibold))
+                    .foregroundStyle(header ? Color.white.opacity(0.75) : .gray).accessibilityHidden(true)
                     .accessibilityIdentifier("watch.gateway.arrow")
             }
-            Text(store.environmentName).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.6))
+            Text(store.environmentName)
+                .font(.system(size: header ? 14 : 12, weight: header ? .semibold : .regular))
+                .foregroundStyle(Color.white.opacity(header ? 0.95 : 0.6))
                 .lineLimit(1).truncationMode(.tail)
         }
-        .frame(maxWidth: Self.itemWidth, alignment: .leading)
-        .offset(y: -10)
+        .frame(maxWidth: header ? nil : Self.itemWidth, alignment: header ? .trailing : .leading)
+        .offset(y: header ? 0 : -10)
+    }
+}
+
+/// The gateway's name in the clock's row (top leading), for the screens that have no bots list.
+private struct WatchGatewaySwitcher: ViewModifier {
+    let store: WatchStore
+    /// A notice screen names its gateway only when there is a list to open from it.
+    let namesAlways: Bool
+    let shown: Bool
+    let onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if shown && (namesAlways || store.showsGatewaySwitcher) {
+                    ToolbarItem(placement: .topBarLeading) { WatchGatewayButton(store: store, onDismiss: onDismiss) }
+                }
+            }
     }
 }
 

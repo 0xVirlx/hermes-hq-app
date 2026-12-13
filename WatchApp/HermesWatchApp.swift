@@ -115,7 +115,6 @@ private struct WatchCarouselRow: View {
     let viewportMid: CGFloat
     let resting: Bool
     let isCentered: Bool
-    let showsName: Bool
     let reduceMotion: Bool
     /// The resting portrait's diameter, how far it sits from the row's middle, and the room for the name under it.
     let settledDiameter: CGFloat
@@ -136,7 +135,7 @@ private struct WatchCarouselRow: View {
             .frame(maxWidth: .infinity)
             .frame(height: pitch)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("carousel")).midY } action: { onMidY($0) }
-            .overlay { portrait.offset(y: big ? settledOffset : 0) }
+            .overlay { portrait.offset(y: big ? settledOffset : -(4 + nameHeight) / 2) }
             // Farther from the middle: smaller and dimmer. While the list moves every portrait is a little smaller;
             // at rest the neighbours are gone and the middle one is big. Reduce Motion keeps the sizes and fades.
             .visualEffect { content, proxy in
@@ -181,7 +180,6 @@ private struct WatchCarouselRow: View {
             }
             .frame(height: nameHeight, alignment: .top)
             .offset(y: diameter / 2 + 4 + nameHeight / 2)
-            .opacity(showsName ? 1 : 0)
             .accessibilityHidden(true)
         }
     }
@@ -458,6 +456,27 @@ private struct WatchRootView: View {
         }
     }
 
+    // MARK: header
+
+    /// Gateway name and, under it, the gear: one trailing item. With no leading item the system puts its clock at the top left.
+    private var headerContent: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            WatchGatewayButton(store: store, style: .header) { takeCrown() }
+            Button { path.append(.settings) } label: {
+                Image(systemName: "gearshape.fill").font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 26, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
+        }
+    }
+
+    @ToolbarContentBuilder private var listToolbar: some ToolbarContent {
+        if entry == .list { ToolbarItem(placement: .topBarTrailing) { headerContent } }
+    }
+
     private var carouselList: some View {
         GeometryReader { proxy in
             let mid = proxy.size.height / 2
@@ -468,7 +487,6 @@ private struct WatchRootView: View {
                             bot: bot, size: portraitSize, pitch: pitch, viewportMid: mid,
                             resting: carousel.phase == .settled,
                             isCentered: carousel.centered == bot.id,
-                            showsName: carousel.phase == .settled && carousel.centered == bot.id,
                             reduceMotion: reduceMotion,
                             settledDiameter: settledPortrait.diameter,
                             settledOffset: settledPortrait.centerY - mid,
@@ -496,6 +514,8 @@ private struct WatchRootView: View {
             }
             .scrollPosition($carouselPosition)
             .focused($carouselFocused)
+            // The big portrait reaches under the clock's row: no fade where the list meets it.
+            .scrollEdgeEffectHidden(true, for: .top)
             .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
             .scrollTargetBehavior(.viewAligned)
             .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
@@ -537,24 +557,7 @@ private struct WatchRootView: View {
                 }
             }
             .task(id: entry) { await place() }
-            // The environment (account or gateway) sits on the clock's row, on the left.
-            .toolbar {
-                if entry == .list {
-                    // Settings: a small gear at the top right, next to the clock. The gateway's name (and, with
-                    // several gateways, the arrow that opens their list) is the top left (`watchGatewaySwitcher`).
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { path.append(.settings) } label: {
-                            Image(systemName: "gearshape.fill").font(.system(size: 13))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 30, height: 30)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Settings").accessibilityIdentifier("watch.settings")
-                    }
-                }
-            }
-            .watchGatewaySwitcher(store, shown: entry == .list) { takeCrown() }
+            .toolbar { listToolbar }
             .navigationDestination(for: WatchRoute.self) { route in
                 if route == .settings {
                     WatchSettingsView(store: store)
