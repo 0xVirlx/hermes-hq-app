@@ -46,6 +46,18 @@ It is sent again, a second after things go quiet, whenever the sign-in's Keychai
 changes (`shareRosterChanged`, `shareLeaving`). Each bot's face follows as a 120 px PNG (`transferFile`, metadata
 `face` = profile) when its head or photo changes. Nothing secret is logged.
 
+**Faces that didn't arrive (v7).** The iPhone's record of sent faces (`WatchFaceLedger`, in memory) marks a face sent only
+when `session(_:didFinish:error:)` reports its transfer without an error (metadata: `gateway`, `face`/`gatewayFace`,
+`faceKey`); while it is on its way it isn't queued again, after an error it is due at the next sync. Before, it was marked
+when queued, so a transfer that failed, was cancelled by a watch app update or was removed on the watch was never sent
+again in that process. The watch asks for what it lacks: 20 s after a handoff (and after activation), then every 60 s
+while something is still missing (five rounds), it lists the bots whose roster entry has a `faceKey` and whose file isn't in
+`WatchFaces` (every gateway the iPhone can send for, parked ones too, not SSH ones; at most 30; at most one ask a minute)
+and sends `{watchFaceRequest: [{gateway, profile, faceKey}]}` (`sendMessage`, `transferUserInfo` when the iPhone isn't
+reachable). The iPhone forgets those entries and sends the files again (`WatchSync.watchLacks`). An older watch never asks
+and works as before; an older iPhone ignores the message. `WatchFaces.prune` keeps the folder of every gateway the handoff
+names, so a parked gateway's faces (All Gateways) stay.
+
 The watch stores the handoff in its own Keychain item (`WatchVault`, service `ai.hermes.hqnative.watch.handoff`,
 `kSecAttrAccessibleAfterFirstUnlock`) and the faces in its Application Support folder.
 

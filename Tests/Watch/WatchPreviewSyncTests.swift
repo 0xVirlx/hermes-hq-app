@@ -55,3 +55,16 @@ struct WatchPreviewSyncTests {
         #expect(fitted.accounts[0].bots.count == 40)
     }
 }
+
+@Suite("Watch asks the iPhone for faces") @MainActor struct WatchFaceResendTests {
+    @Test func aRequestMakesTheIPhoneSendThoseFacesAgain() {
+        let sync = WatchSync.shared
+        let ask = [WatchFaceRequest(gateway: "parked-\(UUID().uuidString)", profile: "otto", faceKey: "k")]
+        let key = WatchFaceLedger.key(gateway: ask[0].gateway, profile: "otto")
+        #expect(sync.faces.isDue(key, faceKey: "k"))
+        sync.watchLacks(ask)                                            // nothing recorded: still due
+        #expect(sync.faces.isDue(key, faceKey: "k"))
+        let message = WatchFaceRequest.message(ask)
+        #expect(message.flatMap(WatchFaceRequest.items(in:)) == ask)    // what the watch sends is what the iPhone reads
+    }
+}
