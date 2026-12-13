@@ -205,3 +205,43 @@ import Testing
         #expect(slidOut.diameter > shown.diameter)   // the v7 bug: the portrait grew into the room of the slid-out bar
     }
 }
+
+@Suite("Watch swipe back follows the finger") struct WatchBackSwipeDragTests {
+    @Test func aHorizontalDragMovesTheChatRightAndPastAThirdItGoes() {
+        var drag = WatchBackSwipe.Drag()
+        drag.moved(width: 10, height: 30)                 // vertical: the transcript's
+        #expect(drag.phase == .idle && drag.offset == 0 && !drag.revealsList)
+        drag.moved(width: 50, height: 6)
+        #expect(drag.phase == .tracking && drag.offset == 50 && drag.revealsList)
+        drag.moved(width: -20, height: 6)                  // back past its place: stays at the edge
+        #expect(drag.offset == 0 && drag.phase == .tracking)
+        drag.moved(width: 90, height: 40)                  // once following, any direction of the finger is followed
+        #expect(drag.offset == 90)
+        let goes = drag.ended(width: 90, predictedWidth: 95, screenWidth: 205)
+        #expect(goes && drag.phase == .finishing && drag.offset == 205)
+        drag.settled()
+        #expect(drag.phase == .idle && drag.offset == 0)
+    }
+
+    @Test func shortOfTheThresholdItSlidesBack() {
+        var drag = WatchBackSwipe.Drag()
+        drag.moved(width: 45, height: 0)
+        let goes = drag.ended(width: 60, predictedWidth: 100, screenWidth: 205)
+        #expect(!goes && drag.phase == .returning && drag.offset == 0 && drag.revealsList)
+        drag.settled()
+        #expect(!drag.revealsList)
+    }
+
+    @Test func aFlickGoesEvenShortOfTheThreshold() {
+        var drag = WatchBackSwipe.Drag()
+        drag.moved(width: 45, height: 0)
+        let goes = drag.ended(width: 50, predictedWidth: 160, screenWidth: 205)   // heading past two thirds
+        #expect(goes && drag.phase == .finishing)
+    }
+
+    @Test func aDragThatNeverFollowedDoesNothing() {
+        var drag = WatchBackSwipe.Drag()
+        let goes = drag.ended(width: 120, predictedWidth: 200, screenWidth: 205)
+        #expect(!goes && drag.phase == .idle)
+    }
+}

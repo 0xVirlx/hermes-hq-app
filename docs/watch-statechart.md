@@ -242,7 +242,19 @@ The presentation enum prevents independent booleans from showing competing sheet
 - Pending approval has no automatic exit in the demo; all user choice exits remain available. A production source must supply expiry and cross-client resolution events.
 ## Swipe right = Back (`WatchBackSwipe`)
 
-A chat opened from the bots list is the stack's root content with its own flight, so the system's swipe-back has nothing to pop. `WatchChatView` has a simultaneous `DragGesture(minimumDistance: 24)`: when it ends with `WatchBackSwipe.isBack(width:height:)` (width > 40 pt and more than twice the height, to the right) and no sheet is up, it runs `goBack()`, the Back button's own path (a `.click` haptic, dictation cancelled, the portrait flies out). It needs no start at the edge. A thread is pushed by the system and keeps the system's swipe-back (`stage.back == nil`).
+A chat opened from the bots list is the stack's root content with its own flight, so the system's swipe-back has nothing to pop. `WatchChatView` has a simultaneous `DragGesture(minimumDistance: 24, coordinateSpace: .global)` (screen coordinates: the chat moves with the finger, so its own space would chase it). It needs no start at the edge and no sheet may be up. A thread is pushed by the system and keeps the system's swipe-back (`stage.back == nil`).
+
+v8: the chat follows the finger to the right (`WatchBackSwipe.Drag`, owned by `WatchRootView`, `swipeMoved` / `swipeEnded`); before, the swipe ran the Back button's flight and the chat left upward. The Back button keeps the flight.
+
+| Phase → event → phase | Code | Effect / guard |
+| --- | --- | --- |
+| `idle` → drag clearly to the right (`isBack`: > 40 pt, more than twice the height) → `tracking` | `moved(width:height:)` | The chat (on black, its toolbar Back with it: `stage.swipeOffset`) is drawn `offset` points right; the bots list shows behind it, settled on this bot (big portrait, name; the carousel's keyboard and microphone only where the chat has uncovered them, a mask). Vertical drags stay the transcript's |
+| `tracking` → finger moves → `tracking` | `moved` | Follows the finger, never left of its place |
+| `tracking` → lift past ⅓ of the screen width, or a flick heading past ⅔ → `finishing` | `ended(width:predictedWidth:screenWidth:)` | `.click`, dictation cancelled; the order is reconciled and the carousel set on the bot (as Back does); the chat slides out to the right (spring 0.28 s), then `entry = .list` with no flight: the portrait is already in its place (`swipe-back-49.mp4`) |
+| `tracking` → lift short of it → `returning` → `idle` | `ended`, `settled()` | The chat slides back into place (`swipe-cancel-49.mp4`) |
+| Reduce Motion | `WatchChatView` gesture | No following: a swipe past `isBack` runs `goBack()`, Back's fade |
+
+The bar's frames are not recorded while the chat is moved sideways (they would carry the offset, and the carousel places its buttons from them).
 
 ## Digital Crown owner (`WatchCrownKeeper`)
 

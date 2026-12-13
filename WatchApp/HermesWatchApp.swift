@@ -63,6 +63,12 @@ private struct WatchChatStage {
     var landing: (WatchBarPart, CGRect) -> Void = { _, _ in }
     /// Back to the bots list. Nil in a thread: the system's Back pops it.
     var back: (() -> Void)?
+    /// The swipe to the right (`WatchBackSwipe.Drag`): the finger moved, and it lifted (the root answers whether the
+    /// chat goes). Nil in a thread.
+    var swipeMoved: ((CGSize) -> Void)?
+    /// How far the swipe has moved the chat right (the toolbar's Back follows it on its own).
+    var swipeOffset: CGFloat = 0
+    var swipeEnded: ((CGSize, CGSize) -> Bool)?
     /// What the bots list's keyboard or microphone asked for, once the chat has come in.
     var launch: WatchChatLaunch?
     var consumeLaunch: () -> Void = {}
@@ -223,6 +229,8 @@ private struct WatchRootView: View {
     @FocusState private var carouselFocused: Bool
     /// The carousel's (or the list's) scroll view identity: a new one gets the crown back after a chat (`WatchCrownKeeper`).
     @State private var crownKeeper = WatchCrownKeeper()
+    /// The chat following a swipe to the right, the bots list showing behind it (`WatchBackSwipe.Drag`).
+    @State private var backDrag = WatchBackSwipe.Drag()
     @State private var tracker = CarouselTracker()
     /// Where the centred portrait rests, on screen: where a flight starts and ends.
     @State private var restRect: CGRect = .zero
@@ -349,10 +357,10 @@ private struct WatchRootView: View {
                         .accessibilityHidden(true)
                 }
                 // Bots view List has no buttons; at the Settings item they stay out (waiting at the first bot's place).
-                if entry != .open, store.local.botsView == .carousel,
+                if entry != .open || backDrag.revealsList, store.local.botsView == .carousel,
                    let bot = centeredBot ?? openRoute.flatMap({ store.bot($0.bot) }) ?? carouselBots.first {
                     ForEach([WatchBarPart.keyboard, .microphone], id: \.self) { part in
-                        let rect = entry.isPlaced ? barFrame(part) : carouselFrame(part)
+                        let rect = entry.isPlaced && !backDrag.revealsList ? barFrame(part) : carouselFrame(part)
                         // Settings is pushed over the list: the carousel's buttons are not drawn above it.
                         let away = entry == .list && (!carousel.showsSideButtons || !path.isEmpty)
                         sideButton(part, bot: bot)
@@ -361,6 +369,11 @@ private struct WatchRootView: View {
                             .offset(x: away ? (part == .keyboard ? -170 : 170) : 0)
                             .opacity(reduceMotion && away ? 0 : 1)
                             .allowsHitTesting(entry == .list && carousel.showsSideButtons && path.isEmpty)
+                            // While a swipe slides the chat away, only the part the chat has uncovered (left of it).
+                            .mask(alignment: .leading) {
+                                Rectangle().frame(width: backDrag.revealsList ? max(0, backDrag.offset - origin.x) : proxy.size.width)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                     }
                 }
             }
@@ -448,6 +461,51 @@ private struct WatchRootView: View {
                 if mine == epoch { entry = entry.settled(); openRoute = nil }
             }
         }
+    }
+
+    /// A swipe in the chat moved: the chat follows it once it is clearly to the right (`WatchBackSwipe.Drag`).
+    private func swipeMoved(_ translation: CGSize) {
+        guard entry == .open else { return }
+        let starts = backDrag.phase == .idle
+        backDrag.moved(width: Double(translation.width), height: Double(translation.height))
+        // The carousel behind is uncovered as it will be: settled on this bot (big portrait, its name, the buttons).
+        if starts, backDrag.phase == .tracking, let id = openCarouselID ?? openRoute?.bot {
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) { carousel.settle(on: id) }
+        }
+    }
+
+    /// The finger lifted: past the threshold the chat slides out to the right and the list is left settled on the bot
+    /// (no flight: the portrait is already in its place behind the chat); short of it the chat slides back.
+    private func swipeEnded(_ translation: CGSize, _ predicted: CGSize) -> Bool {
+        guard entry == .open, backDrag.phase == .tracking else { return false }
+        let width = Double(WatchScreen.bounds.width)
+        var next = backDrag
+        let goes = next.ended(width: Double(translation.width), predictedWidth: Double(predicted.width), screenWidth: width)
+        let slide = Animation.spring(duration: 0.28, bounce: 0)
+        guard goes else {
+            withAnimation(slide, completionCriteria: .logicallyComplete) { backDrag = next } completion: {
+                if backDrag.phase == .returning { backDrag.settled() }
+            }
+            return false
+        }
+        epoch += 1
+        let mine = epoch
+        launch = nil
+        store.willReturnToList()
+        if let id = openCarouselID ?? openRoute?.bot {
+            carousel.settle(on: id)
+            carouselPosition.scrollTo(id: id, anchor: .center)
+            listPosition.scrollTo(id: id, anchor: .center)
+        }
+        withAnimation(slide, completionCriteria: .logicallyComplete) { backDrag = next } completion: {
+            guard mine == epoch else { return }
+            entry = .list
+            openRoute = nil
+            backDrag.settled()
+        }
+        return true
     }
 
     #if DEBUG
@@ -570,7 +628,7 @@ private struct WatchRootView: View {
                             settledDiameter: settledPortrait.diameter,
                             settledOffset: settledPortrait.centerY - mid,
                             nameHeight: nameHeight,
-                            portraitHidden: entry.showsChat && (openCarouselID ?? openRoute?.bot) == bot.id,
+                            portraitHidden: entry.showsChat && !backDrag.revealsList && (openCarouselID ?? openRoute?.bot) == bot.id,
                             onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
                             onPortraitFrame: { frame in
                                 tracker.frames[bot.id] = frame
@@ -658,7 +716,7 @@ private struct WatchRootView: View {
             .coordinateSpace(name: "carousel")
         }
         .ignoresSafeArea()
-        .opacity(entry.isPlaced ? 0 : 1)
+        .opacity(entry.isPlaced && !backDrag.revealsList ? 0 : 1)
         .allowsHitTesting(entry == .list)
         .accessibilityHidden(entry != .list)
     }
@@ -668,13 +726,13 @@ private struct WatchRootView: View {
             ZStack {
                 if store.local.botsView == .list {
                     WatchBotsListView(
-                        bots: carouselBots, hiddenID: entry.showsChat ? (openCarouselID ?? openRoute?.bot) : nil,
+                        bots: carouselBots, hiddenID: entry.showsChat && !backDrag.revealsList ? (openCarouselID ?? openRoute?.bot) : nil,
                         focus: $carouselFocused, identity: crownKeeper.identity, position: $listPosition,
                         open: { bot in if entry == .list { openChat(bot) } },
                         settings: { if entry == .list { path.append(.settings) } },
                         moving: { store.carouselMoving($0) }
                     )
-                    .opacity(entry.isPlaced ? 0 : 1)
+                    .opacity(entry.isPlaced && !backDrag.revealsList ? 0 : 1)
                     .allowsHitTesting(entry == .list)
                     .accessibilityHidden(entry != .list)
                     .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
@@ -687,11 +745,18 @@ private struct WatchRootView: View {
                         placed: entry.isPlaced,
                         covered: !path.isEmpty,
                         holdsFace: entry.isFlying,
-                        landing: { barFrames[$0] = $1; if $0 == .face { lastFace = $1 } },
+                        // Not while a swipe moves the chat sideways: the frames would carry its offset.
+                        landing: { if !backDrag.revealsList { barFrames[$0] = $1; if $0 == .face { lastFace = $1 } } },
                         back: closeChat,
+                        swipeMoved: swipeMoved,
+                        swipeOffset: backDrag.offset,
+                        swipeEnded: swipeEnded,
                         launch: entry == .open ? launch : nil,
                         consumeLaunch: { launch = nil }
                     ))
+                    // A swipe to the right: the chat, on black, follows the finger off to the right over the list.
+                    .background { if backDrag.revealsList { Color.black.ignoresSafeArea() } }
+                    .offset(x: backDrag.offset)
                     .transition(.opacity)
                 }
             }
@@ -913,7 +978,8 @@ private struct WatchChatView: View {
                             Button { goBack() } label: { corner("chevron.left") }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Back").accessibilityIdentifier("watch.back")
-                                .offset(x: stage.placed ? 0 : -80, y: backOut && !reduceMotion ? -90 : 0)
+                                // A toolbar item does not move with the chat's offset: it follows a swipe itself.
+                                .offset(x: (stage.placed ? 0 : -80) + stage.swipeOffset, y: backOut && !reduceMotion ? -90 : 0)
                                 .opacity(backOut && reduceMotion ? 0 : 1)
                                 .allowsHitTesting(!backOut)
                         }
@@ -923,11 +989,22 @@ private struct WatchChatView: View {
         // A clearly horizontal swipe to the right, anywhere in a chat opened from the list, is Back. (The chat is the
         // stack's root content with its own flight, so the system's swipe-back has nothing to pop; a thread, which is
         // pushed, keeps the system's.) Vertical scrolling and taps never reach it: see `WatchBackSwipe`.
-        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
-            guard stage.back != nil, presentation == .none,
-                  WatchBackSwipe.isBack(width: drag.translation.width, height: drag.translation.height) else { return }
-            goBack()
-        })
+        // In screen coordinates: the chat itself moves with the finger, so its own space would chase it.
+        .simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .onChanged { drag in
+                guard stage.back != nil, presentation == .none, !reduceMotion else { return }
+                stage.swipeMoved?(drag.translation)
+            }
+            .onEnded { drag in
+                guard stage.back != nil, presentation == .none else { return }
+                if reduceMotion {
+                    // Reduce Motion: the Back button's fade, no following.
+                    if WatchBackSwipe.isBack(width: drag.translation.width, height: drag.translation.height) { goBack() }
+                } else if stage.swipeEnded?(drag.translation, drag.predictedEndTranslation) == true {
+                    WKInterfaceDevice.current().play(.click)
+                    dictation.cancel()
+                }
+            })
         // No navigation title: a bot's name can be long and the bar keeps only Back. The name stays for VoiceOver
         // (the portrait in the bar and the header line below).
         // The bar: keyboard, the bot's face and microphone in one row at the bottom edge, close together and centred,
