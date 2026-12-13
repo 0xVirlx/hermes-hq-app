@@ -20,7 +20,7 @@ struct WatchGatewayButton: View {
     var body: some View {
         label
             .sheet(isPresented: $showing, onDismiss: onDismiss) {
-                WatchGatewayList(store: store) { showing = false }
+                WatchGatewayList(store: store) { showing = false }.crownSheet()
             }
             #if DEBUG
             .onAppear {

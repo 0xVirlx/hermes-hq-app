@@ -242,3 +242,35 @@ The presentation enum prevents independent booleans from showing competing sheet
 ## Swipe right = Back (`WatchBackSwipe`)
 
 A chat opened from the bots list is the stack's root content with its own flight, so the system's swipe-back has nothing to pop. `WatchChatView` has a simultaneous `DragGesture(minimumDistance: 24)`: when it ends with `WatchBackSwipe.isBack(width:height:)` (width > 40 pt and more than twice the height, to the right) and no sheet is up, it runs `goBack()`, the Back button's own path (a `.click` haptic, dictation cancelled, the portrait flies out). It needs no start at the edge. A thread is pushed by the system and keeps the system's swipe-back (`stage.back == nil`).
+
+## Digital Crown owner (`WatchCrownKeeper`)
+
+The crown turns the scroll view of the screen in front: the carousel or the list (`WatchCarousel.ownsCrown`), a chat or
+a thread (`WatchCrownKeeper.chatOwns`: placed, nothing pushed over it, no sheet up). On watchOS a scroll view gets the
+crown as the screen's default focus, when it appears or when a sheet over it closes. Once something else has taken it,
+asking for it back does nothing (v8, measured in the 49 mm simulator with real crown events from SimulatorKit's
+`IndigoHIDMessageForDigitalCrownEvent`): the chat opened over the carousel took it, and after Back `carouselFocused = true`
+(the v5 fix) left it `false` and the crown turned nothing; `resetFocus` with `.prefersDefaultFocus`, a short `.disabled`
+or `.scrollDisabled` did not move it either, and `.focusable()` on the scroll view took the focus but the crown then
+scrolled nothing. What works is a new scroll view: `WatchCrownKeeper.identity` is the scroll view's `.id`, and a new
+value makes a new one, which gets the default focus (from the thief, or from nobody), at the same place (the carousel
+and list by their `ScrollPosition`, the chat by its last offset).
+
+| From | Event | Guard | To | Code |
+| --- | --- | --- | --- | --- |
+| holds the crown | something else takes it (`@FocusState` false) | — | lost | `focusChanged(false)` |
+| lost | Back from a chat lands (`ownsCrown` turns true) | `held` | new carousel / list now, again after 0.35 s if still lost | `WatchRootView.takeCrown` → `renewIfLost` |
+| lost (chat) | 0.45 s after the loss, 0.15 s after a tap on a message, 0.45 s after the chat is in front again | `chatOwns` (no sheet: `WatchCrownSheets.open == 0`, no own presentation, no bot menu, no thread over it) | new transcript at the same offset | `WatchChatView.keepCrown` |
+| lost | a sheet is up | sheets > 0 | lost (the sheet holds the crown and gives it back as it closes) | — |
+| new scroll view still without the crown | any check | `renewed` | no second try (no loop) until it holds the crown again | `renewIfLost` |
+
+Evidence (DEBUG `-WatchFocusLog`: a `FOCUS` line with every owner's state at each change; `-WatchBackDemo`: opens the
+centred bot's chat, goes Back and writes the state a second later; `-WatchFocusThief`: a tap on a message puts a tiny
+scroll view under the transcript, which takes the crown the way the chat takes it from the carousel;
+`-WatchCrownKeeperOff`: the keeper does nothing). Same build, 49 mm: Back with the keeper off → `carouselFocused=false`,
+holder none, the crown leaves the carousel on Atlas; keeper on → `carousel renewed`, `carousel focused` 22 ms later, the
+crown moves to Nova. Tap on a message with the thief and the keeper off → holder `thief`, the crown leaves the message
+where it was; keeper on → `chat renewed` 156 ms after the loss, `chat focused`, the message stays at its place and the
+crown scrolls it. A table sheet: no renewal while it is up, the chat holds the crown again as it closes. The real
+watch's thief under a tap on a plain message was not reproduced in the simulator (there the tap keeps the crown); the
+keeper takes the crown back whatever took it, while the chat is in front.

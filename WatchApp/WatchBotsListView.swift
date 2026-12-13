@@ -31,6 +31,8 @@ struct WatchBotsListView: View {
     /// The bot whose chat is open or opening: its tile's portrait stays out while the chat shows.
     let hiddenID: String?
     var focus: FocusState<Bool>.Binding
+    /// The scroll view's identity: a new one gets the crown back after a chat (`WatchCrownKeeper`).
+    var identity = 0
     @Binding var position: ScrollPosition
     let open: (WatchBot) -> Void
     let settings: () -> Void
@@ -65,6 +67,7 @@ struct WatchBotsListView: View {
             .scrollTargetLayout()
         }
         .scrollPosition($position)
+        .id(identity)
         .focused(focus)
         .contentMargins(.horizontal, 2, for: .scrollContent)
         .onScrollPhaseChange { _, phase in moving(phase != .idle) }

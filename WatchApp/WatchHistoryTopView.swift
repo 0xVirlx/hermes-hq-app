@@ -16,7 +16,7 @@ struct WatchHistoryTopView: View {
         content
             .frame(maxWidth: .infinity)
             .sheet(isPresented: Binding(get: { phoneTarget != nil }, set: { if !$0 { phoneTarget = nil } })) {
-                WatchOnPhoneSheet(web: false)
+                WatchOnPhoneSheet(web: false).crownSheet()
             }
             .userActivity(WatchOpenTarget.activityType, isActive: phoneTarget != nil) { activity in
                 guard let target = phoneTarget else { return }
