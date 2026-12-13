@@ -7,6 +7,7 @@ import WatchKit
     var body: some Scene {
         WindowGroup {
             WatchRootView(store: store)
+                .modifier(WatchDebugTextSize())
                 // The app's dark appearance accent (ThemeTrait), without importing UIKit.
                 .tint(Color(red: 107 / 255, green: 176 / 255, blue: 1))
         }
@@ -250,12 +251,27 @@ private struct WatchRootView: View {
     }
     private var pitch: CGFloat { portraitSize + (store.isAllGateways ? 36 : 26) }
     /// Room under the portrait for the bot's name (and, in All Gateways Together, its gateway's).
-    private var nameHeight: CGFloat { store.isAllGateways ? 30 : 18 }
+    /// The name is a footnote line, so it grows with the text size (and the gateway's small line under it does not).
+    @ScaledMetric(relativeTo: .footnote) private var nameLine: CGFloat = 18
+    private var nameHeight: CGFloat { (nameLine + (store.isAllGateways ? 12 : 0)).rounded(.up) }
+    /// Where the header ends on the screen, as the system laid it out on this very watch (a real one has a different
+    /// bar from the simulator): the bottom of the gateway's line where the toolbar put it, less the raise the line is
+    /// drawn with (an offset is not part of the frame that is measured).
+    @State private var headerMaxY: CGFloat = 0
+    private var headerBottom: CGFloat { headerMaxY > 0 ? headerMaxY - WatchGatewayButton.headerRaise : 0 }
     /// The resting portrait: big, above the bar's button row, the same on every screen size.
     private var settledPortrait: (diameter: CGFloat, centerY: CGFloat) {
         let screen = WatchScreen.bounds
         let p = WatchCarousel.settledPortrait(screenWidth: Double(screen.width), screenHeight: Double(screen.height),
-                                              buttonRowTop: Double(barFrame(.face).midY - side / 2), nameHeight: Double(nameHeight))
+                                              headerBottom: Double(headerBottom), buttonRowTop: Double(barFrame(.face).midY - side / 2), nameHeight: Double(nameHeight))
+        return (CGFloat(p.diameter), CGFloat(p.centerY))
+    }
+    /// The Settings element at rest: centred between the header and the screen's bottom (no button row under it).
+    private var settledSettings: (diameter: CGFloat, centerY: CGFloat) {
+        let screen = WatchScreen.bounds
+        let p = WatchCarousel.settledSettings(screenWidth: Double(screen.width), screenHeight: Double(screen.height),
+                                              headerBottom: Double(headerBottom), bottomInset: Double(WatchBarMetrics.bottomInset),
+                                              nameHeight: Double(nameHeight))
         return (CGFloat(p.diameter), CGFloat(p.centerY))
     }
     private var settledRect: CGRect {
@@ -475,6 +491,7 @@ private struct WatchRootView: View {
     /// the list's last tile, not a button up here.
     private var headerContent: some View {
         WatchGatewayButton(store: store, style: .header) { takeCrown() }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerMaxY = $0 }
     }
 
     @ToolbarContentBuilder private var listToolbar: some ToolbarContent {
@@ -521,8 +538,8 @@ private struct WatchRootView: View {
                         resting: carousel.phase == .settled,
                         isCentered: carousel.centeredIsSettings,
                         reduceMotion: reduceMotion,
-                        settledDiameter: settledPortrait.diameter,
-                        settledOffset: settledPortrait.centerY - mid,
+                        settledDiameter: settledSettings.diameter,
+                        settledOffset: settledSettings.centerY - mid,
                         nameHeight: nameHeight,
                         portraitHidden: false,
                         onMidY: { tracker.midYs[WatchCarousel.settingsID] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
@@ -1438,5 +1455,23 @@ struct WatchWaveform: View {
             .animation(.linear(duration: 0.1), value: levels)
         }
         .accessibilityIdentifier("watch.dictation.wave")
+    }
+}
+
+/// DEBUG `-WatchTextSize xxxLarge|accessibility3`: the simulator's watchOS cannot change the system text size
+/// (`simctl ui content_size` is not supported), so a launch argument sets the same environment value.
+private struct WatchDebugTextSize: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-WatchTextSize"), i + 1 < args.count {
+            switch args[i + 1] {
+            case "xxxLarge": return AnyView(content.dynamicTypeSize(.xxxLarge))
+            case "accessibility3": return AnyView(content.dynamicTypeSize(.accessibility3))
+            default: break
+            }
+        }
+        #endif
+        return AnyView(content)
     }
 }

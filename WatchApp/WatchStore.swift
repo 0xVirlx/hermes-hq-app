@@ -302,6 +302,11 @@ import WatchKit
 
     /// The gateway's name beside the clock; a notice screen has no source of its own, so the chosen gateway names it.
     var environmentName: String {
+        #if DEBUG
+        // -WatchGatewayName <text>: a long name for the header's ellipsis and overlap checks.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-WatchGatewayName"), i + 1 < args.count { return args[i + 1] }
+        #endif
         if isAllGateways { return WatchAllGateways.shortTitle }
         let name = source.environmentName
         return name.isEmpty ? selectedGateway?.label ?? "" : name

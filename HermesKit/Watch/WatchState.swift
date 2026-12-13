@@ -356,14 +356,32 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
         min(limit, screenWidth - 2 * (button + 8 + 2))
     }
 
+    /// The minimum clear space between the resting portrait and the header above it or the name below it.
+    static let settledGap: Double = 4
+
     /// The resting portrait, grown on purpose until no neighbour is left on screen: its diameter and where its centre
-    /// sits (screen points from the top). It stands between the clock's row and the button row of the chat's bar, with
-    /// the bot's name (`nameHeight`) and a 4 pt gap above the buttons, and is never wider than the screen less 16 pt.
-    static func settledPortrait(screenWidth: Double, screenHeight: Double, buttonRowTop: Double, nameHeight: Double)
-        -> (diameter: Double, centerY: Double) {
-        let top = (screenHeight * 0.14).rounded()
-        let room = buttonRowTop - 4 - nameHeight - 4 - top
+    /// sits (screen points from the top). It is the biggest circle that fits between the header's real bottom edge
+    /// (`headerBottom`: the lowest of the gateway's name and the navigation bar's bottom, measured on the screen; 0
+    /// while unmeasured, then 14 % of the height stands in) and the button row of the chat's bar (`buttonRowTop`),
+    /// with the bot's name (`nameHeight`, as tall as its text size makes it) and `settledGap` above and below, and
+    /// never wider than the screen less 16 pt. It never reaches under the header.
+    static func settledPortrait(screenWidth: Double, screenHeight: Double, headerBottom: Double, buttonRowTop: Double,
+                                nameHeight: Double) -> (diameter: Double, centerY: Double) {
+        let top = (headerBottom > 0 ? headerBottom : screenHeight * 0.14).rounded(.up) + settledGap
+        let room = buttonRowTop - settledGap - nameHeight - settledGap - top
         let diameter = max(0, min(screenWidth - 16, room)).rounded(.down)
         return (diameter, top + diameter / 2)
+    }
+
+    /// The Settings element at rest has no button row under it, so the icon and its caption are centred in all the room
+    /// between the header (`headerBottom` plus `settledGap`) and the display's bottom edge (`bottomInset` kept free):
+    /// as large as that room allows (at most the screen less 16 pt), the block of icon, 4 pt and caption in the middle.
+    static func settledSettings(screenWidth: Double, screenHeight: Double, headerBottom: Double, bottomInset: Double,
+                                nameHeight: Double) -> (diameter: Double, centerY: Double) {
+        let top = (headerBottom > 0 ? headerBottom : screenHeight * 0.14).rounded(.up) + settledGap
+        let available = screenHeight - bottomInset - top
+        let diameter = max(0, min(screenWidth - 16, available - settledGap - nameHeight)).rounded(.down)
+        let block = diameter + settledGap + nameHeight
+        return (diameter, top + (available - block) / 2 + diameter / 2)
     }
 }
