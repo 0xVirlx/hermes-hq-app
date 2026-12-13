@@ -204,83 +204,156 @@ nonisolated struct TeammateWaitsSummary: Sendable, Equatable {
     }
 }
 
-/// Persisted dismissed delivery IDs (keyed by delivery ID with its dismissed state and timestamp so trimming keeps
-/// the newest 256). Dismissing a `queued` / `claimed` / `working` row hides it immediately while still allowing the
-/// delivery to resurface if it later transitions to `waiting_on_you` or `failed`.
-@MainActor final class TeammateWaitsStore {
-    static let shared = TeammateWaitsStore()
-    private static let legacyKey = "hermes.teammate-waits.dismissed"
-    private static let stateKey = "hermes.teammate-waits.dismissed.v2"
-
-    private struct Record {
+/// A bounded, per-delivery register: unrelated dismissals are joined, not replaced by a whole-key timestamp.
+nonisolated enum TeammateDismissals {
+    static let prefix = "hermes.teammate-waits.dismissed.v2|"
+    struct Record: Equatable {
         var state: String
         var at: Double
     }
 
+    static func decode(_ raw: Any?) -> [String: Record] {
+        guard let raw = raw as? [String: [String: Any]] else { return [:] }
+        var records: [String: Record] = [:]
+        for (id, entry) in raw where !id.isEmpty {
+            guard let state = entry["state"] as? String, BotDeliveryState(rawValue: state) != nil,
+                  let at = entry["at"] as? Double, at.isFinite else { continue }
+            records[id] = Record(state: state, at: at)
+        }
+        return trimmed(records)
+    }
+
+    static func trimmed(_ records: [String: Record]) -> [String: Record] {
+        Dictionary(uniqueKeysWithValues: records.sorted {
+            $0.value.at == $1.value.at ? $0.key < $1.key : $0.value.at > $1.value.at
+        }.prefix(256).map { ($0.key, $0.value) })
+    }
+
+    static func encode(_ records: [String: Record]) -> [String: [String: Any]] {
+        records.mapValues { ["state": $0.state, "at": $0.at] }
+    }
+
+    static func joined(_ lhs: [String: Record], _ rhs: [String: Record]) -> [String: Record] {
+        trimmed(lhs.merging(rhs) { a, b in
+            // Stable ties make both devices converge even when dismissals share a timestamp.
+            if a.at == b.at { return a.state < b.state ? b : a }
+            return a.at > b.at ? a : b
+        })
+    }
+}
+
+/// Dismissals belong to a gateway, not a bot or this device. A different receipt state still resurfaces.
+@MainActor final class TeammateWaitsStore {
+    static let didChange = Notification.Name("TeammateWaitsStore.didChange")
+    static let refreshRequested = Notification.Name("TeammateWaitsStore.refreshRequested")
+
+    static func requestRefresh(accountId: String) {
+        NotificationCenter.default.post(name: refreshRequested, object: nil, userInfo: ["accountId": accountId])
+    }
+    private static var stores: [String: TeammateWaitsStore] = [:]
+    static func of(accountId: String) -> TeammateWaitsStore {
+        if let store = stores[accountId] { return store }
+        let store = TeammateWaitsStore(accountId: accountId)
+        stores[accountId] = store
+        return store
+    }
+
+    private static let legacyKey = "hermes.teammate-waits.dismissed"
+    private static let stateKey = "hermes.teammate-waits.dismissed.v2"
+    let accountId: String
     private let defaults: UserDefaults
-    private var records: [String: Record]
+    private let storageKey: String
+    private var records: [String: TeammateDismissals.Record] = [:]
+    private var legacy: [String: TeammateDismissals.Record] = [:]
+    private var observer: NSObjectProtocol?
     var dismissed: Set<String> { Set(records.keys) }
 
-    init(defaults: UserDefaults = .standard) {
+    init(accountId: String = "", defaults: UserDefaults = .standard) {
+        self.accountId = accountId
         self.defaults = defaults
-        var loaded: [String: Record] = [:]
-        if let raw = defaults.dictionary(forKey: Self.stateKey) as? [String: [String: Any]] {
-            for (id, entry) in raw where !id.isEmpty {
-                if let state = entry["state"] as? String, !state.isEmpty {
-                    let at = (entry["at"] as? Double) ?? 0
-                    loaded[id] = Record(state: state, at: at)
-                }
-            }
-        }
-        // Migrate legacy failure-only dismissals cleanly so previously dismissed failures stay hidden.
+        storageKey = accountId.isEmpty ? Self.stateKey : TeammateDismissals.prefix + accountId
+        records = TeammateDismissals.decode(defaults.object(forKey: storageKey))
+        legacy = TeammateDismissals.decode(defaults.object(forKey: Self.stateKey))
         if let dict = defaults.dictionary(forKey: Self.legacyKey) as? [String: Double] {
-            for (id, at) in dict where !id.isEmpty && loaded[id] == nil {
-                loaded[id] = Record(state: BotDeliveryState.failed.rawValue, at: at)
+            for (id, at) in dict where !id.isEmpty && at.isFinite && legacy[id] == nil {
+                legacy[id] = .init(state: BotDeliveryState.failed.rawValue, at: at)
             }
-        } else if let legacy = defaults.stringArray(forKey: Self.legacyKey) {
+        } else if let ids = defaults.stringArray(forKey: Self.legacyKey) {
             let now = Date().timeIntervalSince1970
-            for (idx, id) in legacy.enumerated() where !id.isEmpty && loaded[id] == nil {
-                loaded[id] = Record(state: BotDeliveryState.failed.rawValue, at: now - Double(legacy.count - idx))
+            for (index, id) in ids.enumerated() where !id.isEmpty && legacy[id] == nil {
+                legacy[id] = .init(state: BotDeliveryState.failed.rawValue, at: now - Double(ids.count - index))
             }
         }
-        self.records = loaded
+        if accountId.isEmpty { records = TeammateDismissals.joined(records, legacy) }
+        observer = NotificationCenter.default.addObserver(forName: SettingsSync.didApply, object: defaults, queue: .main) { [weak self] note in
+            let keys = note.userInfo?["keys"] as? [String] ?? []
+            MainActor.assumeIsolated {
+                guard let self, keys.contains(self.storageKey) else { return }
+                self.reloadStored()
+            }
+        }
+    }
+
+    isolated deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func reloadStored() {
+        let next = TeammateDismissals.decode(defaults.object(forKey: storageKey))
+        guard next != records else { return }
+        records = next
+        changed()
+    }
+
+    private func changed(local: Bool = false) {
+        NotificationCenter.default.post(name: Self.didChange, object: self,
+                                        userInfo: ["accountId": accountId, "local": local])
     }
 
     func dismiss(_ deliveryId: String, state: BotDeliveryState = .failed, now: Double = Date().timeIntervalSince1970) {
-        guard !deliveryId.isEmpty else { return }
-        if records[deliveryId]?.state == state.rawValue { return }
-        records[deliveryId] = Record(state: state.rawValue, at: now)
+        guard !deliveryId.isEmpty, now.isFinite, records[deliveryId]?.state != state.rawValue else { return }
+        records[deliveryId] = .init(state: state.rawValue, at: max(now, (records[deliveryId]?.at ?? 0).nextUp))
         trimAndSave()
     }
 
     func dismissAll(_ rows: [BotDeliveryRow], now: Double = Date().timeIntervalSince1970) {
+        guard now.isFinite else { return }
         var changed = false
-        for row in rows where !row.deliveryId.isEmpty {
-            if records[row.deliveryId]?.state != row.state.rawValue {
-                records[row.deliveryId] = Record(state: row.state.rawValue, at: now)
+        for row in rows where !row.deliveryId.isEmpty && records[row.deliveryId]?.state != row.state.rawValue {
+            records[row.deliveryId] = .init(state: row.state.rawValue, at: max(now, (records[row.deliveryId]?.at ?? 0).nextUp))
+            changed = true
+        }
+        if changed { trimAndSave() }
+    }
+
+    func migrateLegacy(_ rows: [BotDeliveryRow]) {
+        // Old keys had no account. Migrate only IDs actually returned by this gateway, never the entire global map.
+        var changed = false
+        for row in rows where records[row.deliveryId] == nil {
+            if let old = legacy[row.deliveryId] {
+                records[row.deliveryId] = old
                 changed = true
             }
         }
-        if changed { trimAndSave() }
+        if changed {
+            let next = TeammateDismissals.trimmed(records)
+            if TeammateDismissals.decode(defaults.object(forKey: storageKey)) != next { trimAndSave() }
+            else { records = next }
+        }
     }
 
     func isDismissed(_ row: BotDeliveryRow) -> Bool {
         records[row.deliveryId]?.state == row.state.rawValue
     }
 
-    /// Filters out stale (>24 h without a receipt write) and user-dismissed rows.
-    /// A row dismissed while `queued` / `claimed` / `working` still resurfaces if its state later changes.
     func visible(_ rows: [BotDeliveryRow], now: Double = Date().timeIntervalSince1970) -> [BotDeliveryRow] {
         rows.filter { !$0.isStale(now: now) && !isDismissed($0) }
     }
 
     private func trimAndSave() {
-        if records.count > 256 {
-            let newest = records.sorted { $0.value.at > $1.value.at }.prefix(256)
-            records = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
-        }
-        let encoded = records.mapValues { ["state": $0.state, "at": $0.at] as [String: Any] }
-        defaults.set(encoded, forKey: Self.stateKey)
+        records = TeammateDismissals.trimmed(records)
+        defaults.set(TeammateDismissals.encode(records), forKey: storageKey)
+        changed(local: true)
     }
 }
 

@@ -9,8 +9,9 @@
 //
 //     {"v": 1, "at": <ms, rises with every write>, "by": "<device>", "data": <the document>}
 //
-// - Pull: every roster that arrives carries `ui_meta`. A document whose `at` is past the one this device last took is
-//   adopted, unless this device has a change of its own waiting (then the write below settles it).
+// - Pull: every roster that arrives carries `ui_meta`; foreground and teammate-shelf appearances also request a
+//   fresh lightweight roster (appearances share a ten-second throttle). A document whose `at` is past the one this
+//   device last took is adopted, unless this device has a change of its own waiting (then the write below settles it).
 // - Push: 600 ms after a change, read the roster, take in what another device wrote since (`.rebase`: the document
 //   merges as it knows how), write with compare-and-swap where the gateway has it, and try again on a conflict.
 // - A device that never synced a document and has one of its own merges the two (`.firstContact`: pins are joined,
@@ -82,6 +83,11 @@ extension GatewaySynced {
     private var prepared: [String: JSONValue] = [:]
     private var debounce: Task<Void, Never>?
     private var flushing = false
+    private var pullTask: Task<Void, Never>?
+    private var pullDelay: Task<Void, Never>?
+    private var lastPull: ContinuousClock.Instant?
+    var pullGap: Duration = .seconds(10)
+    var pullClock: () -> ContinuousClock.Instant = { .now }
     private var failures = 0
     /// [main-e2e] The gateway answered that it can't take the write: nothing is tried again (not even on going to the
     /// background) until the next change.
@@ -204,6 +210,10 @@ extension GatewaySynced {
     func shutdown() {
         resolveEdits()
         closed = true
+        pullTask?.cancel()
+        pullTask = nil
+        pullDelay?.cancel()
+        pullDelay = nil
         debounce?.cancel()
         debounce = nil
         flushKnownAsync()
@@ -287,9 +297,51 @@ extension GatewaySynced {
 
     // MARK: Pull
 
+    /// A one-shot fresh read on foreground / shelf appearance, independent of the full roster's slow cadence.
+    /// Repeated chat appearances share a ten-second budget; foreground bypasses that age check, not single-flight.
+    func pullSoon(force: Bool = false) {
+        guard !closed, pullTask == nil else { return }
+        let instant = pullClock()
+        if !force, let lastPull, instant - lastPull < pullGap {
+            // One trailing check for this appearance, not a repeating poll. A quick reopen must not stay stale.
+            if pullDelay == nil {
+                let wait = pullGap - (instant - lastPull)
+                pullDelay = Task { [weak self] in
+                    do { try await Task.sleep(for: wait) } catch { return }
+                    guard let self, !Task.isCancelled else { return }
+                    self.pullDelay = nil
+                    self.pullSoon()
+                }
+            }
+            return
+        }
+        pullDelay?.cancel()
+        pullDelay = nil
+        lastPull = instant
+        pullTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.pullTask = nil }
+            do {
+                let result = try await self.client.call("profiles.list", ["include_sessions": false], timeout: self.readTimeout)
+                guard !self.closed, !Task.isCancelled,
+                      let raw = (result["profiles"]?.array ?? []).first(where: { $0["name"]?.string == "default" })
+                        ?? (result["profiles"]?.array ?? []).first(where: { $0["is_default"]?.bool == true }),
+                      let row = RosterProfile(json: raw) else { return }
+                self.pulled(row)
+            } catch {
+                // No retry timer: reconnect/roster/next appearance supplies the next opportunity.
+            }
+        }
+    }
+
     /// A fresh roster is in: adopt what another device wrote, then send what waits here.
     func pulled() {
-        guard !closed, let row = defaultRow() else { return }
+        guard let row = defaultRow() else { return }
+        pulled(row)
+    }
+
+    private func pulled(_ row: RosterProfile) {
+        guard !closed else { return }
         resolveEdits()
         for (name, document) in documents {
             let raw = row.uiMeta[Self.keyPrefix + name]

@@ -68,6 +68,20 @@ import UIKit
         // Flush ModelPrefs mutations into SettingsSync immediately (no 300 ms window lost on quick app backgrounding).
         let accountId = account.id
         observers = [
+            NotificationCenter.default.addObserver(forName: TeammateWaitsStore.didChange, object: nil, queue: .main) { [weak self] note in
+                guard note.userInfo?["accountId"] as? String == accountId,
+                      note.userInfo?["local"] as? Bool == true else { return }
+                MainActor.assumeIsolated {
+                    self?.settings.first(where: { $0.syncName == "settings" })?.checkNow()
+                    // Dismiss is an explicit cross-device action, not an ordinary debounced preference edit.
+                    let sync = self?.sync
+                    Task { await sync?.flushNow() }
+                }
+            },
+            NotificationCenter.default.addObserver(forName: TeammateWaitsStore.refreshRequested, object: nil, queue: .main) { [weak self] note in
+                guard note.userInfo?["accountId"] as? String == accountId else { return }
+                MainActor.assumeIsolated { self?.pullSettings(force: false) }
+            },
             NotificationCenter.default.addObserver(forName: ModelPrefs.didChange, object: nil, queue: .main) { [weak self] note in
                 if let changed = note.userInfo?["accountId"] as? String, changed != accountId { return }
                 MainActor.assumeIsolated {
@@ -128,9 +142,15 @@ import UIKit
         UiPreferencesSync.forget(accountId: accountId)
     }
 
-    /// App returned to foreground: check for changes made in Hermes Desktop / Webapp while away.
+    /// App returned to foreground: check other HQ devices' documents as well as Desktop / Webapp preferences.
     func appDidBecomeActive() {
+        pullSettings(force: true)
         uiPrefs?.pullSoon(force: true)
+    }
+
+    private func pullSettings(force: Bool) {
+        for document in settings { document.checkNow() }
+        sync?.pullSoon(force: force)
     }
 
     /// A roster arrived (or a bot changed): what another device wrote comes in, what waits here goes out.

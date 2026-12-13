@@ -22,6 +22,10 @@ import UIKit
     private var installed = false
     private var attached = false
     private var settingsObserver: NSObjectProtocol?
+    private var teammatesObserver: NSObjectProtocol?
+    private var teammateStore: TeammateWaitsStore {
+        TeammateWaitsStore.of(accountId: (chat?.session as? LiveChatSession)?.account.id ?? "")
+    }
     /// The shelf's height is changing: the transcript's rows on screen stay where they are (§7.3).
     private(set) var shelfChanging = false
 
@@ -160,6 +164,10 @@ import UIKit
             NotificationCenter.default.removeObserver(settingsObserver)
             self.settingsObserver = nil
         }
+        if let teammatesObserver {
+            NotificationCenter.default.removeObserver(teammatesObserver)
+            self.teammatesObserver = nil
+        }
         ActivityClock.shared.unsubscribe(self)
         backgroundPoll?.cancel()        // [background]
         backgroundPoll = nil
@@ -255,6 +263,14 @@ import UIKit
         settingsObserver = NotificationCenter.default.addObserver(forName: ToolCallSettings.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.settingsChanged() }
         }
+        teammatesObserver = NotificationCenter.default.addObserver(forName: TeammateWaitsStore.didChange, object: nil, queue: .main) { [weak self] note in
+            let accountId = note.userInfo?["accountId"] as? String
+            MainActor.assumeIsolated {
+                guard let self, accountId == self.teammateStore.accountId else { return }
+                self.collapseShelfIfTeammatesCleared()
+                self.updateShelf(animated: true)
+            }
+        }
         provider?.onActivityChange = { [weak self] in self?.activityChanged() }
         updateShelf(animated: false)
         updateStatusTap()
@@ -273,6 +289,7 @@ import UIKit
         if on { updateShelf(animated: false) } else { ActivityClock.shared.unsubscribe(self) }
         if on { pollBackground() } else { backgroundPoll?.cancel(); backgroundPoll = nil }   // [background]
         if on {
+            if !lastVisibleTeammates.isEmpty { TeammateWaitsStore.requestRefresh(accountId: teammateStore.accountId) }
             pollTeammates(immediate: true)
         } else {
             teammatesAwaitingReady = false
@@ -322,19 +339,19 @@ import UIKit
     private var teammatesPollToken: UUID?
 
     private func dismissTeammate(_ id: String, state: BotDeliveryState) {
-        TeammateWaitsStore.shared.dismiss(id, state: state)
+        teammateStore.dismiss(id, state: state)
         collapseShelfIfTeammatesCleared()
         updateShelf(animated: true)
     }
 
     private func dismissAllTeammates(_ rows: [BotDeliveryRow]) {
-        TeammateWaitsStore.shared.dismissAll(rows)
+        teammateStore.dismissAll(rows)
         collapseShelfIfTeammatesCleared()
         updateShelf(animated: true)
     }
 
     private func collapseShelfIfTeammatesCleared() {
-        let remaining = TeammateWaitsStore.shared.visible(teammateWaits, now: Date().timeIntervalSince1970)
+        let remaining = teammateStore.visible(teammateWaits, now: Date().timeIntervalSince1970)
         guard remaining.isEmpty else { return }
         openPieces.remove(.teammates)
         if shelf.visiblePieces.allSatisfy({ $0.kind == .teammates }) {
@@ -391,6 +408,14 @@ import UIKit
         root.botsViewController.open(resolved)
     }
 
+    /// Share the existing delivery poll's wakeup, even when its rows have not changed. The sync hub retains the
+    /// per-account ten-second throttle and single-flight; empty/dismissed shelves and hidden chats do not ask.
+    func refreshTeammateSettingsForDeliveryPoll() {
+        guard attached, !AppVisibility.shared.isOccludedOrAway,
+              !teammateStore.visible(teammateWaits, now: Date().timeIntervalSince1970).isEmpty else { return }
+        TeammateWaitsStore.requestRefresh(accountId: teammateStore.accountId)
+    }
+
     /// Polls `bot_delivery.list` every 5 s while a Bot Chat is visible; stops permanently for this screen if the gateway
     /// responds `-32601` (older Hermes). When `immediate` is true (e.g. returning from a teammate's chat or finishing
     /// reconnect), restarts a sleeping poll so changes clear right away instead of waiting up to 5 s.
@@ -423,6 +448,7 @@ import UIKit
                     continue
                 }
                 self?.teammatesAwaitingReady = false
+                self?.refreshTeammateSettingsForDeliveryPoll()
                 do {
                     let result = try await TeammateWaitsAPI.list(client: live.client, profile: profile)
                     guard !Task.isCancelled, let self, self.teammatesPollToken == token else { break }
@@ -438,10 +464,10 @@ import UIKit
                         self.teammatesPollToken = nil
                         return
                     case .rows(let rows):
-                        let visible = TeammateWaitsStore.shared.visible(rows, now: Date().timeIntervalSince1970)
+                        self.teammateStore.migrateLegacy(rows)
+                        let visible = self.teammateStore.visible(rows, now: Date().timeIntervalSince1970)
                         if rows != self.teammateWaits || visible != self.lastVisibleTeammates {
                             self.teammateWaits = rows
-                            self.lastVisibleTeammates = visible
                             self.updateShelf(animated: true)
                         }
                     }
@@ -1159,7 +1185,10 @@ import UIKit
         }
         let previousShown = idle && a.liveTodos == nil && !a.retainedTodos.isEmpty
             && !Self.hiddenPieces.contains(hideKey(a.retainedTodos))
-        let visibleTeammates = TeammateWaitsStore.shared.visible(teammateWaits, now: now)
+        let visibleTeammates = teammateStore.visible(teammateWaits, now: now)
+        if attached, lastVisibleTeammates.isEmpty, !visibleTeammates.isEmpty {
+            TeammateWaitsStore.requestRefresh(accountId: teammateStore.accountId)
+        }
         lastVisibleTeammates = visibleTeammates
         let teammateSummary = TeammateWaitsSummary(visibleTeammates)
         var present: Set<ShelfPieceKind> = []

@@ -41,7 +41,7 @@ nonisolated enum SyncedSettingKeys {
     /// the same gateway even when the two were signed in with different addresses.
     static let accountPrefixes: [String] = [
         "hq.favorite-commands|", "hermes.desktop.favorite-models|", "hermes.desktop.model-presets|", "dispatch.chat.recentModels|",
-        "hq.models.folded-providers|",
+        "hq.models.folded-providers|", TeammateDismissals.prefix,
         "pages.kanbanTab.override.", "hqn.defaultProjectFolder.", "pages.filesRoot.", "hqn.botMessageColour.",
         "hq.tileModels.",   // [tile-models] Settings › Tile Model, each tile's own model, and the pins the app applied
     ]
@@ -62,6 +62,7 @@ nonisolated enum SyncedSettingKeys {
     static func synced(_ key: String, accountId: String, library: Bool) -> String? {
         if library { return self.library.contains(key) ? key : nil }
         if settings.contains(key) { return key }
+        if key.hasPrefix(TeammateDismissals.prefix), key != TeammateDismissals.prefix + accountId { return nil }
         guard !accountId.isEmpty, accountPrefixes.contains(where: { key.hasPrefix($0) }), key.contains(accountId) else { return nil }
         if hasCredentialWord(key) { return nil }
         let synced = key.replacingOccurrences(of: accountId, with: accountToken)
@@ -120,6 +121,7 @@ nonisolated enum SyncedDefaultsValue {
 
 /// One of the two settings documents.
 @MainActor final class SettingsSync: GatewaySynced {
+    static let didApply = Notification.Name("SettingsSync.didApply")
     let syncName: String
     private let library: Bool
     private let accountId: String
@@ -267,11 +269,21 @@ nonisolated enum SyncedDefaultsValue {
             let remoteAt = entry["at"]?.double ?? 0
             let remoteVal = entry["v"] ?? .null
             let localAt = stamps[key] ?? 0
-            let localVal = values[key] ?? .null
+            let localVal = key == TeammateDismissals.prefix + SyncedSettingKeys.accountToken
+                ? defaults.object(forKey: localKey).flatMap(SyncedDefaultsValue.encode) ?? .null
+                : values[key] ?? .null
             let baseVal = baseMap[key]?["v"] ?? .null
 
             let chosen: (val: JSONValue, stamp: Double)?
-            if let collection = Self.collectionKind(for: key) {
+            if key == TeammateDismissals.prefix + SyncedSettingKeys.accountToken {
+                // Always join registers, including ordinary pulls: a whole-key LWW would lose offline dismissals.
+                let local = TeammateDismissals.decode(defaults.object(forKey: localKey))
+                let remote = TeammateDismissals.decode(SyncedDefaultsValue.decode(remoteVal))
+                let joined = TeammateDismissals.joined(local, remote)
+                let encoded = SyncedDefaultsValue.encode(TeammateDismissals.encode(joined)) ?? .null
+                let stamp = encoded == remoteVal ? max(localAt, remoteAt) : max(now(), localAt + 1, remoteAt + 1)
+                chosen = (encoded, stamp)
+            } else if let collection = Self.collectionKind(for: key) {
                 chosen = mergeCollection(
                     kind: collection,
                     merge: merge,
@@ -305,6 +317,7 @@ nonisolated enum SyncedDefaultsValue {
         defaults.set(stamps, forKey: stampsKey)
         if !written.isEmpty {
             AppLog.note("sync", "\(syncName): \(written.count) taken from another device: \(written.sorted().prefix(12).joined(separator: ", "))")
+            NotificationCenter.default.post(name: Self.didApply, object: defaults, userInfo: ["keys": written])
             onAdopted?(written)
         }
     }
