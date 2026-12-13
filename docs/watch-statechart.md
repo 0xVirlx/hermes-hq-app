@@ -20,7 +20,7 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 
 | Region | Enum state | Screenshot | Exit / terminal status |
 | --- | --- | --- | --- |
-| Application | `WatchAppState.bots` | `bots.png` (environment name "Demo" top-left, in the clock's row) | Navigation or relaunch; not terminal |
+| Application | `WatchAppState.bots` | `bots.png` (environment name "Demo" and the gear top-left, the system clock top-right) | Navigation or relaunch; not terminal |
 | Application | `.noGateway` | `empty.png` (49 mm), `empty-40.png` (40 mm) | Full screen, not a sheet: `iphone` symbol, "Add a gateway on iPhone", one sentence; no buttons, no title, fits without scrolling. A plain launch starts here unless the watch's Keychain holds a handoff; leaves by itself when the iPhone hands a gateway over (`WatchStore.take(_:)`, docs/watch-live.md) |
 | Application | `.sshOnly` | `empty-ssh.png`, `empty-ssh-40.png` | Same screen, sentence "This gateway connects through SSH on your iPhone, so it can't be used on Apple Watch."; the iPhone's current gateway uses SSH. Leaves when a handoff with a usable current gateway arrives |
 | Application | `.signInExpired` | — (unit-tested: `WatchStoreHandoffTests`) | Same notice layout, `iphone`, "Sign-in expired", "Open Hermes HQ on your iPhone to refresh."; no button. Entered when the current gateway has no cookie and no token, Hermes refused the session (401/403 with Hermes's JSON), or the Nous access token expired. Leaves when the iPhone sends a renewed handoff |
@@ -197,7 +197,7 @@ The presentation enum prevents independent booleans from showing competing sheet
 | history `more` → the person scrolls within 60 pt of the top → `loadingOlder` | UI — `onScrollGeometryChange` → `nearTopChanged(_:)`, guard `settled`; Store — `loadOlder(in:)`; Live/Demo — `loadOlder(in:)` | Never on the first layout (`settled` is set after the chat was placed at its end) |
 | `loadingOlder` → page arrives → `more` / `complete` / `capped`, scroll position kept | Live/Demo — `WatchHistory.takeOlder`; UI — `holdOlderPage(_:_:)` | Each height change above moves the offset by the same amount (`ScrollPosition.scrollTo(y:)`), so the messages on screen don't move (`history-older-sheet.png`) |
 | `capped` → scroll to the top → `capped` | UI — `nearTopChanged` guard | Self-loop; the note stays, nothing is read |
-| `bots` → gear (top-trailing, small, beside the clock, which the system moves to the centre) → route `settings` | UI — `WatchRootView.botsList` toolbar `.topBarTrailing`, `WatchSettingsView` | DEBUG `settings` opens it at launch |
+| `bots` → gear (top-leading, small, under the environment name; the clock stays top-right) → route `settings` | UI — `WatchRootView.listToolbar` `.topBarLeading`, `WatchSettingsView` | DEBUG `settings` opens it at launch |
 | dictation `phone` → pick in Settings → `watch` | Store — `WatchStore.chooseDictation(_:)`; `WatchDictationChoice.choose(_:)` | Saved in the watch's defaults (`watch.dictation.choice`) |
 | dictation `watch` → handoff with a different iPhone value → `phone` | Store — `WatchStore.take(_:)` → `WatchDictationChoice.phoneSent(_:)` | The same value again is a self-loop; the first value ever from the iPhone doesn't undo an earlier pick on the watch |
 | route `chat` → Back / another chat → messages let go | Store — `close(_:)`; Live/Demo — `close(_:)` | Only the chat on screen is in memory; coming back reads the newest 30 again |

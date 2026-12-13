@@ -458,9 +458,10 @@ private struct WatchRootView: View {
 
     // MARK: header
 
-    /// Gateway name and, under it, the gear: one trailing item. With no leading item the system puts its clock at the top left.
+    /// Gateway name and, under it, the gear: one leading item, left aligned. With no trailing item the system keeps its
+    /// clock at the top right (its default place).
     private var headerContent: some View {
-        VStack(alignment: .trailing, spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
             WatchGatewayButton(store: store, style: .header) { takeCrown() }
             Button { path.append(.settings) } label: {
                 Image(systemName: "gearshape.fill").font(.system(size: 12))
@@ -474,7 +475,7 @@ private struct WatchRootView: View {
     }
 
     @ToolbarContentBuilder private var listToolbar: some ToolbarContent {
-        if entry == .list { ToolbarItem(placement: .topBarTrailing) { headerContent } }
+        if entry == .list { ToolbarItem(placement: .topBarLeading) { headerContent } }
     }
 
     private var carouselList: some View {
