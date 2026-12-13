@@ -388,12 +388,15 @@ final class RootSplitController: UIViewController {
     var canShowInspector: Bool {
         guard isViewLoaded, isDouble else { return false }
         let panes = Self.panesSize(windowRect.size)
+        if macTasksPage != nil {
+            return PaneLayout.inspectorFits(panes: panes, inspector: MacInspector.narrowest, listFolded: false)
+        }
         return PaneLayout.inspectorFits(panes: panes, inspector: MacInspector.narrowest, listFolded: listFolded)
             || PaneLayout.inspectorFits(panes: panes, inspector: MacInspector.narrowest, listFolded: true)
     }
 
     private func foldListForInspector() -> Bool {
-        guard isDouble, inspectorRoom == 0 else { return false }
+        guard isDouble, inspectorRoom == 0, macTasksPage == nil else { return false }
         inspectorTakesList = true
         guard listFoldedForInspector else { inspectorTakesList = false; return false }
         AppLog.note("mac", "list folded away for the inspector")
@@ -511,6 +514,15 @@ final class RootSplitController: UIViewController {
         let wide = listWide
         placedWide = wide
         if wide { tabsFrame = rect; lineFrame = .zero }
+        if isDouble, !wide, !detailIsEmpty, macTasksPage != nil {
+            let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let width = MacTasksPanelState.panelWidth(in: rect.width, scale: MacGlyph.uiScale)
+            let (panel, list) = rect.divided(atDistance: width, from: rtl ? .minXEdge : .maxXEdge)
+            tabsFrame = list
+            detailFrame = panel
+            lineFrame = CGRect(x: rtl ? panel.maxX - pixel : panel.minX, y: rect.minY, width: pixel, height: rect.height)
+            if rtl { detailFrame.size.width -= pixel } else { detailFrame.origin.x += pixel; detailFrame.size.width -= pixel }
+        }
         // [mac-tools] The board beside its task's panel.
         let boardPanel = wide ? nil : boardPanel(in: rect.width)
         placedBoardPanel = boardPanel != nil
@@ -708,6 +720,16 @@ final class RootSplitController: UIViewController {
 
     // MARK: Opening and closing (the seam, PaneRouter.swift)
 
+    #if targetEnvironment(macCatalyst)
+    /// A2 belongs only to the main Mac window. Standalone Tasks keeps its own router and layout.
+    var macTasksPage: TasksViewController? {
+        guard let stack = tabs.selectedViewController as? UINavigationController,
+              let page = stack.topViewController as? TasksViewController, page.usesMacTasksPanel else { return nil }
+        return page
+    }
+    private weak var macTasksPanelOwner: TasksViewController?
+    #endif
+
     /// Shows `screens` in the right pane, replacing what was there. `from`: the list stack they were opened from.
     func show(_ screens: [UIViewController], from navigation: UINavigationController?, animated: Bool = true) {
         #if targetEnvironment(macCatalyst)
@@ -722,6 +744,12 @@ final class RootSplitController: UIViewController {
             if next !== shown, next.session !== shown.session { next.discardUnshown() }
             return
         }
+        #if targetEnvironment(macCatalyst)
+        if let page = macTasksPage {
+            macTasksPanelOwner = page
+            page.prepareMacPanel(first)
+        }
+        #endif
         if let navigation { origin = navigation }
         first.navigationItem.largeTitleDisplayMode = .never
         settleMoves()
@@ -771,7 +799,11 @@ final class RootSplitController: UIViewController {
 
     private func detailChanged() {
         #if targetEnvironment(macCatalyst)
-        if detailIsEmpty { macListHidden = false }
+        if detailIsEmpty {
+            macListHidden = false
+            macTasksPanelOwner?.macPanelClosed()
+            macTasksPanelOwner = nil
+        }
         syncListToggle()
         if isViewLoaded, listWide != placedWide || (boardPanel(in: contentRect.width) != nil) != placedBoardPanel {
             view.setNeedsLayout()   // a page opened beside a whole page, or closed; [mac-tools] a task beside the board
@@ -852,7 +884,8 @@ final class RootSplitController: UIViewController {
         // needs its room (`inspectorTakesList`), while the docked In-App Browser is open (`listFoldedForBrowser`), or
         // when the user manually tucked the list away (`macListHidden`, ⇧⌘L / sidebar button).
         // [bots-place] With Bots in Sidebar off, the Bots list is beside the sidebar as any place's.
-        (tabs.shownTab == .bots && MacSidebar.botsInSidebar)
+        if macTasksPage != nil { return false }
+        return (tabs.shownTab == .bots && MacSidebar.botsInSidebar)
             || listFoldedForInspector
             || listFoldedForBrowser
             || (macListHidden && !detailIsEmpty)
@@ -874,7 +907,7 @@ final class RootSplitController: UIViewController {
 
     /// True when the active tab has a middle list column that can be collapsed or expanded beside the open detail pane.
     var canToggleList: Bool {
-        guard isDouble, !detailIsEmpty, !settingsTakesList else { return false }
+        guard isDouble, !detailIsEmpty, !settingsTakesList, macTasksPage == nil else { return false }
         if tabs.shownTab == .bots && MacSidebar.botsInSidebar { return false }
         return true
     }

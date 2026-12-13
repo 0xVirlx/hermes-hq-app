@@ -249,6 +249,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, LaunchHost {
                 window.overrideUserInterfaceStyle = Theme.shared.style(for: mode == "dark" ? .dark : .light)
             }
             window.makeKeyAndVisible()
+            #if targetEnvironment(macCatalyst)
+            MacTasksPanelDemo.start(window)
+            #endif
             ThemeDebugHooks.openThemeOverDemo(window.rootViewController)   // [backdrop] Theme on a tab's stack
             ReplyPeek.demoIfAsked(window)   // [owner 2026-11-18] -HQDebugPeekDemo short|long: a reply peek over the lists
             if UserDefaults.standard.bool(forKey: "HQDebugWhatsNew") || UserDefaults.standard.bool(forKey: "HQDebugReview") {

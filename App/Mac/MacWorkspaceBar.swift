@@ -1223,6 +1223,11 @@ final class MacWorkspaceBar: UIView {
         return UIMenu(children: items)
     }
 
+    #if DEBUG
+    /// Replay the same workspace-tab handler without pointer or hardware input.
+    func debugActivateTasksBot(_ id: String) { activate(.bot(id: id)) }
+    #endif
+
     private func activate(_ destination: Destination) {
         guard let split else { return }
         if split.isShowingMacSettings { split.closeMacSettings(animated: false) }
@@ -1241,6 +1246,14 @@ final class MacWorkspaceBar: UIView {
 
     private func activateFocused(_ destination: Destination) {
         guard let split, let tabs else { return }
+        if case .bot(let id, _) = destination, split.macTasksPage != nil,
+           let bot = tabs.services.bots.first(where: { $0.id == id }) {
+            let chat = tabs.makeChat(tabs.services.chat(for: bot))
+            split.macTasksPage?.rememberMacOverview(.bot(id))
+            split.show([chat], from: tabs.selectedViewController as? UINavigationController)
+            sync()
+            return
+        }
         switch destination {
         case .place(let tag):
             if let controller = tabs.placedTab(tagged: tag) {

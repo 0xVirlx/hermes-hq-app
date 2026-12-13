@@ -24,6 +24,9 @@ enum ListsDemo {
     }
 
     static func makeRoot() -> UIViewController {
+        #if targetEnvironment(macCatalyst)
+        if MacTasksPanelDemo.enabled { MorePages.install() }
+        #endif
         let services = FakeAppServices()
         services.onSignOut = { swapRoot(to: makeSignIn()) }
         var makeChat: ((ChatSessionModel) -> UIViewController)!
@@ -241,6 +244,9 @@ enum ListsDemo {
 /// answers (their pages show "Can't reach your gateway"), so the whole tab set can be looked at without a fixture.
 extension FakeAppServices: PagesServices {
     var gateway: (any GatewayClient)? {
+        #if targetEnvironment(macCatalyst)
+        if MacTasksPanelDemo.enabled { return MacTasksPanelDemo.client }
+        #endif
         guard UserDefaults.standard.bool(forKey: "HQDemoPages") else { return nil }
         if let demoGateway { return demoGateway }
         let stored = StoredAccount(url: "http://127.0.0.1:9", username: "demo")
@@ -251,7 +257,12 @@ extension FakeAppServices: PagesServices {
         return client
     }
     var onSignOutPages: (() -> Void)? { get { nil } set {} }
-    var readOnlyGateway: Bool { true }
+    var readOnlyGateway: Bool {
+        #if targetEnvironment(macCatalyst)
+        if MacTasksPanelDemo.enabled { return false }
+        #endif
+        return true
+    }
 }
 
 final class FakeAppServices: AppServices {
@@ -272,6 +283,12 @@ final class FakeAppServices: AppServices {
     init(now: Date = Date()) {
         let empty = UserDefaults.standard.bool(forKey: "HQDemoEmpty")
         bots = empty ? [] : Self.roster(now: now)
+        #if targetEnvironment(macCatalyst)
+        if MacTasksPanelDemo.enabled {
+            account = MacTasksPanelDemo.client.account
+            bots = bots.filter { ["default", "wren", "ivy"].contains($0.id) }
+        }
+        #endif
         if UserDefaults.standard.bool(forKey: "HQDemoMatrixHeads") { bots = bots.map { var bot = $0; bot.head = nil; return bot } }
         sessions = empty ? [] : Self.sessionList(now: now)
         // [moods] `-HQDemoMoods YES`: every bot's face acts out a mood of its own, in BotMood's order down the list.
