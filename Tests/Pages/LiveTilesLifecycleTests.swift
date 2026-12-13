@@ -75,7 +75,7 @@ struct LiveTilesLifecycleTests {
         await fixture.waitForLoads(web, 2)
         #expect(web.loads == 2)
         #expect(fixture.reads == 1, "reuse the local file instead of another network read")
-        fixture.live.webView(web, didFinish: nil)
+        fixture.finish(web)
         _ = fixture.live.catchUp(olderThan: 600)
         await fixture.settle()
         #expect(web.loads == 2, "a successfully loaded tile is not reloaded on every catch-up")
@@ -85,12 +85,12 @@ struct LiveTilesLifecycleTests {
     @Test func failuresStayRecoverableAndDroppedCallbacksAreIgnored() async throws {
         let fixture = Fixture()
         let web = try await fixture.loadedFile()
-        fixture.live.webView(web, didFinish: nil)
+        fixture.finish(web)
         fixture.live.webView(web, didFailProvisionalNavigation: nil, withError: URLError(.networkConnectionLost))
         fixture.live.recoverVisible()
         await fixture.waitForLoads(web, 2)
         #expect(web.loads == 2)
-        fixture.live.webView(web, didFinish: nil)
+        fixture.finish(web)
         fixture.live.webView(web, didFail: nil, withError: URLError(.cannotLoadFromNetwork))
         fixture.live.recoverVisible()
         await fixture.waitForLoads(web, 3)
@@ -137,7 +137,7 @@ struct LiveTilesLifecycleTests {
     @Test func backgroundReloadAndThemeChangeWaitForReturn() async throws {
         let fixture = Fixture()
         let web = try await fixture.loadedFile()
-        fixture.live.webView(web, didFinish: nil)
+        fixture.finish(web)
         fixture.active = false
         fixture.live.reload(fixture.pin.id)
         fixture.live.updateTheme(HTMLPageSheet.pageTraits(dark: true))
@@ -229,6 +229,11 @@ struct LiveTilesLifecycleTests {
         func finishRead(at index: Int = 0) {
             guard pending.indices.contains(index) else { Issue.record("no pending demo read"); return }
             pending.remove(at: index).resume(returning: URL(fileURLWithPath: "/demo/tile.html"))
+        }
+        /// A fake web view hands out no navigation object, so commit and finish arrive for the nil navigation.
+        func finish(_ web: WKWebView) {
+            live.webView(web, didCommit: nil)
+            live.webView(web, didFinish: nil)
         }
         func settle() async { for _ in 0..<30 { await Task.yield() } }
         /// A page's bytes are prepared off the main actor before the load starts, so wait for it to be issued.

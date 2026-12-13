@@ -1146,7 +1146,7 @@ internal static class ProactivityBetaPane
             {
                 rows.Add(Kit.Toggle(GChip, ProactivityBeta.GBrainSourceTitle, ProactivityBeta.GBrainSourceSubtitle(s.GBrainAvailable),
                     s.GBrainEnabled, on => EnqueueSet("gbrain_enabled", on, FeedbackPlace.Sources, x => x with { GBrainEnabled = on }),
-                    "proactivity.source-gbrain"));
+                    "proactivity.source-gbrain", enabled: (s.GBrainAvailable || s.GBrainEnabled) && !CapabilitiesServices.ReadOnly));
             }
             return Kit.Page(
                 Kit.Section("Sources", ProactivityBeta.Disclosure, [.. rows]),

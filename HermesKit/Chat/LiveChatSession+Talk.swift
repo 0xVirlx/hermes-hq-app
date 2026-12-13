@@ -507,34 +507,71 @@ extension LiveChatSession: ChatVoiceTurns {
     /// Backend rows the read further back asks for (tool rows count, so this is a few dozen turns).
     static let seedReadRows = 120
 
-    /// The seed of a live voice session. Two things left the voice knowing next to nothing of the chat (owner,
-    /// 2026-11-16): Talk from a bot's menu started before the chat had loaded (an empty seed), and a loaded chat holds
-    /// one page of 24 backend rows, often three or four turns. So the open is waited for, and when the chat goes
-    /// further back than what is loaded and the seed has room, one read fetches more. The transcript is not touched.
-    func spokenSeed() async -> [(assistant: Bool, text: String)] {
-        let deadline = ContinuousClock.now + Self.seedOpenWait
-        while ContinuousClock.now < deadline, !(openSettled || openFinished), !chatGone {
-            try? await Task.sleep(for: .milliseconds(50))
+    /// Never export cached paint while resume could still redirect this chat to a different lineage.
+    var voiceHistoryAuthorized: Bool {
+        guard allowsTalk, isLive, openError == nil, !firstPageOwed else { return false }
+        if opensOnFirstSend && readSessionId == nil { return messages.isEmpty }
+        guard openSettled else { return false }
+        return pageSessionId == nil || pageSessionId == readSessionId
+    }
+
+    /// One foreground chat only. Keep the exact input for invalidation, not just the last row ID:
+    /// edits, a streaming reply and a resolved session change must all invalidate the prepared turns.
+    struct LocalVoiceSeed {
+        let owner: ObjectIdentifier
+        let stored: String?
+        let rows: [ChatMessage]
+        let turns: [(assistant: Bool, text: String)]
+
+        @MainActor func matches(_ chat: LiveChatSession) -> Bool {
+            owner == ObjectIdentifier(chat) && chat.voiceHistoryAuthorized && stored == chat.readSessionId
+                && chat.messages.suffix(LiveChatSession.seedReadRows).elementsEqual(rows)
         }
-        let loaded = spokenHistory
+    }
+
+    func localVoiceSeed() async -> LocalVoiceSeed? {
+        guard voiceHistoryAuthorized, !Task.isCancelled else { return nil }
+        let stored = readSessionId, rows = Array(messages.suffix(Self.seedReadRows))
+        let turns = await Task.detached(priority: .utility) { LiveChatSession.spokenTurns(rows) }.value
+        let seed = LocalVoiceSeed(owner: ObjectIdentifier(self), stored: stored, rows: rows, turns: turns)
+        return seed.matches(self) && !Task.isCancelled ? seed : nil
+    }
+
+    func spokenSeed() async -> [(assistant: Bool, text: String)] {
+        await prepareVoiceSeed(local: nil)?.turns ?? []
+    }
+
+    /// A nil result is NOT an empty chat. Only the latter may start without history.
+    func prepareVoiceSeed(local: LocalVoiceSeed?, deadline: ContinuousClock.Instant = .now + LiveChatSession.seedOpenWait,
+                          ready: (LocalVoiceSeed) -> Void = { _ in }) async -> LocalVoiceSeed? {
+        while ContinuousClock.now < deadline, !voiceHistoryAuthorized, !openFinished, !chatGone {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        }
+        let base: LocalVoiceSeed
+        if let local, local.matches(self) { base = local }
+        else if let snapshot = await localVoiceSeed() { base = snapshot }
+        else { return nil }
+        guard !Task.isCancelled else { return nil }
+        let loaded = base.turns
+        if !loaded.isEmpty { ready(base) }
         let budget = LiveVoiceWire.wideSeed
         let filled = loaded.count >= budget.messages
             || loaded.reduce(0) { $0 + min($1.text.count, budget.perTurn) } >= budget.chars
-        guard !filled, hasOlder || loaded.isEmpty, let stored = readSessionId else { return loaded }
+        guard !filled, hasOlder, let stored = base.stored, !Task.isCancelled else { return base }
         var request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: Self.seedReadRows)
         request.inlineImages = false
         let client = self.client, features = perfFeatures
         let read = Task { try? await HistoryAPI.fetchAndFold(client: client, request: request, features: features, cut: true) }
         let limit = Task { try? await Task.sleep(for: Self.seedReadWait); read.cancel() }
-        let page = await read.value
-        limit.cancel()
-        guard let page else {
-            AppLog.note("talk", "voice seed \(logIds): the read further back didn't answer; \(loaded.count) loaded turns used")
-            return loaded
+        defer { limit.cancel() }
+        let page = await withTaskCancellationHandler { await read.value } onCancel: { read.cancel() }
+        guard !Task.isCancelled, base.matches(self) else { return nil }
+        guard let page, page.0.sessionId == stored, page.0.profile == nil || page.0.profile == profile else {
+            return loaded.isEmpty ? nil : base
         }
         let further = LiveChatSession.spokenTurns(page.1.messages)
-        // A reply still streaming or a message just sent is only in what is loaded.
-        return further.count > loaded.count ? further : loaded
+        guard further.count > loaded.count else { return base }
+        return LocalVoiceSeed(owner: base.owner, stored: stored, rows: base.rows, turns: further)
     }
 
     var openQuestion: VoiceQuestion? {

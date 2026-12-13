@@ -30,6 +30,29 @@ struct FormRowTests {
         #expect(height(value: "", width: width, neighbor: other) == height(value: nil, width: width, neighbor: other))
     }
 
+    #if !targetEnvironment(macCatalyst)
+    @Test func settingsDirectorySummariesMatchPlainRowHeightUnlessUsingAccessibilityText() {
+        let sound = "Two-Note Comfort"
+        func rowHeight(_ title: String, _ value: String?, size: DynamicTypeSize = .large) -> CGFloat {
+            let row = NavRow(title: title, systemImage: "speaker.wave.2", value: value) {}
+                .environment(\.hqSourceListRows, true)
+                .hqFormGroup([("Sounds & Haptics", sound), ("Notifications", "On")])
+                .environment(\.dynamicTypeSize, size)
+            let host = UIHostingController(rootView: row)
+            let measured = host.sizeThatFits(in: CGSize(width: 300, height: 2_000))
+            #expect(measured.width <= 301)
+            return measured.height
+        }
+
+        let plain = rowHeight("Models", nil)
+        #expect(rowHeight("Notifications", "On") == plain)
+        #expect(rowHeight("Sounds & Haptics", sound) == plain)
+        #expect(rowHeight("Appearance", String(repeating: "Long ", count: 15)) == plain)
+        #expect(rowHeight("Sounds & Haptics", sound, size: .accessibility3)
+                > rowHeight("Sounds & Haptics", nil, size: .accessibility3))
+    }
+    #endif
+
     @Test func longValuesWrapAndRemainInsideALargeTextPaneInBothDirections() {
         for direction in [LayoutDirection.leftToRight, .rightToLeft] {
             let short = height(value: "On", width: 240, size: .accessibility5, direction: direction)

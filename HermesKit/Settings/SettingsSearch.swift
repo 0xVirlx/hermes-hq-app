@@ -92,7 +92,8 @@ nonisolated enum SettingsSearch {
     /// backgrounds' words are their own rows', which open their own pages: a search never leads to a page without what
     /// was typed. The Desktop Look's row is only there where its controls are shown.
     /// [macpass-settings2] And each skin's own name ("rose pine", "midnight" found nothing).
-    static let themeKeywords = ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine", "high contrast", "light owl"]
+    static let themeKeywords = ["theme", "skin", "colours", "colors", "desktop themes", "accent", "accent color", "rose pine",
+                                "high contrast", "light owl", "factory dark", "factory light"]
         + SkinCatalog.all.map { $0.label.lowercased() }
     /// [openclaw-themes] On OpenClaw's side the grid holds OpenClaw's themes, and no Hermes desktop app's rows.
     static let openClawThemeKeywords = ["theme", "skin", "colours", "colors", "openclaw themes", "accent", "accent color",
@@ -103,6 +104,7 @@ nonisolated enum SettingsSearch {
     /// Row names the pages and this index share (UX study #68, #69, #71: they say what the row does, and the old names
     /// stay searchable as keywords).
     static let introSplashLabel = "Greeting on Empty Chats"
+    static let showTaskProgressLabel = "Show Task Progress"
     static let fileBrowserLabel = "Files Button in Chats"
     /// [working-ring] Theme › Working Ring: the ring that travels round a working bot or chat.
     static let workingRingLabel = "Working Ring"
@@ -144,6 +146,12 @@ nonisolated enum SettingsSearch {
         .init(id: "app:desktop-radius", label: "Corners", context: "Appearance", keywords: ["border radius", "corner radius", "corners", "rounded", "boxy", "square", "hermes look", "desktop look"], target: .root("row:desktop-radius")),
     ] : [])
 
+    private static func busySendKeywords(allowAuto: Bool) -> [String] {
+        ["steer", "queue", "send mode", "busy", "while running", "interrupt", "busy input mode", "command return",
+         "default send", "follow-ups", "follow up", ChatRowNotes.sendSteer, ChatRowNotes.sendQueue, ChatRowNotes.sendOverride()]
+            + (allowAuto ? ["auto", "automatic", "background work", "delegate", ChatRowNotes.sendAuto] : [])
+    }
+
     /// [openclaw-themes] The rows for a side: on OpenClaw's, the look is the OpenClaw Look and Theme finds its themes.
     static func appRows(for side: ThemeSide) -> [SettingsSearchEntry] {
         guard side == .openClaw else { return appRows }
@@ -153,7 +161,7 @@ nonisolated enum SettingsSearch {
             if row.id == "app:dictation-shortcut" { row.label = "Dictation Shortcut" }
             if row.id == "app:app-icon" { row.keywords.removeAll { $0 == "hermes" } }
             if row.id == "app:theme" { row.keywords = themeKeywords(for: side) }
-            if row.id == "app:chat-background" { row.keywords.append("contour lines") }
+            if row.id == "app:send-while-busy" { row.keywords = busySendKeywords(allowAuto: false) }
             row.keywords = row.keywords.map { $0 == "hermes look" ? "openclaw look" : $0 == "desktop app" ? "control ui" : $0 }
             return row
         }
@@ -204,7 +212,7 @@ nonisolated enum SettingsSearch {
         .init(id: "app:live-activities-group", label: groupLiveActivitiesLabel, context: "Notifications", keywords: ["group", "grouped", "combine", "live activity", "live activities", "lock screen", "dynamic island", "one card", "stack"], target: .root("notifications")),
         .init(id: "app:tool-call-style", label: "Tool Call Style", context: "Chat", keywords: ["tool calls", "steps", "bubbles", "rows", "telegram", "commands"], target: .root("tool-calls")),
         .init(id: "app:tool-calls", label: "Tool Calls After Reply", context: "Chat", keywords: ["tool calls", "steps", "hide steps", "keep"], target: .root("tool-calls")),
-        .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: ["steer", "queue", "send mode", "busy", "while running", "interrupt", "busy input mode", "command return", "default send", ChatRowNotes.sendWhileBusy()], target: .root("row:send-while-busy")),   // [send-while-busy]
+        .init(id: "app:send-while-busy", label: sendWhileBusyLabel, context: "Chat", keywords: busySendKeywords(allowAuto: true), target: .root("row:send-while-busy")),   // [send-while-busy]
         .init(id: "app:swipe-left", label: swipeLeftLabel, context: "Chat", keywords: ["swipe", "swipe left", "edge", "right edge", "gesture", "drawer", "chats", "side question", "btw", "threads", "browser", "off", "tab"], target: .root("row:swipe-left")),   // [swipe-left]
         .init(id: "app:composer-style", label: composerStyleLabel, context: "Chat", keywords: ["composer", "input", "message bar", "text box", "compact", "classic", "single row", "two row", "model selector", "plus menu", ChatRowNotes.composerStyle()], target: .root("row:composer-style")),   // [compact-composer]
         .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
@@ -268,7 +276,8 @@ nonisolated enum SettingsSearch {
         ("shopping", "Shopping & Payments", ["shopping", "payments", "checkout", "wallet", "stripe", "link", "stripe link", "shop pay", "shop", "shopify", "buy", "order", "orders", "cards", "credit card", "pay"]),
         ("billing", "Billing", ["balance", "credits", "plan", "nous portal", "usage"]),
         ("browser-use-cloud", "Browser Use Cloud", ["browser use", "cloud browser", "api key", "all bots", "watch", "take over"]),
-        ("phone-calls", "Phone Calls (Beta)", ["phone", "calls", "samplehost", "voicemail", "voice calls"]),
+        ("phone-calls", "Phone Calls (Beta)", ["phone", "calls", "samplehost", "samplehst", "api key", "calling", "dial", "caller id",
+                                               "voicemail", "voice calls", "voice connection", "call control", "call history", "record calls"]),
         ("sessions", sessionsPageTitle, ["sessions", "archive", "chats", "project folder", "chat folder", "retention"]),
         ("capabilities", "Capabilities", ["abilities", "what bots can do"]),   // [cap-pages]
         // [tile-models] The model the tiles' jobs run, and their fallback.
@@ -395,12 +404,12 @@ nonisolated enum SettingsSearch {
         "about:whats-new", "about:detailed-log", "about:mark",
         "appearance", "chat", "sounds", "theme", "chat-bubbles", "backgrounds", "background:app", "background:chats",
         "tab-order", "app-icon", "tool-calls", "sound-picker", "attachment-limit",
-        "row:desktop-look", "row:high-contrast", "row:desktop-radius",
+        "row:desktop-look", "row:high-contrast", "row:desktop-radius", "row:chat-background",
         "row:working-ring", "row:density", "row:ui-scale", "row:appearance",
         "row:haptics", "row:completion-sound", "row:thinking-drive",
         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:composer-style",
         "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",
-        "row:tips", "row:session-strip", "row:intro-splash", "row:swipe-left",
+        "row:tips", "row:session-strip", "row:intro-splash", "row:swipe-left", "row:show-task-progress",
         "row:share-menu", "row:window-transparency",
     ]
 
@@ -408,95 +417,95 @@ nonisolated enum SettingsSearch {
     /// Kept separate from Hermes `index()` so Hermes search stays byte-identical and disconnected OpenClaw
     /// accounts never advertise gateway pages that aren't currently shown.
     static let openClawPages: [SettingsSearchEntry] = [
-        .init(id: "openclaw:models", label: "Model Providers", context: "OpenClaw",
-              keywords: ["models", "providers", "api key", "oauth", "openai", "anthropic", "claude", "gemini", "ollama", "fallback"],
+        .init(id: "openclaw:models", label: OpenClawPageTitle.models, context: "OpenClaw",
+              keywords: ["model providers", "models", "providers", "api key", "oauth", "openai", "anthropic", "claude", "gemini", "ollama", "fallback"],
               target: .root("openclaw:models"), isPage: true),
-        .init(id: "openclaw:search", label: "Web Search", context: "OpenClaw",
+        .init(id: "openclaw:search", label: OpenClawPageTitle.search, context: "OpenClaw",
               keywords: ["search", "web search", "brave", "perplexity", "tavily", "exa", "firecrawl"],
               target: .root("openclaw:search"), isPage: true),
-        .init(id: "openclaw:config", label: "Gateway Config", context: "OpenClaw",
+        .init(id: "openclaw:config", label: OpenClawPageTitle.config, context: "OpenClaw",
               keywords: ["config", "json", "json5", "gateway config", "schema", "communications", "automation", "security", "infrastructure", "advanced"],
               target: .root("openclaw:config"), isPage: true),
-        .init(id: "openclaw:approvals", label: "Exec Approvals & Grants", context: "OpenClaw",
-              keywords: ["approvals", "exec", "allowlist", "grants", "security", "permissions", "confirm"],
+        .init(id: "openclaw:approvals", label: OpenClawPageTitle.approvals, context: "OpenClaw",
+              keywords: ["exec approvals & grants", "approvals", "exec", "allowlist", "grants", "security", "permissions", "confirm"],
               target: .root("openclaw:approvals"), isPage: true),
-        .init(id: "openclaw:questions", label: "Questions", context: "OpenClaw",
+        .init(id: "openclaw:questions", label: OpenClawPageTitle.questions, context: "OpenClaw",
               keywords: ["questions", "ask", "clarify", "inbox", "prompts", "secret store"],
               target: .root("openclaw:questions"), isPage: true),
-        .init(id: "openclaw:voice", label: "Voice & Speech", context: "OpenClaw",
+        .init(id: "openclaw:voice", label: OpenClawPageTitle.voice, context: "OpenClaw",
               keywords: ["voice", "speech", "tts", "talk", "voice wake", "audio", "elevenlabs"],
               target: .root("openclaw:voice"), isPage: true),
-        .init(id: "openclaw:devices", label: "Devices & Nodes", context: "OpenClaw",
+        .init(id: "openclaw:devices", label: OpenClawPageTitle.devices, context: "OpenClaw",
               keywords: ["devices", "nodes", "pairing", "qr", "setup code", "tokens", "companion"],
               target: .root("openclaw:devices"), isPage: true),
-        .init(id: "openclaw:status", label: "Status, Updates & Logs", context: "OpenClaw",
-              keywords: ["status", "updates", "logs", "health", "version", "tail", "connection"],
+        .init(id: "openclaw:status", label: OpenClawPageTitle.status, context: "OpenClaw",
+              keywords: ["status, updates & logs", "status", "updates", "logs", "health", "version", "tail", "connection"],
               target: .root("openclaw:status"), isPage: true),
-        .init(id: "openclaw:labs", label: "Labs", context: "OpenClaw",
+        .init(id: "openclaw:labs", label: OpenClawPageTitle.labs, context: "OpenClaw",
               keywords: ["labs", "experimental", "code mode", "tool search", "feature flags"],
               target: .root("openclaw:labs"), isPage: true),
-        .init(id: "openclaw:debug", label: "Debug & Diagnostics", context: "OpenClaw",
-              keywords: ["debug", "diagnostics", "rpc", "lanes", "events", "presence", "profile"],
+        .init(id: "openclaw:debug", label: OpenClawPageTitle.debug, context: "OpenClaw",
+              keywords: ["debug & diagnostics", "debug", "diagnostics", "rpc", "lanes", "events", "presence", "profile"],
               target: .root("openclaw:debug"), isPage: true),
-        .init(id: "openclaw:about", label: "About OpenClaw", context: "OpenClaw",
-              keywords: ["about", "version", "runtime", "docs", "github", "changelog", "diagnostics"],
+        .init(id: "openclaw:about", label: OpenClawPageTitle.about, context: "OpenClaw",
+              keywords: ["about openclaw", "about", "version", "runtime", "docs", "github", "changelog", "diagnostics"],
               target: .root("openclaw:about"), isPage: true),
-        .init(id: "openclaw:secrets", label: "Secrets & Env", context: "Secrets & Profile",
+        .init(id: "openclaw:secrets", label: OpenClawPageTitle.secrets, context: "Secrets & Profile",
               keywords: ["secrets", "env", "environment", "api keys", "credentials", "dotenv", "vault"],
               target: .root("openclaw:secrets"), isPage: true),
-        .init(id: "openclaw:profile", label: "Profile, GitHub & Artifacts", context: "Secrets & Profile",
-              keywords: ["profile", "github", "artifacts", "users", "avatar", "display name", "personal"],
+        .init(id: "openclaw:profile", label: OpenClawPageTitle.profile, context: "Secrets & Profile",
+              keywords: ["profile, github & artifacts", "profile", "github", "artifacts", "users", "avatar", "display name", "personal"],
               target: .root("openclaw:profile"), isPage: true),
-        .init(id: "openclaw:skills", label: "Skills, Workshop & Tools", context: "Skills, Plugins & Tools",
-              keywords: ["skills", "clawhub", "library", "tools", "catalog"],
+        .init(id: "openclaw:skills", label: OpenClawPageTitle.skills, context: "Skills, Plugins & Tools",
+              keywords: ["skills, workshop & tools", "skills", "clawhub", "library", "tools", "catalog"],
               target: .root("openclaw:skills"), isPage: true),
-        .init(id: "openclaw:skill-workshop", label: "Skill Workshop", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:skill-workshop", label: OpenClawPageTitle.skillWorkshop, context: "Skills, Plugins & Tools",
               keywords: ["workshop", "proposals", "self-learning", "skill proposals"],
               target: .root("openclaw:skill-workshop"), isPage: true),
-        .init(id: "openclaw:plugins", label: "Plugins", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:plugins", label: OpenClawPageTitle.plugins, context: "Skills, Plugins & Tools",
               keywords: ["plugins", "extensions", "marketplace", "add-ons"],
               target: .root("openclaw:plugins"), isPage: true),
-        .init(id: "openclaw:mcp", label: "MCP Servers & Apps", context: "Skills, Plugins & Tools",
-              keywords: ["mcp", "servers", "apps", "connectors", "oauth"],
+        .init(id: "openclaw:mcp", label: OpenClawPageTitle.mcp, context: "Skills, Plugins & Tools",
+              keywords: ["mcp servers & apps", "mcp", "servers", "apps", "connectors", "oauth"],
               target: .root("openclaw:mcp"), isPage: true),
-        .init(id: "openclaw:channels", label: "Channels & Pairing", context: "Skills, Plugins & Tools",
-              keywords: ["channels", "whatsapp", "telegram", "discord", "slack", "signal", "imessage", "pairing", "qr"],
+        .init(id: "openclaw:channels", label: OpenClawPageTitle.channels, context: "Skills, Plugins & Tools",
+              keywords: ["channels & pairing", "channels", "whatsapp", "telegram", "discord", "slack", "signal", "imessage", "pairing", "qr"],
               target: .root("openclaw:channels"), isPage: true),
-        .init(id: "openclaw:dreaming", label: "Dreaming", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:dreaming", label: OpenClawPageTitle.dreaming, context: "Skills, Plugins & Tools",
               keywords: ["dreaming", "dreams", "dream diary", "sleep", "consolidate", "memory health", "embeddings"],
               target: .root("openclaw:dreaming"), isPage: true),
-        .init(id: "openclaw:memory", label: "Memory & Wiki", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:memory", label: OpenClawPageTitle.memory, context: "Skills, Plugins & Tools",
               keywords: ["memory", "wiki", "search", "embeddings", "active memory", "memory engine"],
               target: .root("openclaw:memory"), isPage: true),
-        .init(id: "openclaw:memory-import", label: "Memory Import", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:memory-import", label: OpenClawPageTitle.memoryImport, context: "Skills, Plugins & Tools",
               keywords: ["memory import", "migration", "claude", "codex", "backfill", "session backfill"],
               target: .root("openclaw:memory-import"), isPage: true),
-        .init(id: "openclaw:workboard", label: "Workboard", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:workboard", label: OpenClawPageTitle.workboard, context: "Skills, Plugins & Tools",
               keywords: ["workboard", "kanban", "board", "cards", "tasks", "sessions board"],
               target: .root("openclaw:workboard"), isPage: true),
-        .init(id: "openclaw:dashboards", label: "Dashboards", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:dashboards", label: OpenClawPageTitle.dashboards, context: "Skills, Plugins & Tools",
               keywords: ["dashboards", "widgets", "boards", "progress cards"],
               target: .root("openclaw:dashboards"), isPage: true),
-        .init(id: "openclaw:activity", label: "Activity", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:activity", label: OpenClawPageTitle.activity, context: "Skills, Plugins & Tools",
               keywords: ["activity", "audit", "runs", "suggestions", "timeline"],
               target: .root("openclaw:activity"), isPage: true),
-        .init(id: "openclaw:systems", label: "Systems, Workers & Worktrees", context: "Skills, Plugins & Tools",
-              keywords: ["systems", "cloud workers", "crabbox", "worktrees", "backup", "storage", "portals", "environments"],
+        .init(id: "openclaw:systems", label: OpenClawPageTitle.systems, context: "Skills, Plugins & Tools",
+              keywords: ["systems, workers & worktrees", "systems", "cloud workers", "crabbox", "worktrees", "backup", "storage", "portals", "environments"],
               target: .root("openclaw:systems"), isPage: true),
-        .init(id: "openclaw:portals", label: "Portals", context: "Skills, Plugins & Tools",
+        .init(id: "openclaw:portals", label: OpenClawPageTitle.portals, context: "Skills, Plugins & Tools",
               keywords: ["portals", "preview", "localhost", "web app", "port", "tunnel"],
               target: .root("openclaw:portals"), isPage: true),
-        .init(id: "openclaw:live", label: "Terminal, Browser & Desktop", context: "Skills, Plugins & Tools",
-              keywords: ["terminal", "browser", "desktop", "shell", "screencast", "live workspace"],
+        .init(id: "openclaw:live", label: OpenClawPageTitle.live, context: "Skills, Plugins & Tools",
+              keywords: ["terminal, browser & desktop", "terminal", "browser", "desktop", "shell", "screencast", "live workspace"],
               target: .root("openclaw:live"), isPage: true),
-        .init(id: "openclaw:custodian", label: "Ask OpenClaw (Custodian)", context: "Skills, Plugins & Tools",
-              keywords: ["custodian", "ask openclaw", "system agent", "assistant", "changes"],
+        .init(id: "openclaw:custodian", label: OpenClawPageTitle.custodian, context: "Skills, Plugins & Tools",
+              keywords: ["ask openclaw (custodian)", "custodian", "ask openclaw", "system agent", "assistant", "changes"],
               target: .root("openclaw:custodian"), isPage: true),
-        .init(id: "openclaw:meetings", label: "Meetings & Logbook", context: "Skills, Plugins & Tools",
-              keywords: ["meetings", "transcripts", "logbook", "standup", "timeline"],
+        .init(id: "openclaw:meetings", label: OpenClawPageTitle.meetings, context: "Skills, Plugins & Tools",
+              keywords: ["meetings & logbook", "meetings", "transcripts", "logbook", "standup", "timeline"],
               target: .root("openclaw:meetings"), isPage: true),
-        .init(id: "openclaw:files", label: "Agent Files & Workspace", context: "Skills, Plugins & Tools",
-              keywords: ["agent files", "soul", "memory.md", "workspace", "bootstrap", "files"],
+        .init(id: "openclaw:files", label: OpenClawPageTitle.files, context: "Skills, Plugins & Tools",
+              keywords: ["agent files & workspace", "agent files", "soul", "memory.md", "workspace", "bootstrap", "files"],
               target: .root("openclaw:files"), isPage: true),
     ]
 
@@ -515,12 +524,27 @@ nonisolated enum SettingsSearch {
         (moreID(forOpenClawPage: page), ["OpenClaw", page.label] + page.keywords)
     })
 
-    // The shared rows have no gateway schema. Avoid rebuilding the full config catalog on every keystroke.
-    private static let openClawSharedRows = index(side: .openClaw).filter(isAvailableOnOpenClaw)
+    // Local controls remain available offline. Keep OpenClaw-only preferences out of the Hermes catalog
+    // even if the saved theme side has not yet caught up with the selected gateway.
+    private static let openClawLocalRows = index(side: .openClaw).filter(isAvailableOnOpenClaw) + [
+        SettingsSearchEntry(id: "app:show-task-progress", label: showTaskProgressLabel, context: "Chat",
+                            keywords: ["OpenClaw", "progress cards", "progress pill", "task plan", "checklist", "hide"],
+                            target: .root("row:show-task-progress")),
+    ]
 
-    static func openClawIndex(connected: Bool, excludingMoreIDs: Set<String> = []) -> [SettingsSearchEntry] {
-        guard connected else { return openClawSharedRows }
-        return openClawSharedRows + openClawPages.compactMap { page in
+    // Keep a single search result across looks. Native opens the picture chooser, while the OpenClaw Look
+    // has its own picker directly on Appearance. Cache both so changing looks never leaves a stale target.
+    private static let openClawLookRows = openClawLocalRows.map { entry in
+        guard entry.id == "app:chat-background" else { return entry }
+        return SettingsSearchEntry(id: entry.id, label: entry.label, context: "Appearance",
+                                   keywords: ["OpenClaw Look", "plain", "contour lines", "wallpaper", "no background", "hide pattern"],
+                                   target: .root("row:chat-background"))
+    }
+
+    static func openClawIndex(connected: Bool, excludingMoreIDs: Set<String> = [], openClawLook: Bool = false) -> [SettingsSearchEntry] {
+        let local = openClawLook ? openClawLookRows : openClawLocalRows
+        guard connected else { return local }
+        return local + openClawPages.compactMap { page in
             guard !excludingMoreIDs.contains(moreID(forOpenClawPage: page)) else { return nil }
             var page = page
             page.keywords.append("OpenClaw")

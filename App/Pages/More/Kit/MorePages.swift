@@ -73,6 +73,9 @@ enum MorePages {
         // tiles); the iPhone's More tile keeps its sparkles.
         Page(id: "star-map", title: "Star Map", symbol: DeviceWord.isMac ? "star" : "sparkles", tile: 0x8E5CD9, section: "insights",
              header: "Insights & Status", order: 30, keywords: ["memory", "graph", "skills", "learning"]),
+        Page(id: PluginCatalogEntry.gbrainRowID, title: "GBrain", symbol: "brain", tile: PluginPagesMore.tile,
+             section: "apps", header: "Apps & Extensions", order: 110,
+             keywords: ["g brain", "g-brain", "knowledge base", "knowledge graph", "memory", "wiki", "backlinks", "facts", "recall", "hermes-hq-gbrain"]),
         Page(id: "webhooks", title: "Webhooks", symbol: "arrow.triangle.turn.up.right.diamond.fill", tile: 0xE5446D,
              section: "apps", header: "Apps & Extensions", order: 120, keywords: ["webhooks", "hooks", "triggers", "events", "http"]),
         Page(id: "import-sessions", title: "Import Sessions", symbol: "square.and.arrow.down.on.square", tile: 0xA2845E,
@@ -102,6 +105,8 @@ enum MorePages {
 
         installWebhooks()   // [webhooks]
 
+        factories[PluginCatalogEntry.gbrainRowID] = { GBrainHomeController(context: $0) }
+
         installImportSessions()
 
         installCommandCenter()   // [command-center]
@@ -128,6 +133,16 @@ enum MorePages {
         "files", "messaging", "usage", "profiles", "command-center", "import-sessions",
     ]
 
+    /// Shared route IDs can point to a different page on an OpenClaw gateway.
+    static func openClawTitle(for id: String) -> String? {
+        switch id {
+        case "messaging": OpenClawPageTitle.channels
+        case "files": OpenClawPageTitle.files
+        case "command-center": OpenClawPageTitle.status
+        default: nil
+        }
+    }
+
     /// The row for `page`, nil while it has no factory, no gateway, or its route is missing on this gateway.
     /// [mac-audit] Owner 2026-11-02 (#21): on the Mac a missing page's row stays, dimmed, with "Update Hermes" at its
     /// end, so a Mac's source list doesn't change shape between gateways and says why the page isn't there. It still
@@ -136,7 +151,7 @@ enum MorePages {
         guard let context else { return nil }
         if context.account.isOpenClaw {
             guard openClawPageIDs.contains(page.id) else { return nil }
-            let title = page.id == "messaging" ? "Channels" : page.title
+            let title = openClawTitle(for: page.id) ?? page.title
             return MoreRow(id: page.id, title: title, symbol: page.symbol, image: nil, tile: color(page.tile)) {
                 guard let ctx = MorePages.context else { return nil }
                 let controller: UIViewController?

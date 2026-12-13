@@ -303,7 +303,7 @@ final class PagesTabs {
             (host as? MainTabController)?.badgeChanged()
         }
         attentionTimer?.invalidate()
-        attentionTimer = JobsBadge.nextChange(jobsStore.jobs, now: now).map { at in
+        attentionTimer = JobsBadge.nextChange(jobsStore.jobs, now: now, dismissedFailures: jobsStore.dismissedFailures).map { at in
             let timer = Timer(fire: at, interval: 0, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.showJobsTab() }
             }
@@ -463,7 +463,7 @@ final class PagesTabs {
     /// [mac-layout] More's sections whose pages are the Mac sidebar's Tools.
     static let toolSections: Set<String> = ["workspace", "files", "insights"]
     /// The Marketplace and plugin pages follow the working pages in Tools.
-    static let toolPages = ["marketplace"]
+    static let toolPages = ["marketplace", PluginCatalogEntry.gbrainRowID]
     /// The page tabs that are Tools (not places from Settings › Tabs), in More's order.
     private(set) var toolIDs: [String] = []
     func isTool(_ controller: UIViewController) -> Bool {
@@ -526,16 +526,23 @@ final class PagesTabs {
         pageNavs = pageNavs.filter { chosen.contains($0.key) && rows[$0.key] != nil }
         return chosen.compactMap { id in
             if let nav = pageNavs[id] { return nav }
-            guard let row = rows[id], row.card == nil, let page = row.make() else { return nil }
-            #if targetEnvironment(macCatalyst)
-            MacPlaceTitle.mark(page)   // [mac-ui-issues] its title leads the bar, as Sessions' and Jobs' do
-            #endif
-            let nav = PageChrome.navigation(page)
-            nav.tabBarItem = UITabBarItem(title: row.title, image: Self.tabImage(row), tag: Self.placeTag(id))
-            nav.tabBarItem.accessibilityIdentifier = "tab-page-\(id)"
+            guard let row = rows[id], let nav = Self.pageTab(row, openClaw: account?.isOpenClaw == true) else { return nil }
             pageNavs[id] = nav
             return nav
         }
+    }
+
+    /// Keep the row's own compact title when pushed. Only its dedicated tab gets a leading root title.
+    static func pageTab(_ row: MoreRow, openClaw: Bool) -> UINavigationController? {
+        guard row.card == nil, let page = row.make() else { return nil }
+        #if targetEnvironment(macCatalyst)
+        MacPlaceTitle.mark(page)
+        #endif
+        let nav = PageChrome.navigation(page)
+        if openClaw { OCLookBar.stylePinnedPage(page) }
+        nav.tabBarItem = UITabBarItem(title: row.title, image: tabImage(row), tag: placeTag(row.id))
+        nav.tabBarItem.accessibilityIdentifier = "tab-page-\(row.id)"
+        return nav
     }
 
     /// A More row's glyph at the bar's size: the outline symbol where there is one (the bar marks the shown tab).
@@ -614,7 +621,7 @@ final class PagesTabs {
 
     /// Hermes-only More row IDs that must never appear when connected to or disconnected from an OpenClaw gateway.
     private static let openClawExcludedMoreRowIDs: Set<String> = [
-        "marketplace", "capabilities", "connectors", ComposioRow.id, "passwords", "shopping",
+        "marketplace", "capabilities", "connectors", ComposioRow.id, "passwords", "shopping", PluginCatalogEntry.gbrainRowID,
         "kanban", "artifacts", "pinned", QuickTileStore.rowID,
     ]
 
@@ -730,6 +737,10 @@ final class PagesTabs {
 
     /// The link changed (Offline / Reconnecting… lead the switcher's subtitle, or stand alone with one gateway).
     func connectionChanged() {
+        if appServices.connection == .ready {
+            (pageNavs[PluginCatalogEntry.gbrainRowID]?.topViewController as? GBrainHomeController)?.reconnected()
+            (moreNav?.topViewController as? GBrainHomeController)?.reconnected()
+        }
         for switcher in titleSwitchers.values where switcher.isActive { switcher.apply() }
         for link in linkSubtitles.values { link.update() }
         // Verify round 3: More's gateway card says what the title says ("● Reconnecting…"), not what it said when More
@@ -888,7 +899,7 @@ final class PagesTabs {
         let defaults = UserDefaults.standard
         for key in [tabKey(account), availabilityKey(account), KanbanStore.slugKey(account), PagesScope.defaultsKey(account),
                     ArtifactsViewController.filterKey(account), MoreAvailability.key(account),   // [morepages]
-                    TasksHub.scopeKey(account), JobsBadge.seenKey(account)] {   // [tasks] [jobs-badge]
+                    TasksHub.scopeKey(account), JobsBadge.seenKey(account), JobsBadge.dismissedKey(account)] {   // [tasks] [jobs-badge]
             defaults.removeObject(forKey: key)
         }
     }

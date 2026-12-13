@@ -126,8 +126,6 @@ final class SettingsRootModel {
     var sessionStrip = SessionStripPref.isOn
     /// Message Reactions (default Off): Tapbacks in a message's menu.
     var messageReactions = MessageReactionsPref.isOn
-    /// [send-while-busy] What Send does with typed words while a reply runs.
-    var sendWhileBusy = SendWhileBusy.chosen
     /// [compact-composer] Message bar layout: Compact (single-row pill, default) or Classic (two-row bar).
     var composerStyle = ComposerStyle.chosen
     /// [links-browser] Open Links In: the browsers on this device, and the one web links open in.
@@ -254,7 +252,7 @@ final class SettingsRootModel {
         let hasProjects = DeviceWord.isMac && (NewChatKeyBot.project != nil ||
             app?.sessionStore?.projectEntries().contains { $0.key != SessionProjects.homeKey } == true)
         let source = openClaw
-            ? SettingsSearch.openClawIndex(connected: app?.gateway != nil)
+            ? SettingsSearch.openClawIndex(connected: app?.gateway != nil, openClawLook: BackdropLines.offered)
             : SettingsSearch.index(schema: store?.schema ?? [:], side: .current,
                                    tasks: MorePages.context != nil, calls: app?.client != nil)
         var entries = source.filter { entry in
@@ -948,7 +946,6 @@ struct SettingsRootView: View {
                 .hqMacSettingsRowInsets()
             }
             .hqMacForm(settings: true)       // [mac] Stress test 2026-10-28 #8, #51: the Mac's form width, rows and switches
-            .environment(\.hqSourceListRows, true)   // [mac] #51: a source list, no › chevrons
             .hqGroupedPage()   // [desktoplook] the page follows the skin
             .listStyle(.insetGrouped)
             .accessibilityIdentifier("settings.list")
@@ -1255,6 +1252,7 @@ struct SettingsRootView: View {
                         directoryRow(item, more: more)
                     }
                 } header: { HQSectionLabel { Text(group.title) } }
+                .environment(\.hqSourceListRows, true)
                 .hqFormGroup(items.map { ($0.title(services: model.services, moreRows: more), summary($0)) })
             }
         }
@@ -1749,6 +1747,7 @@ struct SettingsRowLabel: View {
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 29
     @ScaledMetric(relativeTo: .body) private var desktopIconWidth: CGFloat = 20
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.hqSourceListRows) private var sourceList
     @Environment(\.colorScheme) private var scheme
 
 
@@ -1764,6 +1763,16 @@ struct SettingsRowLabel: View {
                 Text(subtitle).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if let value, !value.isEmpty, sourceList, !DeviceWord.isMac, !typeSize.isAccessibilitySize {
+            // A long summary shouldn't add a line to every row in the Settings directory.
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(title).foregroundStyle(Color.hqLabel).layoutPriority(1)
+                Spacer(minLength: dp(8))
+                Text(value).font(Font.hq(.subheadline)).foregroundStyle(valueColor ?? Color.hqLabel2)
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .accessibilityHidden(true) // The button supplies the full accessibility value.
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         } else if let value, !value.isEmpty {
             HQFormRow(value: value, valueColor: valueColor) {
                 Text(title).foregroundStyle(Color.hqLabel)
