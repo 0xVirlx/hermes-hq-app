@@ -71,11 +71,13 @@ import Testing
     @Test func silenceCountdownAndSpeechReset() {
         var countdown = WatchSilenceCountdown()
         countdown.apply(.silence(1))
-        #expect(countdown.progress == 0.5)
+        #expect(countdown.progress == 0)                          // the grace period: nothing fills
+        countdown.apply(.silence(1.75))
+        #expect(abs(countdown.progress - 0.5) < 0.0001)           // (2.75 - 1.5) / 2.5
         #expect(!countdown.shouldSend)
         countdown.apply(.speech(0.7))
         #expect(countdown.progress == 0)
-        countdown.apply(.silence(2))
+        countdown.apply(.silence(4))
         #expect(countdown.shouldSend)
         #expect(countdown.progress == 1)
     }

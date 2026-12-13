@@ -73,6 +73,11 @@ own port and key), not on the gateway the iPhone signs in to. So:
 - **Approvals**: requests reach clients over the WebSocket only, and the HTTP answer route
   (`POST /api/plugins/hermes-hq-push/approvals/{id}`) needs the action token that comes in a push. The live watch
   shows no approval cards yet; the demo keeps its card and sheet.
+- **Questions** (the bot's `clarify`): the watch has the card, sheet and inline views (`WatchQuestion`, `WatchApp/WatchQuestionViews.swift`,
+  `WatchInlineViews.swift`), but a live gateway sends a question and takes its answer only over the WebSocket, which a
+  watch app can't open. So `LiveWatchConversationSource` has no questions and `answer(_:toQuestion:in:)` returns false.
+  TODO: they will arrive through the Hermes HQ plugin (like the push approvals' action token); until then only the demo
+  (`-WatchDemoScreen question`) shows them.
 
 ## Gateway list on the watch
 
@@ -147,9 +152,13 @@ watchOS has no Speech framework, so the watch can't hear words itself the way th
 - **Hermes**: the watch records (`WatchApp/WatchRecorder.swift`, `AVAudioRecorder`, AAC in M4A at 24 kHz mono, as the
   iPhone's `DictationRecorder`) and reads the microphone level every 0.1 s. `WatchSilenceDetector` turns levels into
   speech and quiet: the room's quiet level starts at the first reading and follows it (down at once, up 2 dB a second),
-  speech is 12 dB above it and above -45 dBFS. After the first word two seconds of quiet fill the ring around Send and
-  send the take; a word resets the ring; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
+  speech is 12 dB above it and above -45 dBFS, and needs two readings in a row (one loud reading, a tap on the table,
+  is not a word). After the first word the first 1.5 s of quiet (a breath) fill nothing; then the ring around Send fills
+  evenly over 2.5 s (drawn from the clock every frame, `TimelineView(.animation)`) and 4 s of quiet send the take; a
+  word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
   without a word end with "No Speech Detected"; a take ends at 60 s. The waveform draws the last 15 levels.
+  Settings › Auto-Send After Silence (on by default, kept on the watch only) off: no ring and no sending by quiet; only
+  Send sends, X or Back drops the take, and the 60 s limit still applies.
 - Before recording, as the iPhone does: the microphone permission (`AVAudioApplication.requestRecordPermission`,
   `NSMicrophoneUsageDescription` in the watch's Info.plist, no entitlement) and `GET /api/config?profile=<bot>`
   (`stt.enabled: false` stops it; an answer slower than 2 s or unreadable counts as on).

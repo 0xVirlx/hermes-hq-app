@@ -13,7 +13,7 @@ import WatchKit
     }
 }
 
-private enum WatchPalette {
+enum WatchPalette {
     /// A deeper blue than the app accent, so white text stays readable on prominent glass.
     static let strong = Color(red: 0.10, green: 0.42, blue: 0.92)
 }
@@ -487,6 +487,7 @@ private struct WatchRootView: View {
                 guard path.isEmpty, entry == .list, let screen = WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) else { return }
                 switch screen {
                 case .approval: present(.init(bot: "nova", conversation: "nova", title: "Nova"))
+                case .question: present(.init(bot: "scout", conversation: "scout", title: "Scout"))
                 case .thread:
                     present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                     path = [.init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
@@ -642,7 +643,7 @@ private struct WatchChatView: View {
                                     }
                                     .frame(height: 32)
                                     .animation(.linear(duration: 0.1), value: dictation.levels)
-                                    .accessibilityLabel(dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
+                                    .accessibilityLabel(store.local.autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
                                 }
                             }
                             .padding(12)
@@ -762,6 +763,7 @@ private struct WatchChatView: View {
             .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
             // The card becomes a taller receipt: keep it clear of the bottom bar.
             .onChange(of: store.pendingApproval(in: route.conversation) == nil) { scrollRequest += 1 }
+            .onChange(of: store.pendingQuestion(in: route.conversation) == nil) { scrollRequest += 1 }
             .onChange(of: store.messages(in: route.conversation).last?.text) {
                 // Follow a reply while it is being written.
                 if store.working.contains(route.conversation) { scrollRequest += 1 }
@@ -803,6 +805,15 @@ private struct WatchChatView: View {
         .alert("Show on iPhone", isPresented: presenting(.phoneHint)) {
             Button("OK", role: .cancel) { }
         } message: { Text("Open this chat in Hermes HQ on your iPhone. This demo does not transfer content.") }
+        .watchQuestionSheet($presentation, question: store.latestQuestion(in: route.conversation)) {
+            store.answer($0, toQuestion: store.latestQuestion(in: route.conversation)?.id ?? "", in: route.conversation)
+        }
+        .sheet(isPresented: Binding(
+            get: { presentation == .approvalMore && store.pendingApproval(in: route.conversation) != nil },
+            set: { if !$0 && presentation == .approvalMore { presentation = .none } }
+        )) {
+            WatchApprovalMoreSheet(decide: decide)
+        }
         .sheet(isPresented: Binding(
             get: { presentation.isApprovalSheet && store.pendingApproval(in: route.conversation) != nil },
             set: { if !$0 && presentation.isApprovalSheet { presentation = .none } }
@@ -957,20 +968,21 @@ private struct WatchChatView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
                     Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
-                    Button { decide(.runOnce) } label: { Text(WatchApprovalChoice.runOnce.buttonTitle).frame(maxWidth: .infinity) }
-                        .buttonStyle(.glassProminent).tint(WatchPalette.strong)
+                    // Small screen, small controls: compact glass capsules, not the system's full-height buttons.
+                    WatchSheetButton(title: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) { decide(.runOnce) }
                         .accessibilityIdentifier("watch.approval.run")
-                    Button(role: .destructive) { decide(.reject) } label: { Text(WatchApprovalChoice.reject.buttonTitle).frame(maxWidth: .infinity) }
-                        .buttonStyle(.glass).tint(.red)
+                    WatchSheetButton(title: WatchApprovalChoice.reject.buttonTitle, tint: .red.opacity(0.6)) { decide(.reject) }
                         .accessibilityIdentifier("watch.approval.reject")
-                    Button { presentation = .approvalOptions } label: { Text("More…").frame(maxWidth: .infinity) }
-                        .buttonStyle(.glass)
+                    WatchSheetButton(title: "More…") { presentation = .approvalOptions }
                         .accessibilityIdentifier("watch.approval.more")
                 }
-                .buttonBorderShape(.capsule)
-                .padding(.horizontal, 4).padding(.bottom, 6)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 6)
             }
-            .ignoresSafeArea(.container, edges: .bottom)
+            // The sheet's scroll view has uneven side insets (more on the trailing side, most on the 49 mm watch),
+            // which pushed the full-width buttons off centre: ignore them and set even margins on both sides.
+            .contentMargins(.horizontal, 10, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
         }
         .confirmationDialog("More…", isPresented: presenting(.approvalOptions), titleVisibility: .visible) {
             Button(WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
@@ -998,7 +1010,17 @@ private struct WatchChatView: View {
             Text(message.text).font(.caption2).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center)
                 .accessibilityIdentifier("watch.note")
-        } else if message.approval { approvalCard(message).padding(.trailing, 0) } else { bubble(message) }
+        } else if message.approval {
+            switch store.local.approvalStyle {
+            case .card: approvalCard(message)
+            case .inline:
+                WatchInlineApproval(message: message, decide: decide, more: { presentation = .approvalMore })
+            }
+        } else if message.question != nil {
+            WatchQuestionEntry(message: message, style: store.local.questionStyle, open: { presentation = .questionSheet },
+                               answer: { store.answer($0, toQuestion: message.id, in: route.conversation) },
+                               settled: { scrollRequest += 1 })
+        } else { bubble(message) }
     }
 
     private func bubble(_ message: WatchMessage) -> some View {
@@ -1082,12 +1104,18 @@ private struct WatchChatView: View {
                 .buttonStyle(.plain)
                 .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .overlay {
-                    Circle().trim(from: 0, to: dictation.phase == .countingDown ? dictation.countdown.progress : 0)
-                        .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90)).padding(-2)
+                    // Drawn from the clock, every frame: the ring fills evenly (not a step per microphone reading)
+                    // and runs back to empty when speech returns. Not at all with Auto-Send After Silence off.
+                    if store.local.autoSend {
+                        TimelineView(.animation(paused: !dictation.phase.isCapturing)) { timeline in
+                            Circle().trim(from: 0, to: dictation.countdown.progress(at: timeline.date))
+                                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                .rotationEffect(.degrees(-90)).padding(-2)
+                        }
+                    }
                 }
                 .accessibilityLabel("Send dictation")
-                .accessibilityValue("Silence countdown \(Int(dictation.countdown.progress * 100)) percent")
+                .accessibilityValue(store.local.autoSend ? "Silence countdown \(Int(dictation.countdown.progress * 100)) percent" : "")
                 .accessibilityIdentifier("watch.dictation.send")
                 .disabled(dictation.phase == .transcribing)
         }
@@ -1104,7 +1132,8 @@ private struct WatchChatView: View {
     private var cornerFade: Double { stage.holdsFace ? 0 : barFade }
 
     private func startDictation() {
-        dictation.start(engine: store.dictationEngine(for: route.conversation)) { text in
+        dictation.start(engine: store.dictationEngine(for: route.conversation, autoSend: store.local.autoSend),
+                        autoSend: store.local.autoSend) { text in
             store.send(text, in: route.conversation)
             scrollRequest += 1
         }
@@ -1160,12 +1189,24 @@ private struct WatchCornerIcon: View {
     }
 }
 
-/// The watch's own settings. One for now: who turns speech into words.
+/// The watch's own settings: inline requests, auto-send after silence, who turns speech into words.
 private struct WatchSettingsView: View {
     let store: WatchStore
 
     var body: some View {
         List {
+            // Compact: the four switches are one tight block, no explanatory footers (the hints are for VoiceOver).
+            Section {
+                Toggle("Inline Approvals", isOn: Binding(get: { store.local.approvals }, set: store.setInlineApprovals))
+                    .accessibilityHint("Off: a card that opens the request full screen.")
+                    .accessibilityIdentifier("watch.settings.inlineApprovals")
+                Toggle("Inline Questions", isOn: Binding(get: { store.local.questions }, set: store.setInlineQuestions))
+                    .accessibilityHint("Off: a card that opens the question full screen.")
+                    .accessibilityIdentifier("watch.settings.inlineQuestions")
+                Toggle("Auto-Send After Silence", isOn: Binding(get: { store.local.autoSend }, set: store.setAutoSend))
+                    .accessibilityHint("Off: a dictation is sent only with Send; X throws it away.")
+                    .accessibilityIdentifier("watch.settings.autoSend")
+            }
             Section {
                 Picker("Dictation", selection: Binding(get: { store.dictation }, set: { store.chooseDictation($0) })) {
                     ForEach(WatchDictationSource.allCases, id: \.self) { source in

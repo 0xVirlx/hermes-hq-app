@@ -79,7 +79,8 @@ nonisolated enum WatchNoticeAction: String, Sendable {
 }
 
 nonisolated enum WatchChatState: String, Sendable {
-    case idle, working, streaming, awaitingApproval
+    /// `awaitingAnswer`: the bot asked a question (`WatchQuestion`) and waits for one of its answers.
+    case idle, working, streaming, awaitingApproval, awaitingAnswer
     var isBusy: Bool { self == .working || self == .streaming }
 }
 
@@ -129,6 +130,10 @@ nonisolated enum WatchChatEntry: String, Sendable {
 
 nonisolated enum WatchChatPresentation: String, Sendable {
     case none, approvalSheet, approvalOptions, alwaysAllowConfirmation, phoneHint
+    /// The bot's question full screen, with its answers (Settings › Inline Questions off).
+    case questionSheet
+    /// Inline Approvals: the "…" button's view with Allow for This Chat and Always Allow.
+    case approvalMore
 
     /// The approval sheet stays on screen while its More… and Always Allow dialogs are up.
     var isApprovalSheet: Bool { self == .approvalSheet || self == .approvalOptions || self == .alwaysAllowConfirmation }

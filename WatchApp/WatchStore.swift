@@ -12,7 +12,9 @@ import WatchKit
     func state(in conversation: String) -> WatchChatState {
         _ = revision
         if let state = chatStates[conversation], state.isBusy { return state }
-        return source.messages(in: conversation).contains(where: \.approval) ? .awaitingApproval : .idle
+        let messages = source.messages(in: conversation)
+        if messages.contains(where: \.approval) { return .awaitingApproval }
+        return messages.contains(where: \.asksQuestion) ? .awaitingAnswer : .idle
     }
     private var replies: [String: Task<Void, Never>] = [:]
     /// The source for a gateway the iPhone handed over (tests put a stub gateway behind it).
@@ -24,6 +26,8 @@ import WatchKit
     /// What the iPhone last handed over, and which of its gateways the watch is on (`WatchGatewayChoice`).
     private(set) var handoff: WatchHandoff?
     private(set) var gatewayChoice: WatchGatewayChoice
+    /// The watch's own switches (Settings): Inline Approvals, Inline Questions, Auto-Send After Silence.
+    private(set) var local: WatchLocalSettings
 
     init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots,
          defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil,
@@ -34,6 +38,7 @@ import WatchKit
         self.dictationChoice = WatchDictationChoice.load(defaults)
         self.gatewayChoice = WatchGatewayChoice.load(defaults)
         self.handoff = handoff
+        self.local = WatchLocalSettings.load(defaults)
         self.live = live
         if let handoff { gatewayChoice.phoneSent(current: handoff.active?.id) }
         watch(source)
@@ -44,7 +49,8 @@ import WatchKit
     static func launch(arguments: [String] = ProcessInfo.processInfo.arguments) -> WatchStore {
         #if DEBUG
         if let screen = WatchDemoScreen(arguments: arguments) {
-            let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:)) ?? DemoWatchConversationSource(rich: screen.isRich)
+            let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:))
+                ?? (screen.isRich ? DemoWatchConversationSource(rich: true) : DemoWatchConversationSource(asking: screen.asksQuestion))
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.
@@ -53,6 +59,17 @@ import WatchKit
             var choice = WatchDictationChoice()
             choice.phoneSent(WatchDemoScreen.dictation(arguments) ?? .hermes)
             choice.save(defaults)
+            // DEBUG `-WatchInline approvals,questions` and `-WatchAutoSend off`: the switches as a person set them.
+            var local = WatchLocalSettings()
+            if let flag = arguments.firstIndex(of: "-WatchInline"), arguments.indices.contains(flag + 1) {
+                let kinds = arguments[flag + 1].split(separator: ",")
+                local.approvals = kinds.contains("approvals")
+                local.questions = kinds.contains("questions")
+            }
+            if let flag = arguments.firstIndex(of: "-WatchAutoSend"), arguments.indices.contains(flag + 1) {
+                local.autoSend = arguments[flag + 1] != "off"
+            }
+            local.save(defaults)
             if screen.isGatewayDemo { return WatchDemoGateways.store(screen: screen, defaults: defaults) }
             return WatchStore(source: demo, appState: screen.appState, defaults: defaults)
         }
@@ -78,11 +95,11 @@ import WatchKit
     var dictation: WatchDictationSource { dictationChoice.effective }
 
     /// The recorder for Hermes dictation in this chat: the demo simulates it; a gateway transcribes a real take.
-    func dictationEngine(for conversation: String) -> any WatchDictationEngine {
+    func dictationEngine(for conversation: String, autoSend: Bool = true) -> any WatchDictationEngine {
         #if DEBUG
         if let failing = FailingDemoDictationEngine.from(ProcessInfo.processInfo.arguments) { return failing }
         #endif
-        if source is DemoWatchConversationSource { return DemoWatchDictationEngine() }
+        if source is DemoWatchConversationSource { return DemoWatchDictationEngine(autoSend: autoSend) }
         let source = source
         return RecordingWatchDictationEngine(
             transcribe: { audio, mime in try await source.transcribe(audio, mime: mime, in: conversation) },
@@ -94,6 +111,11 @@ import WatchKit
         dictationChoice.choose(value)
         dictationChoice.save(defaults)
     }
+
+    /// The Settings switches; each is kept on the watch at once.
+    func setInlineApprovals(_ on: Bool) { local.approvals = on; local.save(defaults) }
+    func setInlineQuestions(_ on: Bool) { local.questions = on; local.save(defaults) }
+    func setAutoSend(_ on: Bool) { local.autoSend = on; local.save(defaults) }
 
     func take(_ handoff: WatchHandoff?) {
         self.handoff = handoff
@@ -235,6 +257,16 @@ import WatchKit
     func approve(_ choice: WatchApprovalChoice, in conversation: String) { approve(choice.receiptName, in: conversation) }
     /// The request still waiting for a decision in this chat.
     func pendingApproval(in conversation: String) -> WatchMessage? { messages(in: conversation).first(where: \.approval) }
+    /// The question still waiting for an answer in this chat.
+    func pendingQuestion(in conversation: String) -> WatchMessage? { messages(in: conversation).first(where: \.asksQuestion) }
+    /// The chat's newest question, answered or not: what the question sheet shows, also while the chosen answer animates.
+    func latestQuestion(in conversation: String) -> WatchMessage? { messages(in: conversation).last { $0.question != nil } }
+    /// An answer to a question, sent at the tap. False when the question no longer takes one (answered already).
+    @discardableResult func answer(_ option: String, toQuestion messageID: String, in conversation: String) -> Bool {
+        guard source.answer(option, toQuestion: messageID, in: conversation) else { return false }
+        revision += 1
+        return true
+    }
     func send(_ text: String, in conversation: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, state(in: conversation) == .idle else { return }
