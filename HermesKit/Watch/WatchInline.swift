@@ -6,6 +6,7 @@ import Foundation
 nonisolated enum WatchInline {
     /// `markdown` without unfinished markers (a reply still arriving), as an attributed string with its links.
     static func attributed(_ markdown: String) -> AttributedString {
+        WatchPerf.count(.inline)
         let shown = WatchMessageFormatter.displayMarkdown(markdown)
         var text = (try? AttributedString(markdown: shown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(shown)
