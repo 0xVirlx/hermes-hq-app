@@ -92,6 +92,18 @@ nonisolated struct WatchGaugeFeel: Equatable, Sendable {
         if let rank = WatchThinking.rank(level) { return Double(rank) / Double(WatchThinking.scale.count - 1) }
         return count > 1 ? Double(index) / Double(count - 1) : 0.5
     }
+
+    /// The running light's whole cycle as a part of one pass over the lit path: the pass, then one control's gap of
+    /// darkness, so the wait from the last lit control back to the first matches the step between two controls.
+    static func cycle(length: Double, count: Int) -> Double {
+        guard count > 1, length > 0 else { return 1 }
+        return 1 + (1 / Double(count - 1)) / length
+    }
+
+    /// The light's place on the lit path (0…1) for a place in the cycle (0…1); above 1 during the gap (no light).
+    static func lightPlace(_ cyclePlace: Double, length: Double, count: Int) -> Double {
+        cyclePlace * cycle(length: length, count: count)
+    }
 }
 
 /// Keeps the running light's place between frames, so a change of speed never makes it jump.
@@ -172,8 +184,9 @@ struct WatchGaugeArcView: View, Animatable {
             }
             ctx.stroke(lit, with: shading, style: StrokeStyle(lineWidth: width, lineCap: .round))
             // The running light, from Off's end towards the chosen level: faster, longer and whiter with the level.
-            if detailed, let time, let phase, feel.flow > 0.01, length > 0.05 {
-                let t = phase.advance(to: time, period: feel.period)
+            if detailed, let time, let phase, feel.flow > 0.01, length > 0.05,
+               case let t = WatchGaugeFeel.lightPlace(phase.advance(to: time, period: feel.period * WatchGaugeFeel.cycle(length: length, count: count)),
+                                                      length: length, count: count), t <= 1 {
                 let f = start + length * t
                 front = f
                 let fade = min(1, t * 5, (1 - t) * 5) * feel.flow
