@@ -195,7 +195,8 @@ nonisolated(unsafe) private var pageBarWatchKey: UInt8 = 0
     /// has solid bars of its own. A pane's first page is put in place without a slide, before SwiftUI has built its list,
     /// so it's looked at again once that's done.
     static func pageBar(_ page: UIViewController, again: Bool = true) {
-        guard !(page is ChatViewController) else { return }
+        guard !(page is ChatViewController), let view = page.viewIfLoaded else { return }
+        // Navigation and deferred callbacks can outlive the page's view. Decorating its bar must not load it again.
         let item = page.navigationItem
         let ours = objc_getAssociatedObject(item, &pageBarKey) != nil
         if Theme.isDesktop {
@@ -221,8 +222,8 @@ nonisolated(unsafe) private var pageBarWatchKey: UInt8 = 0
         // smaller, lighter title on Bot Profiles, Messaging, Webhooks and Star Map). A titled page always takes the bar
         // on the second look, in the grouped page colour most pages are when nothing else says.
         let titled = !(page.navigationItem.title ?? page.title ?? "").isEmpty
-        let fallback: UIColor? = again || !titled ? nil : (solidColour(page.view) ?? HQPalette.groupedPage)
-        guard let colour = pageColour(page.view) ?? fallback else {
+        let fallback: UIColor? = again || !titled ? nil : (solidColour(view) ?? HQPalette.groupedPage)
+        guard let colour = pageColour(view) ?? fallback else {
             if again { DispatchQueue.main.async { [weak page] in if let page { pageBar(page, again: false) } } }
             return
         }
