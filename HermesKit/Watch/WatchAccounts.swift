@@ -67,6 +67,9 @@ nonisolated struct WatchAccount: Codable, Hashable, Sendable {
     /// there), so the watch says to open it once on the iPhone. nil: an iPhone build that sent only the current
     /// gateway's bots (`knowsRoster(phoneCurrent:)`).
     var rosterKnown: Bool? = nil
+    /// The iPhone's Filter › Sort By for this gateway (`WatchSortMode.rawValue`: `recent` or `manual`); `bots` is in that
+    /// order. nil from an iPhone build that didn't send it: the order is left as it is.
+    var sort: String? = nil
 
     /// An older iPhone sent bots for the current gateway only; a newer one says for each gateway.
     func knowsRoster(phoneCurrent: Bool) -> Bool { rosterKnown ?? phoneCurrent }
@@ -147,6 +150,10 @@ nonisolated struct WatchRosterBot: Codable, Hashable, Sendable {
     var unread = false
     /// Changes exactly when its face would (`ShareRosterRows.imageKey`): the watch asks for a new picture then.
     var faceKey: String?
+    /// Pinned on the iPhone (`Bot.pinned`) and when its last message was (`Bot.lastActive`, seconds since 1970); nil from
+    /// an iPhone build that didn't send them (`WatchBotOrder`).
+    var pinned: Bool? = nil
+    var lastActive: Double? = nil
 }
 
 /// A message the watch asks the iPhone to send to a bot's Bot Chat. The iPhone sends it the way the Ask Bot shortcut

@@ -254,10 +254,8 @@ private struct WatchRootView: View {
         return CGRect(x: screen.midX - p.diameter / 2, y: p.centerY - p.diameter / 2, width: p.diameter, height: p.diameter)
     }
     private var carouselBots: [WatchBot] {
-        // All Gateways Together keeps the iPhone's order of gateways and bots as it is.
-        if store.isAllGateways { return store.bots }
-        let known = carouselOrder.compactMap { id in store.bots.first { $0.id == id } }
-        return known + store.bots.filter { !carouselOrder.contains($0.id) }
+        // The store keeps the order still while the carousel moves or a chat is open (`WatchStore.bots`).
+        store.bots
     }
     private var centeredBot: WatchBot? { carousel.centered.flatMap { id in carouselBots.first { $0.id == id } } }
 
@@ -399,6 +397,7 @@ private struct WatchRootView: View {
         epoch += 1
         let mine = epoch
         launch = nil
+        store.willReturnToList()
         // The opened bot moved to the top of the list: put the carousel back on it, unseen, before it returns.
         if let id = openCarouselID ?? openRoute?.bot {
             carousel.settle(on: id)
@@ -424,6 +423,7 @@ private struct WatchRootView: View {
 
     private func scrollPhaseChanged(_ phase: ScrollPhase) {
         settleTask?.cancel()
+        store.carouselMoving(phase != .idle)
         if phase == .idle {
             settleTask = Task {
                 try? await Task.sleep(for: .milliseconds(90))
@@ -527,7 +527,9 @@ private struct WatchRootView: View {
             }
             .onChange(of: store.bots.map(\.id)) { _, ids in
                 // The mode was switched or another gateway's bots came in: a centred bot that is gone gives way to the first.
-                guard entry == .list, let centered = carousel.centered, !ids.contains(centered) else { return }
+                guard entry == .list, let centered = carousel.centered else { return }
+                // Re-ordered while standing: the bot in the middle stays in the middle.
+                if ids.contains(centered) { carouselPosition.scrollTo(id: centered, anchor: .center); return }
                 carouselOrder = ids
                 carousel.settle(on: ids.first)
                 if let first = ids.first { carouselPosition.scrollTo(id: first, anchor: .center) }

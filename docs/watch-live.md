@@ -20,6 +20,9 @@ WatchConnectivity's application context, only while a paired watch has the app (
   `RosterBuilder`); the iPhone never connects to a gateway just for the watch. A gateway never opened on the iPhone has
   no roster and is sent with `rosterKnown: false`. An older iPhone sends bots for the current gateway only
   (`rosterKnown` nil), and the watch copes with that;
+- how each gateway's list is sorted (`sort`: `recent` or `manual`, the person's Bots › Filter › Sort By for that gateway) and,
+  for each bot, `pinned` and `lastActive` (seconds). The bots are already in the iPhone's list order; see **Order of the
+  bots** below. An older iPhone sends none of these and the watch leaves the order as it is;
 - the iPhone's dictation setting (`dictation`: `hermes` or `device`), worked out the way the iPhone's own dictation
   picks who hears the words (`DictationController.canListenLocally`): `device` only with Settings › Voice › Live Words
   on and Words From set to this device, otherwise `hermes` (Words From Hermes, or Live Words off, when the recording
@@ -121,6 +124,35 @@ The watch does the same with the rosters it already has:
   answer in a small glass note in the chat with the gateway's name: "Not sent. Switch to Studio on your iPhone first."
   A model or thinking change says the same in the bot menu.
 - DEBUG: `-WatchDemoScreen allGateways` (and `settings`, which now runs on the three demo gateways so the switch shows).
+
+## Order of the bots (v5)
+
+The carousel, in one gateway and in All Gateways Together, lists the bots as the iPhone's Bots list does for the person's
+Filter › Sort By (`BotSortOrder`), which the iPhone keeps **per gateway**:
+
+- **Recent Activity** (default): pinned first (tiles in the order they were dragged to), then the newest message first, ties
+  in roster order. `BotRoster`/`RosterBuilder` give it; `BotList.sorted` and the watch use the same comparison
+  (`WatchBotOrder.recencySorted`). Activity is `Bot.lastActive` (the Bot Chat's last message time), pins are `Bot.pinned`.
+- **Manual**: the saved order (`BotDeviceState.rowOrder`, profile names). `BotStore.rowsManual` is true while it exists.
+  The watch never moves a bot.
+- The current gateway sends its live list (`BotStore.bots`); another gateway sends what its saved cache lays out
+  (`WatchParkedRoster`, `rowOrder` read from `botstate-<key>.json`). Sort, pins and times are sent again when they change
+  (`AppModel.botsChanged` → `WatchSync.rosterChanged`, which skips a change the watch has no use for).
+- All Gateways Together: gateways stay in groups in the iPhone's group order, each group in its own gateway's sort, as on
+  the iPhone.
+- Sections: the order sent is the iPhone's list order as it is (pins, then sections), so with Group By › Sections the
+  watch keeps it until it has news of its own.
+
+**Live changes on the watch.** The watch itself learns of activity when it sends a message or reads the answer
+(`WatchStore.noteActivity`). In Recent Activity such a bot moves ahead of the other unpinned bots, but only if that time is
+newer than the iPhone's `lastActive` (a watch clock that runs behind moves nothing); the next handoff replaces it with the
+iPhone's own order. Manual and an iPhone that sends no sort ignore it. **What I chose for when it moves**
+(`WatchStore.reconcileOrder`): never while a finger or fling is on the carousel, and never while a chat is open. The list
+is covered then; the change is held and applied (1) when the carousel comes to rest (`carouselMoving(false)`), or (2) as
+the chat gives way to the list, before the carousel is put back on the opened bot (`willReturnToList`). When it is applied
+with the carousel standing, the view scrolls back to the bot in the middle by id (`HermesWatchApp`'s `store.bots` change),
+so the bot in the middle stays in the middle even if its row moved. Not checked on a real watch or in the simulator's
+UI: the unit tests (`WatchBotOrderTests`) cover the order and the holding, not the scroll.
 
 ## Screens
 

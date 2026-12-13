@@ -92,17 +92,23 @@ nonisolated enum WatchAllGateways {
     /// The carousel in the mode: each gateway's roster in its own order, gateways in `ordered(_:)`. A gateway whose
     /// roster the iPhone doesn't have yet adds nothing. `read` holds the ids (`id(gateway:profile:)`) opened on the watch.
     static func bots(_ handoff: WatchHandoff, read: Set<String> = [],
+                     activity local: [String: Double] = [:],
                      avatar: (WatchAccount, WatchRosterBot) -> WatchAvatar? = { _, _ in nil }) -> [WatchBot] {
         let accounts = ordered(handoff)
         var activity = accounts.reduce(0) { $0 + $1.bots.count }
         var result: [WatchBot] = []
         for account in accounts {
             guard account.knowsRoster(phoneCurrent: account.id == handoff.active?.id) else { continue }
-            for bot in account.bots {
+            // Each gateway's group in its own Sort By (the iPhone's All Gateways list does the same); `local` is keyed by row id.
+            var mine: [String: Double] = [:]
+            for bot in account.bots { if let t = local[id(gateway: account.id, profile: bot.profile)] { mine[bot.profile] = t } }
+            let byProfile = Dictionary(account.bots.map { ($0.profile, $0) }, uniquingKeysWith: { a, _ in a })
+            for bot in account.arrangedProfiles(activity: mine).compactMap({ byProfile[$0] }) {
                 let id = id(gateway: account.id, profile: bot.profile)
                 result.append(WatchBot(id: id, name: bot.name, avatar: avatar(account, bot),
                                        unread: bot.unread && !read.contains(id) ? 1 : 0, activity: activity,
-                                       gateway: account.id, gatewayName: account.label, profile: bot.profile))
+                                       gateway: account.id, gatewayName: account.label, profile: bot.profile,
+                                       sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive))
                 activity -= 1
             }
         }
