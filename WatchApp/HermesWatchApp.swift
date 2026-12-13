@@ -6,6 +6,16 @@ import WatchKit
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if let gallery = WatchComplicationGallery.request(ProcessInfo.processInfo.arguments) { gallery } else { root }
+            #else
+            root
+            #endif
+        }
+    }
+
+    private var root: some View {
+        Group {
             WatchRootView(store: store)
                 .modifier(WatchDebugTextSize())
                 // The app's dark appearance accent (ThemeTrait), without importing UIKit.

@@ -26,6 +26,9 @@ nonisolated struct WatchHandoff: Codable, Hashable, Sendable {
     /// The iPhone's Bots › Filter › Group By (`BotGroupBy.rawValue`: `sections` or `none`); nil from a build that didn't
     /// send it, which the watch reads as None. The default of the watch's own Group By (`WatchGroupBy`).
     var groupBy: String? = nil
+    /// The app icon the iPhone wears (`AppIcons.handoffName`: "AppIcon", "AppIcon-Matrix", "AppIcon-Matrix-Dark"); the
+    /// complication draws it (`WatchIcon`). nil from a build that didn't send it: the watch keeps what it had.
+    var icon: String? = nil
 
     var active: WatchAccount? { accounts.first { $0.id == current } ?? accounts.first }
 

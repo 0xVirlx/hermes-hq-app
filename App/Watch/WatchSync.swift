@@ -54,7 +54,7 @@ import WatchConnectivity
             Task { @MainActor in WatchSync.shared.dictationMaybeChanged() }
         }
         // The bot menu's models: a star added or removed, or a catalog read that names them or their levels.
-        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore, AllGatewaysMode.didChange, GatewayGroupPrefs.didChange].map { name in
+        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore, AllGatewaysMode.didChange, GatewayGroupPrefs.didChange, AppIcons.changed].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
                 Task { @MainActor in WatchSync.shared.schedule() }
             }
@@ -139,7 +139,7 @@ import WatchConnectivity
         let models = saved.map { Self.favoriteModels(for: $0) } ?? [:]
         let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked,
                                    parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order,
-                                   groupBy: BotGroupBy.saved.rawValue)
+                                   groupBy: BotGroupBy.saved.rawValue, icon: AppIcons.handoffName)
         guard let data = try? handoff.encoded() else { return nil }
         guard watchReady else { return data }
         if data != lastSent {
@@ -250,8 +250,8 @@ import WatchConnectivity
                                     parked: [String: [WatchRosterBot]] = [:],
                                     parkedManual: Set<String> = [],
                                     allGateways: Bool? = nil, gatewayOrder: [String]? = nil,
-                                    groupBy: String? = nil) -> WatchHandoff {
-        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder, groupBy: groupBy) }
+                                    groupBy: String? = nil, icon: String? = nil) -> WatchHandoff {
+        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder, groupBy: groupBy, icon: icon) }
         let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
             guard (stored.engine ?? .hermes) == .hermes else { return nil }
             let key = stored.key
@@ -275,7 +275,7 @@ import WatchConnectivity
                                       uniquingKeysWith: { first, _ in first })
         return fit(WatchHandoff(current: current, accounts: accounts, dictation: dictation,
                                 allGateways: allGateways, gatewayOrder: gatewayOrder.map { $0.compactMap { keyByGateway[$0] } },
-                                groupBy: groupBy))
+                                groupBy: groupBy, icon: icon))
     }
 
     /// The Sort By the watch is told for a gateway whose roster the iPhone has (nil for one it hasn't: nothing to order).
