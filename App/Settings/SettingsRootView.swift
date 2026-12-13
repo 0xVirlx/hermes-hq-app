@@ -948,7 +948,6 @@ struct SettingsRootView: View {
                 .hqMacSettingsRowInsets()
             }
             .hqMacForm(settings: true)       // [mac] Stress test 2026-10-28 #8, #51: the Mac's form width, rows and switches
-            .environment(\.hqSourceListRows, true)   // [mac] #51: a source list, no › chevrons
             .hqGroupedPage()   // [desktoplook] the page follows the skin
             .listStyle(.insetGrouped)
             .accessibilityIdentifier("settings.list")
@@ -1255,6 +1254,7 @@ struct SettingsRootView: View {
                         directoryRow(item, more: more)
                     }
                 } header: { HQSectionLabel { Text(group.title) } }
+                .environment(\.hqSourceListRows, true)
                 .hqFormGroup(items.map { ($0.title(services: model.services, moreRows: more), summary($0)) })
             }
         }
@@ -1749,6 +1749,7 @@ struct SettingsRowLabel: View {
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 29
     @ScaledMetric(relativeTo: .body) private var desktopIconWidth: CGFloat = 20
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.hqSourceListRows) private var sourceList
     @Environment(\.colorScheme) private var scheme
 
 
@@ -1764,6 +1765,16 @@ struct SettingsRowLabel: View {
                 Text(subtitle).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        } else if let value, !value.isEmpty, sourceList, !DeviceWord.isMac, !typeSize.isAccessibilitySize {
+            // A long summary shouldn't add a line to every row in the Settings directory.
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(title).foregroundStyle(Color.hqLabel).layoutPriority(1)
+                Spacer(minLength: dp(8))
+                Text(value).font(Font.hq(.subheadline)).foregroundStyle(valueColor ?? Color.hqLabel2)
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .accessibilityHidden(true) // The button supplies the full accessibility value.
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         } else if let value, !value.isEmpty {
             HQFormRow(value: value, valueColor: valueColor) {
                 Text(title).foregroundStyle(Color.hqLabel)
