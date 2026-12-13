@@ -122,6 +122,7 @@ nonisolated enum ReplySteerOutcome: Equatable, Sendable {
 /// What `beginSteer` set up: the pending bubble, and the live reply it sealed (put back if the steer isn't taken).
 struct SteerHandle {
     let localId: String
+    let auto: Bool
     let inlineQueueId: String?
     let sealedStreamId: String?
     let sealedWasStreaming: Bool
@@ -162,7 +163,7 @@ extension LiveChatSession {
     /// Show the bubble immediately. Deliver corrections in typing order, even if the first response is slow.
     func steerTyped(_ text: String, auto: Bool = false, origin: MessageOrigin? = .current()) {
         let queuedId = isConversationText(text, display: nil, attachments: []) ? nextQueuedId(inline: true, auto: auto) : nil
-        let steer = beginSteer(shown: text, queuedId: queuedId)
+        let steer = beginSteer(shown: text, queuedId: queuedId, auto: auto)
         let previous = typedSteerChain
         typedSteerChain = steerTask {
             await previous?.value
@@ -172,7 +173,9 @@ extension LiveChatSession {
     }
 
     func queueRefusedSteer(_ steer: SteerHandle, text: String, memo: MemoFile? = nil, origin: MessageOrigin? = nil) {
-        let item = QueuedMessage(id: steer.inlineQueueId ?? nextQueuedId(), text: text, memo: memo, origin: origin)
+        let protectReport = steer.auto && turn.reportingHelper
+        let id = steer.inlineQueueId ?? nextQueuedId(inline: protectReport, auto: protectReport)
+        let item = QueuedMessage(id: id, text: text, memo: memo, origin: origin)
         if stopEpoch != steer.stopEpoch {
             // Stop overtook this correction. Nothing behind the stopped turn is allowed to start on its own.
             queuedMessages.append(item)
@@ -187,7 +190,7 @@ extension LiveChatSession {
     /// Seals the live reply where it stands and adds the pending bubble under it, so whatever the bot says after the
     /// correction lands below it (the desktop's `appendMidTurnUserMessage`). A tool still running in the sealed bubble
     /// finishes there (`toolOwner` finds it by id).
-    func beginSteer(shown: String, voiceDelegated: Bool = false, queuedId: String? = nil) -> SteerHandle {
+    func beginSteer(shown: String, voiceDelegated: Bool = false, queuedId: String? = nil, auto: Bool = false) -> SteerHandle {
         flushDeltas()
         if !voiceDelegated && liveVoiceTurnActive {
             // A typed steer into a running live-voice turn makes the whole turn visible so the typed question and its
@@ -209,7 +212,7 @@ extension LiveChatSession {
         AppLog.trace("send", "steer \(AppLog.tag(localId)) on \(logIds): bubble under \(sealed.map { "sealed live row \(AppLog.tag($0))" } ?? "the reply (no live row)")")
         changes.markState()
         scheduleFlush()
-        return SteerHandle(localId: localId, inlineQueueId: queuedId, sealedStreamId: sealed, sealedWasStreaming: wasStreaming,
+        return SteerHandle(localId: localId, auto: auto, inlineQueueId: queuedId, sealedStreamId: sealed, sealedWasStreaming: wasStreaming,
                            turnStartedAt: turn.turnStartedAt, stopEpoch: stopEpoch, admissionId: activeAdmissionId,
                            generation: activeExecutionGeneration)
     }
@@ -222,7 +225,8 @@ extension LiveChatSession {
     }
 
     private func canDeliverSteer(_ steer: SteerHandle) -> Bool {
-        sameSteerTurn(steer) && turn.correctionIds.contains(steer.localId)
+        // A resume during upload may be the first time we learn this is a helper's report.
+        !(steer.auto && turn.reportingHelper) && sameSteerTurn(steer) && turn.correctionIds.contains(steer.localId)
             && !turn.interrupted && !turn.stopTerminalPending && !turn.submitHeld
             && !chatGone && !serverQueueHeld && prompts.isEmpty
     }

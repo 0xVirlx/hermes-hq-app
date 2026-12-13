@@ -162,9 +162,14 @@ nonisolated enum CodingSessionSubtitle {
             let name = pr.number.map { "PR #\($0)" } ?? "Pull request"
             switch pr.state {
             case .draft: return "\(name) is still a draft"
-            case .open: return "\(name) is open"
+            case .open:
+                if CodingPipeline.hasFailingChecks(row) { return "\(name) · Checks failed" }
+                guard let checks = pr.checks else { return "\(name) · Checks unknown" }
+                if checks.state == .running || checks.running > 0 { return "\(name) · Checks running" }
+                if checks.state == .passed && checks.passed > 0 { return "\(name) · Checks passed" }
+                return "\(name) · Checks unknown"
             case .merged: return "\(name) merged"
-            case .closed: return "\(name) closed"
+            case .closed: return pr.manual ? "\(name) marked closed" : "\(name) closed without merging"
             default: break
             }
         }

@@ -126,6 +126,8 @@ public sealed record SessionGroup
     public DateTimeOffset? Newest { get; init; }
     public string? LatestTitle { get; init; }
     public bool Working { get; init; }
+    public bool VerifiedEmpty { get; init; }
+    public string? DistinguishingPath { get; init; }
     public List<string> Profiles { get; init; } = [];
     // The project page's header.
     public string? PageKey { get; init; }

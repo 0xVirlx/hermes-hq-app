@@ -1272,7 +1272,7 @@ nonisolated private struct Folder {
         let hasResult = tool.result != nil
         var detail = ToolPresentation.detail(args: tool.args, argsText: tool.argsText.isEmpty ? nil : tool.argsText,
                                              result: tool.result, isError: tool.isError, inlineDiff: tool.inlineDiff,
-                                             payloadRef: tool.payloadRef)
+                                             payloadRef: tool.payloadRef, toolName: tool.name)
         if !hasResult { detail.failed = false }
         if tool.name == "image_generate" {                   // [attachments] the generated-image card (spec §7.7)
             detail.generatedImage = GeneratedImageInfo.from(args: tool.args, result: tool.result, running: false)

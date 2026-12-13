@@ -25,11 +25,28 @@ final class CapabilitiesViewController: UIHostingController<HQScaledRoot<Capabil
         title = tab.title
         navigationItem.largeTitleDisplayMode = .never
         view.accessibilityIdentifier = "capabilities.\(tab.rawValue)"
-        // [morepages] 3x-morepages §5: the field folds behind the bar's magnifier, as on every list page.
-        let capsule = PageBarCapsule.search(on: self, page: "capabilities", placeholder: tab.prompt, updater: self)
-        searchCapsule = capsule
         model.presenter = self
-        model.openSearch = { [weak capsule] in capsule?.openSearch() }
+        if tab == .plugins {
+            // Keep plugin search visible above the list, separate from the Settings window's own search.
+            let search = UISearchController(searchResultsController: nil)
+            search.searchResultsUpdater = self
+            search.obscuresBackgroundDuringPresentation = false
+            search.searchBar.placeholder = tab.prompt
+            search.searchBar.autocorrectionType = .no
+            search.searchBar.autocapitalizationType = .none
+            search.searchBar.searchTextField.accessibilityIdentifier = "capabilities.search.field"
+            #if targetEnvironment(macCatalyst)
+            search.searchBar.searchTextField.font = MacType.row
+            #endif
+            definesPresentationContext = true
+            navigationItem.preferredSearchBarPlacement = .stacked
+            navigationItem.hidesSearchBarWhenScrolling = false
+            navigationItem.searchController = search
+        } else {
+            let capsule = PageBarCapsule.search(on: self, page: "capabilities", placeholder: tab.prompt, updater: self)
+            searchCapsule = capsule
+            model.openSearch = { [weak capsule] in capsule?.openSearch() }
+        }
         installMenu()
     }
 

@@ -46,11 +46,11 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         let clean = SelectionQuotes.trim(comment)
         if !clean.isEmpty { text += (text.isEmpty || text.hasSuffix("\n\n") ? "" : "\n\n") + clean }
         textView.becomeFirstResponder()
-        send(mode: SendWhileBusy.mode(command: command, chosen: SendWhileBusy.chosen))
+        send(command: command)
     }
     /// Scoped to the synchronous submit callback. Holding Send or pressing ⌘Return never
     /// changes the saved choice or the next message.
-    private var pickedSendMode: SendWhileBusy?
+    private(set) var pickedSendMode: SendWhileBusy?
     var sendMode: SendWhileBusy {
         (pickedSendMode ?? SendWhileBusy.chosen).available(allowAuto: offersAuto)
     }
@@ -859,7 +859,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
                 self.primaryTapped()
                 return
             }
-            self.send(mode: SendWhileBusy.mode(command: command, chosen: SendWhileBusy.chosen))
+            self.send(command: command)
         }
         // [m9/composer] Return in the empty field: the chat sends a waiting queue row (docs/spec/3x-composer.md §1.2).
         // Never while dictation is active or a memo holds the circle.
@@ -900,7 +900,7 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         heardView.onEdited = { [weak self] words in self?.onHeardEdited?(words) }
         heardView.onHardwareReturn = { [weak self] command in
             guard let self, self.primary == .send else { return }
-            self.send(mode: SendWhileBusy.mode(command: command, chosen: SendWhileBusy.chosen))
+            self.send(command: command)
         }
         heardView.onResize = { [weak self] in
             guard let self, self.heardShown else { return }
@@ -2448,13 +2448,13 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
         let actions = modes.map { mode in
             let shortcut = mode == chosen ? " ↩" : mode == alternate ? " ⌘↩" : ""
             let title = mode.title + (showsShortcuts ? shortcut : "")
-            let details: (String, String)
+            let detail: String
             switch mode {
-            case .auto: details = ("Let Hermes decide how to handle this", "sparkles")
-            case .steer: details = (isRunning ? "Add to the current reply" : "Send directly", "arrow.turn.down.right")
-            case .queue: details = ("Send when this reply finishes", "text.line.last.and.arrowtriangle.forward")
+            case .auto: detail = "Let Hermes use a helper if needed"
+            case .steer: detail = isRunning ? "Guide the current reply" : "Send directly"
+            case .queue: detail = "Send when this reply finishes"
             }
-            let action = UIAction(title: title, subtitle: details.0, image: UIImage(systemName: details.1)) { [weak self] _ in
+            let action = UIAction(title: title, subtitle: detail, image: UIImage(systemName: mode.symbol)) { [weak self] _ in
                 guard let self, self.primary == .send else { return }
                 self.send(mode: mode)
             }
@@ -2463,6 +2463,11 @@ final class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboa
             return action
         }
         return UIMenu(children: actions)
+    }
+
+    private func send(command: Bool) {
+        if command { send(mode: SendWhileBusy.mode(command: true, chosen: SendWhileBusy.chosen)) }
+        else { primaryTapped() }
     }
 
     private func send(mode: SendWhileBusy) {

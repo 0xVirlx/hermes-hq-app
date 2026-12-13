@@ -102,13 +102,20 @@ import Testing
     }
 
     @MainActor @Test func allRegisteredPageChoicesHaveStableTags() {
-        for id in ["shopping", "openclaw-questions", "openclaw-memory-import"] {
+        for id in ["shopping", "openclaw-questions", "openclaw-memory-import", PluginCatalogEntry.gbrainRowID] {
             let tab = TabChoice.page(id)
             #expect(tab.tag > TabChoice.page("openclaw-labs").tag)
             #expect(TabChoice(tag: tab.tag) == tab)
             #expect(TabChoice(key: tab.key) == tab)
             #expect(TabOrderPage.fallback(id).symbol != "square.dashed")
         }
+        let brain = TabChoice.page(PluginCatalogEntry.gbrainRowID)
+        #expect(brain.tag == TabChoice.page("openclaw-memory-import").tag + 1)
+        #expect(!TabOrder.defaultTabs.contains(brain))
+        let saved = defaults()
+        let tabs: [TabChoice] = [.main(.sessions), brain, files]
+        #expect(TabOrder.set(tabs, in: saved))
+        #expect(TabOrder.tabs(in: saved) == tabs)
     }
 
     @Test func theMacSidebarHoldsEveryPlace() {

@@ -36,6 +36,8 @@ public sealed partial class ChatSession : IAsyncDisposable
 
     public bool ReactionsMissing { get; private set; }
 
+    public string AccountId => _client.AccountId;
+    public bool PhoneCallingReady { get; set; }
     public string Profile { get; }
     public string StoredId { get; private set; }
     public string Title { get; private set; }
@@ -119,16 +121,16 @@ public sealed partial class ChatSession : IAsyncDisposable
     /// `refuseSend`: the optimistic bubble goes (no bubble left behind and no error card: one failure, one place), the
     /// chat settles, the "Couldn’t Send" card says why, and the words go back to the field. The queue parks on the
     /// Refused outcome (ComposerQueue.Deliver), so a refusal never cascades through the rest of it.
-    private void RefuseSend(string localId, string draft, string text, string reason)
+    private void RefuseSend(string localId, string? draft, string text, string reason)
     {
         lock (_lock)
         {
             _t.Withdraw(localId);
             if (_turnPrompt == text) { _turnPrompt = null; _turnStarted = null; }   // no turn ran: nothing to time
         }
-        SetSendFailure(reason);
+        SetSendFailure(draft == null ? "Couldn’t send the call result. Reopen this chat to try again." : reason);
         Changed?.Invoke();
-        DraftReturned?.Invoke(draft, reason.Length == 0 ? NotSentWords : reason);
+        if (draft != null) DraftReturned?.Invoke(draft, reason.Length == 0 ? NotSentWords : reason);
     }
 
     // [transcript] How long each turn took (§6.6), by the prompt's row id (or local id) — kept for the app's run.
@@ -466,7 +468,7 @@ public sealed partial class ChatSession : IAsyncDisposable
                 StoredIdResolved?.Invoke(from, resolved);   // [WIN-OWN-TURN-ROWS]
             }
             // [WIN-INFLIGHT-GRAFT] running, the inflight and queued prompts, a lost send that arrived after all
-            ApplyQueueSnapshot(res);
+            ApplyQueueSnapshot(res, bindingRuntime: true);
             if (GraftInflight(res, resuming: res.Str("status") == "resuming")) _ = RefreshQuietly();
             Changed?.Invoke();
             RuntimeBound?.Invoke(_runtimeId);
@@ -505,7 +507,13 @@ public sealed partial class ChatSession : IAsyncDisposable
     public Task<SendOutcome> SendAsync(string text, CancellationToken ct = default, bool queued = false, string? display = null) =>
         SendCoreAsync(text, ct, queued, display, queueId: null);
 
-    private async Task<SendOutcome> SendCoreAsync(string text, CancellationToken ct, bool queued, string? display, string? queueId)
+    /// A call result belongs to the history entry. A rejected send must never put private call details
+    /// into the user's composer or leave two independent ways to retry the same message.
+    public Task<SendOutcome> SendPhoneResultAsync(string text, CancellationToken ct = default) =>
+        SendCoreAsync(text, ct, queued: false, display: null, queueId: null, returnToComposer: false);
+
+    private async Task<SendOutcome> SendCoreAsync(string text, CancellationToken ct, bool queued, string? display, string? queueId,
+        bool returnToComposer = true)
     {
         text = text.Trim();
         if (text.Length == 0) return SendOutcome.Refused;
@@ -534,7 +542,7 @@ public sealed partial class ChatSession : IAsyncDisposable
         _turnPrompt = text;
         Changed?.Invoke();
         EndExternalIfOursRuns();   // [WIN-EXTERNAL-TURN] a turn of ours started
-        var draft = display?.Trim() is { Length: > 0 } words ? words : text;
+        var draft = !returnToComposer ? null : display?.Trim() is { Length: > 0 } words ? words : text;
         // [WIN-OWNER-WAIT] A refusal because another Hermes process holds the chat waits for it, then sends
         // (ChatSession+OwnerWait.cs; the Mac's submit loop with its `ownerDeadline`).
         var wait = BeginOwnerWaitRun(local.Id);
@@ -818,7 +826,11 @@ public sealed partial class ChatSession : IAsyncDisposable
             CacheWarmUntil = Hermes.Core.Composer.PromptCacheClock.MergeWarmUntil(CacheWarmUntil, e.Payload);
         }
         Transcript.Outcome outcome;
-        lock (_lock) outcome = _t.Apply(e);
+        lock (_lock)
+        {
+            outcome = _t.Apply(e);
+            if (outcome == Transcript.Outcome.TurnEnded) _reportingHelper = false;
+        }
         if (e.Type == "message.start" && _client.Rpc.SessionAuthority) Outgoing.DrainHead();
         EventApplied?.Invoke(e);
         if (outcome == Transcript.Outcome.Problem)
@@ -867,7 +879,7 @@ public sealed partial class ChatSession : IAsyncDisposable
                             TimeSpan.FromSeconds(30));
                         // [WIN-INFLIGHT-GRAFT] another turn than ours runs now: ours is sealed and read afresh; then
                         // running, the inflight and queued prompts, a lost send that arrived after all
-                        ApplyQueueSnapshot(snapshot);
+                        ApplyQueueSnapshot(snapshot, bindingRuntime: true);
                         read |= EndOwnTurnIfAnotherRuns(snapshot);
                         read |= GraftInflight(snapshot);
                     }

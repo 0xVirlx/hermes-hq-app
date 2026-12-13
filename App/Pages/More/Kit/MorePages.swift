@@ -73,6 +73,9 @@ enum MorePages {
         // tiles); the iPhone's More tile keeps its sparkles.
         Page(id: "star-map", title: "Star Map", symbol: DeviceWord.isMac ? "star" : "sparkles", tile: 0x8E5CD9, section: "insights",
              header: "Insights & Status", order: 30, keywords: ["memory", "graph", "skills", "learning"]),
+        Page(id: PluginCatalogEntry.gbrainRowID, title: "GBrain", symbol: "brain", tile: PluginPagesMore.tile,
+             section: "apps", header: "Apps & Extensions", order: 110,
+             keywords: ["g brain", "g-brain", "knowledge base", "knowledge graph", "memory", "wiki", "backlinks", "facts", "recall", "hermes-hq-gbrain"]),
         Page(id: "webhooks", title: "Webhooks", symbol: "arrow.triangle.turn.up.right.diamond.fill", tile: 0xE5446D,
              section: "apps", header: "Apps & Extensions", order: 120, keywords: ["webhooks", "hooks", "triggers", "events", "http"]),
         Page(id: "import-sessions", title: "Import Sessions", symbol: "square.and.arrow.down.on.square", tile: 0xA2845E,
@@ -101,6 +104,8 @@ enum MorePages {
         installMessaging()   // [messaging]
 
         installWebhooks()   // [webhooks]
+
+        factories[PluginCatalogEntry.gbrainRowID] = { GBrainHomeController(context: $0) }
 
         installImportSessions()
 

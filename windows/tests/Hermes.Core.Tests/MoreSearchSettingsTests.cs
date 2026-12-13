@@ -18,6 +18,17 @@ public class MoreSearchSettingsTests
         Find(query).SingleOrDefault(g => g.Kind == MoreSearch.Kind.Settings);
 
     [Fact]
+    public void DirectProjectsAreDistinctFromTheDefaultFolderPreference()
+    {
+        var groups = MoreSearch.Results("project", [], [], [], MoreSearch.SettingsShown(SettingsSearch.Index), [],
+            projects: [new("/studio/site", "Site"), new("/studio/site", "Site"), new("/personal/site", "Site"), new("home", "Home")]);
+        var projects = Assert.Single(groups, group => group.Kind == MoreSearch.Kind.Projects);
+        Assert.Equal(["studio/site", "personal/site"], projects.Rows.Select(row => row.Detail));
+        Assert.Equal(new OpenQuickly.OpenProject("/personal/site"), OpenQuickly.Route(projects.Kind, projects.Rows[1]));
+        Assert.Contains(groups, group => group.Kind == MoreSearch.Kind.Settings && group.Rows.Any(row => row.Id == "app:default-folder"));
+    }
+
+    [Fact]
     public void TheIndexWithoutItsFileActions()
     {
         var shown = MoreSearch.SettingsShown(SettingsSearch.Index);
@@ -25,6 +36,22 @@ public class MoreSearchSettingsTests
         Assert.DoesNotContain(shown, e => SettingsSearch.ActionId(e.Target) != null);
         Assert.Equal(SettingsSearch.Index.Where(e => SettingsSearch.ActionId(e.Target) == null).Select(e => e.Id), shown.Select(e => e.Id));
         Assert.Contains(shown, e => e.Id == "app:ui-scale");
+    }
+
+    [Theory]
+    [InlineData("samplehost API key")]
+    [InlineData("samplehst")]
+    [InlineData("Caller ID")]
+    [InlineData("Voice connection")]
+    [InlineData("Phone Calls Setup")]
+    public void CallingSetupHasOneDirectResultInsideVoice(string query)
+    {
+        var row = Assert.Single(SettingsGroup(query)!.Rows);
+        Assert.Equal(new MoreSearch.Item("app:phone-calls", "Phone Calls Setup", "Settings › Voice"), row);
+        var entry = Assert.Single(SettingsSearch.Index, e => e.Id == row.Id);
+        Assert.Equal("voice:phone-calls", entry.Target);
+        Assert.Equal(SettingsCategory.Gateway, SettingsSearch.Category(entry.Target));
+        Assert.Null(SettingsSearch.SidebarPlace(entry.Target));
     }
 
     [Fact]
@@ -59,7 +86,7 @@ public class MoreSearchSettingsTests
     [Theory]
     [InlineData("export", new string[0])]
     [InlineData("import", new[] { "more:import-sessions" })]
-    [InlineData("factory", new string[0])]
+    [InlineData("factory", new[] { "app:theme" })]
     [InlineData("backup", new string[0])]
     [InlineData("reset", new[] { "app:sound" })]   // Sound's "preset", as the Mac's substring match finds it
     public void NoFileActionRows(string query, string[] ids)
@@ -88,6 +115,10 @@ public class MoreSearchSettingsTests
     [InlineData("Check for Plugin Updates", "app:check-plugin-updates", "row:check-plugin-updates")]
     [InlineData("auto send", "app:send-while-busy", "row:send-while-busy")]
     [InlineData("background work", "app:send-while-busy", "row:send-while-busy")]
+    [InlineData("longer tasks", "app:send-while-busy", "row:send-while-busy")]
+    [InlineData("detail or correction", "app:send-while-busy", "row:send-while-busy")]
+    [InlineData("current reply finishes", "app:send-while-busy", "row:send-while-busy")]
+    [InlineData("ctrl+enter", "app:send-while-busy", "row:send-while-busy")]
     [InlineData("steer", "app:send-while-busy", "row:send-while-busy")]
     [InlineData("queue", "app:send-while-busy", "row:send-while-busy")]
     [InlineData("text size", "app:ui-scale", "row:ui-scale")]
@@ -97,6 +128,12 @@ public class MoreSearchSettingsTests
     [InlineData("verbose", "app:detailed-log", "about:detailed-log")]
     [InlineData("tapback", "app:message-reactions", "row:message-reactions")]
     [InlineData("rose pine", "app:theme", "theme")]
+    [InlineData("Haze", "app:theme", "theme")]
+    [InlineData("Haze Light", "app:theme", "theme")]
+    [InlineData("Haze Dark", "app:theme", "theme")]
+    [InlineData("Factory", "app:theme", "theme")]
+    [InlineData("Factory Light", "app:theme", "theme")]
+    [InlineData("Factory Dark", "app:theme", "theme")]
     public void APickedRowOpensItsTargetInSettings(string query, string id, string target)
     {
         var row = SettingsGroup(query)!.Rows[0];
@@ -133,6 +170,23 @@ public class MoreSearchSettingsTests
         tools.Filter(query);
         Assert.Equal(id, Assert.Single(Assert.Single(tools.Groups).PlaceIds));
         Assert.Equal(id, tools.OpenId);
+    }
+
+    [Fact]
+    public void GBrainOpensDirectlyWhileItsProactivitySettingStaysSeparate()
+    {
+        MoreSearch.Item[] pages = [new("gbrain", "GBrain"), new("plugin-page", "Plugin Page")];
+        var tools = new ToolLauncher(pages.Where(p => p.Id == "gbrain"));
+        foreach (var query in new[] { "GBrain", "g brain", "knowledge graph", "knowledge base", "backlinks", "saved facts", "recall" })
+        {
+            var groups = MoreSearch.Results(query, pages, [], [], MoreSearch.SettingsShown(SettingsSearch.Index), []);
+            var go = Assert.Single(groups, g => g.Kind == MoreSearch.Kind.GoTo);
+            Assert.Equal(new OpenQuickly.OpenPlace("gbrain"), OpenQuickly.Route(go.Kind, Assert.Single(go.Rows)));
+            tools.Filter(query);
+            Assert.Equal("gbrain", tools.OpenId);
+        }
+        var setting = Assert.Single(SettingsGroup("gbrain")!.Rows);
+        Assert.Equal(new OpenQuickly.OpenSettings(ProactivityBeta.SubpagePrefix + "sources"), OpenQuickly.Route(MoreSearch.Kind.Settings, setting));
     }
 
     [Fact]

@@ -393,7 +393,9 @@ final class AppModel: AppServices {
             sessionStore?.markOpened(session)
             return chat(for: owner)
         }
-        if let away = awayChats.first(where: { $0.storedSessionId == session.id }) {   // verify round 3
+        if let away = awayChats.first(where: {
+            $0.storedSessionId == session.id && SessionStripRules.sameBot($0.profile, session.profile)
+        }) {
             if let source = session.source { away.sessionSource = source }
             away.openedAsRunningInbox = session.source == CronInboxAPI.sessionSource && session.isRunning
             sessionStore?.markOpened(session)
@@ -711,6 +713,7 @@ final class AppModel: AppServices {
             LogUploader.shared.forget(account: leaving.id)
             GatewayLaunchPrefs.forget(accountId: leaving.id)
             CloudDesktopWeb.purgeDataStore(for: leaving.baseURL)
+            PreviewWorkspace.purge(account: leaving.id)
             SoulDraftStore.standard.removeAll(account: leaving.id)   // [13-12] unsaved SOUL.md text, beside the page caches
             KeychainToolRuleVault(account: leaving.id).removeAll()   // [13-13] half-saved connectors' copies (may hold headers)
             PhoneCallController.signOut(accountID: leaving.id)       // samplehost key, call transcripts, and active pollers
@@ -787,7 +790,8 @@ final class AppModel: AppServices {
             // [preview-tab] The collaborative In-App Browser beside a chat: opens via toolbar / ⌥⌘B / `desktop_preview`,
             // answers `preview.read`, and executes `preview.act` (`drive_preview` / `annotate_preview` / `vault`).
             let previewTabs = PreviewTabCenter(client: client, accountId: account.id)
-            previewTabs.isLocalGateway = account.baseURL.host.map(PreviewTarget.isLoopback) ?? false
+            previewTabs.sshPort = DeviceWord.isMac ? signIn.store.stored(account)?.ssh?.localPort : nil
+            previewTabs.isLocalGateway = previewTabs.sshPort == nil && (account.baseURL.host.map(PreviewTarget.isLoopback) ?? false)
             previewTabs.openWatchBrowser = { [weak self] screen in
                 guard let self else { return }
                 self.openBrowser(self.browserScope(for: screen.session), from: screen)
@@ -872,11 +876,15 @@ final class AppModel: AppServices {
             self?.sessionStore?.refreshPending()
             self?.botStore?.refreshDrafts()           // [botslist] the Bots row's "Not Delivered:" line follows too
         }
-        sessions.onDeleted = { profile, storedId in
+        sessions.onDeleted = { [weak previewTabs] profile, storedId in
+            previewTabs?.forget(profile: profile, chat: storedId)
             LostSends.shared.clear(accountId: accountId, profile: profile, chatId: storedId)
             TranscriptCache.shared.removeEverywhere(account: accountId, storedId: storedId)      // [load-cache] its saved tail too
         }
-        bots.onDeleted = { name in TranscriptCache.shared.removeProfile(account: accountId, profile: name) }
+        bots.onDeleted = { [weak previewTabs] name in
+            previewTabs?.forget(profile: name)
+            TranscriptCache.shared.removeProfile(account: accountId, profile: name)
+        }
         #if DEBUG
         sessions.onProbeStats = { DebugHooks.recordText($0.text, as: "probe.txt") }
         if DebugHooks.resetSessionsView {          // UI tests: Filter and Sort from its defaults, no lost send or draft kept
@@ -890,6 +898,15 @@ final class AppModel: AppServices {
             sessions.resetOrders()                 // [manual-order]
             sessions.resetProjectBotChoices()      // [project-default-bot]
             sessions.resetProjectSettings()        // [project-settings]
+            // Reproducible project screenshots and UI tests using the same preferences as the picker.
+            if let data = ProcessInfo.processInfo.environment["HQN_PROJECT_PRESETS"]?.data(using: .utf8) {
+                struct Preset: Decodable { let key: String; let symbol: String?; let color: Int?; let favorite: Bool?; let bot: String? }
+                for preset in (try? JSONDecoder().decode([Preset].self, from: data)) ?? [] {
+                    sessions.setProjectLook(preset.key, ProjectLook(symbol: preset.symbol, color: preset.color))
+                    if preset.favorite == true { sessions.setFavoriteProject(preset.key, true) }
+                    if let bot = preset.bot { sessions.setProjectBotChoice(preset.key, bot) }
+                }
+            }
             LostSends.shared.purge(accountId: accountId)
             attachments.debugReset()
         }
@@ -1333,7 +1350,7 @@ final class AppModel: AppServices {
         }
         let look = store.projectLook(key)
         screen.sessionProject = ChatProjectBadge(name: trimmed, emoji: look.emoji,
-                                                 color: look.color.map { SessionsOrganizer.uiColor($0) })
+                                                 color: look.color.map { SessionsOrganizer.uiColor($0) }, key: key)
     }
 
     private static func displayNames(_ bots: [Bot]) -> [String: String] {
@@ -1699,7 +1716,7 @@ final class AppModel: AppServices {
         #endif
         chat.lostSends = LostSends.shared               // [sessions-m9] a send that may not have arrived names itself on its row
         chat.notesTypedSend = { [weak chat] typed in   // [phone-calls] item 13a: the agent learns it can propose a call
-            guard let chat else { return nil }
+            guard let chat, !chat.client.account.isOpenClaw else { return nil }
             return PhoneChatNote.note(for: typed, ready: PhoneCallController.shared(for: chat.client.account.id).ready)
         }
         chat.onObservingChange = { [weak self, weak chat] observing in
@@ -1971,11 +1988,13 @@ final class AppModel: AppServices {
         screen.onSignInAgain = { [weak self] in self?.offlineHub.signInAgain() }   // UX study #121
         openChatScreens.removeAll { $0.screen.value == nil }
         openChatScreens.append((WeakBox(screen), WeakBox(head)))
+        // A new chat may gain its session key after Info opens. Follow its own progress store as that happens.
+        let progress = { [weak screen] in screen?.taskProgressStore }
         screen.makeInfoContent = { [weak self, weak model] in   // [mac-layout] the same rows, in the Mac's inspector
             guard let self, let model else { return nil }
             return ChatInfoSheet.makeContent(model: model, account: self.account,
                                              modelName: self.botStore?.profile(named: model.profile)?.model,
-                                             store: self.sessionStore,
+                                             store: self.sessionStore, progress: progress,
                                              profileName: { [weak self] id in
                                                  self?.botStore?.bot(named: id)?.name ?? SessionsViewController.readableProfileName(id)
                                              })
@@ -1986,7 +2005,7 @@ final class AppModel: AppServices {
             PanePopover.hangNext(on: screen.navigationItem.titleView, arrow: .up, from: screen, size: CGSize(width: dp(340), height: dp(680)), bar: false)   // [ipad-polish] under the title in two panes
             screen.present(ChatInfoSheet.make(model: model, account: self.account,
                                               modelName: self.botStore?.profile(named: model.profile)?.model,
-                                              store: self.sessionStore,
+                                              store: self.sessionStore, progress: progress,
                                               profileName: { [weak self] id in
                                                   self?.botStore?.bot(named: id)?.name ?? SessionsViewController.readableProfileName(id)
                                               }), animated: true)

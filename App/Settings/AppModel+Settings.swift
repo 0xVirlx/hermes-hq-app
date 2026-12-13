@@ -290,6 +290,7 @@ import UIKit
         SideResultStash.shared.purge(accountId: account.id)               // /btw and /bg results kept for the launch
         LogUploader.shared.forget(account: account.id)                   // [13-9] log lines that waited for it
         GatewayLaunchPrefs.forget(accountId: account.id)                  // [m7/settings] Reopen Last Chat on Launch
+        PreviewWorkspace.purge(account: account.id)
         CloudDesktopWeb.purgeDataStore(for: account.baseURL)              // [cloud-desktop] persistent WebKit login
         let directory = AppModel.listsCacheDirectory
         for kind in [RosterDisk.rosterKind, RosterDisk.botStateKind, RosterDisk.sessionsKind, RosterDisk.sessionStateKind,

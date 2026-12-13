@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Hermes.Core.Composer;
 using Hermes.Core.Gateways;
 using Hermes.Core.Transcripts;
 
@@ -124,7 +125,15 @@ public static class SettingsWords
     public const string InAppTipsLabel = "In-App Tips";
     public const string SessionStripLabel = "Other Chats at the Top";
     public const string SendWhileBusyLabel = "Send While Replying";
-    public const string SendWhileBusyNote = "Auto lets Hermes decide when to work in the background. Steer adds your message to the current reply. Queue waits until it finishes. Ctrl+Enter queues a message, or steers it if Queue is selected.";
+    public const string SendWhileBusyShortcut = "Right-click Send to choose for one message. Ctrl+Enter queues a message, or steers it if Queue is selected.";
+    public static string Explanation(this SendMode mode, bool busy = true) => mode switch
+    {
+        SendMode.Auto => "Hermes can give longer tasks to a helper while you keep chatting.",
+        SendMode.Steer => busy ? "Add a detail or correction to guide the current reply." : "Send directly.",
+        SendMode.Queue => "Send your message separately after the current reply finishes.",
+        _ => throw new ArgumentOutOfRangeException(nameof(mode)),
+    };
+    public static readonly string SendWhileBusyNote = string.Join(" ", Enum.GetValues<SendMode>().Select(m => m.Explanation()).Append(SendWhileBusyShortcut));
     public const string NewChatAsksProjectLabel = "New Chat Asks for a Project";
     public const string NewChatAsksProjectNote = "Off, New Chat with a bot picked on Sessions starts in no project at once, with no sheet.";
     public const string ModelsLabel = "Models";
@@ -281,6 +290,7 @@ public static class ChatPrefs
     public const string InAppTipsKey = "hqn.inAppTips";
     public const string SendWhileBusyKey = "hqn.sendWhileBusy";
     private const string SendInstallDefaultKey = SendWhileBusyKey + ".installDefault";
+    private const string AutoTipSeenKey = "hqn.sendWhileBusy.autoTipSeen";
     public const string NewChatAsksProjectKey = "hqn.newChatAsksProject";
     public const string ResumeLastSessionKey = "hqn.resumeLastSession";
 
@@ -316,6 +326,29 @@ public static class ChatPrefs
     {
         get => SendChoice(Store?.Get(SendWhileBusyKey)) ?? SendChoice(Store?.Get(SendInstallDefaultKey)) ?? "auto";
         set { Store?.Set(SendWhileBusyKey, SendChoice(value)); Changed?.Invoke(); }
+    }
+
+    private static bool CanInviteToAuto => InAppTips && Store?.Get(SendWhileBusyKey) == null && SendWhileBusy == "steer";
+
+    /// Called on the UI thread only when the chat has room to show a tip. Ignoring it retires it too.
+    public static bool TryShowAutoTip()
+    {
+        if (Store is not { } store || !CanInviteToAuto || store.Get(AutoTipSeenKey) != null) return false;
+        store.Set(AutoTipSeenKey, "true");
+        return true;
+    }
+
+    /// Settings can change in another window while either notice is visible.
+    public static Action? EnableAutoFromTip()
+    {
+        if (Store is not { } store || !CanInviteToAuto) return null;
+        SendWhileBusy = "auto";
+        return () =>
+        {
+            if (Store != store || store.Get(SendWhileBusyKey) != "auto") return;
+            store.Set(SendWhileBusyKey, null);
+            Changed?.Invoke();
+        };
     }
 
     /// On by default (AppPreferences.swift `NewChatProjectChoice`).

@@ -31,6 +31,8 @@ REDIRECT = "Use digits only."
 UPDATED = "I sent your update to the researcher."
 REPORT = "The indoor choice is the Cedar Room."
 FINAL = "Cedar Room is the only indoor venue."
+MEMO = 'MEDIA:"/fixture/voice-memo.m4a"\n\nVoice memo transcript: What color is a ripe lemon?'
+MEMO_ANSWER = "Yellow."
 HOLD = "Spell cedar."
 EARLY = "Use uppercase letters."
 HELD_ANSWER = "C-E-D-A-R."
@@ -83,6 +85,8 @@ class Scenario:
         self.thinking = asyncio.Event()
         self.redirected = asyncio.Event()
         self.release = asyncio.Event()
+        self.reporting = asyncio.Event()
+        self.publish = asyncio.Event()
         self.holding = asyncio.Event()
         self.finish = asyncio.Event()
         self.child = None
@@ -128,7 +132,14 @@ class Scenario:
             return UPDATED
         if REPORT in users[-1]:
             self.calls.append("result")
+            self.reporting.set()
+            await asyncio.wait_for(self.publish.wait(), 30)
             return FINAL
+        if MEMO in users[-1]:
+            assert self.publish.is_set()
+            assert any(m["role"] == "assistant" and m["content"] == FINAL for m in messages)
+            self.calls.append("memo")
+            return MEMO_ANSWER
         if REDIRECT in users[-1]:
             assert self.prompt not in users[-1]
             self.calls.append("redirected")
@@ -269,7 +280,31 @@ async def exercise(scenario):
                 first, = [row for row in resumed["messages"] if row["role"] == "user"]
                 assert first["content"] == START and scenario.prompt in first["api_content"]
         scenario.release.set()
+        # A helper has finished, but the parent has not produced its first word. This
+        # is a report in progress, not a user turn to redirect with the next message.
+        await asyncio.wait_for(scenario.reporting.wait(), 20)
+        start = next(f for f in reversed(notifications) if f["type"] == "message.start")
+        assert start["payload"]["display_kind"] == "async_delegation_complete"
+        # A reconnect can miss the start. The pending producer identifies the same
+        # execution without displaying the machine-generated prompt in a user bubble.
+        await client.close()
+        client = connect()
+        reporting = await rpc("session.resume", session_id=sid, omit_messages=True, defer_history=True, cols=96)
+        active, = [p for p in reporting["pending"] if p["status"] == "started" and not p.get("steering")]
+        assert reporting["running"] and active["automation"]
+        assert json.loads(active["input_id"])[0] == "async_delegation"
+        assert active["admission_id"] == start["admission_id"]
+        assert active["execution_generation"] == start["execution_generation"]
+        # Send the staged memo as a distinct request. Repeating it after a lost
+        # receipt must neither cancel the report nor deliver the memo twice.
+        memo = dict(session_id=sid, submission_id="hq-local-user-queued-inline-auto-memo", text=MEMO, queued=True)
+        receipt = await rpc("prompt.submit", **memo)
+        assert receipt["status"] == "queued"
+        assert (await rpc("prompt.submit", **memo))["admission_id"] == receipt["admission_id"]
+        assert "memo" not in scenario.calls
+        scenario.publish.set()
         await turn(4, FINAL)
+        await turn(5, MEMO_ANSWER)
 
         # Pause only the worker thread before it installs its agent. The real authority
         # rejects redirect during this window, but can latch a steer for this generation.
@@ -308,11 +343,11 @@ async def exercise(scenario):
                           text=LAST_AUTO, queued=True, api_text=scenario.tag + "\n\n" + LAST_AUTO)
         assert later["status"] == "queued" and scenario.tag not in str(later)
         scenario.finish.set()
-        await turn(5, HELD_ANSWER)
-        await turn(6, QUEUED_ANSWER)
-        await turn(7, COUNT)
+        await turn(6, HELD_ANSWER)
+        await turn(7, QUEUED_ANSWER)
+        await turn(8, COUNT)
         assert scenario.calls == [START, QUESTION, "redirected", CHANGE, "steer", "worker updated", "result",
-                                  HOLD, QUEUE, LAST_AUTO], scenario.calls
+                                  "memo", HOLD, QUEUE, LAST_AUTO], scenario.calls
         await client.close()
         client = connect()
         history = await rpc("session.resume", session_id=sid)
@@ -325,21 +360,23 @@ async def exercise(scenario):
             assert early.get("display_kind") == "steer"
             assert early["content"].startswith("[OUT-OF-BAND USER MESSAGE")
             assert early["content"].endswith("\n" + EARLY + "\n[/OUT-OF-BAND USER MESSAGE]")
-        sent = [START, QUESTION, REDIRECT, CHANGE, HOLD, QUEUE, LAST_AUTO]
+        sent = [START, QUESTION, REDIRECT, CHANGE, MEMO, HOLD, QUEUE, LAST_AUTO]
         assert [text for text in users if text in sent] == sent, users
         assert sum(str(r.get("api_content")).count(scenario.prompt) for r in rows) == 1
         assert [row["content"] for row in rows if scenario.tag in str(row.get("api_content"))] == [START, CHANGE, LAST_AUTO]
         visible = [r.get("content") for r in rows]
+        assert [text for text in visible if text in (FINAL, MEMO, MEMO_ANSWER)] == [FINAL, MEMO, MEMO_ANSWER]
         assert scenario.tag not in str(visible) and "Stale answer" not in str(visible)
         assert history["pending"] == [] and history["queue_held"] is False
         for stream in [notifications, await replay()]:
             assert scenario.tag not in str(stream) and "Stale answer" not in str(stream)
             assert [f["payload"]["text"] for f in stream if f["type"] == "message.complete"] == [
-                FIRST, ANSWER, UPDATED, FINAL, HELD_ANSWER, QUEUED_ANSWER, COUNT
+                FIRST, ANSWER, UPDATED, FINAL, MEMO_ANSWER, HELD_ANSWER, QUEUED_ANSWER, COUNT
             ]
     finally:
         scenario.redirected.set()
         scenario.release.set()
+        scenario.publish.set()
         scenario.finish.set()
         delivery.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -378,4 +415,5 @@ if __name__ == "__main__":
 elif __name__ == "__isolated__":
     sys.addaudithook(offline)
     asyncio.run(main())
-    print("PASS — one background job, live redirect, startup steer, targeted correction, same-chat delivery, mode switches and explicit queue")
+    print("PASS — one background job, live redirect, startup steer, targeted correction, "
+          "helper report and voice memo across reconnect, mode switches and explicit queue")

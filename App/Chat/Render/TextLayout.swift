@@ -22,6 +22,9 @@ nonisolated final class TextKitLayout: @unchecked Sendable {
     /// Where the leftmost line starts: 0 for left-to-right text; a right-to-left paragraph (Arabic, Hebrew) lines up
     /// on the container's right edge, so its lines start further in (`TextLayout.pieces` hugs them).
     let inkMinX: CGFloat
+    /// Immutable line starts travel with measured pieces after the drawing pool evicts them.
+    struct Line: Sendable { let character: Int; let y: CGFloat }
+    let lines: [Line]
 
     init(_ text: NSAttributedString, width: CGFloat?) {
         self.text = text
@@ -37,6 +40,16 @@ nonisolated final class TextKitLayout: @unchecked Sendable {
         size = CGSize(width: ceil(used.maxX), height: ceil(used.maxY))
         inkMinX = max(0, floor(used.minX))
         let glyphs = manager.numberOfGlyphs
+        var starts: [Line] = []
+        var glyph = 0
+        while glyph < glyphs {
+            var range = NSRange()
+            let box = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &range)
+            starts.append(Line(character: manager.characterIndexForGlyph(at: glyph), y: box.minY))
+            guard NSMaxRange(range) > glyph else { break }
+            glyph = NSMaxRange(range)
+        }
+        lines = starts
         if glyphs > 0 {
             var effective = NSRange()
             let rect = manager.lineFragmentUsedRect(forGlyphAt: glyphs - 1, effectiveRange: &effective)
@@ -423,12 +436,27 @@ nonisolated final class StreamSlots: @unchecked Sendable {
     private var slots: [ID: Slot] = [:]
     private var clock: UInt64 = 0
 
+    func previousBlocks(_ id: ID) -> [PlacedBlock] {
+        lock.withLockUnchecked {
+            guard let layout = slots[id]?.layout, case .bubble(let bubble) = layout.content else { return [] }
+            return bubble.blocks
+        }
+    }
+
     func layout(_ id: ID, key: TextLayoutKey) -> RowLayout? {
         lock.withLockUnchecked { slots[id]?.layoutKey == key ? slots[id]?.layout : nil }
     }
 
     func markdown(_ id: ID, key: MarkdownKey) -> RenderedMarkdown? {
         lock.withLockUnchecked { slots[id]?.mdKey == key ? slots[id]?.md : nil }
+    }
+
+    func previousMarkdown(_ id: ID, matching key: MarkdownKey) -> RenderedMarkdown? {
+        lock.withLockUnchecked {
+            guard var prior = slots[id]?.mdKey else { return nil }
+            prior.fingerprint = key.fingerprint
+            return prior == key ? slots[id]?.md : nil
+        }
     }
 
     func prose(_ id: ID, key: MarkdownKey) -> MarkdownRenderer.ProsePrefix? {
@@ -545,6 +573,7 @@ nonisolated struct TextPiece: @unchecked Sendable {
     var wrap: CGFloat? = nil
     /// Precomputed off-main so Mac pointer hover skips `NSLayoutManager` hit-testing on link-free pieces.
     var hasLink: Bool = false
+    var lines: [TextKitLayout.Line] = []
 
     static func containsLink(_ text: NSAttributedString) -> Bool {
         guard text.length > 0 else { return false }
@@ -710,6 +739,7 @@ nonisolated struct RowLayout: @unchecked Sendable {
     /// The cache key this layout was made for.
     var key: TextLayoutKey?
     enum Content {
+        case pending   // stable height only; never cached or handed to a drawing cell
         case bubble(BubbleLayout)
         case phoneResult(CGRect)
         case modelFallback(ModelFallbackLayout)
@@ -1022,6 +1052,30 @@ nonisolated enum TextLayout {
 
     // MARK: Bubbles
 
+    /// Only a single, still-open top-level fence has no earlier prose or references
+    /// to reinterpret. Verify the exact prefix (not canonical String equality) and
+    /// process just the appended bytes. Edits, closing fences and settlement reparse.
+    static func extendFence(_ source: String, previous: RenderedMarkdown) -> RenderedMarkdown? {
+        let old = previous.plainText
+        let added = source.utf8.count - old.utf8.count
+        guard (1...4096).contains(added), source.utf8.count <= MarkdownRenderer.plainTextLimit,
+              old.hasPrefix("```"), previous.blocks.count == 1,
+              case .code(let label, let code, let text, let lines) = previous.blocks[0], text.length > 0,
+              let newline = old.utf8.prefix(128).firstIndex(of: 10),
+              source.utf8.starts(with: old.utf8) else { return nil }
+        let body = old.utf8[old.utf8.index(after: newline)...]
+        let trailing = body.last == 10
+        guard body.dropLast(trailing ? 1 : 0).elementsEqual(code.utf8) else { return nil }
+        let delta = source.utf8.suffix(added)
+        guard !delta.contains(where: { $0 == 96 || $0 == 13 || $0 == 9 || $0 == 0 }),
+              !MarkdownComplexity.isTooComplex(source) else { return nil }
+        let suffix = (trailing ? "\n" : "") + String(decoding: delta.dropLast(delta.last == 10 ? 1 : 0), as: UTF8.self)
+        let extended = code + suffix
+        let attr = NSAttributedString(string: extended, attributes: text.attributes(at: 0, effectiveRange: nil))
+        let count = lines + suffix.utf8.filter { $0 == 10 }.count
+        return RenderedMarkdown(blocks: [.code(label: label, code: extended, text: attr, lineCount: count)], plainText: source)
+    }
+
     static func rendered(_ b: BubbleRow, row: ChatRow, style: ChatStyle) -> RenderedMarkdown {
         let highlight = b.markdown && !b.mine && !b.streaming
         let key = MarkdownKey(scope: row.scope, messageId: row.messageId, partIndex: b.partIndex, fingerprint: row.fingerprint,
@@ -1038,6 +1092,9 @@ nonisolated enum TextLayout {
             r = memoBubble(title: memo, transcript: b.text, style: style)
         } else if b.markdown && b.mine {
             r = MarkdownRenderer.renderUser(b.text, style: style)                    // DECISION 2026-10-26: inline markdown
+        } else if b.markdown, let slot, let previous = streamSlots.previousMarkdown(slot, matching: key),
+                  let extended = extendFence(b.text, previous: previous) {
+            r = extended
         } else if b.markdown {
             r = MarkdownRenderer.render(b.text, style: style, theme: b.mine ? .me : .bot, highlight: highlight,
                                         linkChips: !b.mine && !b.streaming,   // [transcript] §3.7: chips under a settled reply's bare links
@@ -1122,7 +1179,7 @@ nonisolated enum TextLayout {
     /// widest piece's width, the total height and the last line's trailing edge. Text that is right-to-left throughout
     /// (its lines all start in from the left, natural alignment) is hugged: the pieces move left by where its leftmost
     /// line starts (`shift`), so a short Arabic or Hebrew reply gets a bubble as wide as its words, not the column.
-    static func pieces(_ text: NSAttributedString, width: CGFloat?, keep: Bool, visibleLimit: CGFloat? = nil)
+    static func pieces(_ text: NSAttributedString, width: CGFloat?, keep: Bool, visibleLimit: CGFloat? = nil, previous: PlacedBlock? = nil)
         -> (pieces: [TextPiece], width: CGFloat, height: CGFloat, lastLineMaxX: CGFloat, lastBaseline: CGFloat, shift: CGFloat) {
         let parts = TextSplit.split(text, maxLength: pieceLength)
         var out: [TextPiece] = []
@@ -1132,10 +1189,18 @@ nonisolated enum TextLayout {
         for (i, part) in parts.enumerated() {
             if let visibleLimit, y > visibleLimit + 1 { break }
             if i > 0 { y += part.gapBefore }
-            let tk = TextKitLayout(part.text, width: width)
-            if keep { TextKitPool.offer(tk, width: width) }
-            out.append(TextPiece(text: part.text, frame: CGRect(x: 0, y: y, width: tk.size.width, height: tk.size.height),
-                                 hasLink: TextPiece.containsLink(part.text)))
+            // Reparse for correctness (a later delimiter can change earlier markdown), but only
+            // typeset changed pieces. Never touch a pooled layout manager here: its immutable
+            // measurements and attributed text are safe while the main thread draws it.
+            let prior: TextKitLayout?
+            if let previous, previous.layoutWidth == width, previous.pieces.indices.contains(i),
+               previous.pieces[i].text.isEqual(to: part.text) {
+                prior = TextKitPool.pooled(previous.pieces[i].text, width: width)
+            } else { prior = nil }
+            let tk = prior ?? TextKitLayout(part.text, width: width)
+            if keep && prior == nil { TextKitPool.offer(tk, width: width) }
+            out.append(TextPiece(text: tk.text, frame: CGRect(x: 0, y: y, width: tk.size.width, height: tk.size.height),
+                                 hasLink: TextPiece.containsLink(tk.text), lines: tk.lines))
             baseline = y + tk.lastBaseline
             y += tk.size.height
             w = max(w, tk.size.width)
@@ -1276,7 +1341,9 @@ nonisolated enum TextLayout {
             }
             maxText = min(maxBubble, replyWidth(width)) - 2 * padH
         }
+        let prior = b.streaming ? streamSlots.previousBlocks(slotID(row)) : []
         for (i, block) in blocks.enumerated() {
+            let previous = prior.indices.contains(i) ? prior[i] : nil
             if i > 0 { y += style.paragraphGap }
             let isLast = i == blocks.count - 1
             switch block {
@@ -1284,7 +1351,7 @@ nonisolated enum TextLayout {
                 // Shape only the displayed pieces of a clamped message. Its block retains the complete text.
                 let clampH = style.bodyLineHeight * CGFloat(ChatMetrics.userClampLines) + 2
                 let limit = b.mine && !b.expanded && blocks.count == 1 ? clampH : nil
-                let laid = pieces(s, width: maxText, keep: keep, visibleLimit: limit)
+                let laid = pieces(s, width: maxText, keep: keep, visibleLimit: limit, previous: previous)
                 var w = laid.width, h = laid.height
                 var visibleH = laid.height
                 if b.mine && !b.expanded && blocks.count == 1 && laid.height > clampH + 0.5 {
@@ -1313,7 +1380,7 @@ nonisolated enum TextLayout {
                 if alert != nil {
                     let pad: CGFloat = dp(10)
                     let titleH = ceil(HQFont.scaled(13, weight: .semibold, like: .footnote, cap: 22, category: style.category).lineHeight) + MacIdiom.pt(4)
-                    let laid = pieces(s, width: blockMax - 2 * pad, keep: keep)
+                    let laid = pieces(s, width: blockMax - 2 * pad, keep: keep, previous: previous)
                     let h = pad + titleH + laid.height + pad
                     placed.append(PlacedBlock(block: block, frame: CGRect(x: 0, y: y, width: blockMax, height: h),
                                               textFrame: CGRect(x: pad, y: pad + titleH, width: laid.width, height: laid.height),
@@ -1324,7 +1391,7 @@ nonisolated enum TextLayout {
                 } else {
                     // [portal] The desktop's 2 px rule and 12 px after it (`PortalTranscript.quoteLead`).
                     let indent: CGFloat = ThemeTable.portalDesktop ? PortalTranscript.quoteLead(bodySize: style.body.pointSize) : dp(12)
-                    let laid = pieces(s, width: blockMax - indent, keep: keep)
+                    let laid = pieces(s, width: blockMax - indent, keep: keep, previous: previous)
                     let w = laid.width + indent
                     placed.append(PlacedBlock(block: block, frame: CGRect(x: 0, y: y, width: w, height: laid.height),
                                               textFrame: CGRect(x: indent, y: 0, width: laid.width, height: laid.height),
@@ -1354,8 +1421,8 @@ nonisolated enum TextLayout {
                 let trailing = copyRoom ? ChatMetrics.codeCompactTrailing : ChatMetrics.codePadH
                 let textWidth = blockMax - ChatMetrics.codePadH - trailing
                 let codeWidth: CGFloat? = ChatRenderOptions.codeBlocksWrap ? textWidth : nil
-                let closed = !compact && !b.openCode.contains(i)
-                var laid = pieces(s, width: codeWidth, keep: keep, visibleLimit: closed ? ChatMetrics.codeClamp : nil)
+                let closed = !b.streaming && !compact && !b.openCode.contains(i)
+                var laid = pieces(s, width: codeWidth, keep: keep, visibleLimit: closed ? ChatMetrics.codeClamp : nil, previous: previous)
                 let padV = ChatMetrics.codePadV
                 // Code wider than the card scrolls sideways; its bar runs under the last line, not on it (owner
                 // 2026-10-29). The Mac's scroller is taller than the 10 pt pad.
@@ -1684,7 +1751,7 @@ nonisolated enum TextLayout {
                 let shift = align == .right ? free : align == .center ? (free / 2).rounded() : 0
                 pieces.append(TextPiece(text: tk.text, frame: CGRect(x: xs[c] + padH + shift, y: ys[r] + padV,
                                                                      width: tk.size.width, height: tk.size.height),
-                                        wrap: wraps[c], hasLink: TextPiece.containsLink(tk.text)))
+                                        wrap: wraps[c], hasLink: TextPiece.containsLink(tk.text), lines: tk.lines))
             }
         }
         return (pieces, TableGrid(columns: xs, rows: ys))

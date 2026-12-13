@@ -993,27 +993,30 @@ struct OCFlowLayout: Layout {
     var spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        layout(proposal, subviews: subviews)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = layout(proposal, subviews: subviews, origin: bounds.origin)
+    }
+
+    // Use the same line breaks in both passes. A pixel-rounded fitted width can otherwise
+    // push the last link onto a new line with no space reserved for it in the row.
+    private func layout(_ proposal: ProposedViewSize, subviews: Subviews, origin: CGPoint? = nil) -> CGSize {
         let width = proposal.width ?? .infinity
+        let childProposal = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
         var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(ProposedViewSize(width: width == .infinity ? nil : width, height: nil))
+            let size = view.sizeThatFits(childProposal)
             if x > 0, x + size.width > width { x = 0; y += line + spacing; line = 0 }
+            if let origin {
+                view.place(at: CGPoint(x: origin.x + x, y: origin.y + y), proposal: childProposal)
+            }
             x += size.width + spacing
             line = max(line, size.height)
             widest = max(widest, x - spacing)
         }
-        return CGSize(width: width == .infinity ? widest : min(widest, width), height: y + line)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += line + spacing; line = 0 }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            line = max(line, size.height)
-        }
+        return CGSize(width: min(widest, width), height: y + line)
     }
 }
 

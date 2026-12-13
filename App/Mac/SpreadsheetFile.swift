@@ -10,7 +10,7 @@ import UIKit
 /// read (an old .xls, a Numbers file, a zip64 or damaged workbook, one over `maxBytes`) answers nil and Quick Look
 /// shows it as before. A long sheet shows its first rows and says how many there are (Open in Numbers has them all).
 nonisolated enum SpreadsheetFile {
-    nonisolated struct Sheet {
+    nonisolated struct Sheet: Sendable {
         var name: String
         /// The rows shown, the header first, every row as wide as the widest.
         var rows: [[String]]
@@ -32,9 +32,9 @@ nonisolated enum SpreadsheetFile {
 
     /// The file's sheets that have something in them; nil when it can't be read here.
     static func read(_ url: URL) -> [Sheet]? {
-        guard reads(url),
+        guard !Task.isCancelled, reads(url),
               let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0, size <= maxBytes,
-              let data = try? Data(contentsOf: url) else { return nil }
+              let data = try? Data(contentsOf: url), data.count <= maxBytes, !Task.isCancelled else { return nil }
         let name = url.deletingPathExtension().lastPathComponent
         let sheets: [Sheet]
         switch url.pathExtension.lowercased() {
@@ -44,9 +44,10 @@ nonisolated enum SpreadsheetFile {
         default:
             guard let text = decoded(data) else { return nil }
             let tab = url.pathExtension.lowercased() == "tsv"
-            sheets = [delimited(text, separator: tab ? "\t" : separator(of: text), name: name)].compactMap { $0 }
+            guard let sheet = delimited(text, separator: tab ? "\t" : separator(of: text), name: name) else { return nil }
+            sheets = [sheet]
         }
-        return sheets.isEmpty ? nil : sheets
+        return Task.isCancelled || sheets.isEmpty ? nil : sheets
     }
 
     /// The table page's table for a sheet: the first row is the header.
@@ -95,9 +96,14 @@ nonisolated enum SpreadsheetFile {
     /// A .csv's separator: the one its first line has most of (a comma, a semicolon as Excel writes in much of Europe,
     /// or a tab).
     static func separator(of text: String) -> Character {
-        let line = text.prefix(4_000).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        let counts: [(Character, Int)] = [",", ";", "\t"].map { mark in (mark, line.filter { $0 == mark }.count) }
-        return counts.max { $0.1 < $1.1 }.flatMap { $0.1 > 0 ? $0.0 : nil } ?? ","
+        var counts = [Character: Int](), quoted = false
+        for ch in text.prefix(4_000) {
+            if ch == "\"" { quoted.toggle() }
+            if quoted { continue }
+            if ch.isNewline && !counts.isEmpty { break }
+            if ch == "," || ch == ";" || ch == "\t" { counts[ch, default: 0] += 1 }
+        }
+        return [Character(","), ";", "\t"].max { counts[$0, default: 0] < counts[$1, default: 0] } ?? ","
     }
 
     /// The rows of a delimited text: a field in quotes may hold the separator, line breaks and doubled quotes.
@@ -105,13 +111,14 @@ nonisolated enum SpreadsheetFile {
     /// records and detect wide columns beyond it, including embedded newlines.
     static func delimited(_ text: String, separator: Character, name: String) -> Sheet? {
         var rows: [[String]] = [], row: [String] = [], field = ""
+        var limit = maxRows + 1
         var quoted = false, hasField = false, meaningful = false
         var column = 0, width = 0, total = 0, scanned = 0
         let delimiter = separator.unicodeScalars.first!
         var input = text.unicodeScalars.makeIterator()
         var pending: Unicode.Scalar?
         func finishField() {
-            if total <= maxRows && column < maxColumns { row.append(field) }
+            if total < limit && column < maxColumns { row.append(field) }
             field = ""
             hasField = false
             column += 1
@@ -119,7 +126,12 @@ nonisolated enum SpreadsheetFile {
         func finishRow() {
             finishField()
             if meaningful {
-                if total <= maxRows { rows.append(row) }
+                let updated = min(maxRows, maxCells / width) + 1
+                if updated < limit {
+                    limit = updated
+                    if rows.count > limit { rows.removeLast(rows.count - limit) }
+                }
+                if total < limit { rows.append(row) }
                 total += 1
             }
             row = []
@@ -146,16 +158,15 @@ nonisolated enum SpreadsheetFile {
                 continue
             }
             hasField = true
-            if total <= maxRows && column < maxColumns { field.unicodeScalars.append(c) }
+            if total < limit && column < maxColumns { field.unicodeScalars.append(c) }
             if (!meaningful || column >= width) && !(c == " " || c == "\t" || (c.value > 127 && CharacterSet.whitespaces.contains(c))) {
                 meaningful = true
                 width = min(maxColumns, max(width, column + 1))
             }
         }
         finishRow()
-        guard total > 0 else { return nil }
-        let count = 1 + min(maxRows, maxCells / width)
-        let even = rows.prefix(count).map { row in
+        guard !Task.isCancelled, total > 0 else { return nil }
+        let even = rows.map { row in
             let cut = row.prefix(width).map { $0.replacingOccurrences(of: "\r\n", with: "\n") }
             return cut + Array(repeating: "", count: width - cut.count)
         }
@@ -187,7 +198,7 @@ nonisolated enum SpreadsheetFile {
             var offset = u32(end + 16)
             guard files != 0xFFFF, offset != 0xFFFF_FFFF else { return nil }
             for _ in 0..<files {
-                guard offset + 46 <= count, u32(offset) == 0x0201_4B50 else { return nil }
+                guard !Task.isCancelled, offset + 46 <= count, u32(offset) == 0x0201_4B50 else { return nil }
                 let nameLength = u16(offset + 28), extra = u16(offset + 30), comment = u16(offset + 32)
                 guard offset + 46 + nameLength <= count else { return nil }
                 let name = String(decoding: data[(offset + 46)..<(offset + 46 + nameLength)], as: UTF8.self)
@@ -204,7 +215,7 @@ nonisolated enum SpreadsheetFile {
 
         /// A file's bytes; nil when it isn't there, exceeds `maxInflatedBytes`, or is packed another way.
         func file(_ name: String) -> Data? {
-            guard let entry = entries[name], entry.size <= Self.maxInflatedBytes, entry.offset + 30 <= data.count,
+            guard !Task.isCancelled, let entry = entries[name], entry.size <= Self.maxInflatedBytes, entry.offset + 30 <= data.count,
                   u32(entry.offset) == 0x0403_4B50 else { return nil }
             let start = entry.offset + 30 + u16(entry.offset + 26) + u16(entry.offset + 28)
             guard start <= data.count, entry.packed <= data.count - start else { return nil }
@@ -239,6 +250,7 @@ nonisolated enum SpreadsheetFile {
                 stream.pointee.src_size = packed.count
 
                 while true {
+                    guard !Task.isCancelled else { return nil }
                     let status: compression_status = chunk.withUnsafeMutableBufferPointer { dst in
                         stream.pointee.dst_ptr = dst.baseAddress!
                         stream.pointee.dst_size = chunkSize
@@ -303,7 +315,7 @@ nonisolated enum SpreadsheetFile {
                 let cells = SheetCells(strings: strings, formats: formats)
                 let parser = XMLParser(data: xml)
                 parser.delegate = cells
-                parser.parse()
+                guard parser.parse(), !Task.isCancelled else { return nil }
                 return SpreadsheetFile.shaped(name: sheet.name, rows: cells.rows, more: cells.more)
             }
         }
@@ -327,6 +339,7 @@ nonisolated enum SpreadsheetFile {
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?,
                     attributes attributeDict: [String: String] = [:]) {
+            if Task.isCancelled { parser.abortParsing(); return }
             each(Self.plain(elementName), attributeDict)
         }
     }
@@ -349,6 +362,7 @@ nonisolated enum SpreadsheetFile {
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?,
                     attributes attributeDict: [String: String] = [:]) {
+            if Task.isCancelled { parser.abortParsing(); return }
             switch Elements.plain(elementName) {
             case "si": current = ""
             case "rPh": phonetic += 1
@@ -494,6 +508,7 @@ nonisolated enum SpreadsheetFile {
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?,
                     attributes attributeDict: [String: String] = [:]) {
+            if Task.isCancelled { parser.abortParsing(); return }
             each(Elements.plain(elementName), attributeDict, true)
         }
 
@@ -543,6 +558,7 @@ nonisolated enum SpreadsheetFile {
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?,
                     attributes attributeDict: [String: String] = [:]) {
+            if Task.isCancelled { parser.abortParsing(); return }
             switch Elements.plain(elementName) {
             case "row":
                 row = []; rowHasWords = false; column = 0

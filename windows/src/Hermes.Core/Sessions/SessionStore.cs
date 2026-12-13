@@ -459,12 +459,33 @@ public sealed class SessionStore
         lock (_gate) return SessionProjects.MenuEntries(ProjectsByProfile, BotOrder);
     }
 
+    /// Search across visible bots, independently of the current Sessions filter. A discovered folder only
+    /// becomes a project result after a chat has used it. A saved project is always a destination.
+    public List<SessionProjectEntry> SearchableProjects()
+    {
+        lock (_gate)
+        {
+            var visible = ProjectsByProfile.Where(pair => BotOrder.Contains(pair.Key)).ToDictionary();
+            var saved = visible.SelectMany(pair => pair.Value.Where(p => !p.IsAuto)
+                .Select(p => SessionProjects.KeyOf(p, pair.Key))).ToHashSet();
+            foreach (var row in _recents.Where(r => Listable(r) && r.Archived != true && visible.ContainsKey(r.Profile)))
+                saved.Add(SessionProjects.KeyOf(row.Cwd, row.Profile, visible));
+            return SessionProjects.Entries(visible, BotOrder).Where(e => saved.Contains(e.Key)).ToList();
+        }
+    }
+
     private string ChipKey => BotFilter ?? "*";
+
+    // Tree refreshes can replace a bot's list while the directory enumerates projects.
+    private Dictionary<string, List<SessionProject>> ProjectSnapshot()
+    {
+        lock (_gate) return ProjectsByProfile.ToDictionary(p => p.Key, p => p.Value.ToList());
+    }
 
     public SessionListInput Input(bool liveUnderProjects = true) => new()
     {
         Live = LiveSummaries(), Archived = ArchivedSummaries(), Prefs = Prefs, BotFilter = BotFilter,
-        ProjectsByProfile = ProjectsByProfile, Projects = ProjectEntries(),
+        ProjectsByProfile = ProjectSnapshot(), Projects = ProjectEntries(), VisibleBots = BotOrder.ToHashSet(),
         CollapsedGroups = Device.CollapsedGroups.GetValueOrDefault(ChipKey)?.ToHashSet() ?? [],
         OpenGroups = OpenGroups, ExpandedGroups = ExpandedGroups, KeepNew = KeepNew,
         BotNames = BotNames, StatusChip = StatusChip, LiveUnderProjects = liveUnderProjects,
@@ -716,9 +737,19 @@ public sealed class SessionStore
         lock (_gate) return ProjectsByProfile.TryGetValue(s.Profile, out var list) ? list.Where(p => !p.IsAuto).ToList() : [];
     }
 
-    /// Move to Project: `session.workspace.move {cwd, session_key, profile}`; the row takes the new folder.
-    public async Task MoveAsync(SessionSummary s, SessionProject project)
+    /// Ask after any folder creation so the dialog shows the gateway's resolved destination.
+    public async Task MoveAsync(SessionSummary s, SessionProject project, Func<string, string, Task<bool>> confirm)
     {
+        RefuseWhenReadOnly();
+        if (Row(s.Profile, s.Id) is { } row) s = Summary(row);
+        var from = string.IsNullOrWhiteSpace(s.Cwd) ? "Home" : s.Cwd;
+        var bot = SessionRules.OwnerName(s.Profile, BotNames);
+        var message = $"From {from}\nTo {project.Root}\n\n{bot} will use the new folder for future work. " +
+            "The chat keeps its history and existing files stay where they are.";
+        if (s.IsRunning || s.Status == SessionStatus.Working)
+            message += "\n\nWork already running may still use the original folder.";
+        if (!await confirm($"Move to {project.Label}?", message)) return;
+
         RefuseWhenReadOnly();
         var answer = await _gw.CallAsync("session.workspace.move", new JsonObject
         { ["cwd"] = project.Root, ["session_key"] = s.Id, ["profile"] = s.Profile }, TimeSpan.FromSeconds(30));

@@ -46,6 +46,14 @@ nonisolated struct PendingAdmission: Identifiable, Hashable, Sendable, Codable {
     var isHidden: Bool { displayKind == "hidden" }
     var isQueued: Bool { status == "queued" }
 
+    /// On resume the authority may omit display_kind from a started automation.
+    /// Match its producer ID, never the words of a pasted report.
+    var isHelperReport: Bool {
+        if displayKind == "async_delegation_complete" { return true }
+        guard automation, inputId.hasPrefix("["), let parts = ChatJSON.parse(string: inputId)?.array else { return false }
+        return parts.count == 3 && parts.first?.string == "async_delegation"
+    }
+
     /// Hermes queues its own work alongside people's messages. Keep those admissions for turn
     /// tracking and reconciliation, but never offer them as messages a person can send or edit.
     var isComposerMessage: Bool {

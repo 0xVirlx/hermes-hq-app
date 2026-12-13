@@ -409,6 +409,46 @@ public class SessionStoreTests
     }
 
     [Fact]
+    public void OpenQuicklyIncludesEmptySavedProjectsAndRespectsVisibleBots()
+    {
+        var (store, _) = Make();
+        store.BotOrder = ["ivy"];
+        store.ProjectsByProfile["ivy"] = [new("one", "Website", "/studio/site", ["/studio/site"]),
+            new("auto", "Found", "/found", ["/found"], IsAuto: true)];
+        store.ProjectsByProfile["otto"] = [new("two", "Website", "/personal/site", ["/personal/site"])];
+        Assert.Equal("/studio/site", Assert.Single(store.SearchableProjects()).Key);
+        store.Prefs.GroupBy = SessionGroupBy.Project;
+        Assert.Equal("/studio/site", SessionListPipeline.ProjectKey(Assert.Single(store.Groups()).Id));
+    }
+
+    [Fact]
+    public async Task CancellingAMoveToAnExistingFolderKeepsTheChatInItsWorkingFolder()
+    {
+        var (store, gw) = Make();
+        await store.RefreshAsync();
+        var chat = store.LiveSummaries()[0];
+        store.BotNames = new Dictionary<string, string> { [chat.Profile] = "Ivy" };
+        store.SetRunning(new HashSet<string> { chat.Id });
+        var choice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var move = store.MoveAsync(chat, new SessionProject("site", "Website", "/personal/site", ["/personal/site"]),
+            (title, message) =>
+            {
+                Assert.Equal("Move to Website?", title);
+                Assert.Contains($"From {chat.Cwd}\nTo /personal/site", message);
+                Assert.Contains("Ivy will use the new folder", message);
+                Assert.Contains("existing files stay where they are", message);
+                Assert.Contains("Work already running", message);
+                return choice.Task;
+            });
+        Assert.False(move.IsCompleted);
+        Assert.DoesNotContain(gw.Calls, c => c.Method == "session.workspace.move");
+        choice.SetResult(false);
+        await move;
+        Assert.DoesNotContain(gw.Calls, c => c.Method == "session.workspace.move");
+        Assert.Equal(chat.Cwd, store.Row(chat.Profile, chat.Id)?.Cwd);
+    }
+
+    [Fact]
     public async Task ProjectsNewChatAndMoves()
     {
         var (store, gw) = Make();
@@ -426,8 +466,18 @@ public class SessionStoreTests
         Assert.All(gw.Calls.Where(c => c.Method == "projects.tree"), c => Assert.Equal(3, c.Params["preview_limit"]!.GetValue<int>()));
         var s = store.LiveSummaries()[0];
         Assert.Equal("App", store.ProjectOf(s)?.Label);
-        var site = await store.CreateProjectAsync("Site", "/home/hermes/site", s.Profile);
-        await store.MoveAsync(s, site);
+        var site = await store.CreateProjectAsync("Site", "~/site", s.Profile);
+        await store.MoveAsync(s, site, (title, message) =>
+        {
+            Assert.Equal("Move to Site?", title);
+            Assert.Contains($"From {s.Cwd}\nTo /home/hermes/site", message);
+            Assert.DoesNotContain(gw.Calls, c => c.Method == "session.workspace.move");
+            return Task.FromResult(true);
+        });
+        var move = Assert.Single(gw.Calls, c => c.Method == "session.workspace.move").Params;
+        Assert.Equal("/home/hermes/site", move["cwd"]!.GetValue<string>());
+        Assert.Equal(s.Id, move["session_key"]!.GetValue<string>());
+        Assert.Equal(s.Profile, move["profile"]!.GetValue<string>());
         Assert.Equal("/home/hermes/site", store.LiveSummaries().First(x => x.Id == s.Id).Cwd);
         var create = gw.Calls.First(c => c.Method == "projects.create").Params;
         Assert.False(create["use"]!.GetValue<bool>());

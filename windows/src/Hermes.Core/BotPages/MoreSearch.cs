@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Hermes.Core.Settings;
+using Hermes.Core.Sessions;
 
 namespace Hermes.Core.BotPages;
 
@@ -9,12 +10,13 @@ namespace Hermes.Core.BotPages;
 /// is also what Open Quickly shows (App/Mac/MacOpenQuickly.swift); on Windows the sidebar's search (Ctrl+K) uses it.
 public static class MoreSearch
 {
-    public enum Kind { GoTo, Bots, Sessions, Settings, Actions }
+    public enum Kind { GoTo, Bots, Sessions, Settings, Actions, Projects }
 
     public static string Title(Kind k) => k switch
     {
         Kind.GoTo => "Go To",
         Kind.Bots => "Bots",
+        Kind.Projects => "Projects",
         Kind.Sessions => "Sessions",
         Kind.Settings => "Settings",
         _ => "Actions",
@@ -46,6 +48,7 @@ public static class MoreSearch
         ["usage"] = ["usage", "tokens", "cost"],
         ["passwords"] = ["passwords", "logins", "cards", "addresses", "keys", "vault", "keychain", "1password", "bitwarden"],
         ["composio"] = ["composio", "connect apps", "api key", "gmail", "slack", "apps"],
+        ["gbrain"] = ["g brain", "knowledge base", "knowledge graph", "memory", "wiki", "pages", "backlinks", "saved facts", "recall", "hermes-hq-gbrain"],
         ["webhooks"] = ["webhooks", "hooks", "triggers"],
         ["import-sessions"] = ["import", "claude", "codex", "conversation", "sessions"],
     };
@@ -113,7 +116,8 @@ public static class MoreSearch
     /// `SettingsSearch.results`, not More's scores, and not by the "Settings ›" of a row's detail). `allSessions`: after
     /// "Show All N". An empty query has no results.
     public static IReadOnlyList<Group> Results(string query, IEnumerable<Item> pages, IEnumerable<Item> bots, IEnumerable<Item> sessions,
-        IEnumerable<SettingsSearchEntry> settings, IEnumerable<Item> actions, bool allSessions = false)
+        IEnumerable<SettingsSearchEntry> settings, IEnumerable<Item> actions, bool allSessions = false,
+        IEnumerable<SessionProjectEntry>? projects = null)
     {
         if (Normalize(query).Length == 0) return [];
         var groups = new List<Group>();
@@ -129,6 +133,13 @@ public static class MoreSearch
         var byPlace = settings.ToLookup(e => SettingsSearch.SidebarPlace(e.Target) is { } id && ids.Contains(id) ? id : null);
         Add(Kind.GoTo, places.Select(p => WithPlaceAliases(p, byPlace[p.Id])));
         Add(Kind.Bots, bots);
+        if (projects != null)
+        {
+            var entries = projects.Where(p => ProjectDirectory.Folder(p.Key) != null).ToList();
+            var suffixes = ProjectDirectory.Distinguish(entries);
+            Add(Kind.Projects, entries.Select(p => new Item(p.Key, p.Label,
+                suffixes.GetValueOrDefault(p.Key) ?? p.Key, [p.Key, "project", "folder"])));
+        }
         Add(Kind.Sessions, sessions, allSessions ? int.MaxValue : Limit);
         var found = SettingsSearch.Results(query, byPlace[null], Limit);
         if (found.Count > 0) groups.Add(new Group(Kind.Settings, [.. found.Select(SettingsItem)], found.Count));

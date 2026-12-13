@@ -67,7 +67,8 @@ public sealed partial class ComposerQueue
                 foreach (var row in _server)
                     if (row.ShowInQueue && IsInlineSubmission(row.InputId)) Add(row.InputId[3..], row.Text);
                 foreach (var row in _items)
-                    if (IsInline(row)) Add("local-user-" + row.Id, row.Text);
+                    if (IsInline(row)) Add("local-user-" + row.Id, row.Payload is Voice.MemoFile memo
+                        ? Voice.MemoText.Optimistic(memo.Path, row.Text, memo.Words) : row.Text);
             }
             if (next.SequenceEqual(_inlineMessages)) return;
             _inlineMessages = [.. next];

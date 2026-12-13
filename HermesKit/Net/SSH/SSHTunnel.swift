@@ -79,7 +79,9 @@ nonisolated enum SSHTunnelAuth {
     /// header matching `expectedToken`, and returns the sanitized head (including the trailing `\r\n\r\n`) with that
     /// header removed. Returns `nil` for malformed heads, bare CR/LF smuggling, obs-fold lines, missing/wrong/duplicate
     /// auth headers, or non-HTTP/1.x request lines.
-    static func authenticateAndStrip(head: Data, expectedToken: String) -> Data? {
+    /// WebKit cannot attach a custom header to subresources. A preview instead challenges for a separate, short-lived
+    /// HTTP Basic credential, scoped to its exact listening origin. Never accept either credential in the other mode.
+    static func authenticateAndStrip(head: Data, expectedToken: String, previewPort: Int? = nil) -> Data? {
         guard !head.isEmpty, !expectedToken.isEmpty else { return nil }
         guard !head.contains(0x00) else { return nil }
         guard let text = String(data: head, encoding: .utf8) else { return nil }
@@ -103,6 +105,10 @@ nonisolated enum SSHTunnelAuth {
         var authMatches = 0
         var authValid = false
         var isUpgrade = false
+        let previewHost = previewPort.map { "127.0.0.1:\($0)" }
+        let authHeader = previewHost == nil ? lowerHeaderName : "authorization"
+        var sawHost = false
+        if previewHost != nil, !parts[1].hasPrefix("/") || parts[0] == "CONNECT" { return nil }
 
         for line in lines.dropFirst() {
             // Reject empty lines and obs-fold continuations (leading SP/HTAB).
@@ -112,16 +118,29 @@ nonisolated enum SSHTunnelAuth {
             guard isValidHeaderName(rawName) else { return nil }
             let value = trimOWS(line[line.index(after: colon)...])
             let lowerName = rawName.lowercased()
-            if lowerName == lowerHeaderName {
+            if lowerName == authHeader {
                 authMatches += 1
                 authValid = (authMatches == 1) && matches(String(value), expected: expectedToken)
                 continue
+            }
+            if let previewHost {
+                switch lowerName {
+                case "host":
+                    guard !sawHost, value == previewHost else { return nil }
+                    sawHost = true
+                case "origin":
+                    guard value == "http://" + previewHost else { return nil }
+                case "sec-fetch-site":
+                    guard value == "none" || value == "same-origin" else { return nil }
+                case lowerHeaderName, "proxy-authorization": return nil
+                default: break
+                }
             }
             if lowerName == "upgrade", !value.isEmpty { isUpgrade = true }
             kept.append(line)
         }
 
-        guard authMatches == 1, authValid else { return nil }
+        guard authMatches == 1, authValid, previewHost == nil || sawHost else { return nil }
 
         var outLines: [String] = [requestLine]
         if isUpgrade {

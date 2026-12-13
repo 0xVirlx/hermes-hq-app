@@ -13,6 +13,7 @@ public sealed record RpcEvent(string Type, string SessionId, JsonNode? Payload, 
     /// authority; HermesKit/Contracts.swift `generation`).
     public long? Generation { get; init; }
     public string? AdmissionId { get; init; }
+    public bool Replayed { get; init; }
 }
 
 public enum ConnectionState { Connecting, Open, Offline, SignedOut }
@@ -559,7 +560,7 @@ public sealed class RpcConnection : IAsyncDisposable
                                                 { Generation = AuthorityWire.Generation(evNode), AdmissionId = evNode.Text("admission_id") };
                                             if (_replayBook.Replayed(ev) is not { } accepted) continue;
                                             NoteGeneration(accepted.Generation, accepted.SessionId);
-                                            Deliver(Event, accepted, nameof(Event));
+                                            Deliver(Event, accepted with { Replayed = true }, nameof(Event));
                                         }
                                         if (w.Truncated || w.SnapshotRequired)
                                             Deliver(Event, new RpcEvent("hq.replay_truncated", w.SessionId, null, null), nameof(Event));
@@ -807,7 +808,7 @@ public sealed class RpcConnection : IAsyncDisposable
                         { Generation = AuthorityWire.Generation(p), AdmissionId = p.Text("admission_id") };
                     if (_replayBook.Replayed(ev) is not { } accepted) continue;
                     NoteGeneration(accepted.Generation, accepted.SessionId);   // [authority]
-                    Deliver(Event, accepted, nameof(Event));
+                    Deliver(Event, accepted with { Replayed = true }, nameof(Event));
                 }
                 if (res.Bool("truncated") == true)
                     Deliver(Event, new RpcEvent("hq.replay_truncated", sessionId, null, null), nameof(Event));
