@@ -114,6 +114,10 @@ final class ChatMenus: NSObject, ModelSwitchUI {
                     guard let screen else { return false }
                     return TranscriptExportSheet.present(file, from: screen, sourceItem: screen.moreBarItem)
                 })
+            live.slashHooks.branch = { [weak menus] title in menus?.branch(fromMessage: nil, title: title) }
+            live.slashHooks.openSessions = {
+                UIApplication.shared.sendAction(KeyCommands.searchSessions, to: nil, from: nil, for: nil)
+            }
         }
         return menus
     }
