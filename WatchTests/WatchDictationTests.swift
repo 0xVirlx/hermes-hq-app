@@ -364,8 +364,8 @@ private struct Take {
         #expect(take.countdown.silence == 0)
         #expect(take.sentAt == nil)
         let start = take.countdown.progress(at: take.clock)
-        #expect(abs(start - 0.7) < 0.001)                                   // (2.1 - 0.7) / 2.0: the fill it had: not a jump to zero
-        #expect(abs(take.countdown.progress(at: take.clock.addingTimeInterval(0.1)) - 0.35) < 0.001)   // running back
+        #expect(abs(start - 0.75) < 0.001)                                   // (2.2 - 0.7) / 2.0: the fill it had: not a jump to zero
+        #expect(abs(take.countdown.progress(at: take.clock.addingTimeInterval(0.1)) - 0.375) < 0.001)   // running back
         #expect(take.countdown.progress(at: take.clock.addingTimeInterval(0.2)) == 0)
         #expect(take.countdown.progress(at: take.clock.addingTimeInterval(0.5)) == 0)
     }
