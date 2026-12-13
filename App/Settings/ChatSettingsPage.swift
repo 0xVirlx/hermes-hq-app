@@ -1,7 +1,8 @@
 // Settings › Chat, grouped by what each control changes (matching AppearancePage):
-//   Conversation Display  Tool Calls, File Changes, Message Reactions, Greeting on Empty Chats
+//   Conversation Display  Tool Calls, File Changes, Message Reactions, Show Task Progress, Greeting on Empty Chats
 //   Toolbar & Navigation  Files Button in Chats, Other Chats at the Top, Open Links In
-//   Sending & New Chats   Send While Replying, New Chat Asks for a Project, (offline Largest Attachment), (Mac ⌘N)
+//   Send While Replying   Auto (Hermes), Steer, Queue
+//   Sending & New Chats   New Chat Asks for a Project, (offline Largest Attachment), (Mac ⌘N)
 //   Startup & Models      (iOS: Reopen Last Chat on Launch, In-App Tips), Favorites Wait for Models, Clear Favorites
 // On the Mac, the Chat category pane renders these groups directly (while Reopen Last Chat & In-App Tips live in General).
 // On iPhone and iPad, they live on a dedicated page behind one Chat row on the Settings root.
@@ -13,6 +14,7 @@ import UIKit
 enum ChatSettingsRows {
     static let dictationShortcut = "row:dictation-shortcut"
     static let showFileChanges = "row:show-file-changes"
+    static let showTaskProgress = "row:show-task-progress"
     static let newChatAsksProject = "row:new-chat-asks-project"
     static let waitForModels = "row:wait-for-models"
     static let desktopModelSync = "row:desktop-model-sync"
@@ -34,7 +36,7 @@ enum ChatSettingsRows {
 
     static func contains(_ row: String) -> Bool {
         switch row {
-        case dictationShortcut, showFileChanges, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
+        case dictationShortcut, showFileChanges, showTaskProgress, newChatAsksProject, waitForModels, desktopModelSync, attachmentLimit,
              sendWhileBusy, openLinksIn, newChatMode, newChatKey, newChatProject, shortcutDefaultBot,
              resumeLastChat, tips, introSplash, fileBrowser, sessionStrip, messageReactions, composerStyle, swipeLeft:
             true
@@ -103,6 +105,8 @@ struct ChatSections: View {
     var includeAppStartup = true
 
     @AppStorage(CameraPreferences.rememberFlashKey) private var rememberFlash = false
+    @AppStorage(ChatProgressPreference.key) private var showTaskProgress = true
+    @AppStorage(SendWhileBusy.key) private var savedSendMode: SendWhileBusy?
 
     private var notes: Bool { DeviceWord.isMac }
 
@@ -113,6 +117,7 @@ struct ChatSections: View {
         if ChatSettingsPage.showsCameraSection(idiom: UIDevice.current.userInterfaceIdiom) {
             cameraSection
         }
+        sendWhileReplyingSection
         sendingAndNewChatsSection
         startupAndModelsSection
     }
@@ -126,7 +131,16 @@ struct ChatSections: View {
                     router.push(screen())
                 }
             }
-            if !model.isOpenClaw {
+            if model.isOpenClaw {
+                let hint = DeviceWord.isMac ? "Show the task plan in the Info panel." : "Show active task progress above the message bar."
+                Toggle(isOn: Binding(get: { showTaskProgress }, set: { ChatProgressPreference.isEnabled = $0 })) {
+                    SettingsRowLabel(title: SettingsSearch.showTaskProgressLabel, systemImage: "checklist")
+                }
+                .help(hint)
+                .accessibilityHint(Text(hint))
+                .accessibilityIdentifier("settings.show-task-progress")
+                .revealRow(ChatSettingsRows.showTaskProgress, revealed)
+            } else {
                 let fileChanges = Binding(get: { model.fileChanges }, set: { (value: FileChangesLook) in
                     Haptics.play(.selection)
                     model.fileChanges = value
@@ -283,7 +297,7 @@ struct ChatSections: View {
 
     private var swipeLeftSection: some View {
         Section {
-            ChatSwipeLeftPicker(revealed: revealed == ChatSettingsRows.swipeLeft)
+            ChatSwipeLeftPicker(revealed: revealed == ChatSettingsRows.swipeLeft, openClaw: model.isOpenClaw)
         } header: {
             HQSectionLabel { Text(SettingsSearch.swipeLeftLabel) }
         } footer: {
@@ -293,39 +307,31 @@ struct ChatSections: View {
 
     // MARK: 3. Sending & New Chats
 
+    private var sendWhileReplyingSection: some View {
+        let modes = SendWhileBusy.options(running: true, allowAuto: !model.isOpenClaw)
+        let chosen = (savedSendMode ?? SendWhileBusy.chosen).available(allowAuto: !model.isOpenClaw)
+        return Section {
+            ForEach(modes) { mode in
+                ChatChoiceRow(title: mode.pickerTitle, symbol: mode.symbol, subtitle: mode.explanation, selected: mode == chosen) {
+                    guard mode != chosen else { return }
+                    Haptics.play(.selection)
+                    SendWhileBusy.chosen = mode
+                }
+                .accessibilityIdentifier("settings.send-while-busy.\(mode.rawValue)")
+                .modifier(RevealMark(on: revealed == ChatSettingsRows.sendWhileBusy))
+                // Keep the original search target even where Auto is unavailable.
+                .id(mode == modes.first ? ChatSettingsRows.sendWhileBusy : "send-while-busy.\(mode.rawValue)")
+            }
+        } header: {
+            HQSectionLabel { Text(SettingsSearch.sendWhileBusyLabel) }
+                .accessibilityIdentifier("settings.send-while-busy")
+        } footer: {
+            Text(ChatRowNotes.sendOverride())
+        }
+    }
+
     private var sendingAndNewChatsSection: some View {
         Section {
-            let sendWhileBusy = Binding(get: { model.sendWhileBusy }, set: { (value: SendWhileBusy) in
-                Haptics.play(.selection)
-                model.sendWhileBusy = value
-                SendWhileBusy.chosen = value
-            })
-            if DeviceWord.isMac {
-                HStack(spacing: dp(12)) {
-                    SettingsRowLabel(title: SettingsSearch.sendWhileBusyLabel, systemImage: "text.line.last.and.arrowtriangle.forward")
-                    Spacer(minLength: 16)
-                    MacPopUp(label: SettingsSearch.sendWhileBusyLabel, selection: sendWhileBusy, options: SendWhileBusy.allCases) { $0.title }
-                        .accessibilityIdentifier("settings.send-while-busy")
-                        .hqMacSettingsControl()
-                }
-                .help(ChatRowNotes.sendWhileBusy(mac: true))
-                .revealRow(ChatSettingsRows.sendWhileBusy, revealed)
-            } else {
-                SettingsMenuRowFace(title: SettingsSearch.sendWhileBusyLabel, systemImage: "text.line.last.and.arrowtriangle.forward", value: model.sendWhileBusy.title)
-                .overlay {
-                    Menu {
-                        Picker(SettingsSearch.sendWhileBusyLabel, selection: sendWhileBusy) {
-                            ForEach(SendWhileBusy.allCases) { Text($0.title).tag($0) }
-                        }
-                    } label: {
-                        Color.clear.frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(SettingsSearch.sendWhileBusyLabel)
-                    .accessibilityValue(model.sendWhileBusy.title)
-                    .accessibilityIdentifier("settings.send-while-busy")
-                }
-                .revealRow(ChatSettingsRows.sendWhileBusy, revealed)
-            }
             if !model.isOpenClaw {
                 Toggle(isOn: Binding(get: { model.newChatAsksProject }, set: { on in
                     model.newChatAsksProject = on
@@ -414,7 +420,6 @@ struct ChatSections: View {
             }
         } header: { HQSectionLabel { Text("Sending & New Chats") } }
         .hqFormGroup([
-            (SettingsSearch.sendWhileBusyLabel, model.sendWhileBusy.title),
             ("Largest Attachment", model.configStore == nil ? "\(model.attachmentLimit) MB" : nil)
         ])
     }
@@ -541,6 +546,7 @@ struct ChatSections: View {
 /// [swipe-left] Settings › Chat › Swipe Left in a Bot's Chat: native checkmark rows matching the rest of the page.
 struct ChatSwipeLeftPicker: View {
     var revealed = false
+    var openClaw = false
     @State private var chosen = ChatSwipeLeft.chosen
 
     var body: some View {
@@ -552,31 +558,46 @@ struct ChatSwipeLeftPicker: View {
 
     private func row(_ option: ChatSwipeLeft) -> some View {
         let selected = option == chosen
-        return Button {
+        let subtitle = openClaw && option == .chats ? "Other chats with this bot" : option.subtitle
+        return ChatChoiceRow(title: option.title, symbol: option.symbol, subtitle: subtitle, selected: selected) {
             Haptics.play(.selection)
             chosen = option
             ChatSwipeLeft.chosen = option
-        } label: {
+        }
+        .modifier(RevealMark(on: revealed && option == .chats))
+        .id(option == .chats ? ChatSettingsRows.swipeLeft : "swipe-left.\(option.rawValue)")
+        .accessibilityIdentifier("settings.swipe-left.\(option.rawValue)")
+    }
+}
+
+private struct ChatChoiceRow: View {
+    let title: String
+    let symbol: String
+    let subtitle: String
+    let selected: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
             HStack(spacing: dp(12)) {
-                SettingsRowLabel(title: option.title, systemImage: option.symbol, subtitle: option.subtitle)
-                Spacer(minLength: dp(8))
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(Font.hq(.body, weight: .semibold))
-                        .foregroundStyle(Color.hqTint)
-                        .accessibilityHidden(true)
-                }
+                SettingsRowLabel(title: title, systemImage: symbol, subtitle: subtitle)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                // Keep the available text width stable when the checkmark moves.
+                Image(systemName: "checkmark")
+                    .font(Font.hq(.body, weight: .semibold))
+                    .foregroundStyle(Color.hqTint)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(RevealMark(on: revealed && option == .chats))
-        .id(option == .chats ? ChatSettingsRows.swipeLeft : "swipe-left.\(option.rawValue)")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(option.title)
-        .accessibilityHint(option.subtitle)
+        .accessibilityLabel(title)
+        .accessibilityHint(subtitle)
         .accessibilityValue(selected ? "Selected" : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityIdentifier("settings.swipe-left.\(option.rawValue)")
     }
 }

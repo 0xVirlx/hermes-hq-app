@@ -237,6 +237,7 @@ enum MacGlassShell {
         let dark = traits.userInterfaceStyle == .dark
         let set = ThemeTable.set(generation: traits[ThemeGenerationTrait.self])
         if set.isPortalDesktop { return ThemeResolver.portalCanvas(dark: dark).uiColor }
+        if let palette = set.macSidebarPalette(dark: dark) { return palette.frame.uiColor }
         if set.isDefaultSkin {
             return dark ? UIColor(white: 14 / 255, alpha: 1)
                         : UIColor(white: 245 / 255, alpha: 1)
@@ -263,6 +264,7 @@ enum MacGlassShell {
             let canvas = ThemeResolver.portalCanvas(dark: dark).uiColor
             return PortalChrome.solidFrame(set.state) ? canvas : canvas.withAlphaComponent(PortalChrome.frameVeil(dark: dark))
         }
+        if let palette = set.macSidebarPalette(dark: dark) { return palette.frame.uiColor.withAlphaComponent(dark ? 0.8 : 0.92) }
         if set.isDefaultSkin {
             return dark ? UIColor(white: 14 / 255, alpha: 0.8)
                         : UIColor(white: 245 / 255, alpha: 0.92)

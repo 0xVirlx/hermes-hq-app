@@ -193,7 +193,7 @@ extension SessionsTests {
         shot(app, "project-renamed")
     }
 
-    /// Delete Project…: a saved project's header hold › Delete Project… asks first, then `projects.delete`; the
+    /// Remove Saved Project…: a saved project's header hold › Remove Saved Project… asks first, then `projects.delete`; the
     /// header goes. Home has no Delete.
     @MainActor func test23d_DeleteProjectFromItsHeader() throws {
         let app = launch()
@@ -215,24 +215,24 @@ extension SessionsTests {
             home.press(forDuration: 1.0)
             // [manual-order] Home's menu holds only the order rows; it goes with a tap on the dimmed list.
             XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 4), "Home's menu")
-            XCTAssertFalse(app.buttons["Delete Project…"].exists, "Home can't be deleted")
+            XCTAssertFalse(app.buttons["Remove Saved Project…"].exists, "Home can't be deleted")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.15)).tap()
             XCTAssertTrue(waitUntil(4) { !app.buttons["Add to Favorites"].exists }, "Home's menu closed")
         }
         let site = header(app, "Website")
         reveal(app, site)
         site.press(forDuration: 1.0)
-        let delete = app.buttons["Delete Project…"]
+        let delete = app.buttons["Remove Saved Project…"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5), "the header's hold menu")
         shot(app, "project-header-menu-delete")
         delete.tap()
-        let alert = app.alerts["Delete “Website”?"]
+        let alert = app.alerts["Remove “Website”?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 3), "asked first")
         XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS 'kept'")).firstMatch.exists,
                       "says the chats and folder are kept")
         shot(app, "project-delete-confirm")
         XCTAssertTrue(rpc("projects.delete").isEmpty, "nothing deleted before the confirmation")
-        press(alert.buttons["Delete Project"])
+        press(alert.buttons["Remove Saved Project"])
         XCTAssertTrue(waitUntil(8) {
             self.rpc("projects.delete").contains { $0["profile"] as? String == "default" && $0["id"] as? String == "p_site" }
         }, "projects.delete (\(rpc("projects.delete")))")
@@ -978,6 +978,7 @@ extension SessionsTests {
         let sent = waitUntil(8) { self.rpc("projects.create").contains { $0["name"] as? String == "Beds" && $0["profile"] as? String == "default" } }
         if !sent { shot(app, "D4-create-not-sent") }
         XCTAssertTrue(sent, "projects.create for Beds (\(rpc("projects.create")); alerts \(app.alerts.allElementsBoundByIndex.map(\.label)))")
+        press(app.alerts["Move to Beds?"].buttons["Move Chat"])
         XCTAssertTrue(waitUntil(20) { self.rpc("session.workspace.move").contains { $0["session_key"] as? String == "s-garden" && $0["cwd"] as? String == "~/beds" } },
                       "then the chat moves into it")
         shot(app, "D4-moved")

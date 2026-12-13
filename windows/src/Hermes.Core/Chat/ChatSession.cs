@@ -13,6 +13,7 @@ public sealed partial class ChatSession : IAsyncDisposable
 {
     private readonly HermesClient _client;
     private readonly Transcript _t = new();
+    private readonly ConversationGuidance _guidance = new();
     private readonly object _lock = new();
     private readonly SemaphoreSlim _resumeGate = new(1, 1);
     private string? _runtimeId;
@@ -35,6 +36,8 @@ public sealed partial class ChatSession : IAsyncDisposable
 
     public bool ReactionsMissing { get; private set; }
 
+    public string AccountId => _client.AccountId;
+    public bool PhoneCallingReady { get; set; }
     public string Profile { get; }
     public string StoredId { get; private set; }
     public string Title { get; private set; }
@@ -118,16 +121,16 @@ public sealed partial class ChatSession : IAsyncDisposable
     /// `refuseSend`: the optimistic bubble goes (no bubble left behind and no error card: one failure, one place), the
     /// chat settles, the "Couldn’t Send" card says why, and the words go back to the field. The queue parks on the
     /// Refused outcome (ComposerQueue.Deliver), so a refusal never cascades through the rest of it.
-    private void RefuseSend(string localId, string draft, string text, string reason)
+    private void RefuseSend(string localId, string? draft, string text, string reason)
     {
         lock (_lock)
         {
             _t.Withdraw(localId);
             if (_turnPrompt == text) { _turnPrompt = null; _turnStarted = null; }   // no turn ran: nothing to time
         }
-        SetSendFailure(reason);
+        SetSendFailure(draft == null ? "Couldn’t send the call result. Reopen this chat to try again." : reason);
         Changed?.Invoke();
-        DraftReturned?.Invoke(draft, reason.Length == 0 ? NotSentWords : reason);
+        if (draft != null) DraftReturned?.Invoke(draft, reason.Length == 0 ? NotSentWords : reason);
     }
 
     // [transcript] How long each turn took (§6.6), by the prompt's row id (or local id) — kept for the app's run.
@@ -206,6 +209,7 @@ public sealed partial class ChatSession : IAsyncDisposable
         Title = title;
         _openedId = storedId;
         Outgoing = new Composer.ComposerQueue(this);
+        Outgoing.InlineChanged += InlineChanged;
         TurnEnded += Outgoing.TurnEnded;
         Stopped += Outgoing.Stopped;
         client.Rpc.Event += OnEvent;
@@ -220,7 +224,20 @@ public sealed partial class ChatSession : IAsyncDisposable
             _ = MirrorReactionsSwitchAsync();
     }
 
-    public IReadOnlyList<ChatMessage> Messages { get { lock (_lock) return [.. _t.Messages]; } }
+    private void InlineChanged() => Changed?.Invoke();
+
+    public IReadOnlyList<ChatMessage> Messages
+    {
+        get
+        {
+            lock (_lock)
+            {
+                var waiting = Outgoing.InlineMessages;
+                if (waiting.Count == 0) return [.. _t.Messages];
+                return _t.WithWaiting(waiting);
+            }
+        }
+    }
     public string? ActiveVerificationMessageId
     {
         get
@@ -451,7 +468,7 @@ public sealed partial class ChatSession : IAsyncDisposable
                 StoredIdResolved?.Invoke(from, resolved);   // [WIN-OWN-TURN-ROWS]
             }
             // [WIN-INFLIGHT-GRAFT] running, the inflight and queued prompts, a lost send that arrived after all
-            ApplyQueueSnapshot(res);
+            ApplyQueueSnapshot(res, bindingRuntime: true);
             if (GraftInflight(res, resuming: res.Str("status") == "resuming")) _ = RefreshQuietly();
             Changed?.Invoke();
             RuntimeBound?.Invoke(_runtimeId);
@@ -490,7 +507,13 @@ public sealed partial class ChatSession : IAsyncDisposable
     public Task<SendOutcome> SendAsync(string text, CancellationToken ct = default, bool queued = false, string? display = null) =>
         SendCoreAsync(text, ct, queued, display, queueId: null);
 
-    private async Task<SendOutcome> SendCoreAsync(string text, CancellationToken ct, bool queued, string? display, string? queueId)
+    /// A call result belongs to the history entry. A rejected send must never put private call details
+    /// into the user's composer or leave two independent ways to retry the same message.
+    public Task<SendOutcome> SendPhoneResultAsync(string text, CancellationToken ct = default) =>
+        SendCoreAsync(text, ct, queued: false, display: null, queueId: null, returnToComposer: false);
+
+    private async Task<SendOutcome> SendCoreAsync(string text, CancellationToken ct, bool queued, string? display, string? queueId,
+        bool returnToComposer = true)
     {
         text = text.Trim();
         if (text.Length == 0) return SendOutcome.Refused;
@@ -519,7 +542,7 @@ public sealed partial class ChatSession : IAsyncDisposable
         _turnPrompt = text;
         Changed?.Invoke();
         EndExternalIfOursRuns();   // [WIN-EXTERNAL-TURN] a turn of ours started
-        var draft = display?.Trim() is { Length: > 0 } words ? words : text;
+        var draft = !returnToComposer ? null : display?.Trim() is { Length: > 0 } words ? words : text;
         // [WIN-OWNER-WAIT] A refusal because another Hermes process holds the chat waits for it, then sends
         // (ChatSession+OwnerWait.cs; the Mac's submit loop with its `ownerDeadline`).
         var wait = BeginOwnerWaitRun(local.Id);
@@ -644,7 +667,18 @@ public sealed partial class ChatSession : IAsyncDisposable
         if (queued) p["queued"] = true;
         // [chat actions] A rewind's keys (RewindParams.Make): truncate before a stored user row.
         if (extra != null) foreach (var (k, v) in extra) p[k] = v?.DeepClone();
-        return _client.Rpc.RequestAsync("prompt.submit", p, TimeSpan.FromSeconds(1800), ct);
+        return SubmitPrompt(p, TimeSpan.FromSeconds(1800), ct, allowAuto: extra == null);
+    }
+
+    private async Task<JsonNode> SubmitPrompt(JsonObject prompt, TimeSpan timeout, CancellationToken ct = default,
+        bool allowAuto = true)
+    {
+        var store = Settings.ChatPrefs.Store;
+        var receipt = allowAuto && _client.Rpc.SessionAuthority && QueueHoldSupported
+            ? _guidance.Apply(prompt, _client.AccountId, Profile, StoredId, store) : null;
+        var result = await _client.Rpc.RequestAsync("prompt.submit", prompt, timeout, ct);
+        if (receipt != null) _guidance.Accepted(receipt, store, result);
+        return result;
     }
 
     internal TimeSpan BusyRetryWindow { get; set; } = TimeSpan.FromSeconds(6);
@@ -792,7 +826,11 @@ public sealed partial class ChatSession : IAsyncDisposable
             CacheWarmUntil = Hermes.Core.Composer.PromptCacheClock.MergeWarmUntil(CacheWarmUntil, e.Payload);
         }
         Transcript.Outcome outcome;
-        lock (_lock) outcome = _t.Apply(e);
+        lock (_lock)
+        {
+            outcome = _t.Apply(e);
+            if (outcome == Transcript.Outcome.TurnEnded) _reportingHelper = false;
+        }
         if (e.Type == "message.start" && _client.Rpc.SessionAuthority) Outgoing.DrainHead();
         EventApplied?.Invoke(e);
         if (outcome == Transcript.Outcome.Problem)
@@ -841,7 +879,7 @@ public sealed partial class ChatSession : IAsyncDisposable
                             TimeSpan.FromSeconds(30));
                         // [WIN-INFLIGHT-GRAFT] another turn than ours runs now: ours is sealed and read afresh; then
                         // running, the inflight and queued prompts, a lost send that arrived after all
-                        ApplyQueueSnapshot(snapshot);
+                        ApplyQueueSnapshot(snapshot, bindingRuntime: true);
                         read |= EndOwnTurnIfAnotherRuns(snapshot);
                         read |= GraftInflight(snapshot);
                     }
@@ -978,18 +1016,22 @@ public sealed partial class ChatSession : IAsyncDisposable
 
     /// Seals the live reply where it stands and adds the pending bubble under it (the desktop's
     /// `appendMidTurnUserMessage`). Returns the bubble's local id.
-    public string BeginSteer(string shown)
+    public string BeginSteer(string shown) => BeginSteer(shown, null);
+
+    private string BeginSteer(string shown, string? queueId)
     {
         string id;
         lock (_lock)
         {
-            id = _t.BeginSteer(shown);
+            id = _t.BeginSteer(shown, queueId);
             _steerTargets[id] = (Volatile.Read(ref _stopEpoch), _turnGeneration, _activeAdmission,
                 _runtimeId is { } runtime && _client.Rpc.SessionAuthority ? _client.Rpc.GenerationOf(runtime) : null);
         }
         Changed?.Invoke();
         return id;
     }
+
+    private bool _steerUnsupported;
 
     /// A steer targets the original turn even if the socket reconnects while waiting to send. Only the legacy
     /// sidecar retries after a stale runtime. An authority refusal may instead name a stale generation.
@@ -999,10 +1041,12 @@ public sealed partial class ChatSession : IAsyncDisposable
         (int Epoch, int Turn, string? Admission, long? Generation) target;
         lock (_lock)
             if (!_steerTargets.Remove(localId, out target)) return (Composer.SteerOutcome.Failed, false);
+        var inline = Composer.ComposerQueue.IsInlineLocalId(localId);
         bool SameTurn()
         {
             lock (_lock)
                 return CanSteerNow && target.Epoch == Volatile.Read(ref _stopEpoch) && target.Turn == _turnGeneration &&
+                    (!inline || (!Outgoing.RedirectUnsupported && Outgoing.InlineMessages.Count == 0)) &&
                     (target.Admission == null || target.Admission == _activeAdmission);
         }
         GatewayException? failure = null;
@@ -1014,6 +1058,7 @@ public sealed partial class ChatSession : IAsyncDisposable
             catch (GatewayException) { break; }
             if (!SameTurn()) break;
             var authority = _client.Rpc.SessionAuthority;
+            var fallback = false;
             try
             {
                 var request = new JsonObject { ["session_id"] = runtime, ["text"] = text, ["profile"] = Profile };
@@ -1036,19 +1081,40 @@ public sealed partial class ChatSession : IAsyncDisposable
                 // delivered:false proves that the correction may become another prompt.
                 if (res.Bool("delivered") != false && (authority || status != "rejected" || res.Bool("delivered") == true))
                     return UnconfirmedSteer(localId);
+                // During startup the authority can still accept a correction at its next model call.
+                // Never retry a lost acknowledgement or let the next generation receive this steer.
+                if (inline && authority && !_steerUnsupported && status == "rejected" && res.Bool("delivered") == false
+                    && target.Generation is > 0 && (AuthorityWire.Generation(res) ?? target.Generation) == target.Generation
+                    && _runtimeId == runtime && _client.Rpc.SessionAuthority
+                    && _client.Rpc.GenerationOf(runtime) == target.Generation && SameTurn())
+                {
+                    fallback = true;
+                    var result = await _client.Rpc.RequestAsync("session.steer", request, TimeSpan.FromSeconds(20));
+                    if (result.Str("status") is "queued" or "redirected")
+                    {
+                        // "queued" here means the running agent's next model call, not a new turn.
+                        lock (_lock) _t.SteerTaken(localId);
+                        Changed?.Invoke();
+                        return (Composer.SteerOutcome.Redirected, false);
+                    }
+                    if (result.Bool("delivered") != false) return UnconfirmedSteer(localId);
+                }
                 failure = null;
                 break;
             }
             catch (GatewayException e)
             {
-                if (MayHaveGoneOut(e) || IsOwnerUnconfirmed(e)) return UnconfirmedSteer(localId);
+                if (MayHaveGoneOut(e) || IsOwnerUnconfirmed(e) ||
+                    (authority && (e.RpcCode is -32603 or >= 5000 || RefusalReason(e) == "runtime_draining")))
+                    return UnconfirmedSteer(localId);
+                if (fallback && e.RpcCode is 4010 or -32601) { _steerUnsupported = true; break; }
                 failure = e;
                 if (!authority && e.RpcCode == 4001 && attempt == 0 && _runtimeId == runtime) { _runtimeId = null; continue; }
                 break;
             }
         }
         lock (_lock) _t.SteerFailed(localId);
-        Changed?.Invoke();
+        if (!inline || target.Epoch != Volatile.Read(ref _stopEpoch)) Changed?.Invoke();
         return (Composer.SteerOutcome.Failed, failure is { RpcCode: 4010 or -32601 });
     }
 
@@ -1138,6 +1204,7 @@ public sealed partial class ChatSession : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         _closed = true;
+        Outgoing.InlineChanged -= InlineChanged;
         TurnEnded -= Outgoing.TurnEnded;
         Stopped -= Outgoing.Stopped;
         _viewLifetime.Cancel();

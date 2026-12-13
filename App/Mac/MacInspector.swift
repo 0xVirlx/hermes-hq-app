@@ -14,6 +14,7 @@ final class MacInspector: UIViewController {
         /// [bot-chat-sessions] Every chat of the bot's whose chat is beside the panel (last: the tab kept across
         /// launches is stored by number).
         case chats
+        case terminal, review  // append only, persisted by raw value
         var title: String {
             switch self {
             case .info: "Info"
@@ -21,6 +22,8 @@ final class MacInspector: UIViewController {
             case .files: "Files"
             case .helpers: "Helpers"
             case .chats: "Chats"
+            case .terminal: "Terminal"
+            case .review: "Review"
             }
         }
         var symbolName: String {
@@ -30,6 +33,8 @@ final class MacInspector: UIViewController {
             case .files: "folder"
             case .helpers: "person.2"
             case .chats: "bubble.left.and.bubble.right"
+            case .terminal: "apple.terminal"
+            case .review: "plus.forwardslash.minus"
             }
         }
     }
@@ -37,6 +42,7 @@ final class MacInspector: UIViewController {
     enum DynamicTabID: Hashable {
         case pane(Tab)
         case browser
+        case webPage(UUID)
         case thread
     }
 
@@ -121,7 +127,7 @@ final class MacInspector: UIViewController {
     var dynamicTabDescriptors: [DynamicTabDescriptor] {
         guard !Self.taskMode else { return [] }
         var out: [DynamicTabDescriptor] = []
-        for pane in openPanes {
+        for pane in openPanes where available(pane) {
             out.append(DynamicTabDescriptor(
                 id: .pane(pane),
                 title: pane.title,
@@ -131,8 +137,13 @@ final class MacInspector: UIViewController {
                 isBrowser: false
             ))
         }
-        if browserView != nil {
-            let label = browserTitleText.isEmpty ? "Browser" : browserTitleText
+        if let preview = browserView as? PreviewTabController {
+            for tab in preview.workspaceTabs {
+                out.append(DynamicTabDescriptor(id: .webPage(tab.id), title: tab.title, symbolName: tab.pinned ? "pin.fill" : "globe",
+                                                closable: true, isActive: activeDynamicTab == .browser && tab.selected, isBrowser: true))
+            }
+        } else if browserView != nil {
+            let label = browserTitleText.isEmpty ? "Watch Browser" : browserTitleText
             out.append(DynamicTabDescriptor(
                 id: .browser,
                 title: label,
@@ -156,22 +167,40 @@ final class MacInspector: UIViewController {
         return out
     }
 
-    func addPaneMenu() -> UIMenu {
-        let closed = Tab.allCases.filter { !openPanes.contains($0) }
-        var children: [UIMenuElement] = []
-        if !closed.isEmpty {
-            children.append(UIMenu(title: "Open Panel", options: .displayInline, children: closed.map { tab in
-                UIAction(title: tab.title, image: UIImage(systemName: tab.symbolName)) { [weak self] _ in
-                    self?.openAndSelectPane(tab)
-                }
-            }))
+    // Keep the terminal in its stack across panel switches. Popping it ends the connection.
+    private var terminalStack: UINavigationController?
+
+    private func available(_ tab: Tab) -> Bool {
+        switch tab {
+        case .terminal: return chat?.onNewBrowserTab != nil && TerminalHooks.canOpen
+        case .review: return chat?.onNewBrowserTab != nil && chat?.session is ChatSessionMoreActions
+        default: return true
         }
-        let openActions = openPanes.map { tab in
-            UIAction(title: tab.title, image: UIImage(systemName: tab.symbolName), state: activeDynamicTab == .pane(tab) ? .on : .off) { [weak self] _ in
-                self?.selectDynamicTab(.pane(tab))
+    }
+
+    func addPaneMenu() -> UIMenu {
+        var children: [UIMenuElement] = []
+        if let newTab = chat?.onNewBrowserTab {
+            let item = UIAction(title: "Browser", image: UIImage(systemName: "globe")) { _ in newTab() }
+            item.accessibilityIdentifier = "mac.inspector.new-browser"
+            children.append(item)
+        }
+        func action(_ tab: Tab) -> UIAction {
+            UIAction(title: tab.title, image: UIImage(systemName: tab.symbolName),
+                     state: activeDynamicTab == .pane(tab) ? .on : .off) { [weak self] _ in
+                self?.openAndSelectPane(tab)
             }
         }
-        children.append(UIMenu(title: closed.isEmpty ? "Panels" : "Switch To", options: .displayInline, children: openActions))
+        let tools: [Tab] = [.files, .terminal, .review]
+        children += tools.filter(available).map(action)
+        if let watch = chat?.onWatchAgentBrowser {
+            let item = UIAction(title: "Watch Browser", image: UIImage(systemName: "safari"),
+                                attributes: chat?.menus?.offline == true ? .disabled : []) { _ in watch() }
+            item.accessibilityIdentifier = "mac.inspector.watch-browser"
+            children.append(item)
+        }
+        children.append(UIMenu(title: "", options: .displayInline,
+                               children: Tab.allCases.filter { !tools.contains($0) }.map(action)))
         if browserView != nil {
             children.append(UIMenu(title: "", options: .displayInline, children: [
                 UIAction(title: "Pop Out Browser", image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
@@ -206,6 +235,10 @@ final class MacInspector: UIViewController {
                 fill()
             }
             if wasBrowser { onShownChange?() }
+        case .webPage(let id):
+            guard let browser = browserView as? PreviewTabController else { return }
+            if activeDynamicTab != .browser { selectDynamicTab(.browser) }
+            browser.selectWorkspaceTab(id)
         case .browser:
             guard browserView != nil else { return }
             let changed = activeDynamicTab != .browser
@@ -229,23 +262,27 @@ final class MacInspector: UIViewController {
 
     func closeDynamicTab(_ id: DynamicTabID) {
         switch id {
+        case .webPage(let id):
+            (browserView as? PreviewTabController)?.closeWorkspaceTab(id)
         case .browser:
             closeBrowser()
         case .thread:
             closeThread()
         case .pane(let tab):
             guard let idx = openPanes.firstIndex(of: tab) else { return }
+            if tab == .terminal { terminalStack = nil }
             openPanes.remove(at: idx)
             persistOpenPanes()
-            if openPanes.isEmpty && browserView == nil && threadChat == nil {
+            if !openPanes.contains(where: available) && browserView == nil && threadChat == nil {
                 openPanes = [tab]
                 persistOpenPanes()
                 toggle()
                 return
             }
             if activeDynamicTab == .pane(tab) {
-                if !openPanes.isEmpty {
-                    let next = openPanes[min(idx, openPanes.count - 1)]
+                let visible = openPanes.filter(available)
+                if !visible.isEmpty {
+                    let next = visible[min(idx, visible.count - 1)]
                     selectDynamicTab(.pane(next))
                 } else if browserView != nil {
                     selectDynamicTab(.browser)
@@ -258,7 +295,7 @@ final class MacInspector: UIViewController {
         }
     }
 
-    private func refreshDynamicTabsUI() {
+    func refreshDynamicTabsUI() {
         dynamicTabs.update(descriptors: dynamicTabDescriptors, addMenu: addPaneMenu(), showPopOut: browserView != nil && activeDynamicTab == .browser)
     }
     /// Open or closed, kept across launches as the sidebar's fold is.
@@ -366,6 +403,7 @@ final class MacInspector: UIViewController {
                      reopen: ((ChatViewController) -> Void)? = nil) {
         let replacing = browserView != nil && browserView !== next
         let previousClosed = replacing ? onBrowserClosed : nil
+        if !replacing, browserView === next, isShowingBrowser, isVisible { return }
         let alreadyBrowser = browserView != nil
         if !alreadyBrowser {
             inspectorWasShownBeforeBrowser = Self.isShown
@@ -413,7 +451,7 @@ final class MacInspector: UIViewController {
         onBrowserClosed = nil
         if activeDynamicTab == .browser {
             if threadChat != nil { activeDynamicTab = .thread }
-            else if let first = openPanes.first { activeDynamicTab = .pane(first); shownTab = first }
+            else if let first = openPanes.first(where: available) { activeDynamicTab = .pane(first); shownTab = first }
         }
         let restore = inspectorWasShownBeforeBrowser || !openPanes.isEmpty || threadChat != nil
         inspectorWasShownBeforeBrowser = false
@@ -667,7 +705,15 @@ final class MacInspector: UIViewController {
             kept[leaving] = threadChat != nil || browserView != nil ? reopenShown : nil
         }
         reopenShown = nil
+        terminalStack = nil
         chat = next
+        // A shell must only be started by an explicit user action, never on restoring another chat.
+        if shownTab == .terminal || !available(shownTab) {
+            shownTab = .info
+            activeDynamicTab = .pane(.info)
+            if !openPanes.contains(.info) { openPanes.insert(.info, at: 0) }
+        }
+        if isViewLoaded { refreshDynamicTabsUI() }
         // [threads] The thread belonged to the chat that was beside the pane.
         if threadChat != nil {
             clear()
@@ -799,13 +845,14 @@ final class MacInspector: UIViewController {
         guard isViewLoaded else { return }
         clear()
         guard Self.isShown else { return }
-        var (made, note) = make(shownTab)
+        var made: UIViewController?
+        var note: Note = ("info.circle", "", "")
         if let taskChat {
             made = taskChat
         } else {
             switch activeDynamicTab {
-            case .browser:
-                if let browserView { made = browserView }
+            case .browser, .webPage:
+                made = browserView
             case .thread:
                 if let threadChat { made = threadChat }
             case .pane(let tab):
@@ -816,7 +863,12 @@ final class MacInspector: UIViewController {
         empty.isHidden = made != nil
         guard let made else { return }
         // A stack of its own: Info's rows and a step's page push inside the panel.
-        let stack = UINavigationController(rootViewController: made)
+        let stack: UINavigationController
+        if let terminalStack, terminalStack.viewControllers.first === made {
+            stack = terminalStack
+        } else {
+            stack = UINavigationController(rootViewController: made)
+        }
         rootHidesBar = (made.navigationItem.title == nil && made.title == nil) || made === taskChat || made === threadChat || made === browserView
         stack.setNavigationBarHidden(rootHidesBar, animated: false)
         stack.delegate = self
@@ -867,6 +919,13 @@ final class MacInspector: UIViewController {
             return (chat.menus?.makeFilesPage(), ("folder", "No Folder", "This chat isn’t working in a folder, so there are no files to show."))
         case .helpers:
             return (chat.activity.makeHelpersPanel(), ("person.2", "", ""))
+        case .terminal:
+            if terminalStack == nil, available(.terminal), let page = TerminalHooks.page(presented: false) {
+                terminalStack = UINavigationController(rootViewController: page)
+            }
+            return (terminalStack?.viewControllers.first, ("apple.terminal", "Terminal Unavailable", "Connect to a Hermes gateway to use Terminal."))
+        case .review:
+            return (chat.menus?.makeReviewPage(), ("plus.forwardslash.minus", "No Changes", "Open a project chat to review changes."))
         case .chats:
             return (chat.makeChatsPanel?(), ("bubble.left.and.bubble.right", "No Chats", "A bot’s chats are listed here, beside any chat with it."))
         }
@@ -1033,6 +1092,7 @@ private final class DynamicInspectorTabsView: UIView {
             scrollToPopOut.isActive = false
             scrollToAdd.isActive = true
         }
+        guard self.descriptors != descriptors else { recolor(); return }
         self.descriptors = descriptors
 
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }

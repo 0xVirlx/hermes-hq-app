@@ -1066,7 +1066,7 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
                     })
                     return
                 }
-                guard let path = FileLinks.path(fromLink: url) else {
+                guard let path = FileLinks.path(fromLink: url) ?? MarkdownMedia.ref(fromLink: url)?.attachment.gatewayPath else {
                     guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
                     // Two links to one site are told apart by their address.
                     var site = url.host() ?? url.absoluteString

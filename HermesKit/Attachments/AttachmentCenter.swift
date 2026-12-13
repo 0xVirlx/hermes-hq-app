@@ -195,6 +195,7 @@ import UIKit
         drafts = [:]
         store.remove()
         let staging = self.staging
+        staging.revokeReaders()
         DispatchQueue.global(qos: .utility).async { staging.removeAll() }
     }
 
@@ -235,6 +236,18 @@ import UIKit
                     }
                 }
             }
+        }
+    }
+
+    // Per-send, not persisted on the draft. Any visible tile can show progress even if the
+    // attachment currently being processed is behind the grid’s +N overlay.
+    private(set) var sendStage: [String: String] = [:]
+
+    func setSendStage(_ stage: String?, for ids: [String]) {
+        guard ids.count > 1 else { return }
+        for id in ids where sendStage[id] != stage {
+            sendStage[id] = stage
+            notifyItem(id)
         }
     }
 
@@ -498,6 +511,7 @@ import UIKit
             })
             return
         }
+        guard let lease = staging.lease(id) else { return }
         let profile = profiles[id] ?? ""
         var uploading = item
         uploading.upload = .uploading(sent: 0, total: item.byteSize)
@@ -523,6 +537,11 @@ import UIKit
             } catch {
                 result = .failure(error)
             }
+            lease.end()
+            if case .success(let staged) = result, self?.items[id] == nil {
+                // Removal also drops the profile mapping. Clean up using the original binding.
+                Task { await stager.release(folder: staged.folder, profile: profile) }
+            }
             self?.uploadFinished(id, result)
             background.end()
         }
@@ -533,11 +552,6 @@ import UIKit
         if current?.id == id { current = nil }
         TransferProgressCenter.finish(id)
         guard var a = items[id] else {
-            // Removed while uploading: its gateway copy goes too.
-            if case .success(let staged) = result {
-                let stager = self.stager, profile = profiles[id] ?? ""
-                Task { await stager.release(folder: staged.folder, profile: profile) }
-            }
             pump()
             return
         }

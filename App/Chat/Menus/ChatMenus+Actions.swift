@@ -130,9 +130,19 @@ extension ChatMenus {
                              media: (session as? ChatAttachmentSending)?.mediaContext, panel: true)
     }
 
+    func makeReviewPage() -> UIViewController? {
+        guard let actions = session as? ChatSessionMoreActions else { return nil }
+        return WorkspacePage(kind: .changes, workspace: actions.workspace, directory: actions.workingDirectory,
+                             media: (session as? ChatAttachmentSending)?.mediaContext, panel: true)
+    }
+
     private func presentWorkspace(_ kind: WorkspacePage.Kind, highlight: String? = nil) {
         guard let actions = session as? ChatSessionMoreActions, let screen else { return }
         #if targetEnvironment(macCatalyst)
+        if kind == .changes, highlight == nil, screen.onNewBrowserTab != nil, let inspector = MacInspector.beside(screen) {
+            inspector.show(.review)
+            return
+        }
         if kind == .files, highlight == nil, let inspector = MacInspector.beside(screen) { inspector.show(.files); return }   // [mac-layout]
         #endif
         screen.stowKeys()

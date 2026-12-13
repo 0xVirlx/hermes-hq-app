@@ -1,3 +1,5 @@
+using Hermes.Core.BotPages;
+using Hermes.Core.Bots;
 using System.Text.RegularExpressions;
 using Hermes.Core.QuickActions;
 using Hermes.Core.Shell;
@@ -48,6 +50,25 @@ public class SidebarGroupingTests
                 yield return new PlaceInfo(id, id, true);
             }
         }
+    }
+
+    [Fact]
+    public void GBrainIsOneExtensionsToolOrOnePin()
+    {
+        var all = RegisteredTools().Append(new PlaceInfo("sessions", "Sessions", false)).ToList();
+        var layout = new SidebarLayout();
+        Assert.Equal(["sessions"], layout.Shown(all));
+        var group = Assert.Single(SidebarToolGroups.Partition(layout.Tools(all)), g => g.PlaceIds.Contains("gbrain"));
+        Assert.Equal("Apps & Extensions", group.Title);
+        Assert.Contains(layout.AddRows(all), p => p.Id == "gbrain");
+        layout.Add("gbrain", all);
+        var store = new MemoryDeviceStore();
+        layout.Save(store);
+        var loaded = SidebarLayout.Load(store);
+        Assert.Equal(["sessions", "gbrain"], loaded.Shown(all));
+        Assert.DoesNotContain("gbrain", loaded.Tools(all));
+        loaded.Remove("gbrain", all);
+        Assert.Contains("gbrain", loaded.Tools(all));
     }
 
     [Fact]
@@ -118,5 +139,28 @@ public class SidebarGroupingTests
         Assert.Equal(["tools:channels", "tools:setup"], groups.Select(g => g.Key));
         Assert.Equal(["messaging", "phone-calls", "import-sessions"], groups[0].PlaceIds);
         Assert.Equal(["capabilities", "connect-apps", "webhooks"], groups[1].PlaceIds);
+    }
+
+    [Fact]
+    public void MoveFromAllToolsPersistsAsOnePlaceAndUnpinRestoresTheTool()
+    {
+        var disk = new MemoryDeviceStore();
+        PlaceInfo[] all = [new("sessions", "Sessions", false), new("settings", "Settings", true),
+            new("files", "Files", true), new("tasks", "Tasks", true), new("plugin-page", "Host", true)];
+        ToolLauncher Panel(SidebarLayout layout) =>
+            new(layout.Tools(all).Select(id => new MoreSearch.Item(id, all.Single(p => p.Id == id).Title)));
+        var layout = new SidebarLayout();
+        var panel = Panel(layout);
+        Assert.Equal(["tasks", "files"], panel.Groups.SelectMany(g => g.PlaceIds));
+        panel.Filter("documents");
+        Assert.Equal("files", panel.OpenId);
+        layout.Add(panel.OpenId!, all);
+        layout.Add("files", all);
+        layout.Save(disk);
+        var loaded = SidebarLayout.Load(disk);
+        Assert.Equal(["sessions", "files"], loaded.Shown(all));
+        Assert.Equal(["tasks"], Panel(loaded).Groups.SelectMany(g => g.PlaceIds));
+        loaded.Remove("files", all);
+        Assert.Equal(["tasks", "files"], Panel(loaded).Groups.SelectMany(g => g.PlaceIds));
     }
 }

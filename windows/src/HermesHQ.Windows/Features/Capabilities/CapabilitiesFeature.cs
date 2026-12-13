@@ -42,6 +42,7 @@ internal static class CapabilitiesServices
     public static WebCatalog<MarketSkill> SkillCatalog { get; } = MarketCatalogs.Skills(Path.Combine(AppPaths.Root, "catalogs"));
     public static HermesClient? Client { get; private set; }
     public static CapabilitiesApi? Api { get; private set; }
+    public static bool ReadOnly => Api is not { ReadOnly: false } || Insights.CommandCenterModel.IsReadOnlyGateway(Client);
     public static ManagedConnectorsApi? Managed { get; private set; }
     private static readonly Dictionary<string, ManagedAppsState> ManagedStates = [];
     private static readonly Dictionary<string, NousAccount> NousAccounts = [];
