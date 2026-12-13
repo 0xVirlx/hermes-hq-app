@@ -53,6 +53,8 @@ import UIKit
     /// Swipe to Reply: whether a bot's bubble can be replied to here, and the reply begun (a quote over the composer).
     func chatCellCanReply(rowId: String) -> Bool
     func chatCellReply(rowId: String)
+    /// Mac hover quick actions (#774): the React button's Tapback menu (nil: this message can't take one now).
+    func chatCellReactMenu(rowId: String) -> UIMenu?
     /// [threads] A thread's row was tapped: its own chat opens.
     func chatCellOpenThread(key: String)
 }
@@ -72,6 +74,7 @@ extension ChatCellDelegate {
     func chatCellRemoveReaction(rowId: String) {}
     func chatCellCanReply(rowId: String) -> Bool { false }
     func chatCellReply(rowId: String) {}
+    func chatCellReactMenu(rowId: String) -> UIMenu? { nil }
     func chatCellReadAloud(rowId: String) -> ReadAloudCenter.Button? { nil }
     func chatCellToggleReadAloud(rowId: String) {}
     func chatCellMenu(rowId: String, source: UIView) -> UIMenu? { nil }
@@ -729,6 +732,8 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
     private var pointerOnLink = false
     private var bubbleHovered = false
     #endif
+    /// Mac hover quick actions (#774), made on first hover.
+    private var hoverBar: MessageHoverBar?
     fileprivate var blockViewsOnShow: [BlockView] { blockViews.filter { !$0.isHidden } }
     private let timeLabel = UILabel()
     /// Sand `--sand-ts-peek`: quiet right-rail / hover-reveal timestamp outside clean bubbles.
@@ -851,6 +856,7 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         textSelector?.canReceive = { [weak self] touch in self?.replyShouldReceive(touch) ?? false }
         bubble.addInteraction(UIPointerInteraction(delegate: self))
         bubble.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(linkHover(_:))))
+        contentView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(rowHover(_:))))   // [mac] #774
         bubble.addInteraction(UIDragInteraction(delegate: self))   // [mac] #19: a selection, or the message, drags out
         #endif
     }
@@ -862,7 +868,12 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func configure(_ row: ChatRow, layout: RowLayout) {
+        let previousRow = rowId
         super.configure(row, layout: layout)
+        if previousRow != row.id { hoverBar?.hide(animated: false) }   // a reused cell: the buttons were another message's
+        #if DEBUG
+        defer { debugForceHover() }
+        #endif
         guard case .bubble(let b) = layout.content, case .bubble(let spec) = row.kind else { return }
         mine = b.mine
         copyText = b.copyText
@@ -1154,6 +1165,7 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
     override func prepareForReuse() {
         super.prepareForReuse()
         settleReply(animated: false)
+        hoverBar?.hide(animated: false)
         peekProgress = 0
         peekTimeLabel.alpha = 0
         #if targetEnvironment(macCatalyst)
@@ -1366,6 +1378,83 @@ final class ChatBubbleCell: ChatBaseCell, UIContextMenuInteractionDelegate {
         if resigned, SelectionQuoteBar.current == nil { textSelector?.clear(resign: false) }
         return resigned
     }
+    #endif
+
+    // MARK: Hover quick actions (Mac, #774)
+
+    /// The buttons this message offers now: the same tests the message's menu and Swipe to Reply use.
+    var hoverActionsOffered: [MessageHoverAction] {
+        var canReact = delegate?.chatCellReactMenu(rowId: rowId) != nil
+        var canReply = delegate?.chatCellCanReply(rowId: rowId) == true
+        var hasMenu = delegate?.chatCellMenu(rowId: rowId, source: bubble) != nil
+        #if DEBUG
+        if ChatBubbleCell.debugHoverMode != nil { canReact = true; canReply = true; hasMenu = true }   // screenshots: demo chats have no menus
+        #endif
+        return MessageHoverActions.available(canReact: canReact, canReply: canReply, hasMenu: hasMenu)
+    }
+
+    /// The pointer is on the message: the buttons appear beside the bubble (a subview that takes no part in layout).
+    func showHoverActions(animated: Bool = true) {
+        guard !isStandIn, !bubble.isHidden, bubble.bounds.width > 0 else { return }
+        let actions = hoverActionsOffered
+        guard !actions.isEmpty else { hoverBar?.hide(animated: animated); return }
+        let bar = hoverBar ?? {
+            let made = MessageHoverBar()
+            contentView.addSubview(made)
+            hoverBar = made
+            return made
+        }()
+        if bar.actions != actions || !(bar.superview === contentView) {
+            let id = rowId
+            bar.set(actions, menus: { [weak self] action in
+                guard let self, self.rowId == id else { return nil }
+                switch action {
+                case .react: return self.delegate?.chatCellReactMenu(rowId: id) ?? self.debugDemoMenu("React")
+                case .more: return self.delegate?.chatCellMenu(rowId: id, source: self.bubble) ?? self.debugDemoMenu("More")
+                case .reply: return nil
+                }
+            }, reply: { [weak self] in
+                guard let self, self.rowId == id else { return }
+                self.hideHoverActions(animated: true)
+                self.delegate?.chatCellReply(rowId: id)   // the swipe's own path
+            })
+        }
+        let size = bar.size
+        bar.show(at: MessageHoverActions.frame(bubble: bubble.frame, bar: size, mine: mine, bounds: contentView.bounds), animated: animated)
+        contentView.bringSubviewToFront(bar)
+    }
+
+    /// The pointer left the message. (A menu opened from a button is the system's own and stands without it.)
+    func hideHoverActions(animated: Bool) {
+        hoverBar?.hide(animated: animated)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @objc private func rowHover(_ recognizer: UIHoverGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed: showHoverActions()
+        default: hideHoverActions(animated: true)
+        }
+    }
+    #endif
+
+    #if DEBUG
+    /// `-HQDebugHoverActions bot|mine`: the first message of that author keeps its buttons showing (screenshots
+    /// without a pointer; the demo chat has no menus, so the buttons open a stand-in).
+    static let debugHoverMode: String? = ChatDemo.argument("-HQDebugHoverActions")
+    private static var debugHoverRow: String?
+    fileprivate func debugForceHover() {
+        guard let mode = Self.debugHoverMode, (mode == "mine") == mine else { return }
+        if Self.debugHoverRow == nil { Self.debugHoverRow = rowId }
+        guard Self.debugHoverRow == rowId else { return }
+        DispatchQueue.main.async { [weak self] in self?.showHoverActions(animated: false) }
+    }
+    fileprivate func debugDemoMenu(_ title: String) -> UIMenu? {
+        guard Self.debugHoverMode != nil else { return nil }
+        return UIMenu(title: title, children: [UIAction(title: "Demo") { _ in }])
+    }
+    #else
+    fileprivate func debugDemoMenu(_ title: String) -> UIMenu? { nil }
     #endif
 
     // MARK: Swipe to Reply

@@ -1323,7 +1323,7 @@ final class ChatMenus: NSObject, ModelSwitchUI {
 
     /// React › the six Tapbacks; nil when this chat can't take one now (the switch is off, an older Hermes, offline, a
     /// message not stored yet).
-    private func reactMenu(messageId: String, current: String?) -> UIMenu? {
+    func reactMenu(messageId: String, current: String?) -> UIMenu? {
         guard let live = session as? LiveChatSession, live.canReact(to: messageId) else { return nil }
         let items = MessageReactions.quick.map { emoji in
             let action = UIAction(title: "\(emoji)  \(MessageReactions.name(emoji))", state: emoji == current ? .on : .off) { [weak self] _ in
@@ -1512,6 +1512,17 @@ extension ChatViewController {
         let messageId = String(rowId.prefix { $0 != "|" })
         guard let message = session.messages.last(where: { $0.id == messageId }) else { return false }
         return ChatMenus.replyQuote(message: message) != nil
+    }
+
+    /// Mac hover quick actions (#774): React's Tapback menu, the one the message's menu holds (a chat that can't take a
+    /// Tapback now, a group room and a bot's delivery have none).
+    func chatCellReactMenu(rowId: String) -> UIMenu? {
+        guard roomChrome == nil, let menus else { return nil }
+        let messageId = String(rowId.prefix { $0 != "|" })
+        guard let message = session.messages.last(where: { $0.id == messageId }), message.role != .system else { return nil }
+        if message.role == .user, case .text(let text)? = message.parts.first, DeliveryMessages.mayBeDelivery(text),
+           DeliverySender.parse(text) != nil { return nil }
+        return menus.reactMenu(messageId: messageId, current: message.reactions.first(where: \.isMine)?.emoji)
     }
 
     func chatCellReply(rowId: String) {
