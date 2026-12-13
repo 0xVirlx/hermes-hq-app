@@ -1264,6 +1264,9 @@ final class AppModel: AppServices {
         presence?.botsChanged()                       // [presence] a bot came, went or was renamed: its browser line follows
         groupsHub.rosterChanged()                     // [groups] membership and the mirror ride on the roster
         syncHub.rosterChanged()                       // [sync] another device's pins, orders and settings ride on it too
+        if let account, let stored = signIn.store.stored(account) {   // [watch] pins, times, unread and Sort By ride along
+            WatchSync.shared.rosterChanged(bots: currentBots, account: stored.key, manual: botStore?.rowsManual ?? false)
+        }
         onBotsChange?()
         onLaunchListsChange?()                        // [restore]
         onLaunchReadinessChange?()                    // [restore]

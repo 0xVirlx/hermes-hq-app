@@ -13,6 +13,10 @@ nonisolated struct WatchBot: Identifiable, Hashable, Sendable {
     var gateway: String? = nil
     var gatewayName: String? = nil
     var profile: String? = nil
+    /// The iPhone's Sort By for the gateway and this bot's pin and last activity (`WatchBotOrder`); nil in the demo.
+    var sort: WatchSortMode? = nil
+    var pinned = false
+    var lastActive: Double? = nil
     /// The chat's id on its gateway.
     var conversation: String { profile ?? id }
     var initial: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased() }

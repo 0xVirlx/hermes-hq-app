@@ -72,8 +72,12 @@ import WatchConnectivity
     }
 
     /// The Bots list changed for the current gateway (`StoredAccount.key`).
-    func rosterChanged(bots: [Bot], account: String) {
-        roster = WatchSyncRoster(account: account, bots: bots)
+    /// `manual`: the person's Sort By › Manual for it (`BotStore.rowsManual`), else Recent Activity.
+    func rosterChanged(bots: [Bot], account: String, manual: Bool = false) {
+        let next = WatchSyncRoster(account: account, bots: bots, manual: manual)
+        // Called on every change of the Bots list: only what the watch lists (order, unread, pins, times, sort) is news.
+        guard roster?.account != next.account || roster?.manual != next.manual || roster?.rows != next.rows else { return }
+        roster = next
         schedule()
     }
 
@@ -104,9 +108,10 @@ import WatchConnectivity
         let saved = try? AccountVault.app.load()
         let parkedBots = saved.map { parkedRosters.bots(for: $0) } ?? [:]
         let parked = parkedBots.mapValues { WatchParkedRoster.rows(bots: $0) }
+        let parkedManual = parkedRosters.manualGateways
         let models = saved.map { Self.favoriteModels(for: $0) } ?? [:]
         let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked,
-                                   allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order)
+                                   parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order)
         guard let data = try? handoff.encoded() else { return }
         if data != lastSent {
             do {
@@ -206,6 +211,7 @@ import WatchConnectivity
                                     dictation: WatchDictationSource? = nil,
                                     models: [String: [WatchModelChoice]] = [:],
                                     parked: [String: [WatchRosterBot]] = [:],
+                                    parkedManual: Set<String> = [],
                                     allGateways: Bool? = nil, gatewayOrder: [String]? = nil) -> WatchHandoff {
         guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder) }
         let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
@@ -221,7 +227,9 @@ import WatchConnectivity
                 access: stored.access, overSSH: stored.ssh != nil,
                 bots: roster?.account == key ? roster?.rows ?? [] : parked[key] ?? [],
                 models: models[key],
-                rosterKnown: stored.ssh == nil && (roster?.account == key || parked[key] != nil))
+                rosterKnown: stored.ssh == nil && (roster?.account == key || parked[key] != nil),
+                sort: Self.sort(roster?.account == key ? roster?.manual == true : parkedManual.contains(key),
+                                known: stored.ssh == nil && (roster?.account == key || parked[key] != nil)))
         }
         let current = accounts.contains { $0.id == saved.current } ? saved.current : nil
         // The iPhone's group order names gateways by `GatewayAccount.id`; the watch knows them by `StoredAccount.key`.
@@ -229,6 +237,11 @@ import WatchConnectivity
                                       uniquingKeysWith: { first, _ in first })
         return fit(WatchHandoff(current: current, accounts: accounts, dictation: dictation,
                                 allGateways: allGateways, gatewayOrder: gatewayOrder.map { $0.compactMap { keyByGateway[$0] } }))
+    }
+
+    /// The Sort By the watch is told for a gateway whose roster the iPhone has (nil for one it hasn't: nothing to order).
+    nonisolated static func sort(_ manual: Bool, known: Bool) -> String? {
+        known ? (manual ? WatchSortMode.manual : WatchSortMode.recent).rawValue : nil
     }
 
     /// Keeps the handoff inside `contextBudget`: the other gateways' rosters go first, the biggest one first.
@@ -248,11 +261,14 @@ import WatchConnectivity
 nonisolated struct WatchSyncRoster: Sendable {
     let account: String
     let bots: [Bot]
+    /// Filter › Sort By › Manual is on for this gateway (else Recent Activity).
+    var manual = false
 
     var rows: [WatchRosterBot] {
         bots.filter { !$0.hidden }.map {
             WatchRosterBot(profile: $0.id, name: $0.name, session: $0.canonicalSessionId, unread: $0.unread,
-                           faceKey: ShareRosterRows.imageKey(head: $0.head, profile: $0.id))
+                           faceKey: ShareRosterRows.imageKey(head: $0.head, profile: $0.id),
+                           pinned: $0.pinned, lastActive: $0.lastActive?.timeIntervalSince1970.rounded())
         }
     }
 }

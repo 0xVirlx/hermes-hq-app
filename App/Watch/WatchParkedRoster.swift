@@ -23,6 +23,9 @@ nonisolated enum WatchParkedRoster {
         return RosterBuilder.build(input).layout.flat
     }
 
+    /// Sort By › Manual is what that gateway's Bots list last saved (`BotDeviceState.rowOrder`; nil is Recent Activity).
+    static func isManual(_ state: BotDeviceState?) -> Bool { state?.rowOrder != nil }
+
     /// What the watch lists for it: no hidden bots, at most `maxBots`.
     static func rows(bots: [Bot]) -> [WatchRosterBot] {
         Array(WatchSyncRoster(account: "", bots: bots).rows.prefix(maxBots))
@@ -32,7 +35,7 @@ nonisolated enum WatchParkedRoster {
 /// The parked rosters read from disk, kept until a cache file changes (a handoff is made on every change of a sign-in,
 /// so the files must not be read again each time).
 @MainActor final class WatchParkedRosters {
-    struct Entry { let stamp: Date?; let bots: [Bot]? }
+    struct Entry { let stamp: Date?; let bots: [Bot]?; let manual: Bool }
     private var entries: [String: Entry] = [:]
     private let directory: URL
 
@@ -52,13 +55,17 @@ nonisolated enum WatchParkedRoster {
             if entries[key]?.stamp != stamp || entries[key] == nil {
                 let roster = RosterDisk.read(RosterCacheFile.self, from: rosterURL)
                 let state = RosterDisk.read(BotDeviceState.self, from: stateURL)
-                entries[key] = Entry(stamp: stamp, bots: WatchParkedRoster.bots(roster: roster, state: state))
+                entries[key] = Entry(stamp: stamp, bots: WatchParkedRoster.bots(roster: roster, state: state),
+                                     manual: WatchParkedRoster.isManual(state))
             }
             if let bots = entries[key]?.bots { result[key] = bots }
         }
         entries = entries.filter { live.contains($0.key) }
         return result
     }
+
+    /// The gateways (by `StoredAccount.key`) whose saved Sort By is Manual, as of the last `bots(for:)`.
+    var manualGateways: Set<String> { Set(entries.filter { $0.value.manual }.keys) }
 
     private static func stamp(_ urls: URL...) -> Date? {
         urls.compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()

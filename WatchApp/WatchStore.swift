@@ -3,7 +3,7 @@ import WatchKit
 
 @MainActor @Observable final class WatchStore {
     private var source: any WatchConversationSource
-    private(set) var revision = 0
+    private(set) var revision = 0 { didSet { reconcileOrder() } }
     /// The first screen: the bots list, or a notice in its place.
     private(set) var appState: WatchAppState
     private(set) var chatStates: [String: WatchChatState] = [:]
@@ -32,11 +32,20 @@ import WatchKit
     private(set) var allChoice: WatchAllGatewaysChoice
     /// Bots of the combined carousel that were opened here (`WatchAllGateways.id`), so their unread badge stays gone.
     private var readInAll: Set<String> = []
+    /// When this watch last saw something happen with a bot (a message it sent, an answer it read), seconds since 1970 by
+    /// `WatchAllGateways.id`. It moves a bot up in Recent Activity only while newer than what the iPhone sent.
+    private var localActivity: [String: Double] = [:]
+    private let now: () -> Date
+    /// The order on screen (row ids). It follows `idealBots` only while the carousel stands and no chat is open, so a
+    /// bot never moves under a finger or under the one in the middle (`reconcileOrder`).
+    @ObservationIgnored private var shownOrder: [String]?
+    private var carouselIsMoving = false
+    private var openChats: Set<String> = []
     /// The picture of a bot on a gateway for the combined carousel (the demo draws bundled ones).
     private let faces: (WatchAccount, WatchRosterBot) -> WatchAvatar?
 
     init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots,
-         defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil,
+         defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil, now: @escaping () -> Date = Date.init,
          live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) },
          faces: @escaping (WatchAccount, WatchRosterBot) -> WatchAvatar? = {
              WatchFaces.url(ifPresent: $1.profile, gateway: $0.id).map(WatchAvatar.remote)
@@ -50,6 +59,7 @@ import WatchKit
         self.local = WatchLocalSettings.load(defaults)
         self.live = live
         self.faces = faces
+        self.now = now
         self.allChoice = WatchAllGatewaysChoice.load(defaults)
         if let handoff {
             gatewayChoice.phoneSent(current: handoff.active?.id)
@@ -143,6 +153,7 @@ import WatchKit
             allChoice.save(defaults)
         }
         useSelectedGateway()
+        reconcileOrder()
     }
 
     // MARK: All Gateways Together
@@ -163,7 +174,7 @@ import WatchKit
     /// The combined carousel, in the iPhone's order of gateways.
     private var allBots: [WatchBot] {
         guard let handoff else { return [] }
-        return WatchAllGateways.bots(handoff, read: readInAll, avatar: faces)
+        return WatchAllGateways.bots(handoff, read: readInAll, activity: localActivity, avatar: faces)
     }
 
     /// A bot tapped in the combined carousel on another gateway than the one being read: that gateway's own source
@@ -311,8 +322,50 @@ import WatchKit
     }
     var bots: [WatchBot] {
         _ = revision
+        let ideal = idealBots
+        guard let order = shownOrder else { return ideal }
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return ideal.enumerated().sorted { (rank[$0.element.id] ?? Int.max, $0.offset) < (rank[$1.element.id] ?? Int.max, $1.offset) }.map(\.element)
+    }
+
+    /// The order the iPhone's Sort By asks for, with what this watch knows of newer activity (`WatchBotOrder`).
+    private var idealBots: [WatchBot] {
         if isAllGateways { return allBots }
-        return source.bots.sorted { $0.activity == $1.activity ? $0.id < $1.id : $0.activity > $1.activity }
+        let base = source.bots.sorted { $0.activity == $1.activity ? $0.id < $1.id : $0.activity > $1.activity }
+        guard let sort = base.first?.sort else { return base }   // the demo, or an iPhone that sent no sort: as it was
+        let gateway = selectedGateway?.id ?? ""
+        var mine: [String: Double] = [:]
+        for bot in base { if let t = localActivity[WatchAllGateways.id(gateway: gateway, profile: bot.id)] { mine[bot.id] = t } }
+        let ids = WatchBotOrder.arranged(base.map { WatchBotOrder.Entry(id: $0.id, pinned: $0.pinned, lastActive: $0.lastActive) },
+                                         mode: sort, activity: mine)
+        let byID = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// Follow the ideal order when nothing is moving; else keep what is on screen (new bots go last).
+    private func reconcileOrder() {
+        if !carouselIsMoving && openChats.isEmpty { shownOrder = idealBots.map(\.id) } else { shownOrder = bots.map(\.id) }
+    }
+
+    /// The carousel's finger or fling started (`true`) or it came to rest (`false`: a pending change applies now).
+    func carouselMoving(_ moving: Bool) {
+        guard moving != carouselIsMoving else { return }
+        carouselIsMoving = moving
+        if !moving { reconcileOrder(); revision += 1 }
+    }
+
+    /// The chat is about to give way to the list (the view puts the carousel back on the same bot right after): a
+    /// pending change applies now, while the list is still covered.
+    func willReturnToList() {
+        guard !openChats.isEmpty else { return }
+        openChats = []
+        reconcileOrder(); revision += 1
+    }
+
+    /// Something happened with this bot here: a reply read, a message sent.
+    private func noteActivity(_ conversation: String) {
+        guard let gateway = selectedGateway?.id else { return }
+        localActivity[WatchAllGateways.id(gateway: gateway, profile: conversation)] = now().timeIntervalSince1970.rounded(.up)
     }
     /// A bot of the gateway being read by its profile (a chat's route names it so), or of the combined list by its id.
     func bot(_ id: String) -> WatchBot? {
@@ -326,8 +379,8 @@ import WatchKit
     }
     func history(in conversation: String) -> WatchHistoryStatus { _ = revision; return source.history(in: conversation) }
     /// The chat came on screen / left it. Only the chat on screen keeps its messages in memory.
-    func open(_ conversation: String) { source.open(conversation); revision += 1 }
-    func close(_ conversation: String) { source.close(conversation); revision += 1 }
+    func open(_ conversation: String) { source.open(conversation); openChats.insert(conversation); revision += 1 }
+    func close(_ conversation: String) { source.close(conversation); openChats.remove(conversation); revision += 1 }
     func loadOlder(in conversation: String) { source.loadOlder(in: conversation) }
     func markRead(_ bot: String) {
         source.markRead(bot)
@@ -355,6 +408,7 @@ import WatchKit
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, state(in: conversation) == .idle else { return }
         source.send(text, in: conversation)
+        noteActivity(conversation)
         revision += 1
         startReply(to: text, in: conversation)
     }
@@ -374,6 +428,7 @@ import WatchKit
                 }
                 self.chatStates[conversation] = .idle
                 self.replies[conversation] = nil
+                self.noteActivity(conversation)
                 self.revision += 1
                 WKInterfaceDevice.current().play(.success)
             } catch {

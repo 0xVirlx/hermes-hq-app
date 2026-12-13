@@ -72,7 +72,7 @@ extension AppModel {
         if let stored, stored.hasSession {
             AskRoster.save(AskRoster.make(bots: bots, stored: stored, limit: Int(AttachmentStaging.maxItemBytes)))
         }
-        if let stored { WatchSync.shared.rosterChanged(bots: bots, account: stored.key) }   // [watch]
+        if let stored { WatchSync.shared.rosterChanged(bots: bots, account: stored.key, manual: botStore?.rowsManual ?? false) }   // [watch]
     }
 
     /// Sign Out, a gateway switch, a launch with nobody signed in: the sheet offers nobody until a roster is written
