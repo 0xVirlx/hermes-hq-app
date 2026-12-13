@@ -2,10 +2,10 @@ import SwiftUI
 import WatchKit
 
 // [watch] The thinking gauge (#1149): the bot menu's Thinking row opens it in place of the menu. The model's levels
-// sit as small square controls on a 270° arc open at the bottom (Off, when the model has it, at the lower left; the
+// sit as small round controls on a 270° arc open at the bottom (Off, when the model has it, at the lower left; the
 // highest at the lower right); the path between the lit controls glows, and a slow light runs along it. A finger on
 // the arc or the Digital Crown picks a level; the check in the centre keeps it. The owner's sketch:
-// a ring of eight squares, a check in the middle, the level's name under the ring.
+// a ring of eight balls, a check in the middle, the level's name under the ring.
 
 /// The gauge's colours: the app's blues (`WatchPalette.strong`, the app tint), brightening to near white at the top.
 enum WatchGaugeColors {
@@ -61,18 +61,69 @@ extension WatchGaugeHaptic {
     }
 }
 
-/// The arc, its lit path and its controls for `progress` (0…1 along the arc; animated, so the light runs from control
-/// to control and each one lights as it arrives). `detailed`: the full gauge (glow, sizes); else the small glyph in
-/// the menu's Thinking row. `time` drives the slow light along the lit path and the glow's breathing; nil keeps both still.
+/// How the arc feels at a thinking level: the higher the level, the faster the light runs, the thicker the path and
+/// the stronger the glow and colour. `strength` runs 0 (Off) … 1 (the top of the scale, Ultra); it is animated, so a
+/// change of level glides through every value in between.
+nonisolated struct WatchGaugeFeel: Equatable, Sendable {
+    /// Seconds one pass of the running light takes: 2.4 at Minimal … 0.6 at Ultra.
+    var period: Double
+    /// The lit path's width as a part of the gauge's side: 3 pt … 9 pt on a 49 mm watch (a 203 pt gauge).
+    var thickness: Double
+    /// Glow reach, brightness and colour saturation, 0…1.
+    var intensity: Double
+    /// How much of the running light shows: 0 at Off, 1 from Minimal up.
+    var flow: Double
+
+    static let first = 1.0 / 7   // Minimal's strength
+
+    init(strength: Double) {
+        let s = min(1, max(0, strength))
+        let u = max(0, (s - Self.first) / (1 - Self.first))
+        let ramp = min(1, s / Self.first)
+        period = 2.4 - 1.8 * u
+        thickness = (0.010 + 0.00478 * ramp) + (0.02955 * u)
+        intensity = 0.12 * ramp + 0.88 * u
+        flow = ramp
+    }
+
+    /// A level's strength: its place on the whole scale (Off 0, Minimal 1/7 … Ultra 1); a level the scale doesn't
+    /// know takes its place among the model's controls.
+    static func strength(level: String, index: Int, count: Int) -> Double {
+        if let rank = WatchThinking.rank(level) { return Double(rank) / Double(WatchThinking.scale.count - 1) }
+        return count > 1 ? Double(index) / Double(count - 1) : 0.5
+    }
+}
+
+/// Keeps the running light's place between frames, so a change of speed never makes it jump.
+nonisolated final class WatchGaugePhase: @unchecked Sendable {
+    private var phase = 0.0
+    private var last: Double?
+
+    /// The light's place along the lit path (0…1) at `time`, for a pass that takes `period` seconds.
+    func advance(to time: Double, period: Double) -> Double {
+        let dt = last.map { min(0.1, max(0, time - $0)) } ?? 0
+        last = time
+        phase = (phase + dt / max(period, 0.1)).truncatingRemainder(dividingBy: 1)
+        return phase
+    }
+}
+
+/// The arc, its lit path and its controls for `progress` (0…1 along the arc) and `strength` (0…1 by level; both
+/// animated, so the light runs from control to control, each lights as it arrives, and speed, thickness and glow
+/// glide between levels). `detailed`: the full gauge; else the small glyph in the menu's Thinking row. `time` drives
+/// the running light and the glow's breathing; nil keeps both still (Reduce Motion), the path keeping its level's
+/// thickness and brightness. One Canvas, no blur filters: the glows are stacked strokes and radial gradients.
 struct WatchGaugeArcView: View, Animatable {
     var count: Int
     var progress: Double
     var detailed: Bool
     var time: Double?
+    var strength = 0.5
+    var phase: WatchGaugePhase?
 
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
+    var animatableData: AnimatablePair<Double, Double> {
+        get { .init(progress, strength) }
+        set { progress = newValue.first; strength = newValue.second }
     }
 
     var body: some View {
@@ -86,41 +137,57 @@ struct WatchGaugeArcView: View, Animatable {
         let r = WatchGaugeGeometry.radius(side, detailed: detailed)
         let control = WatchGaugeGeometry.control(side, detailed: detailed)
         let geo = WatchGaugeArc(count: max(count, 1))
+        let feel = WatchGaugeFeel(strength: detailed ? strength : 0.5)
+        let k = feel.intensity
         func arc(_ from: Double, _ to: Double) -> Path {
             Path { p in
                 p.addArc(center: c, radius: r, startAngle: .degrees(135 + 270 * from), endAngle: .degrees(135 + 270 * to),
                          clockwise: false)
             }
         }
-        let breath = time.map { 0.78 + 0.22 * sin($0 * 2 * .pi / 1.8) } ?? 0.9
+        // Colours lose some saturation at the low levels.
+        func tone(_ color: Color) -> Color { color.mix(with: Color(white: 0.62), by: 0.4 * (1 - k)) }
+        let swing: Double = 0.18 * (0.4 + 0.6 * k)
+        let breath: Double = time.map { (t: Double) -> Double in 0.82 + swing * sin(t * 2 * Double.pi / 1.8) } ?? 0.9
         ctx.stroke(arc(0, 1), with: .color(.white.opacity(count == 0 ? 0.25 : 0.13)),
                    style: StrokeStyle(lineWidth: max(1.2, side * 0.016), lineCap: .round))
         guard count > 0 else { return }
 
         let start = geo.fraction(0)
         let head = min(1, max(start, progress))
-        let shading = GraphicsContext.Shading.conicGradient(WatchGaugeColors.gradient, center: c, angle: .degrees(135))
-        if head - start > 0.002 {
+        let length = head - start
+        let width = detailed ? max(1.6, side * feel.thickness) : max(1.6, side * 0.022)
+        let gradient = Gradient(stops: WatchGaugeColors.gradient.stops.map { .init(color: tone($0.color), location: $0.location) })
+        let shading = GraphicsContext.Shading.conicGradient(gradient, center: c, angle: .degrees(135))
+        var front: Double?
+        if length > 0.002 {
             let lit = arc(start, head)
             if detailed {
-                ctx.drawLayer { glow in
-                    glow.addFilter(.blur(radius: side * 0.03))
-                    glow.opacity = breath
-                    glow.stroke(lit, with: shading, style: StrokeStyle(lineWidth: side * 0.05, lineCap: .round))
-                }
+                // The glow: two wider, fainter strokes (no blur), reaching further and brighter with the level.
+                var glow = ctx
+                glow.opacity = (0.08 + 0.14 * k) * breath
+                glow.stroke(lit, with: shading, style: StrokeStyle(lineWidth: width * (1 + 1.3 + 1.1 * k), lineCap: .round))
+                glow.opacity = (0.14 + 0.2 * k) * breath
+                glow.stroke(lit, with: shading, style: StrokeStyle(lineWidth: width * (1 + 0.5 + 0.5 * k), lineCap: .round))
             }
-            ctx.stroke(lit, with: shading, style: StrokeStyle(lineWidth: max(1.6, side * 0.022), lineCap: .round))
-            // A slow light running from Off towards the chosen level.
-            if detailed, let time, head - start > 0.05 {
-                let length = head - start
-                let cycle = 1.2 + length * 1.4
-                let t = time.truncatingRemainder(dividingBy: cycle) / cycle
-                let front = start + length * t
-                ctx.drawLayer { spark in
-                    spark.addFilter(.blur(radius: side * 0.012))
-                    spark.opacity = sin(.pi * t)
-                    spark.stroke(arc(max(start, front - 0.08), front), with: .color(.white.opacity(0.8)),
-                                 style: StrokeStyle(lineWidth: side * 0.022, lineCap: .round))
+            ctx.stroke(lit, with: shading, style: StrokeStyle(lineWidth: width, lineCap: .round))
+            // The running light, from Off's end towards the chosen level: faster, longer and whiter with the level.
+            if detailed, let time, let phase, feel.flow > 0.01, length > 0.05 {
+                let t = phase.advance(to: time, period: feel.period)
+                let f = start + length * t
+                front = f
+                let fade = min(1, t * 5, (1 - t) * 5) * feel.flow
+                let trail = min(length, 0.10 + 0.10 * k)
+                let steps = 4
+                for i in 0..<steps {
+                    let a = f - trail * Double(steps - i) / Double(steps)
+                    let b = f - trail * Double(steps - i - 1) / Double(steps)
+                    guard b > start else { continue }
+                    let weight = Double(i + 1) / Double(steps)
+                    var spark = ctx
+                    spark.opacity = fade * weight * (0.45 + 0.5 * k)
+                    spark.stroke(arc(max(start, a), b), with: .color(.white),
+                                 style: StrokeStyle(lineWidth: width * (0.55 + 0.6 * weight + 0.5 * k), lineCap: .round))
                 }
             }
         }
@@ -130,23 +197,26 @@ struct WatchGaugeArcView: View, Animatable {
             let p = geo.point(i, center: c, radius: r)
             let on = min(1, max(0, (head - f) / 0.03 + 1))
             let near = count > 1 ? max(0, 1 - abs(head - f) * Double(count - 1)) : 1
-            let s = control * (detailed ? 1 + 0.3 * near : 1)
-            let rect = CGRect(x: p.x - s / 2, y: p.y - s / 2, width: s, height: s)
-            let shape = Path(roundedRect: rect, cornerRadius: s * 0.3)
-            let color = WatchGaugeColors.at(f)
+            // A control flares as the light passes it.
+            let pass = front.map { max(0, 1 - abs($0 - f) / 0.06) } ?? 0
+            let d = control * (detailed ? 1 + 0.3 * near + 0.25 * pass : 1)
+            let rect = CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)
+            let ball = Path(ellipseIn: rect)
+            let color = tone(WatchGaugeColors.at(f))
             if detailed && on > 0 {
-                ctx.drawLayer { glow in
-                    glow.addFilter(.blur(radius: s * 0.45))
-                    glow.opacity = on * breath
-                    glow.fill(shape, with: .color(color))
-                }
+                let reach = d * (0.9 + 1.1 * k + 0.6 * pass)
+                let halo = CGRect(x: p.x - reach, y: p.y - reach, width: reach * 2, height: reach * 2)
+                let alpha = on * breath * (0.35 + 0.5 * k + 0.3 * pass)
+                ctx.fill(Path(ellipseIn: halo), with: .radialGradient(
+                    Gradient(colors: [color.opacity(min(1, alpha)), color.opacity(0)]),
+                    center: p, startRadius: d * 0.3, endRadius: reach))
             }
-            ctx.fill(shape, with: .color(.black))
-            ctx.fill(shape, with: .color(color.opacity(0.16 + 0.84 * on)))
-            ctx.stroke(shape, with: .color(color.opacity(0.45 + 0.55 * on)), lineWidth: max(0.7, s * 0.09))
+            ctx.fill(ball, with: .color(.black))
+            ctx.fill(ball, with: .color(color.opacity(0.16 + 0.84 * on)))
+            ctx.stroke(ball, with: .color(color.opacity(0.45 + 0.55 * on)), lineWidth: max(0.7, d * 0.09))
             if detailed && on > 0.5 {
-                let core = rect.insetBy(dx: s * 0.3, dy: s * 0.3)
-                ctx.fill(Path(roundedRect: core, cornerRadius: core.width * 0.3), with: .color(.white.opacity(0.55 * on)))
+                let core = rect.insetBy(dx: d * 0.3, dy: d * 0.3)
+                ctx.fill(Path(ellipseIn: core), with: .color(.white.opacity((0.4 + 0.3 * k + 0.3 * pass) * on)))
             }
         }
     }
@@ -174,6 +244,7 @@ struct WatchThinkingGauge: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isLuminanceReduced) private var dimmed
     @State private var crown = 0.0
+    @State private var phase = WatchGaugePhase()
     @State private var haptics = WatchGaugeHaptics()
     @State private var down = false
     @State private var dragging = false
@@ -256,7 +327,8 @@ struct WatchThinkingGauge: View {
     private func arcLayer(side: CGFloat, radius: CGFloat) -> some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !flowing)) { timeline in
             WatchGaugeArcView(count: levels.count, progress: arc.fraction(index), detailed: true,
-                              time: flowing ? timeline.date.timeIntervalSinceReferenceDate : nil)
+                              time: flowing ? timeline.date.timeIntervalSinceReferenceDate : nil,
+                              strength: WatchGaugeFeel.strength(level: level, index: index, count: levels.count), phase: phase)
         }
         .frame(width: side, height: side)
         .matchedGeometryEffect(id: "thinking.arc", in: namespace)

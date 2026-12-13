@@ -240,3 +240,34 @@ private let flash = WatchModelChoice(id: "flash-1", name: "Flash", provider: "op
         #expect(demo.chatSettings(for: "atlas")?.level == "ultra")
     }
 }
+
+@Suite("Thinking gauge feel") struct WatchGaugeFeelTests {
+    private func feel(_ level: String) -> WatchGaugeFeel {
+        WatchGaugeFeel(strength: WatchGaugeFeel.strength(level: level, index: 0, count: 8))
+    }
+
+    @Test func higherLevelsAreFasterThickerAndStronger() {
+        let all = WatchThinking.scale.map(feel)
+        for (a, b) in zip(all, all.dropFirst()) {
+            #expect(b.period < a.period || a.period == 2.4 && b.period == 2.4)
+            #expect(b.thickness > a.thickness)
+            #expect(b.intensity > a.intensity)
+        }
+        #expect(abs(feel("minimal").period - 2.4) < 0.001)
+        #expect(abs(feel("ultra").period - 0.6) < 0.001)
+        #expect(abs(feel("minimal").thickness * 203 - 3) < 0.05)   // a 49 mm gauge is about 203 pt wide
+        #expect(abs(feel("ultra").thickness * 203 - 9) < 0.05)
+        #expect(feel("ultra").intensity == 1)
+    }
+
+    @Test func offHasNoRunningLight() {
+        #expect(feel("none").flow == 0)
+        #expect(feel("minimal").flow == 1)
+    }
+
+    @Test func strengthFollowsTheScaleNotTheModelsList() {
+        let sonnetMax = WatchGaugeFeel.strength(level: "max", index: 3, count: 4)
+        #expect(sonnetMax == 6.0 / 7)
+        #expect(WatchGaugeFeel.strength(level: "odd", index: 1, count: 3) == 0.5)
+    }
+}
