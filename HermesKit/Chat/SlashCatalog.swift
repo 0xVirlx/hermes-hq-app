@@ -34,9 +34,9 @@ nonisolated struct CommandsCatalog: Sendable {
     /// [v0.23.6] `/old` (lowercase hyphen spelling) → notice naming its replacement.
     var retired: [String: String] = [:]
     var warning: String?
+    var openClaw: OpenClawCommands?
     /// Negotiated by this connection, never inferred from optional catalog fields.
     var sessionAuthority = false
-    var openClaw: OpenClawCommands?
 
     init(categories: [(name: String, pairs: [(String, String)])]? = nil, pairs: [(String, String)]? = nil,
          commands: [String: CommandCatalogMeta]? = nil, canon: [String: String]? = nil,
@@ -230,10 +230,16 @@ nonisolated enum SlashCatalog {
     static func authorityRefusal(_ command: String, catalog: CommandsCatalog?) -> String? {
         guard catalog?.sessionAuthority == true else { return nil }
         let name = canonical(command, catalog: catalog)
+        if AuthorityConvenienceSlash.executor.contains(name), catalogMeta(name, catalog: catalog)?.slashExec != true {
+            return "\(name) isn’t allowed by this gateway’s command catalog."
+        }
         if ["/logs", "/mouse", "/density", "/details"].contains(name) {
             return "\(name) is only available in the terminal interface."
         }
+        // Text supplied to these dedicated actions is not an executor subcommand.
+        if ["/steer", "/s", "/title", "/save", "/compress", "/queue"].contains(name) { return nil }
         let arg = SlashCommand.parse(command).arg
+        if !arg.isEmpty, let reason = AuthorityConvenienceSlash.refusal(name, arg: arg) { return reason }
         let meta = catalogMeta(name, catalog: catalog)
         if let allowed = meta?.desktopSubcommands, !arg.isEmpty,
            !allowed.contains(arg.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)?.lowercased() ?? "") {
@@ -243,7 +249,6 @@ nonisolated enum SlashCatalog {
         if ["/usage", "/suggestions", "/suggest"].contains(name), !arg.isEmpty {
             return "Use \(name) without arguments here. Its subcommands aren’t available on this gateway."
         }
-        if name == "/steer" || name == "/s" { return nil }
         if let surface = resolve(name, catalog: catalog)?.surface {
             switch surface {
             case .action, .picker, .rpc: return nil
@@ -492,7 +497,7 @@ nonisolated enum SlashCatalog {
         if forDrawer, drawerPickers.contains(name), catalog.commands?[withSlash(name)] != nil || resolve(withSlash(name), catalog: catalog) != nil {
             return true
         }
-        let supported = catalog.sessionAuthority && AuthorityConvenienceSlash.commands.contains("/" + name)
+        let supported = AuthorityConvenienceSlash.surface(command, catalog: catalog) != nil
         return isSuggestion(command, catalog: catalog) && !phoneHidden.contains(name) && (supported || !nativeUnsupported.contains(name))
     }
 

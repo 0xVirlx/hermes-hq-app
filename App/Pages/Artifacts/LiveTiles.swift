@@ -69,7 +69,6 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             active[source.id] = nil
             return true
         }
-        var ids: Set<String> { Set(active.keys) }
         mutating func cancel(_ id: String) { active[id] = nil }
         mutating func cancelAll() { active.removeAll() }
     }
@@ -77,6 +76,8 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     struct Document {
         let token = UUID()
         var committed = false
+        var finished = false
+        var interrupted = false
         func address(_ channel: String) -> String {
             channel + "_" + token.uuidString.replacingOccurrences(of: "-", with: "")
         }
@@ -93,8 +94,6 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var file: URL
         /// The theme the page was drawn with (a change of look or mode updates it).
         var themeKey: String
-        /// This document's navigation finished (file age is no proof: a load cut short by the background never did).
-        var loaded = false
         var readAt = Date()
         var lastIntent = Date.distantPast
         var document = Document()
@@ -109,12 +108,11 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var reading = Reads()
     private var readTasks: [String: Task<Void, Never>] = [:]
     private var loading: [String: Task<Void, Never>] = [:]
-    private var suspended = false
-    /// A dropped/inactive tile is retried only when its page and the app are visible again.
-    private var deferred: Set<String> = []
-    private var freshOnReturn: Set<String> = []
-    /// The Tiles page shows (`watch(true)`).
-    private var showing = false
+    private var suspended = true
+    private var active: Bool { !suspended && canRun() }
+    /// Retain only identities, never files or web views, when a visible request is interrupted.
+    private var requested: [String: Source] = [:]
+    private var needsFreshRead: Set<String> = []
 
     private func source(_ id: String) -> Source? {
         guard let pin = pin?(id), pin.isPage, pin.gatewayPath != nil,
@@ -123,7 +121,7 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     private func accepts(_ id: String, _ token: UUID) -> Bool {
-        guard !suspended, !reading.contains(id), let live = tiles[id], live.document.accepts(token),
+        guard active, !reading.contains(id), let live = tiles[id], live.document.accepts(token),
               live.source == source(id), let pin = pin?(id) else { return false }
         return isLive(pin)
     }
@@ -186,7 +184,7 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             }
         })
         lifecycleObservers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.recoverVisible() }
+            MainActor.assumeIsolated { _ = self?.recoverVisible() }
         })
     }
 
@@ -228,31 +226,37 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// The live web view for a tile (made and loaded the first time), or nil while its page is read.
     func view(for pin: ArtifactPin, traits: UITraitCollection) -> WKWebView? {
-        guard !suspended, !AppVisibility.shared.isOccludedOrAway,
-              let context = context?(pin), Source(pin, context) == source(pin.id) else { return nil }
-        if let live = tiles[pin.id], live.source != Source(pin, context) { drop(pin.id, notify: false) }
-        guard isLive(pin) else { drop(pin.id, notify: false); deferred.remove(pin.id); return nil }
-        deferred.insert(pin.id)
-        guard showing, canRun() else { return nil }
+        guard let context = context?(pin), let expected = source(pin.id), expected == Source(pin, context) else { return nil }
+        if requested[pin.id] != expected || !isLive(pin) {
+            requested[pin.id] = nil
+            needsFreshRead.remove(pin.id)
+            drop(pin.id, notify: false)
+        }
+        guard isLive(pin) else { return nil }
+        requested[pin.id] = expected
+        guard active else { return nil }
         if var live = tiles[pin.id] {
             live.shownAt = Date()
             let themeKey = HTMLPageSheet.themeKey(traits)
             let changed = live.themeKey != themeKey
             if changed { live.themeKey = themeKey }
             tiles[pin.id] = live
-            if changed { applyTheme(id: pin.id, live: live, traits: traits) }
+            if needsFreshRead.contains(pin.id) { read(pin, fresh: true) }
+            // UIKit may report no visible cells until after the tab's appearance callback.
+            else if live.document.interrupted { replaceDocument(pin.id, file: live.file, traits: traits) }
+            else if changed { applyTheme(id: pin.id, live: live, traits: traits) }
             return live.web
         }
         guard hasRoom() else { return nil }
         // Reuse the kept file only when this page was pictured recently (`fileIsFresh`). Otherwise that copy is from
         // the last time the app read it, which is what a tile kept showing after the app sat open.
-        read(pin, fresh: fileIsFresh?(pin) != true)
+        read(pin, fresh: needsFreshRead.contains(pin.id) || fileIsFresh?(pin) != true)
         return nil
     }
 
     /// Updates every running live tile to match `traits` in place, falling back to reload only when scripts/canvases need it.
     func updateTheme(_ traits: UITraitCollection) {
-        guard showing, canRun() else { return }
+        guard active else { return }
         let themeKey = HTMLPageSheet.themeKey(traits)
         for id in Array(tiles.keys) {
             guard var live = tiles[id], live.themeKey != themeKey else { continue }
@@ -294,24 +298,25 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// Reads the page's file (again) and loads it in its web view, making one when there is none.
     private func read(_ pin: ArtifactPin, fresh: Bool) {
-        guard !suspended, let path = pin.gatewayPath, let context = context?(pin),
-              let expected = source(pin.id), expected == Source(pin, context), isLive(pin) else { return }
-        deferred.insert(pin.id)
-        if fresh { freshOnReturn.insert(pin.id) }
-        guard showing, canRun(), let token = reading.start(expected) else { return }
+        guard let context = context?(pin), let expected = source(pin.id), requested[pin.id] == expected,
+              expected == Source(pin, context), isLive(pin) else { return }
+        if fresh { needsFreshRead.insert(pin.id) }
+        guard active, let token = reading.start(expected) else { return }
         let loadFile = self.loadFile
         let document = tiles[pin.id]?.document.token
         readTasks[pin.id]?.cancel()
         readTasks[pin.id] = Task { [weak self] in
+            guard !Task.isCancelled, self?.active == true else {
+                if self?.reading.finish(expected, token: token) == true { self?.readTasks[pin.id] = nil }
+                return
+            }
             let url = try? await loadFile(pin, context, fresh)
-            // Cancellation alone is not enough: a shared media read can finish after dropAll or a newer read.
             guard let self, self.reading.finish(expected, token: token) else { return }
             self.readTasks[pin.id] = nil
-            guard !Task.isCancelled, !self.suspended, self.showing, self.canRun(), !AppVisibility.shared.isOccludedOrAway,
+            guard !Task.isCancelled, self.active,
                   self.source(pin.id) == expected, self.tiles[pin.id]?.document.token == document, self.isLive(pin) else { return }
             guard let url else { AppLog.note("pages", "live tile not read"); return }
-            self.deferred.remove(pin.id)
-            self.freshOnReturn.remove(pin.id)
+            if fresh { self.needsFreshRead.remove(pin.id) }
             if var live = self.tiles[pin.id], live.source == expected {
                 live.file = url
                 live.readAt = Date()
@@ -326,7 +331,6 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     private func make(_ expected: Source, file: URL) {
         let id = expected.id
-        guard showing, !suspended, canRun() else { deferred.insert(id); return }
         // The oldest shown off screen gives way past the limit; with every live tile on screen this one stays a picture.
         while tiles.count >= Self.limit {
             guard let oldest = leastRecent() else { return }
@@ -336,11 +340,11 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let themeKey = HTMLPageSheet.themeKey(traits)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        guard source(id) == expected, !suspended else { return }
+        guard source(id) == expected, active else { return }
         WebSandboxPolicy.harden(config.userContentController, addCSPScript: false)
         let web = makeWeb(config)
         (web as? LiveTileWeb)?.openTile = { [weak self, weak web] in
-            guard let self, let web, self.tiles[id]?.web === web, self.isRunning(id), !self.suspended else { return }
+            guard let self, let web, self.tiles[id]?.web === web, self.isRunning(id), self.active else { return }
             self.open?(id)
         }
         web.isOpaque = false
@@ -360,13 +364,12 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     private func replaceDocument(_ id: String, file: URL, traits: UITraitCollection? = nil) {
-        guard var live = tiles[id], live.source == source(id) else { return }
+        guard active, var live = tiles[id], live.source == source(id) else { return }
         live.queued?.removeFromSuperview()
         live.queued = nil
         live.buttons = []
         live.document = Document()
         live.navigation = nil
-        live.loaded = false
         tiles[id] = live
         let web = live.web
         let traits = traits ?? host?.traitCollection ?? web.traitCollection
@@ -389,10 +392,8 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             let bytes = await PageEncoding.prepare(file)
             guard !Task.isCancelled, let self, let current = self.tiles[id], current.document.token == token else { return }
             self.loading[id] = nil
-            guard !self.suspended, !AppVisibility.shared.isOccludedOrAway,
+            guard self.active,
                   current.source == self.source(id), current.file == file else { return }
-            // Backgrounded or hidden meanwhile: the view stays unloaded (`loaded == false`) until `recoverVisible`.
-            guard self.showing, self.canRun() else { self.deferred.insert(id); return }
             self.tiles[id]?.navigation = current.web.loadPageFile(file, utf8: bytes)
         }
     }
@@ -408,8 +409,8 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         readTasks.removeValue(forKey: id)?.cancel()
         loading.removeValue(forKey: id)?.cancel()
         guard let live = tiles.removeValue(forKey: id) else { return }
-        live.web.navigationDelegate = nil
         live.queued?.removeFromSuperview()
+        live.web.navigationDelegate = nil
         live.web.stopLoading()
         live.web.pauseAllMediaPlayback()
         live.web.loadHTMLString("", baseURL: nil)
@@ -420,7 +421,7 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// The tile's file read again and drawn (its bot answered a button, its job ran, the person pulled to refresh).
     func reload(_ id: String) {
-        guard tiles[id] != nil || deferred.contains(id), let pin = pin?(id) else { return }
+        guard requested[id] != nil, let pin = pin?(id) else { return }
         read(pin, fresh: true)
     }
 
@@ -428,35 +429,36 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// page last read longer ago than `olderThan` (it has no refresh tag, so the schedule never asked). One read each.
     /// True when a read was started. Starts the schedule if it had stopped.
     @discardableResult
-    func catchUp(olderThan seconds: TimeInterval, now: Date = Date()) -> Bool {
-        if watch == nil { watch(true) }
-        let recovered = recoverVisible()
-        return refreshDue(now: now, olderThan: seconds) || recovered
+    func catchUp(olderThan seconds: TimeInterval, appearing: Bool = false, now: Date = Date()) -> Bool {
+        if appearing { watch(true) }
+        guard active else { return false }
+        let refreshed = refreshDue(now: now, olderThan: seconds)
+        return recoverVisible() || refreshed
     }
 
-    /// Not throttled by the host's stale-file catch-up: a brand-new file can still have an unfinished web load.
-    /// Retries what the background, a tab switch or a dead web process cut short, for the tiles on screen.
+    /// A recent local file may still have an interrupted navigation. Retry only the
+    /// visible, requested source, using the same guarded UTF-8 loader as a new document.
     @discardableResult
     func recoverVisible() -> Bool {
-        guard showing, !suspended, canRun() else { return false }
+        guard active else { return false }
         if watch == nil { watch(true) }
-        let candidates = Set(tiles.keys).union(deferred)
-        let visible = (onScreen?() ?? []).intersection(candidates)
         var recovered = false
-        for id in visible {
-            guard let pin = pin?(id) else { deferred.remove(id); freshOnReturn.remove(id); continue }
-            if freshOnReturn.contains(id) || tiles[id] == nil {
-                guard !reading.contains(id) else { continue }
-                read(pin, fresh: freshOnReturn.contains(id) || fileIsFresh?(pin) != true)
+        for id in onScreen?() ?? [] {
+            guard let expected = requested[id] else { continue }
+            guard source(id) == expected, let pin = pin?(id), isLive(pin) else {
+                requested[id] = nil
+                needsFreshRead.remove(id)
+                drop(id)
+                continue
+            }
+            guard !reading.contains(id) else { continue }
+            if needsFreshRead.contains(id) || tiles[id] == nil {
+                guard tiles[id] != nil || hasRoom() else { continue }
+                read(pin, fresh: needsFreshRead.contains(id) || fileIsFresh?(pin) != true)
                 recovered = true
-            } else if let live = tiles[id] {
-                if !live.loaded {
-                    replaceDocument(id, file: live.file)
-                    AppLog.trace("pages", "live tile unfinished load retried after return")
-                    recovered = true
-                }
-                // An inactive cell reconfiguration may have detached even a healthy view.
-                onChange?(id)
+            } else if let live = tiles[id], live.source == expected, loading[id] == nil, !live.document.finished {
+                replaceDocument(id, file: live.file)
+                recovered = true
             }
         }
         return recovered
@@ -473,15 +475,15 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         idleDropTask?.cancel()
         idleDropTask = nil
         suspended = !on
-        showing = on
         guard on else {
             stopReads()
-            deferred.removeAll()
-            freshOnReturn.removeAll()
             // A partially prepared page has no committed document to keep warm.
             for id in Array(loading.keys) { drop(id, notify: false) }
             let ranked = tiles.sorted { $0.value.shownAt > $1.value.shownAt }.map(\.key)
             for id in ranked.dropFirst(Self.warmLimit) { drop(id) }
+            for id in ranked.prefix(Self.warmLimit) where tiles[id]?.document.finished == false {
+                tiles[id]?.document.interrupted = true
+            }
             for live in tiles.values {
                 live.web.pauseAllMediaPlayback()
                 live.web.setAllMediaPlaybackSuspended(true)
@@ -496,7 +498,6 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             }
             return
         }
-        guard canRun() else { return }
         for live in tiles.values { live.web.setAllMediaPlaybackSuspended(false) }
         watch = Task { [weak self] in
             while !Task.isCancelled {
@@ -509,8 +510,6 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// Releases every live web view (called on app backgrounding, Mac occlusion, idle timeout, or memory warnings).
     func dropAll() {
-        deferred.formUnion(tiles.keys)
-        deferred.formUnion(readTasks.keys)
         stopReads()
         let wasSuspended = suspended
         suspended = true
@@ -524,10 +523,10 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     @discardableResult
     private func refreshDue(now: Date = Date(), olderThan: TimeInterval? = nil) -> Bool {
-        guard showing, canRun() else { return false }
+        guard active else { return false }
         var any = false
         for (id, live) in tiles {
-            guard let pin = pin?(id) else { continue }
+            guard let pin = pin?(id), source(id) == live.source, !reading.contains(id) else { continue }
             let age = now.timeIntervalSince(live.readAt)
             let asked = refreshSeconds(pin).map { age >= TimeInterval($0) } ?? false
             let old = olderThan.map { age >= $0 } ?? false
@@ -681,36 +680,38 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // A same-file reload initiated by the page can reuse the entire WKWebView.
-        guard let (id, live) = tiles.first(where: { $0.value.web === webView }) else { return }
+        guard let (id, live) = tiles.first(where: { $0.value.web === webView }), let navigation else { return }
         guard live.navigation === navigation, live.source == source(id) else { return }
         tiles[id]?.document.committed = true
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-        failed(webView, navigation: navigation, error: error)
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        failed(webView, navigation: navigation, error: error)
-    }
-
-    /// A load that failed stays recoverable: `recoverVisible` loads the file again.
-    private func failed(_ web: WKWebView, navigation: WKNavigation?, error: any Error) {
-        guard let (id, live) = tiles.first(where: { $0.value.web === web }), live.navigation === navigation else { return }
-        tiles[id]?.loaded = false
-        let failure = error as NSError
-        AppLog.note("pages", "live tile load failed (\(failure.domain) \(failure.code))")
-    }
-
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let (id, live) = tiles.first(where: { $0.value.web === webView }),
+        guard let (id, live) = tiles.first(where: { $0.value.web === webView }), let navigation,
               live.navigation === navigation, live.source == source(id), live.document.committed else { return }
-        tiles[id]?.loaded = true
-        AppLog.trace("pages", "live tile load finished")
+        guard active else { return }
+        tiles[id]?.document.finished = true
+        tiles[id]?.document.interrupted = false
         readButtons(webView, id: id, token: live.document.token)
         fitZoom(webView)
         guard webView.alpha < 1 else { return }
         UIView.animate(withDuration: HQMotion.reduced ? 0 : 0.2) { webView.alpha = 1 }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        failed(webView, navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        failed(webView, navigation)
+    }
+
+    private func failed(_ webView: WKWebView, _ navigation: WKNavigation?) {
+        guard let navigation, let (id, live) = tiles.first(where: { $0.value.web === webView }),
+              live.navigation === navigation, live.source == source(id) else { return }
+        tiles[id]?.document = Document()
+        tiles[id]?.document.interrupted = true
+        tiles[id]?.navigation = nil
+        AppLog.note("pages", "live tile load failed")
     }
 
     /// [mac-tiles] As the tile's picture (`PageSnapshots.draw`): a page that doesn't fit its tile over the zoom is shown
@@ -755,10 +756,11 @@ final class LiveTiles: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     /// The web content process went away (memory): the tile shows its picture until it's read again.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let id = tiles.first(where: { $0.value.web === webView })?.key else { return }
-        AppLog.note("pages", "live tile content process terminated")
-        deferred.insert(id)
+        AppLog.note("pages", "live tile's page process ended")
         drop(id)
-        recoverVisible()
+        if active, onScreen?().contains(id) == true, let pin = pin?(id), hasRoom() {
+            read(pin, fresh: needsFreshRead.contains(id) || fileIsFresh?(pin) != true)
+        }
     }
 
     // MARK: The tile's own script

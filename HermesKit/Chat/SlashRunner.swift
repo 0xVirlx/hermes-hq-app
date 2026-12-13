@@ -161,10 +161,10 @@ extension LiveChatSession: ChatSlashRunning {
             }
         }
         var catalog = latestCommandsCatalog
-        if ModelMutation.isAuthority(client) {
+        if !account.isOpenClaw, ModelMutation.isAuthority(client) {
             // Local controls (especially Stop) must not wait for command discovery.
             if catalog == nil, SlashCatalog.resolve(command, catalog: nil) == nil,
-               name != "steer", name != "s" {
+               name != "steer", name != "s", !AuthorityConvenienceSlash.commands.contains("/" + name) {
                 catalog = try? await loadCommandsCatalog()
             }
             if catalog == nil { catalog = CommandsCatalog() }
@@ -175,18 +175,24 @@ extension LiveChatSession: ChatSlashRunning {
             appendSlashRow(command: shown, output: retiredNotice)
             return
         }
+        if catalog?.sessionAuthority == true {
+            let canonical = SlashCatalog.canonical(command, catalog: catalog)
+            // A catalog alias must obey the same read-only verbs as its canonical command.
+            let route = AuthorityConvenienceSlash.commands.contains("/" + name) ? "/" + name : canonical
+            if AuthorityConvenienceSlash.commands.contains(route),
+               await performAuthorityConvenience(route + (arg.isEmpty ? "" : " " + arg), shown: shown) { return }
+        }
         if BranchMutation.isAuthority(client), name == "undo" || name == "retry" {
             await slashAuthorityRewind(name: name, arg: arg, shown: shown)
             return
         }
         if SlashCatalog.nativeUnsupported.contains(name) {
-            if await performAuthorityConvenience(command, shown: shown) { return }
             appendSlashRow(command: shown, output: "/\(name) isn't available in \(AppIdentity.current.displayName) yet.")
             return
         }
         // A bot's own chat keeps its "Bot Chat" title: renaming it would start the bot over in a new, empty chat (the
         // reason ⋯ offers no Rename there, spec 1x §4.1).
-        if name == "title", !arg.isEmpty, isBotChat {
+        if SlashCatalog.canonical(command, catalog: catalog) == "/title", !arg.isEmpty, isBotChat {
             appendSlashRow(command: shown, output: SlashResults.botChatTitle)
             return
         }
@@ -194,14 +200,13 @@ extension LiveChatSession: ChatSlashRunning {
             appendSlashRow(command: shown, output: refusal)
             return
         }
-        if ModelMutation.isAuthority(client), name == "steer" || name == "s" {
+        if catalog?.sessionAuthority == true, name == "steer" || name == "s" || SlashCatalog.canonical(command, catalog: catalog) == "/steer" {
             await slashAuthoritySteer(arg, shown: shown)
             return
         }
         let spec = SlashCatalog.resolve("/\(name)", catalog: catalog)
         let label = spec != nil ? "/\(name)" : "an unknown command"
         AppLog.trace("chat", "slash \(label) in \(logIds): surface \(spec.map { "\($0.surface)" } ?? "exec"), arg \(arg.isEmpty ? "none" : "\(arg.count) chars")")
-        if await performAuthorityConvenience(command, shown: shown) { return }
         switch spec?.surface {
         case .unavailable(let reason)?:
             appendSlashRow(command: shown, output: SlashCatalog.unavailableMessage(reason, command: SlashCatalog.canonical("/\(name)", catalog: catalog)))
@@ -313,7 +318,14 @@ extension LiveChatSession: ChatSlashRunning {
 
     // MARK: exec (`runExec`)
 
-    private func runExec(name: String, arg: String, command: String, _ out: SlashOutput) async {
+    func runExec(name: String, arg: String, command: String, _ out: SlashOutput) async {
+        // Dedicated commands can reach this fallback after a missing RPC. The gateway's
+        // executor permission still applies, including to the bare /title command.
+        if let catalog = latestCommandsCatalog, catalog.sessionAuthority,
+           SlashCatalog.catalogMeta(command, catalog: catalog)?.slashExec == false {
+            out.finish("/\(name) isn’t available through the command executor on this gateway.")
+            return
+        }
         var execError: (any Error)?
         do {
             let line = String(command.drop(while: { $0 == "/" }))

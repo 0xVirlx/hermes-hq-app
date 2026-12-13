@@ -36,6 +36,16 @@ struct AuthorityConvenienceSlashTests {
         #expect(f.params("prompt.submit").first?["queued"] == true)
     }
 
+    @Test func queueControlsCannotBecomePromptsOnAuthorityGateways() async {
+        let f = fixture()
+        for command in ["/queue", "/q list", "/queue clear", "/q rm 2", "/queue edit 1 new", "/queue move 1 2"] {
+            await f.session.performSlash(command, recordInput: true)
+        }
+        #expect(f.client.calls.isEmpty)
+        #expect(f.session.queuedMessages.isEmpty)
+        #expect(f.session.messages.count == 6)
+    }
+
     @Test func idleQueueSendsImmediatelyAndPreservesSlashText() async {
         let f = fixture()
         f.script.on("prompt.submit") { _, _ in ["status": "streaming"] }
@@ -92,15 +102,44 @@ struct AuthorityConvenienceSlashTests {
         #expect(sent["confirm"] == (method == "reload.mcp" ? true : nil))
         #expect(f.params("slash.exec").isEmpty && f.params("command.dispatch").isEmpty)
         #expect(f.session.messages.contains { $0.plainText.contains("Demo RPC result") })
-        if command.hasPrefix("/reload") { #expect(f.params("commands.catalog").count >= 1) }
+        if command.hasPrefix("/reload") { #expect(f.params("commands.catalog").count == 1) }
     }
 
     @Test(arguments: ["/cron remove demo", "/kanban create demo", "/kanban --board demo create x", "/curator run", "/tools disable demo", "/tools list extra", "/reload env", "/reload mcp extra"])
     func writeFormsNeverReachWire(_ command: String) async {
         let f = fixture()
         await f.session.performSlash(command, recordInput: true)
-        // Discovering the catalog is allowed (it is a read); nothing else may reach the wire.
-        #expect(f.client.calls.allSatisfy { $0.method == "commands.catalog" })
+        #expect(f.client.calls.isEmpty)
+    }
+
+    @Test func coldExecutorDiscoveryUsesTheNewPermissionImmediately() async {
+        let f = fixture()
+        f.script.on("commands.catalog") { _, _ in ["commands": ["/cron": ["slash_exec": true]]] }
+        f.script.on("slash.exec") { _, _ in ["output": "No scheduled tasks"] }
+        await f.session.performSlash("/cron list", recordInput: true)
+        #expect(f.params("commands.catalog").count == 1)
+        #expect(f.params("slash.exec").first?["command"] == "cron list")
+    }
+
+    @Test func dedicatedTitleRouteCannotFallThroughToADeniedExecutor() async {
+        let f = fixture()
+        var catalog = CommandsCatalog(json: ["commands": ["/title": ["slash_exec": false]]])
+        catalog.sessionAuthority = true
+        CommandsCatalogCache.shared.store(catalog, for: f.session.commandsCatalogKey, profile: "default")
+        await f.session.performSlash("/title", recordInput: true)
+        #expect(f.client.calls.isEmpty)
+    }
+
+    @Test func anotherChatsCatalogCannotAuthorizeThisCommand() async {
+        let f = fixture()
+        var previous = CommandsCatalog(json: ["commands": ["/fast": ["slash_exec": true]]])
+        previous.sessionAuthority = true
+        let key = CommandsCatalogCache.Key(account: f.session.account.id, scope: "session:previous")
+        CommandsCatalogCache.shared.store(previous, for: key, profile: f.session.profile)
+        f.script.on("commands.catalog") { _, _ in throw RPCError(code: 403, message: "Denied", data: nil) }
+        await f.session.performSlash("/fast status", recordInput: true)
+        #expect(f.params("commands.catalog").count == 1)
+        #expect(f.params("slash.exec").isEmpty && f.params("command.dispatch").isEmpty)
     }
 
     @Test func deniedCatalogAndMissingRPCDoNotFallBack() async {
@@ -110,6 +149,27 @@ struct AuthorityConvenienceSlashTests {
         f.script.on("tools.show") { _, _ in throw RPCError(code: -32601, message: "unknown_method") }
         await f.session.performSlash("/tools list", recordInput: true)
         #expect(f.params("slash.exec").isEmpty && f.params("command.dispatch").isEmpty)
+    }
+
+    @Test func aliasedWritesAndCompletionsUseTheSameRulesAsTypedCommands() async {
+        let f = fixture()
+        var catalog = CommandsCatalog(json: ["canon": ["/board": "/kanban"],
+            "commands": ["/kanban": ["slash_exec": true], "/cron": ["slash_exec": true]]])
+        catalog.sessionAuthority = true
+        CommandsCatalogCache.shared.store(catalog, for: f.session.commandsCatalogKey, profile: "default")
+        await f.session.performSlash("/board create test", recordInput: true)
+        #expect(f.client.calls.isEmpty)
+        let answer = ComposerDrawerModel.Answer(items: ["list", "remove"].map {
+            ComposerDrawerModel.Item(text: $0, display: nil, meta: "", kind: nil)
+        }, replaceFrom: 6)
+        let options = ComposerDrawerModel.slashSections(text: "/cron ", catalog: catalog, catalogLoading: false,
+            isBotChat: false, remote: answer, recent: [])
+        #expect(options?.flatMap(\.rows).map(\.title) == ["list"])
+        let names = ComposerDrawerModel.Answer(items: ["branch", "resume"].map {
+            ComposerDrawerModel.Item(text: $0, display: nil, meta: "", kind: nil)
+        }, replaceFrom: 1)
+        let rows = ComposerDrawerModel.remoteCommandSections(names, catalog: catalog, isBotChat: false)
+        #expect(Set(rows.flatMap(\.rows).map(\.title)) == ["/branch", "/resume"])
     }
 
     @Test func discoveryIsAuthorityOnly() async throws {
@@ -126,12 +186,14 @@ struct AuthorityConvenienceSlashTests {
 
     @Test func legacyRoutesAreUnchanged() async {
         let f = MenusFixtureChat()
-        f.script.on("slash.exec") { _, _ in ["output": "Legacy queue"] }
+        f.script.on("prompt.submit") { _, _ in ["status": "streaming"] }
         await f.session.performSlash("/queue demo", recordInput: true)
         await f.session.performSlash("/branch", recordInput: true)
         await f.session.performSlash("/resume", recordInput: true)
-        // /queue belongs to the composer now (main), so it never reaches slash.exec on a legacy gateway.
+        #expect(await waitUntil { f.params("prompt.submit").count == 1 })
+        #expect(f.params("prompt.submit").first?["text"] == "demo")
         #expect(f.params("slash.exec").isEmpty)
+        #expect(f.session.queuedMessages.isEmpty)
     }
 
     @Test func toolsAndReloadResultsAreNotUsageOrSteer() {

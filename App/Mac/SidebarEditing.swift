@@ -20,7 +20,11 @@ import UIKit
     /// A row's drag (`MacSidebar`): the place or separator it shows.
     final class DragBox: NSObject {
         let entry: SidebarEntry
-        init(entry: SidebarEntry) { self.entry = entry }
+        let sourceAccountID: String?
+        init(entry: SidebarEntry, sourceAccountID: String?) {
+            self.entry = entry
+            self.sourceAccountID = sourceAccountID
+        }
     }
 
     // MARK: What can change
@@ -33,21 +37,16 @@ import UIKit
     /// offered again, after the rest and marked `fromTools` (the menu lists them under "From Tools"). Bots stays out:
     /// Bots in Sidebar decides where it is.
     private static var accountId: String? { MainTabController.current?.services.account?.id }
-    private static var currentTabs: [TabChoice] {
-        get {
-            TabOrder.displayed(TabOrder.tabs(for: accountId), openClaw: MainTabController.current?.pages?.account?.isOpenClaw == true)
-        }
-        set { TabOrder.setTabs(newValue, for: accountId) }
-    }
+    private static var isOpenClaw: Bool { MainTabController.current?.services.account?.isOpenClaw == true }
+    private static var currentTabs: [TabChoice] { TabOrder.displayed(TabOrder.tabs(for: accountId), openClaw: isOpenClaw) }
 
     private static var currentLayout: [SidebarEntry] {
-        get { SidebarLayout.entries(for: accountId) }
+        get { SidebarLayout.entries(for: accountId, openClaw: isOpenClaw) }
         set { SidebarLayout.setEntries(newValue, for: accountId) }
     }
 
     static func addable() -> [Place] {
         let shown = currentTabs
-        let isOpenClaw = MainTabController.current?.pages?.account?.isOpenClaw == true
         let mains = TabOrder.displayed(TabOrder.defaultTabs, openClaw: isOpenClaw).filter {
             !shown.contains($0) && !($0 == .main(.bots) && isTool($0))
         }
@@ -84,16 +83,11 @@ import UIKit
     static func choice(forMoreRow id: String) -> TabChoice? {
         let shown = currentTabs
         if id == "jobs" { return shown.contains(.main(.jobs)) ? nil : .main(.jobs) }
-        if let pages = MainTabController.current?.pages, id == pages.workspaceRowID, !shown.contains(.main(.workspace)) {
+        if !isOpenClaw, let pages = MainTabController.current?.pages, id == pages.workspaceRowID, !shown.contains(.main(.workspace)) {
             return .main(.workspace)
         }
         guard addable().contains(where: { $0.choice == .page(id) }) else { return nil }
         return .page(id)
-    }
-
-    /// [sidebar-separators] On a Mac the old divider becomes a separator the first time the sidebar is read.
-    static func migrateIfNeeded(for accountId: String?) {
-        SidebarLayout.migrateIfNeeded(for: accountId, in: .standard, botsHaveRow: !MacSidebar.botsInSidebar)
     }
 
     static func add(_ choice: TabChoice) {
@@ -178,12 +172,12 @@ import UIKit
         return UIMenu(options: .displayInline, children: [up, down])
     }
 
+    /// Both the footer + and the context menu offer the same destinations and a separator.
+    static func addMenuItems() -> [UIMenuElement] { addGroups(addable()) }
+
     /// The sidebar's own menu (a Control-click between rows): Add to Sidebar ▸, Sidebar Settings….
     static func spaceMenu() -> UIMenu {
-        let places = addable()
-        // [sidebar-separators] Never empty now: a separator can always be added (Owner 2026-11-17, Mac calls Q11, had a
-        // dimmed item for nothing left to add).
-        let add = UIMenu(title: "Add to Sidebar", image: UIImage(systemName: "plus"), children: addGroups(places))
+        let add = UIMenu(title: "Add to Sidebar", image: UIImage(systemName: "plus"), children: addMenuItems())
         let settings = UIAction(title: "Sidebar Settings…", image: UIImage(systemName: "gearshape")) { _ in openSettings() }
         var view: [UIMenuElement] = []
         // Settings › Appearance › Sidebar controls placement. The menu can filter an existing list.

@@ -1,5 +1,8 @@
 import Foundation
 import Testing
+#if targetEnvironment(macCatalyst)
+import UIKit
+#endif
 @testable import HermesHQNative
 
 /// [sidebar-separators] The Mac's sidebar as one list: separators stored beside `TabOrder`, moved and removed as any
@@ -26,51 +29,6 @@ import Testing
         #expect(defaults.stringArray(forKey: SidebarLayout.key) == ["sessions", "page.tasks"])
         // The places alone, for the iPhone's and iPad's bar (and an older build): no separator among them.
         #expect(TabOrder.tabs(in: defaults) == [.main(.sessions), .main(.jobs), .page("tasks"), .page("files")])
-    }
-
-    @Test func bothWidthsPreserveUserOrderAndEverySeparator() {
-        let bots = SidebarEntry.place(.main(.bots))
-        let tiles = SidebarEntry.place(.page("pinned"))
-        // Deliberately not the slim rail's former hard-coded Chats, Bots order. Include separators at both ends.
-        let saved: [SidebarEntry] = [.separator(0), tiles, bots, .separator(1), sessions, tasks, .separator(2)]
-        let available: [TabChoice] = [.main(.sessions), .main(.bots), .page("tasks"), .page("pinned")]
-        // There is no width argument: expanded rows and slim tiles consume this exact model.
-        let rendered = SidebarLayout.visibleEntries(saved, available: available)
-        #expect(rendered == saved)
-        #expect(rendered.compactMap(\.place) == [.page("pinned"), .main(.bots), .main(.sessions), .page("tasks")])
-        #expect(rendered.filter(\.isSeparator).count == 3)
-        #expect(!rendered.contains(.place(.page("capabilities"))))
-        // Capabilities is still a valid user-chosen page, never an implicit rail-only destination.
-        let withCapabilities = saved + [.place(.page("capabilities"))]
-        #expect(SidebarLayout.visibleEntries(withCapabilities, available: available + [.page("capabilities")]) == withCapabilities)
-    }
-
-    @Test func removingEverySeparatorDoesNotRestoreTheMessagingHairline() {
-        let saved: [SidebarEntry] = [.place(.main(.bots)), sessions, tasks]
-        let available = saved.compactMap(\.place)
-        #expect(SidebarLayout.visibleEntries(saved, available: available) == saved)
-        #expect(!SidebarLayout.visibleEntries(saved, available: available).contains(where: { $0.isSeparator }))
-    }
-
-    @Test func unavailablePlacesAndToolsDoNotBecomeExtraRailDestinations() {
-        let saved: [SidebarEntry] = [files, sessions, .separator(0), tasks]
-        // Files is unavailable on this gateway; Tools are supplied to the same group renderer in both widths.
-        let rendered = SidebarLayout.visibleEntries(saved, available: [.page("tasks"), .main(.sessions)])
-        #expect(rendered == [sessions, .separator(0), tasks])
-        #expect(SidebarLayout.visibleEntries([sessions], available: [.main(.sessions), .page("tasks")]) == [sessions, tasks])
-    }
-
-    @Test func migratedDividerIsTheSameEditableEntryInBothWidths() {
-        let defaults = defaults()
-        TabOrder.set([.main(.bots), .main(.sessions), .page("tasks")], in: defaults)
-        SidebarLayout.migrateIfNeeded(in: defaults, botsHaveRow: true)
-        let entries = SidebarLayout.entries(in: defaults)
-        #expect(SidebarLayout.visibleEntries(entries, available: TabOrder.tabs(in: defaults)) ==
-                [.place(.main(.bots)), sessions, .separator(0), tasks])
-        SidebarLayout.set(SidebarLayout.removing(.separator(0), from: entries), in: defaults)
-        SidebarLayout.migrateIfNeeded(in: defaults, botsHaveRow: true)
-        #expect(!SidebarLayout.visibleEntries(SidebarLayout.entries(in: defaults),
-                                              available: TabOrder.tabs(in: defaults)).contains(where: { $0.isSeparator }))
     }
 
     @Test func aSeparatorCanLeadTheList() {
@@ -186,6 +144,60 @@ import Testing
         #expect(SidebarLayout.entries(for: "demo-b", in: defaults) == TabOrder.defaultTabs.map(SidebarEntry.place))
         #expect(defaults.string(forKey: "demo.unrelated") == "untouched")
     }
+
+    @Test func aGlobalMigrationDoesNotSuppressAnotherGatewaysDivider() {
+        let defaults = defaults()
+        SidebarLayout.migrateIfNeeded(in: defaults, botsHaveRow: true)
+        TabOrder.set([.main(.sessions), .page("files"), .main(.jobs)], for: "demo-a", in: defaults)
+        SidebarLayout.migrateIfNeeded(for: "demo-a", in: defaults, botsHaveRow: true)
+        #expect(SidebarLayout.entries(for: "demo-a", in: defaults) == [sessions, jobs, .separator(0), files])
+        #expect(SidebarLayout.anchors(in: defaults) == [])
+    }
+
+    @Test func openClawUsesTheChatSlotAndKeepsLinesAndPinsWhenEditing() {
+        let defaults = defaults()
+        let legacy: [SidebarEntry] = [files, .place(.main(.workspace)), .separator(0), .place(.main(.bots)), tasks]
+        SidebarLayout.set(legacy, for: "demo-a", in: defaults)
+        let displayed = SidebarLayout.entries(for: "demo-a", openClaw: true, in: defaults)
+        #expect(displayed == [files, .separator(0), sessions, tasks])
+        #expect(SidebarLayout.entries(for: "demo-a", in: defaults) == legacy)
+        #expect(!TabOrder.canHide(.main(.sessions), from: displayed.compactMap(\.place)))
+        let moved = SidebarLayout.moving(sessions, before: files, in: displayed, shown: all)
+        SidebarLayout.set(moved, for: "demo-a", in: defaults)
+        #expect(SidebarLayout.entries(for: "demo-a", openClaw: true, in: defaults) == [sessions, files, .separator(0), tasks])
+        #expect(TabOrder.tabs(for: "demo-a", in: defaults) == [.main(.sessions), .page("files"), .page("tasks")])
+        #expect(TabOrder.tabs(for: "demo-b", in: defaults) == TabOrder.defaultTabs)
+    }
+
+    @Test func shortcutsFollowTheMixedOrderSkippingLinesAndUnavailablePages() {
+        let defaults = defaults()
+        let layout: [SidebarEntry] = [tasks, .separator(0), jobs, files, .separator(1), sessions]
+        SidebarLayout.set(layout, in: defaults)
+        let order = TabOrder.tabs(in: defaults)
+        let built = [HQTab.sessions.rawValue, HQTab.jobs.rawValue, HQTab.more.rawValue, TabChoice.page("tasks").tag]
+        let tags = TabOrder.arranged(built, tabs: order) { $0 }
+        let targets = (0..<9).compactMap { TabShortcut.place(forShortcut: $0, keys: 9, tags: tags, numbersMore: false) }
+        #expect(targets.map { tags[$0] } == [TabChoice.page("tasks").tag, HQTab.jobs.rawValue, HQTab.sessions.rawValue])
+        #expect(SidebarLayout.entries(in: defaults) == layout)
+        let openClaw = SidebarLayout.displayed(TabOrder.defaultTabs.map(SidebarEntry.place), openClaw: true)
+        #expect(openClaw == [sessions, jobs])
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @MainActor @Test func footerAndContextMenuBothOfferASeparator() {
+        func actions(_ elements: [UIMenuElement]) -> [String] {
+            elements.flatMap { element -> [String] in
+                if let menu = element as? UIMenu { return actions(menu.children) }
+                return [element.title]
+            }
+        }
+        let footer = actions(SidebarEditing.addMenuItems())
+        #expect(footer.filter { $0 == SidebarLayout.separatorTitle }.count == 1)
+        let context = actions(SidebarEditing.spaceMenu().children)
+        #expect(footer.allSatisfy(context.contains))
+        #expect(actions(SidebarEditing.separatorMenu(.separator(0)).children).contains("Remove Separator"))
+    }
+    #endif
 
     @Test func noSeparatorWhereThereWasNoDivider() {
         let onlyMains = defaults()

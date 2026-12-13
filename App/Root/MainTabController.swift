@@ -39,7 +39,8 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
         // [taborder] Every set goes in the owner's order for this gateway (Settings › Tabs), whoever builds the list.
         builtTabs = viewControllers ?? []
         #if targetEnvironment(macCatalyst)
-        SidebarEditing.migrateIfNeeded(for: services.account?.id)   // also before this controller has a window
+        SidebarLayout.migrateIfNeeded(for: services.account?.id, in: .standard,
+                                      botsHaveRow: services.account?.isOpenClaw == true || !MacSidebar.botsInSidebar)
         #endif
         let order = TabOrder.displayed(TabOrder.tabs(for: services.account?.id), openClaw: services.account?.isOpenClaw == true)
         let shown = TabOrder.arranged(builtTabs, tabs: order) { $0.tabBarItem.tag }

@@ -65,6 +65,34 @@ struct LiveTilesLifecycleTests {
         #expect(fixture.webs.count == 1)
     }
 
+    @Test(arguments: [true, false])
+    func unfinishedTileResumesWhenReturningToTab(visibleOnAppearance: Bool) async throws {
+        let fixture = Fixture()
+        let original = try await fixture.loadedFile()
+        fixture.live.watch(false)
+        original.finish(in: fixture.live)
+        #expect(original.alpha == 0)
+        #expect(!fixture.live.catchUp(olderThan: 600))
+        fixture.visible = visibleOnAppearance
+        let recovered = fixture.live.catchUp(olderThan: 600, appearing: true)
+        #expect(recovered == visibleOnAppearance)
+        fixture.visible = true
+        _ = fixture.live.view(for: fixture.pin, traits: HTMLPageSheet.pageTraits(dark: false))
+        if LiveTiles.warmLimit == 0 {
+            await fixture.waitForRead()
+            fixture.finishRead()
+            await fixture.settle()
+            #expect(fixture.webs.count == 2)
+        } else {
+            #expect(fixture.reads == 1)
+        }
+        let web = try #require(fixture.webs.last)
+        await web.waitForLoad(web === original ? 2 : 1)
+        web.finish(in: fixture.live)
+        #expect(web.alpha == 1)
+        #expect(!fixture.live.catchUp(olderThan: 600))
+    }
+
     @Test func freshButUnfinishedNavigationIsRetriedOnCatchUp() async throws {
         let fixture = Fixture()
         let web = try await fixture.loadedFile()
@@ -72,12 +100,10 @@ struct LiveTilesLifecycleTests {
         #expect(web.loads == 1)
         let recovered = fixture.live.catchUp(olderThan: 600)
         #expect(recovered, "file age is not proof that its WebKit load completed")
-        await fixture.waitForLoads(web, 2)
-        #expect(web.loads == 2)
+        await web.waitForLoad(2)
         #expect(fixture.reads == 1, "reuse the local file instead of another network read")
-        fixture.finish(web)
+        web.finish(in: fixture.live)
         _ = fixture.live.catchUp(olderThan: 600)
-        await fixture.settle()
         #expect(web.loads == 2, "a successfully loaded tile is not reloaded on every catch-up")
         #expect(web.alpha == 1)
     }
@@ -85,20 +111,18 @@ struct LiveTilesLifecycleTests {
     @Test func failuresStayRecoverableAndDroppedCallbacksAreIgnored() async throws {
         let fixture = Fixture()
         let web = try await fixture.loadedFile()
-        fixture.finish(web)
-        fixture.live.webView(web, didFailProvisionalNavigation: nil, withError: URLError(.networkConnectionLost))
+        web.finish(in: fixture.live)
+        fixture.live.webView(web, didFailProvisionalNavigation: web.navigation, withError: URLError(.networkConnectionLost))
         fixture.live.recoverVisible()
-        await fixture.waitForLoads(web, 2)
-        #expect(web.loads == 2)
-        fixture.finish(web)
-        fixture.live.webView(web, didFail: nil, withError: URLError(.cannotLoadFromNetwork))
+        await web.waitForLoad(2)
+        web.finish(in: fixture.live)
+        fixture.live.webView(web, didFail: web.navigation, withError: URLError(.cannotLoadFromNetwork))
         fixture.live.recoverVisible()
-        await fixture.waitForLoads(web, 3)
-        #expect(web.loads == 3)
+        await web.waitForLoad(3)
         fixture.active = false
         fixture.live.dropAll()
         web.alpha = 0
-        fixture.live.webView(web, didFinish: nil)
+        web.finish(in: fixture.live)
         #expect(web.alpha == 0, "an obsolete navigation cannot reveal a dropped web view")
     }
 
@@ -137,7 +161,7 @@ struct LiveTilesLifecycleTests {
     @Test func backgroundReloadAndThemeChangeWaitForReturn() async throws {
         let fixture = Fixture()
         let web = try await fixture.loadedFile()
-        fixture.finish(web)
+        web.finish(in: fixture.live)
         fixture.active = false
         fixture.live.reload(fixture.pin.id)
         fixture.live.updateTheme(HTMLPageSheet.pageTraits(dark: true))
@@ -148,8 +172,7 @@ struct LiveTilesLifecycleTests {
         fixture.live.recoverVisible()
         await fixture.waitForRead()
         fixture.finishRead()
-        await fixture.waitForLoads(web, 2)
-        #expect(web.loads == 2)
+        await web.waitForLoad(2)
     }
 
     @Test func backgroundDropCannotRestartThroughCellCallback() async throws {
@@ -163,6 +186,33 @@ struct LiveTilesLifecycleTests {
         #expect(fixture.webs.count == 1)
     }
 
+    @Test func previousNavigationCannotFinishOrFailItsReplacement() async throws {
+        let fixture = Fixture()
+        let web = try await fixture.loadedFile()
+        let obsolete = try #require(web.navigation)
+        #expect(fixture.live.recoverVisible())
+        await web.waitForLoad(2)
+        fixture.live.webView(web, didCommit: obsolete)
+        fixture.live.webView(web, didFinish: obsolete)
+        #expect(web.alpha == 0)
+        web.finish(in: fixture.live)
+        fixture.live.webView(web, didFail: obsolete, withError: URLError(.cancelled))
+        #expect(!fixture.live.recoverVisible())
+        #expect(web.alpha == 1)
+    }
+
+    @Test func returnAfterGatewayChangeCannotReloadThePreviousFile() async throws {
+        let fixture = Fixture()
+        let web = try await fixture.loadedFile()
+        fixture.live.context = { _ in MediaContext(accountId: "other", profile: "otto") }
+        #expect(!fixture.live.recoverVisible())
+        web.finish(in: fixture.live)
+        #expect(!fixture.live.isRunning(fixture.pin.id))
+        #expect(web.loads == 1)
+        #expect(web.alpha == 0)
+        #expect(fixture.reads == 1)
+    }
+
     @Test func unfinishedRealWebViewLoadsOnReturn() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "tile-lifecycle-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -170,10 +220,10 @@ struct LiveTilesLifecycleTests {
         let file = folder.appending(path: "tile.html")
         try Data("<!doctype html><meta charset=utf-8><title>Demo tile</title><body>Demo ready</body>".utf8).write(to: file)
         let fixture = Fixture()
-        var web: WKWebView?
+        var web: PausedWeb?
         let live = LiveTiles(host: fixture.host, canRun: { fixture.active }, loadFile: { _, _, _ in file },
                              makeWeb: { config in
-                                 let made = WKWebView(frame: CGRect(x: 0, y: 0, width: 180, height: 180), configuration: config)
+                                 let made = PausedWeb(frame: CGRect(x: 0, y: 0, width: 180, height: 180), configuration: config)
                                  web = made
                                  return made
                              }, pageHead: { _, _ in TileNames.head("<meta name=\"hq-tile-refresh\" content=\"30\">") })
@@ -182,9 +232,9 @@ struct LiveTilesLifecycleTests {
         live.onScreen = fixture.live.onScreen
         live.watch(true)
         _ = live.view(for: fixture.pin, traits: HTMLPageSheet.pageTraits(dark: false))
-        for _ in 0..<100 where web == nil { await Task.yield() }
+        for _ in 0..<200 where web?.paused != true { try await Task.sleep(for: .milliseconds(5)) }
         let realWeb = try #require(web)
-        realWeb.stopLoading()   // deterministically leave the first load without didFinish
+        #expect(realWeb.paused)
         fixture.active = false
         #expect(!live.recoverVisible())
         fixture.active = true
@@ -230,30 +280,44 @@ struct LiveTilesLifecycleTests {
             guard pending.indices.contains(index) else { Issue.record("no pending demo read"); return }
             pending.remove(at: index).resume(returning: URL(fileURLWithPath: "/demo/tile.html"))
         }
-        /// A fake web view hands out no navigation object, so commit and finish arrive for the nil navigation.
-        func finish(_ web: WKWebView) {
-            live.webView(web, didCommit: nil)
-            live.webView(web, didFinish: nil)
-        }
         func settle() async { for _ in 0..<30 { await Task.yield() } }
-        /// A page's bytes are prepared off the main actor before the load starts, so wait for it to be issued.
-        func waitForLoads(_ web: FakeWeb, _ count: Int) async {
-            for _ in 0..<500 where web.loads < count { try? await Task.sleep(for: .milliseconds(10)) }
-        }
         func loadedFile() async throws -> FakeWeb {
             start()
             await waitForRead()
             finishRead()
             await settle()
-            return try #require(webs.first)
+            let web = try #require(webs.first)
+            await web.waitForLoad(1)
+            return web
+        }
+    }
+
+    /// Leave the first navigation unfinished. The second uses WebKit’s actual file loader.
+    private final class PausedWeb: WKWebView {
+        var paused = false
+        override func loadFileURL(_ url: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+            if !paused { paused = true; return nil }
+            return super.loadFileURL(url, allowingReadAccessTo: readAccessURL)
         }
     }
 
     private final class FakeWeb: WKWebView {
         var loads = 0
+        var navigation: WKNavigation?
+        func finish(in live: LiveTiles) {
+            live.webView(self, didCommit: navigation)
+            live.webView(self, didFinish: navigation)
+        }
+        func waitForLoad(_ count: Int) async {
+            for _ in 0..<200 where loads < count { try? await Task.sleep(for: .milliseconds(5)) }
+            #expect(loads == count)
+        }
         override func loadFileURL(_ URL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
             loads += 1
-            return nil
+            // Only WebKit can initialize a valid navigation. Deliver its callbacks manually.
+            navigationDelegate = nil
+            navigation = super.loadHTMLString("<body>Demo</body>", baseURL: nil)
+            return navigation
         }
         override func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? { nil }
     }

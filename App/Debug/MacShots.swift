@@ -2122,9 +2122,13 @@ enum MacShots {
         let keep = UserDefaults.standard.bool(forKey: "HQDebugSidebarKeep")
         let launchCheck = UserDefaults.standard.bool(forKey: "HQDebugSidebarLaunch")
         let stored = launchCheck ? nil : UserDefaults.standard.object(forKey: orderKey)
+        let separatorKey = accountId.map(SidebarLayout.key(for:)) ?? SidebarLayout.key
+        let storedSeparators = launchCheck ? nil : UserDefaults.standard.object(forKey: separatorKey)
         defer {
-            if keep {
-            } else if let stored { UserDefaults.standard.set(stored, forKey: orderKey) } else { UserDefaults.standard.removeObject(forKey: orderKey) }
+            if !keep {
+                UserDefaults.standard.set(stored, forKey: orderKey)
+                UserDefaults.standard.set(storedSeparators, forKey: separatorKey)
+            }
         }
         log += "stored before: \(UserDefaults.standard.object(forKey: orderKey).map { "\($0)" } ?? "nothing (default)")\n"
         if let keys = UserDefaults.standard.string(forKey: "HQDebugSidebarTabs") {

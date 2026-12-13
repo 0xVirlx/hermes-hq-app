@@ -35,6 +35,7 @@ struct AuthoritySlashTests {
 
     @Test func menuKeepsDedicatedAndDynamicRoutes() {
         let c = catalog()
+        #expect(CommandRevision(c) != CommandRevision(catalog(authority: false)))
         let names = SlashCatalog.sections(c).flatMap(\.rows).map(\.command)
         for name in ["/agents", "/config", "/history", "/rollback", "/backup", "/palette", "/logs", "/mouse", "/density", "/details", "/timestamps"] {
             #expect(!names.contains(name))
@@ -139,17 +140,62 @@ struct AuthoritySlashTests {
         #expect(sent.first == sent.last)
     }
 
+    @Test func newTitleSupersedesAnyUncertainRename() async {
+        let f = fixture()
+        f.script.on("session.resume") { _, attempt in ["session_id": "title-demo", "revision": .number(Double(attempt))] }
+        f.script.on("session.mutate") { _, attempt in
+            if attempt == 1 { throw RPCError.connectionLost("session.mutate") }
+            return ["status": "committed"]
+        }
+        for text in ["First", "Second", "First"] {
+            await f.session.performSlash("/title " + text, recordInput: true)
+        }
+        let calls = f.params("session.mutate")
+        #expect(calls.count == 3)
+        #expect(calls.first?["request_id"] != calls.last?["request_id"])
+        #expect(calls.last?["expected_revision"] == 3)
+    }
+
+    @Test func lostSteeringReceiptKeepsCorrectionInsideTheOriginalTurn() async throws {
+        let f = fixture()
+        f.session.turn.busy = true
+        f.session.activeExecutionGeneration = 3
+        f.script.on("session.steer") { _, _ in throw RPCError.connectionLost("session.steer") }
+        await f.session.performSlash("/s update", recordInput: true)
+        let correction = try #require(f.session.messages.first(where: { $0.role == .user }))
+        #expect(f.session.turn.correctionIds.contains(correction.id))
+        #expect(!correction.isPending)
+        #expect(correction.error == LiveChatSession.unconfirmedMark)
+        #expect(f.params("session.steer").count == 1 && f.params("prompt.submit").isEmpty)
+    }
+
+    @Test func steeringNeverRebindsToAnotherRunningReply() async {
+        let f = fixture()
+        f.session.turn.busy = true
+        await f.session.performSlash("/s first", recordInput: true)
+        #expect(f.client.calls("session.steer").isEmpty)
+        f.session.activeExecutionGeneration = 7
+        f.script.on("session.steer") { _, _ in throw RPCError(code: 4001, message: "stale_generation", data: nil) }
+        await f.session.performSlash("/steer second", recordInput: true)
+        #expect(f.params("session.steer").map { $0["execution_generation"] } == [7])
+        #expect(f.client.calls("session.resume").isEmpty)
+        #expect(f.client.calls("prompt.submit").isEmpty)
+        #expect(f.session.turn.correctionIds.isEmpty)
+        #expect(f.session.messages.last?.plainText.contains("/steer second") == true)
+    }
+
     @Test func steerRunningAliasesAndIdlePrompt() async throws {
         let f = fixture()
         f.session.turn.busy = true
+        f.session.activeExecutionGeneration = 7
         f.script.on("session.steer") { _, _ in ["status": "queued"] }
         for command in ["/steer Keep it brief", "/s Add examples"] { await f.session.performSlash(command, recordInput: true) }
         let calls = f.params("session.steer")
         #expect(calls.count == 2)
-        #expect(calls.first == ["session_id": .string(f.rid1), "profile": "default", "text": "Keep it brief"])
+        #expect(calls.first == ["session_id": .string(f.rid1), "profile": "default", "text": "Keep it brief", "execution_generation": 7])
         // FakeGatewayClient records pre-wire calls. Exercise the same boundary used by GatewayConnection.
         let wire = AuthorityWire.adapt("session.steer", .object(try #require(calls.last)), authority: true, generation: 9)
-        #expect(wire.params == ["session_id": .string(f.rid1), "profile": "default", "text": "Add examples", "execution_generation": 9])
+        #expect(wire.params == ["session_id": .string(f.rid1), "profile": "default", "text": "Add examples", "execution_generation": 7])
         #expect(f.client.calls("session.redirect").isEmpty && f.client.calls("slash.exec").isEmpty)
         #expect(f.session.queuedMessages.isEmpty)
         await f.session.performSlash("/steer   ", recordInput: true)

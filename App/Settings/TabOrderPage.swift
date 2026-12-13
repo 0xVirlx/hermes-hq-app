@@ -4,6 +4,7 @@
 // Kanban Tab picker: whether Kanban or Artifacts has the tab they share (owner 2026-11-03: one home per page; it was
 // also a Settings › Bots & Tools row).
 
+import Combine
 import SwiftUI
 
 struct TabOrderPage: View {
@@ -42,10 +43,12 @@ struct TabOrderPage: View {
 
     private var isOpenClaw: Bool { currentAccount?.isOpenClaw == true }
     private var visibleShown: [TabChoice] { TabOrder.displayed(shown, openClaw: isOpenClaw) }
+    private var visibleLayout: [SidebarEntry] { SidebarLayout.displayed(layout, openClaw: isOpenClaw) }
 
     var body: some View {
         let pages = Self.pageChoices()
         let current = visibleShown
+        let editingAccountID = currentAccount?.id
         let movable = TabOrder.displayed(TabOrder.defaultTabs, openClaw: isOpenClaw)
         let more = (movable + pages.map { TabChoice.page($0.id) }).filter { !current.contains($0) }
         let full = current.count >= TabOrder.limit
@@ -54,7 +57,7 @@ struct TabOrderPage: View {
                 Section {
                     if DeviceWord.isMac {
                         // [sidebar-separators] The sidebar's own list, separators and all, moved as it is there.
-                        let visible = layout.filter { !isOpenClaw || $0 != .place(.main(.workspace)) }
+                        let visible = visibleLayout
                         ForEach(visible, id: \.self) { entry in
                             if let tab = entry.place {
                                 row(tab, pages: pages, isOn: true, enabled: TabOrder.canHide(tab, from: visibleShown))
@@ -63,15 +66,17 @@ struct TabOrderPage: View {
                             }
                         }
                         .onMove { from, to in
+                            guard currentAccount?.id == editingAccountID, visibleLayout == visible else { return }
                             var next = visible
                             next.move(fromOffsets: from, toOffset: to)
-                            saveLayout(next + layout.filter { !visible.contains($0) })
+                            saveLayout(next)
                         }
                     } else {
-                        ForEach(current, id: \.self) { tab in
-                            row(tab, pages: pages, isOn: true, enabled: TabOrder.canHide(tab, from: current))
+                        ForEach(visibleShown, id: \.self) { tab in
+                            row(tab, pages: pages, isOn: true, enabled: TabOrder.canHide(tab, from: visibleShown))
                         }
                         .onMove { from, to in
+                            guard currentAccount?.id == editingAccountID, visibleShown == current else { return }
                             var next = current
                             next.move(fromOffsets: from, toOffset: to)
                             save(next)
@@ -110,15 +115,20 @@ struct TabOrderPage: View {
                 if current != movable || (DeviceWord.isMac && layout.contains(where: \.isSeparator)) {
                     Section {
                         Button("Use Default Tabs") {
-                            if DeviceWord.isMac { saveLayout(TabOrder.defaultTabs.map(SidebarEntry.place)) } else { save(TabOrder.defaultTabs) }
+                            if DeviceWord.isMac {
+                                saveLayout(TabOrder.defaultTabs.map(SidebarEntry.place))
+                            } else {
+                                save(TabOrder.defaultTabs)
+                            }
                         }
-                            .accessibilityIdentifier("tab-order.default")
+                        .accessibilityIdentifier("tab-order.default")
                     }
                 }
             }.hqMacSettingsRowInsets() }
             .settingsList()
             .environment(\.editMode, .constant(.active))
-            .onReceive(NotificationCenter.default.publisher(for: .hqGatewayDidSwitch)) { note in
+            .onReceive(NotificationCenter.default.publisher(for: .hqGatewayDidSwitch)
+                .merge(with: NotificationCenter.default.publisher(for: .hqGatewayDidFocus))) { note in
                 let next = (note.object as? GatewayAccount) ?? MainTabController.current?.services.account
                 currentAccount = next
                 shown = TabOrder.tabs(for: next?.id)
@@ -378,9 +388,8 @@ struct TabOrderPage: View {
             // [macpass-settings2] The list read as pages missing from the sidebar, though most are already there under
             // Tools: it says so, and that turning one on moves it up.
             // [sidebar-separators] And a separator, as many as you like, to group the places.
-            return "These pages already show in the sidebar under Tools, or open from Settings. Turn one on to move it up "
-                + "to the places above. You can also \(DeviceWord.hold) a row under Tools and choose Move to Sidebar. "
-                + "Add as many separators as you like with +; each draws a line between the places, so drag it where it should be."
+            return "Turn on a page to move it up from Tools or Settings. You can also \(DeviceWord.hold) a row under Tools "
+                + "and choose Move to Sidebar. Click + to add a separator, then drag it between places."
         }
         return full ? "The bar holds \(TabOrder.barLimit) tabs before More. Choose a page, then choose which tab it replaces."
                     : "Turn a page on to give it a tab of its own."
@@ -420,7 +429,7 @@ struct TabOrderPage: View {
 
     private func turn(_ tab: TabChoice, on: Bool) {
         if DeviceWord.isMac {
-            saveLayout(on ? SidebarLayout.adding(tab, to: layout) : SidebarLayout.removing(.place(tab), from: layout))
+            saveLayout(on ? SidebarLayout.adding(tab, to: visibleLayout) : SidebarLayout.removing(.place(tab), from: visibleLayout))
         } else {
             save(on ? visibleShown + [tab] : visibleShown.filter { $0 != tab })
         }
@@ -437,8 +446,8 @@ struct TabOrderPage: View {
             }
             Spacer()
             Button {
-                if let entry { saveLayout(SidebarLayout.removing(entry, from: layout)) }
-                else { saveLayout(SidebarLayout.addingSeparator(to: layout)) }
+                if let entry { saveLayout(SidebarLayout.removing(entry, from: visibleLayout)) }
+                else { saveLayout(SidebarLayout.addingSeparator(to: visibleLayout)) }
             } label: {
                 Image(systemName: entry == nil ? "plus.circle.fill" : "minus.circle.fill")
                     .font(.title2)

@@ -15,31 +15,39 @@ extension LiveChatSession {
             appendSlashRow(command: shown, output: "No reply was running. Sent your words as the next message.")
             return
         }
+        guard let session = runtimeSessionId, let generation = activeExecutionGeneration, generation > 0,
+              !turn.interrupted, !turn.stopTerminalPending, !turn.submitHeld, !chatGone,
+              !serverQueueHeld, prompts.isEmpty else {
+            appendSlashRow(command: shown, output: "Couldn’t identify the running reply. Your update wasn’t sent.\n\n/steer \(text)")
+            return
+        }
         let steer = beginSteer(shown: text)
+        // Pin the generation before the first suspension. A stale runtime must never
+        // be rebound and retried against a different reply by sessionCall.
+        var params: [String: JSONValue] = [
+            "session_id": .string(session), "execution_generation": .number(Double(generation)), "text": .string(text),
+        ]
+        if let profileParam { params["profile"] = .string(profileParam) }
+        let outcome: ReplySteerOutcome
         do {
-            // AuthorityWire.turnControls adds this session's execution_generation at the wire boundary.
-            let result = try await sessionCall("session.steer", timeout: .seconds(20), runtime: .required) { _ in
-                ["text": .string(text)]
+            let result = try await client.call("session.steer", .object(params), timeout: .seconds(20))
+            switch result["status"]?.string {
+            case "queued", "redirected": outcome = .redirected
+            default: outcome = result["delivered"]?.bool == false ? .failed : .unconfirmed
             }
-            if result["status"]?.string == "queued" {
-                updateMessage(steer.localId) { $0.isPending = false }
-                changes.markState()
-                scheduleFlush()
-                appendSlashRow(command: shown, output: "Steered next tool call.")
-                return
-            }
-            turn.correctionIds.remove(steer.localId)
-            removeMessage(steer.localId)
-            unsealSteer(steer)
-            menus.hooks.prefill?(text)
-            appendSlashRow(command: shown, output: "The reply no longer accepts steering. Your words are back in the composer.")
+        } catch let error as RPCError where error.code == 4001 || error.isNotConnected {
+            outcome = .failed
         } catch {
-            // Unknown delivery must not automatically become another prompt.
-            turn.correctionIds.remove(steer.localId)
-            updateMessage(steer.localId) { $0.isPending = false }
-            changes.markState()
-            scheduleFlush()
-            appendSlashRow(command: shown, output: "Couldn’t confirm steering: \(MenusError.text(error))")
+            outcome = .unconfirmed
+        }
+        // Use the same correction boundaries and Check action as typed steering.
+        switch applySteerOutcome(outcome, to: steer) {
+        case .redirected:
+            appendSlashRow(command: shown, output: "Steered next tool call.")
+        case .failed:
+            appendSlashRow(command: shown, output: "This reply didn’t accept the update. Your update wasn’t sent.\n\n/steer \(text)")
+        case .unconfirmed, .nextTurn:
+            appendSlashRow(command: shown, output: "Couldn’t confirm steering. Check the message before trying again.")
         }
     }
 }

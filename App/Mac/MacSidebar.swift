@@ -442,8 +442,7 @@ final class MacSidebar: UIView {
     /// The rows' and the toggle's gap from the strip's edges.
     static var contentInset: CGFloat { inset }
     private let toggle = UIButton(type: .system).hqPad()
-    /// [mac-sidebar] The foot's +: New Bot, New Group Chat and New Section… ([sidebar-separators] Add to Sidebar ▸ is
-    /// the sidebar's right click only).
+    /// The + button at the foot opens the list of destinations to add.
     private let addButton = UIButton(type: .system).hqPad()
     private var addTrailing: NSLayoutConstraint!
     private var addSize: [NSLayoutConstraint] = []
@@ -590,15 +589,15 @@ final class MacSidebar: UIView {
         addButton.isPointerInteractionEnabled = true
         footOutline(addButton)
         addButton.accessibilityIdentifier = "mac-sidebar.add"
-        addButton.accessibilityLabel = "New Bot"
-        addButton.toolTip = "New Bot"
+        addButton.accessibilityLabel = "New Bot or Add to Sidebar"
+        addButton.toolTip = "New Bot or Add to Sidebar"
         addButton.showsMenuAsPrimaryAction = true
         addButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
             var groups: [UIMenuElement] = []
             if let compose = self?.tabs?.botsViewController.organizer?.composeMenu(), !compose.isEmpty {
                 groups.append(UIMenu(options: .displayInline, children: compose))
             }
-            // [sidebar-separators] New only: Add to Sidebar ▸ is a right click on the sidebar, not here too.
+            groups.append(UIMenu(title: "Add to Sidebar", options: .displayInline, children: SidebarEditing.addMenuItems()))
             done(groups)
         }])
         addSubview(addButton)
@@ -1051,12 +1050,24 @@ final class MacSidebar: UIView {
         // pages added later (the 2026-11-22 divider read as a second list, "Places", with rules of its own).
         // [sidebar-separators] With the separators the user put between them.
         var unplaced = placeRows
-        // The slim rail uses the very same entries as the open list. Its former pinned Chats/Bots pair and fixed
-        // messaging hairline must not override a user's order or reappear after they remove every separator.
-        let layout = SidebarLayout.visibleEntries(SidebarLayout.entries(for: tabs.services.account?.id),
-                                                  available: placeRows.compactMap { TabChoice(tag: $0.item.tag) })
+        // The folded rail keeps upstream's Chats/Bots pair and its chrome hairline. This is not the retired
+        // main-place/page divider: the open sidebar and its editable separators still follow the saved order.
+        if folded && !showsBots {
+            var messaging: [Row] = []
+            for tag in [HQTab.sessions.rawValue, HQTab.bots.rawValue] {
+                if let index = unplaced.firstIndex(where: { $0.item.tag == tag }) {
+                    messaging.append(unplaced.remove(at: index))
+                }
+            }
+            for row in messaging { addPlaceRow(row, folded: folded, into: nav) }
+            if !messaging.isEmpty && !unplaced.isEmpty {
+                let line = MacRailLine(wide: false)
+                line.accessibilityIdentifier = "mac-sidebar.messaging-line"
+                nav.addArrangedSubview(line)
+            }
+        }
         separators = []
-        for entry in layout {
+        for entry in SidebarLayout.entries(for: tabs.services.account?.id, openClaw: tabs.services.account?.isOpenClaw == true) {
             if entry.isSeparator {
                 let separator = SeparatorRow(entry: entry, folded: folded)
                 separator.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -1180,7 +1191,7 @@ final class MacSidebar: UIView {
         guard !toolRows.isEmpty else { return }
         if folded {
             // A row of its own (marked while a tool is on show), with a menu button over it that lists the tools.
-            let item = UITabBarItem(title: "Tools", image: UIImage(systemName: "square.grid.2x2"), tag: -1)
+            let item = UITabBarItem(title: "All Tools", image: UIImage(systemName: "square.grid.2x2"), tag: -1)
             // Named as the places above it are, in the rail that shows names.
             let named = Self.railNamed
             let row = Row(item: item, shortcut: nil, folded: true, named: named)
@@ -2866,12 +2877,12 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
         }
         if let separator = interaction.view as? SeparatorRow {   // [sidebar-separators]
             let item = UIDragItem(itemProvider: NSItemProvider())
-            item.localObject = SidebarEditing.DragBox(entry: separator.entry)
+            item.localObject = SidebarEditing.DragBox(entry: separator.entry, sourceAccountID: tabs?.services.account?.id)
             return [item]
         }
         guard let row = interaction.view as? Row, let tag = row.controller?.tabBarItem.tag, let choice = TabChoice(tag: tag) else { return [] }
         let item = UIDragItem(itemProvider: NSItemProvider())
-        item.localObject = SidebarEditing.DragBox(entry: .place(choice))
+        item.localObject = SidebarEditing.DragBox(entry: .place(choice), sourceAccountID: tabs?.services.account?.id)
         return [item]
     }
 
@@ -2936,7 +2947,10 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
             return
         }
         if showsBots, interaction.view !== foot { return }
-        guard let box = session.localDragSession?.items.first?.localObject as? SidebarEditing.DragBox, let gap = dropGap(session) else { return }
+        guard let box = session.localDragSession?.items.first?.localObject as? SidebarEditing.DragBox,
+              box.sourceAccountID == tabs?.services.account?.id,
+              box.sourceAccountID == MainTabController.current?.services.account?.id,
+              let gap = dropGap(session) else { return }
         let placed = dropRows
         SidebarEditing.move(box.entry, before: gap < placed.count ? placed[gap].entry : nil)
     }
@@ -2945,7 +2959,7 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
     /// orders, and the separators. Bots' row is built but never shown here and the Tools keep their own order, so
     /// neither counts (with Bots first in the list, its missing superview cancelled every drop).
     private var dropRows: [(view: UIView, entry: SidebarEntry)] {
-        let order = TabOrder.tabs(for: tabs?.services.account?.id)
+        let order = TabOrder.displayed(TabOrder.tabs(for: tabs?.services.account?.id), openClaw: tabs?.services.account?.isOpenClaw == true)
         let places: [(view: UIView, entry: SidebarEntry)] = rows.compactMap { row in
             guard row.superview != nil, !row.isTool, let choice = row.controller.flatMap({ TabChoice(tag: $0.tabBarItem.tag) }),
                   order.contains(choice) else { return nil }

@@ -271,24 +271,22 @@ Activity place / "I'd like to see it all built". Mac only; the iPhone and iPad k
 - **Tools** = More's Workspace and Insights pages (`PagesTabs.toolSections`, `toolIDs`, `isTool`). Each is a page tab
   as one added from More is; `MainTabController.setViewControllers` places them after the Settings › Tabs places.
   A tool's menu has Move to Sidebar. Folded, Tools is one button whose menu clicks the hidden rows.
-- **One list, with separators** (`[sidebar-separators]`, replacing the owner's 2026-11-22 `[sidebar-divider]`). The
-  fixed line between the main places and the pages added later read as a second list ("Places") with rules of its
-  own: Move to Places and Add to Sidebar did the same thing, and moves stopped at the line. Now the places keep
-  Settings › Tabs' order as saved, main places and pages mixed, and a **separator** is an entry of the list: Add to
-  Sidebar ▸ Layout ▸ Separator (or Settings › Tabs' Separator row) adds one at the end; it moves (Move Up/Down, a
-  drag) and goes (Remove Separator, or its − in Settings › Tabs; + adds another) as a place does, as many as wanted.
-  The places stay in per-gateway `TabOrder` (the iPhone's and iPad's bar never sees a separator); each separator is
-  stored in `hqn.sidebarSeparators.<account.id>` as the key of the place before it, with the old global
-  `hqn.sidebarSeparators` as fallback (`HermesKit/Settings/SidebarLayout.swift`), and a removed place leaves its
-  separator after the place before it. Each gateway's first launch carries the old line over: the places in the
-  order it drew them and one separator where it stood (`SidebarLayout.migrateIfNeeded`). The folded slim rail keeps
-  Chats and Bots pinned together above its chrome hairline; opening it restores the saved editable order. ⌘1…⌘9
-  follow the saved sidebar order. Check: `-HQDebugMacShots <name> -HQDebugMacShotsDivider YES` against `scripts/fixtures/morepages-gateway.py`.
+- **One list, with separators** (`[sidebar-separators]`). In Settings › Appearance › Sidebar, drag a place
+  or separator anywhere in the list. The same order appears in the open sidebar. To add a separator at the
+  bottom, choose Add to Sidebar › Layout › Separator from the sidebar’s context menu, or use the green + in
+  Sidebar settings. Move a separator by dragging or using Move Up and Move Down. Use Remove Separator or
+  the red − in Settings to delete it.
+  Each gateway keeps its own `TabOrder`. The Mac stores the key of the place before each separator in
+  `hqn.sidebarSeparators.<account.id>`. A gateway using the old global layout inherits its corresponding
+  separators. Removing a place keeps the separator in the gap. The first launch carries each gateway’s old
+  divider and visible order forward (`SidebarLayout.migrateIfNeeded`). The folded slim rail keeps Chats and
+  Bots together at the top. ⌘1…⌘9 follow the saved order and skip separators. To check it, run the demo with
+  `-HQDebugMacShots <name> -HQDebugMacShotsDivider YES` against `scripts/fixtures/morepages-gateway.py`.
 - **Add to Sidebar offers the Tools again** (owner 2026-11-22, `[sidebar-add-tools]`, the menu showing only setup
   pages: "There is a lot that I cannot add to the sidebar"; Mac calls Q11 had left them out). After the other pages,
   under "From Tools", in the Tools' order; added, a Tool leaves Tools for the places (as its own Move to Sidebar
-  does). Plugin pages (no Settings › Tabs place) and Bots (Bots in Sidebar decides) are not offered. Add to Sidebar is
-  the sidebar's right click only: the foot's + is New Bot, New Group Chat and New Section….
+  does). Plugin pages (no Settings › Tabs place) and Bots (Bots in Sidebar decides) are not offered. Add to Sidebar opens
+  from the sidebar's context menu or the + at its foot, alongside New Bot, New Group Chat and New Section….
 - **More** has no sidebar row. It stays placed out of sight: ⌘K (Open Quickly) opens its results from More's stack.
   Its setup pages (Bot Profiles, Messaging, Webhooks, Import Sessions) are rows in the Settings window
   (`SettingsRootView.movedFromMore`, only with `model.ownWindow`).

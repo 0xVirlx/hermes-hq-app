@@ -53,8 +53,19 @@ nonisolated enum SidebarLayout {
         entries(for: nil, in: defaults)
     }
 
-    static func entries(for accountId: String?, in defaults: UserDefaults = .standard) -> [SidebarEntry] {
-        entries(tabs: TabOrder.tabs(for: accountId, in: defaults), anchors: anchors(for: accountId, in: defaults) ?? [])
+    static func entries(for accountId: String?, openClaw: Bool = false, in defaults: UserDefaults = .standard) -> [SidebarEntry] {
+        let saved = entries(tabs: TabOrder.tabs(for: accountId, in: defaults), anchors: anchors(for: accountId, in: defaults) ?? [])
+        return displayed(saved, openClaw: openClaw)
+    }
+
+    /// Expand the anchors before projecting the tabs. A line after a hidden place stays in its original gap.
+    static func displayed(_ entries: [SidebarEntry], openClaw: Bool) -> [SidebarEntry] {
+        guard openClaw else { return entries }
+        let hasChats = entries.contains(.place(.main(.sessions)))
+        return entries.compactMap { entry in
+            guard let place = entry.place else { return entry }
+            return TabOrder.openClawChoice(place, hasChats: hasChats).map(SidebarEntry.place)
+        }
     }
 
     static func setEntries(_ entries: [SidebarEntry], for accountId: String?) {
@@ -81,8 +92,12 @@ nonisolated enum SidebarLayout {
     static func anchors(in defaults: UserDefaults) -> [String]? { anchors(for: nil, in: defaults) }
 
     static func anchors(for accountId: String?, in defaults: UserDefaults = .standard) -> [String]? {
-        let stored = defaults.array(forKey: storageKey(for: accountId)) ?? defaults.array(forKey: key)
-        return stored.map { $0.compactMap { $0 as? String } }
+        if let accountId, !accountId.isEmpty {
+            if let stored = defaults.array(forKey: key(for: accountId)) { return stored.compactMap { $0 as? String } }
+            // A gateway with its own order needs its own migration even if another window migrated the global one.
+            if defaults.array(forKey: TabOrder.key(for: accountId)) != nil { return nil }
+        }
+        return defaults.array(forKey: key)?.compactMap { $0 as? String }
     }
 
     static func resetAll(in defaults: UserDefaults = .standard) {
@@ -111,16 +126,6 @@ nonisolated enum SidebarLayout {
             separators(after: tab.key)
         }
         return out
-    }
-
-    /// Both sidebar widths consume this same projection. Folding changes only row presentation, never membership,
-    /// order or separators. Unavailable places are skipped; unpersisted available places retain their source order.
-    /// Tools are a separate group in both widths, not synthetic places in this list.
-    static func visibleEntries(_ entries: [SidebarEntry], available: [TabChoice]) -> [SidebarEntry] {
-        let availableSet = Set(available)
-        let ordered = entries.filter { entry in entry.place.map(availableSet.contains) ?? true }
-        let saved = Set(ordered.compactMap(\.place))
-        return ordered + available.filter { !saved.contains($0) }.map(SidebarEntry.place)
     }
 
     static func split(_ entries: [SidebarEntry]) -> (tabs: [TabChoice], anchors: [String]) {

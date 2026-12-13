@@ -14,7 +14,8 @@ nonisolated struct CommandRevision: Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         let a = lhs.value, b = rhs.value
-        return a.openClaw == b.openClaw && a.commands == b.commands && a.canon == b.canon && a.skills == b.skills
+        return a.sessionAuthority == b.sessionAuthority && a.openClaw == b.openClaw
+            && a.commands == b.commands && a.canon == b.canon && a.skills == b.skills
             && a.retired == b.retired && a.pluginBusyCommands == b.pluginBusyCommands && a.warning == b.warning
             && (a.pairs ?? []).elementsEqual(b.pairs ?? [], by: { $0 == $1 })
             && (a.categories ?? []).elementsEqual(b.categories ?? []) { left, right in
@@ -256,7 +257,7 @@ nonisolated enum ComposerDrawerModel {
                 return rows.isEmpty ? nil : [Section(title: "Chats", rows: Array(rows))]
             }
             var allowed = catalog?.openClaw?.options(for: text) ?? remote
-            if let catalog, catalog.sessionAuthority, let remote = allowed {
+            if let catalog, catalog.sessionAuthority, let remote {
                 let prefix = optionPrefix(text: text, replaceFrom: remote.replaceFrom)
                 allowed = Answer(items: remote.items.filter {
                     SlashCatalog.authorityRefusal(prefix + $0.text, catalog: catalog) == nil
@@ -373,8 +374,9 @@ nonisolated enum ComposerDrawerModel {
             let skill = item.kind == "skill"
             if !skill {
                 let name = SlashCatalog.bareName(command)
-                if SlashCatalog.phoneHidden.contains(name) || SlashCatalog.nativeUnsupported.contains(name) { return nil }
-                if let catalog, !SlashCatalog.isListed(command, catalog: catalog, isBotChat: isBotChat, forDrawer: true) { return nil }
+                if let catalog {
+                    guard SlashCatalog.isListed(command, catalog: catalog, isBotChat: isBotChat, forDrawer: true) else { return nil }
+                } else if SlashCatalog.phoneHidden.contains(name) || SlashCatalog.nativeUnsupported.contains(name) { return nil }
             }
             let described = SlashCatalog.desktopDescription(command, fallback: item.meta, catalog: catalog)
             return SlashCatalog.Row(command: command, description: SlashCatalog.plainDescription(command, described), skill: skill)

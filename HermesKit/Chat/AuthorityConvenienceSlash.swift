@@ -2,7 +2,7 @@
 import Foundation
 
 nonisolated enum AuthorityConvenienceSlash {
-    static let commands: Set<String> = ["/queue", "/q", "/branch", "/fork", "/resume", "/tools", "/reload",
+    static let commands: Set<String> = ["/branch", "/fork", "/resume", "/tools", "/reload",
                                         "/fast", "/insights", "/toolsets", "/cron", "/kanban", "/curator"]
     static let executor: Set<String> = ["/fast", "/insights", "/toolsets", "/cron", "/kanban", "/curator"]
 
@@ -50,7 +50,7 @@ nonisolated enum AuthorityConvenienceSlash {
         let text = SlashResults.render(result)
         if !text.isEmpty { return text }
         if let message = result["message"]?.nonEmptyString { return message }
-        if let status = result["status"]?.nonEmptyString { return "MCP reload: \(status)." }
+        if let status = result["status"]?.nonEmptyString { return status }
         return "\(method): no output"
     }
 }
@@ -58,7 +58,7 @@ nonisolated enum AuthorityConvenienceSlash {
 extension LiveChatSession {
     /// True only for commands this authority-specific dispatcher owns; never falls back to the executor.
     func performAuthorityConvenience(_ command: String, shown: String?) async -> Bool {
-        guard BranchMutation.isAuthority(client) else { return false }
+        guard !account.isOpenClaw, ModelMutation.isAuthority(client) else { return false }
         let (rawName, arg) = SlashCommand.parse(command)
         let name = "/" + rawName
         guard AuthorityConvenienceSlash.commands.contains(name) else { return false }
@@ -67,14 +67,6 @@ extension LiveChatSession {
             return true
         }
         switch name {
-        case "/queue", "/q":
-            guard !arg.isEmpty else {
-                appendSlashRow(command: shown, output: "\(queuedMessages.count) queued messages. Use /queue TEXT to add one.")
-                return true
-            }
-            queuesNextSend = true
-            send(arg, display: arg) // Preserve literal text, including a leading slash; no second slash dispatch.
-            return true
         case "/branch", "/fork":
             guard !isRunning else {
                 appendSlashRow(command: shown, output: "Wait for this reply to finish, then branch.")
@@ -104,17 +96,33 @@ extension LiveChatSession {
                 method = arg == "skills" ? "skills.reload" : "reload.mcp"
                 if arg == "mcp" { params["confirm"] = true }
             default:
-                var catalog = latestCommandsCatalog
-                if catalog == nil { catalog = try? await loadCommandsCatalog() }
-                guard SlashCatalog.catalogMeta(name, catalog: catalog)?.slashExec == true else {
+                // Permission must come from this runtime. The profile's last catalog is
+                // useful for offline discovery but may describe an entirely different chat.
+                if runtimeSessionId == nil { try await resumeNow() }
+                let key = commandsCatalogKey
+                let catalog: CommandsCatalog
+                if let cached = CommandsCatalogCache.shared.fresh(key), cached.sessionAuthority {
+                    catalog = cached
+                } else {
+                    catalog = try await requestCommandsCatalog()
+                    guard key == commandsCatalogKey, !Task.isCancelled else { throw CancellationError() }
+                    CommandsCatalogCache.shared.store(catalog, for: key, profile: profile)
+                }
+                guard catalog.sessionAuthority, ModelMutation.isAuthority(client),
+                      SlashCatalog.retiredNotice(name, catalog: catalog) == nil,
+                      SlashCatalog.catalogMeta(name, catalog: catalog)?.slashExec == true else {
                     out.finish("\(name) isn’t allowed by this gateway’s command catalog.")
+                    return true
+                }
+                if let refusal = SlashCatalog.authorityRefusal(command, catalog: catalog) {
+                    out.finish(refusal)
                     return true
                 }
                 // Commands already offered as exec use the existing dispatcher unchanged.
                 if SlashCatalog.resolve(name, catalog: catalog)?.surface == .exec,
                    SlashCatalog.catalogMeta(name, catalog: catalog)?.desktop == nil {
-                    out.cancel()
-                    return false
+                    await runExec(name: rawName, arg: arg, command: command, out)
+                    return true
                 }
                 method = "slash.exec"
                 params["command"] = .string(String(command.dropFirst()))
