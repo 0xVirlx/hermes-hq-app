@@ -315,6 +315,17 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
         }
     }
 
+    /// Where the bar's part rests in view, from its global frame while the bar is slid `lift` points down: the place
+    /// the carousel's buttons, its portrait size and Back's flight are measured from.
+    static func restingY(_ globalY: Double, lift: Double) -> Double { globalY - lift }
+
+    /// Back (the button or a swipe): the controls are in place at once, the arrow gone, whatever the phase, so the
+    /// portrait flies from the bar's face and the carousel's buttons come back where the bar's are (v8: Back from a
+    /// chat read upward left the carousel without its buttons and with a portrait grown into their room).
+    mutating func leaving() {
+        phase = .shown
+    }
+
     /// Dictation or a sheet began (true) or ended (false). Starting one brings the controls back.
     mutating func setLocked(_ value: Bool) {
         locked = value

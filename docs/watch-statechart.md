@@ -223,6 +223,7 @@ The presentation enum prevents independent booleans from showing competing sheet
 | `arrow` → arrow tap or scrolling reaches the end (< 4 pt) → `arrowLeaving` → 0.32 s → `shown` | `reachedBottom()`, `settled(atBottom:)` | The arrow leaves first, then the bar and Back return (`scroll-49.mp4`: no frame has both) |
 | `hidden` → reaches the end → `shown` | `reachedBottom()` | Bar returns at once |
 | any → dictation active / any presentation (approval sheet, alert) / failure alert → `locked` | `setLocked(_:)` | Hidden controls come back (via `arrowLeaving` if the arrow is up); scrolling no longer hides them until unlocked |
+| any → Back (button or swipe) → `shown` | `leaving()` | v8: the controls are in place at once, the arrow gone. Before, Back from a chat read upward left the carousel without its keyboard and microphone and with a portrait grown into their room: the bar's face reported its global frame with the 90 pt slide-out offset in it, and the carousel measures its buttons, its portrait size (`settledPortrait`) and Back's flight from that frame. The face now reports where it rests (`WatchChromeVisibility.restingY`, `barPart(lift:)`), so a bar slid out never moves the carousel (`back-scrolled-49.mp4`) |
 
 ## Pure projections, external states and deliberate gaps
 

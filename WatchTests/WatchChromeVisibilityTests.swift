@@ -179,4 +179,29 @@ import Testing
         #expect(!WatchBackSwipe.isBack(width: 8, height: 90))     // scrolling
         #expect(!WatchBackSwipe.isBack(width: -80, height: 0))    // to the left
     }
+
+    /// v8: Back from a chat read upward (bar slid out, maybe the arrow up) brings the controls back before the flight.
+    @Test func backBringsTheControlsBackFromAnyPhase() {
+        var hidden = WatchChromeVisibility(); hidden.scrolledUp(); hidden.settled(atBottom: false)
+        var arrow = hidden; arrow.scrolledDown()
+        var hiding = WatchChromeVisibility(); hiding.scrolledUp()
+        var leavingArrow = arrow; leavingArrow.tapped()
+        for var chrome in [hidden, arrow, hiding, leavingArrow, WatchChromeVisibility()] {
+            chrome.leaving()
+            #expect(chrome.phase == .shown && chrome.barsVisible && !chrome.arrowVisible)
+        }
+    }
+
+    /// v8: the bar slid out reports its face 90 pt lower; the carousel measures from where it rests, so its portrait
+    /// after Back is the size it has with the bar in place (not grown into the buttons' room).
+    @Test func theCarouselMeasuresFromTheBarAtRest() {
+        let restingTop = 207.0, lift = 90.0
+        #expect(WatchChromeVisibility.restingY(restingTop + lift, lift: lift) == restingTop)
+        let shown = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 30, buttonRowTop: restingTop, nameHeight: 17)
+        let measured = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 30,
+                                                     buttonRowTop: WatchChromeVisibility.restingY(restingTop + lift, lift: lift), nameHeight: 17)
+        let slidOut = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 30, buttonRowTop: restingTop + lift, nameHeight: 17)
+        #expect(measured == shown)
+        #expect(slidOut.diameter > shown.diameter)   // the v7 bug: the portrait grew into the room of the slid-out bar
+    }
 }

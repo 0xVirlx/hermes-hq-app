@@ -69,9 +69,14 @@ private struct WatchChatStage {
 }
 
 private extension View {
-    /// Tells the stage where this bar part sits (before any offset), so the flight can land on it.
-    func barPart(_ part: WatchBarPart, _ stage: WatchChatStage) -> some View {
-        onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { stage.landing(part, $0) }
+    /// Tells the stage where this bar part sits (before any offset), so the flight can land on it. `lift`: how far
+    /// the bar is slid out under it (the global frame includes it); the stage gets the bar's place in view, so the
+    /// carousel's buttons and portrait size and Back's flight never take the place of a bar slid out (v8).
+    func barPart(_ part: WatchBarPart, _ stage: WatchChatStage, lift: CGFloat = 0) -> some View {
+        onGeometryChange(for: CGRect.self) { proxy in
+            let frame = proxy.frame(in: .global)
+            return CGRect(x: frame.minX, y: WatchChromeVisibility.restingY(frame.minY, lift: lift), width: frame.width, height: frame.height)
+        } action: { stage.landing(part, $0) }
     }
 }
 
@@ -1219,6 +1224,9 @@ private struct WatchChatView: View {
     private func goBack() {
         guard let back = stage.back else { return }
         WKInterfaceDevice.current().play(.click)
+        // The controls are back in place first (they may be slid out after reading older messages): the portrait
+        // flies from the bar's face and the carousel shows its buttons where the bar's are.
+        chromeEvent { $0.leaving() }
         dictation.cancel(); back()
     }
 
@@ -1478,7 +1486,7 @@ private struct WatchChatView: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: stage.holdsFace)
                     .accessibilityHidden(true)
                 WatchAvatarView(bot: bot, name: route.title, size: face - 2 * Self.facePadding)
-                    .barPart(.face, stage)
+                    .barPart(.face, stage, lift: barLift)
                     .opacity(stage.holdsFace ? 0 : 1)
                     .transaction(value: stage.holdsFace) { $0.animation = nil }
             }
@@ -1487,7 +1495,7 @@ private struct WatchChatView: View {
         }
             .buttonStyle(.plain)
             .opacity(barFade)
-            .offset(y: barsOut && !reduceMotion ? 90 : 0)
+            .offset(y: barLift)
             .allowsHitTesting(!barsOut)
             .accessibilityLabel("\(route.title) menu").accessibilityIdentifier("watch.chat.avatar")
         if dictation.phase.showsComposer && store.dictation == .device {
@@ -1531,9 +1539,11 @@ private struct WatchChatView: View {
 
     /// Where a corner button waits while the chat is not placed: outside the screen on its own side (-1 left, 1 right).
     private func side(_ direction: CGFloat) -> CGSize {
-        CGSize(width: stage.placed ? 0 : direction * 150, height: barsOut && !reduceMotion ? 90 : 0)
+        CGSize(width: stage.placed ? 0 : direction * 150, height: barLift)
     }
     private var barsOut: Bool { !chrome.barsVisible }
+    /// How far the bar slides down while out (none with Reduce Motion: it fades).
+    private var barLift: CGFloat { barsOut && !reduceMotion ? 90 : 0 }
     /// Back goes out and returns with the bar (one flag in `WatchChromeVisibility`).
     private var backOut: Bool { !chrome.backVisible }
     /// With Reduce Motion the controls fade instead of sliding.
