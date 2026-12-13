@@ -23,6 +23,15 @@ WatchConnectivity's application context, only while a paired watch has the app (
 - how each gateway's list is sorted (`sort`: `recent` or `manual`, the person's Bots › Filter › Sort By for that gateway) and,
   for each bot, `pinned` and `lastActive` (seconds). The bots are already in the iPhone's list order; see **Order of the
   bots** below. An older iPhone sends none of these and the watch leaves the order as it is;
+- for each bot, optionally `preview`: the start of its last visible message for the watch's list view (Settings › Bots View ›
+  List). It is the text the iPhone's own Bots list shows for the row (`Bot.preview`, cleaned by
+  `RosterPreview.cleanPreviewText`) passed again through `WatchPreview.line`, which uses the chat's own `VisibleText`
+  filters (no routing header, turn context, machine note, card wire tag or silence marker; Markdown marks and code fences
+  dropped, whitespace flat) and cuts at `WatchPreview.maxLength` = 80 characters at a word, with an ellipsis. nil when there
+  is nothing to show; an older iPhone sends none and the row has no line. The watch also keeps what it saw itself (a message it
+  sent, an answer it read, the chat's last line when it closed: `WatchStore.localPreview`) and shows that only while it is
+  newer than the iPhone's `lastActive` for the bot. Budget: 80 characters a bot is about 100 bytes; when the handoff is over
+  `WatchSync.contextBudget` the previews of every bot are dropped before any gateway's roster (`WatchSync.fit`);
 - the iPhone's dictation setting (`dictation`: `hermes` or `device`), worked out the way the iPhone's own dictation
   picks who hears the words (`DictationController.canListenLocally`): `device` only with Settings › Voice › Live Words
   on and Words From set to this device, otherwise `hermes` (Words From Hermes, or Live Words off, when the recording
@@ -85,7 +94,7 @@ own port and key), not on the gateway the iPhone signs in to. So:
 
 ## Gateway list on the watch
 
-With more than one gateway, the name on the clock's row (top leading, the gear is top trailing) has a small grey arrow on its left. Tapping the
+With more than one gateway, the name on the clock's row (top leading; the clock is top trailing, there is no gear up there) has a small grey arrow on its left. Tapping the
 name opens a compact list of the iPhone's gateways, the one in use ticked. An SSH gateway is grey and says "Not available
 on Apple Watch"; a tailnet address says "iPhone nearby" (a hint, nothing is checked). One gateway: no arrow, no list.
 Picking one shows that gateway's bots and uses its own session (`WatchStore.selectGateway`): running replies stop, chat
@@ -198,7 +207,7 @@ gateway the watch is looking at. DEBUG: `-WatchDemoScreen botMenu|thinkingGauge`
 
 ## Dictation setting on the watch
 
-The watch's Settings (a small gear at the top right of the bots list, beside the clock) has one row, Dictation: Hermes or
+The watch's Settings (the carousel's last element, or the list's last tile, "Settings") has **Bots View** (Carousel, the default, or List; kept on the watch only) and Dictation: Hermes or
 Apple Watch. It starts with the iPhone's value. A pick on the watch wins until the iPhone's setting changes again: the
 same value arriving with every handoff is not a change, a different one takes over (`WatchDictationChoice`, kept in
 the watch's defaults with which side won; the footer says "From your iPhone…" or "Chosen on this watch…"). With

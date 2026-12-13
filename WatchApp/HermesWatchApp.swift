@@ -1370,6 +1370,14 @@ private struct WatchSettingsView: View {
 
     var body: some View {
         List {
+            Section {
+                // The bots screen follows as soon as Settings is left.
+                Picker(WatchBotsView.settingTitle, selection: Binding(get: { store.local.botsView }, set: store.setBotsView)) {
+                    ForEach(WatchBotsView.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.navigationLink)
+                .accessibilityIdentifier("watch.settings.botsView")
+            }
             // Compact: the four switches are one tight block, no explanatory footers (the hints are for VoiceOver).
             Section {
                 Toggle("Inline Approvals", isOn: Binding(get: { store.local.approvals }, set: store.setInlineApprovals))
@@ -1387,14 +1395,6 @@ private struct WatchSettingsView: View {
                         .accessibilityHint("On: the bots of all your gateways in one list, each with its gateway's name. \(store.allChoice.origin)")
                         .accessibilityIdentifier("watch.settings.allGateways")
                 }
-            }
-            Section {
-                // The bots screen follows as soon as Settings is left.
-                Picker(WatchBotsView.settingTitle, selection: Binding(get: { store.local.botsView }, set: store.setBotsView)) {
-                    ForEach(WatchBotsView.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.navigationLink)
-                .accessibilityIdentifier("watch.settings.botsView")
             }
             Section {
                 Picker("Dictation", selection: Binding(get: { store.dictation }, set: { store.chooseDictation($0) })) {
