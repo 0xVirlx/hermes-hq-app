@@ -27,13 +27,47 @@ import WatchKit
         vault.save(handoff)
         if handoff.accounts.isEmpty { WatchFaces.removeAll() } else { WatchFaces.prune(keeping: Set(handoff.accounts.map(\.id))) }
         onHandoff?(handoff)
+        askForMissingFaces(handoff)
+    }
+
+    private var faceAsk = WatchFaceAsk()
+    private var faceTask: Task<Void, Never>?
+
+    /// Some time after a handoff (the iPhone's face files follow it), the faces the roster names and the disk lacks are
+    /// asked for, again a minute later while some are still missing (at most five times per handoff).
+    func askForMissingFaces(_ handoff: WatchHandoff, wait: Duration = .seconds(20), again: Duration = .seconds(60)) {
+        faceTask?.cancel()
+        faceTask = Task { [weak self] in
+            for round in 0..<5 {
+                try? await Task.sleep(for: round == 0 ? wait : again)
+                guard !Task.isCancelled, let self else { return }
+                let missing = WatchFaceRequest.missing(in: handoff) { WatchFaces.url(ifPresent: $1, gateway: $0) != nil }
+                if missing.isEmpty { return }
+                self.sendFaceRequest(missing)
+            }
+        }
+    }
+
+    func sendFaceRequest(_ missing: [WatchFaceRequest], now: Date = Date()) {
+        let session = WCSession.default
+        guard WCSession.isSupported(), session.activationState == .activated, faceAsk.allows(now: now),
+              let message = WatchFaceRequest.message(missing) else { return }
+        if session.isReachable {
+            session.sendMessage(message, replyHandler: nil, errorHandler: { _ in WCSession.default.transferUserInfo(message) })
+        } else {
+            session.transferUserInfo(message)
+        }
     }
 }
 
 extension WatchLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         guard let data = session.receivedApplicationContext[WatchHandoff.contextKey] as? Data else { return }
-        Task { @MainActor in WatchLink.shared.take(data) }
+        Task { @MainActor in
+            WatchLink.shared.take(data)
+            // Same handoff as before (so not taken again), but the faces may still be missing.
+            if let handoff = WatchHandoff.decode(data) { WatchLink.shared.askForMissingFaces(handoff) }
+        }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
