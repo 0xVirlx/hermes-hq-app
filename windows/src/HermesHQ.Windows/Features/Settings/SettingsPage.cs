@@ -453,6 +453,12 @@ public sealed partial class SettingsPage : Page
         }
         // Bots & Tools rows that open sidebar places (SettingsNavigator.swift `more:*` & `capabilities`).
         if (SettingsSearch.SidebarPlace(target) is { } place) { Navigator.Open(place); return; }
+        if (target == "voice:phone-calls")
+        {
+            if (SettingsPanes.PageFor(this, "voice") is { } voice) Push(voice.Title, voice.Make);
+            _ = PhoneCalls.PhoneCallsFeature.OpenSettingsAsync(XamlRoot);
+            return;
+        }
         if (target == "row:reply-bubbles")
         {
             if (SettingsPanes.PageFor(this, ChatBubbles.Target) is { } bubbles) Push(bubbles.Title, bubbles.Make);

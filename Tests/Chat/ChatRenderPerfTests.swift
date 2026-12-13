@@ -154,17 +154,19 @@ import UIKit
 
     @Test func incrementalSearchMatchesTheFullIndexAfterEditsAndPrepends() async {
         let worker = ChatFind.Index()
+        var previous: ChatFind.Scan?
         var messages = session((0..<500).map { "Row \($0) cafe\u{301} 👋🏿" }).messages
         for i in 0..<8 {
             messages[messages.count - 1].parts = [.text("Café \(i)"), .reasoning("hidden"), .text("cafe")]
             if i == 3 { messages.insert(ChatMessage(id: "old", role: .user, parts: [.text("café")], timestamp: now, rowId: 0), at: 0) }
-            let actual = await worker.search("cafe", replacing: .init(messages: messages))
+            let actual = await worker.search(.init(messages: messages), query: "cafe", previous: previous)
+            previous = actual
             #expect(actual?.matches == ChatFind.matches("cafe", in: messages))
         }
         let folded: Set<String> = [messages[2].id]
-        let changed = await worker.search("cafe", replacing: .init(messages: messages, foldedIds: folded))
+        let changed = await worker.search(.init(messages: messages, foldedIds: folded), query: "cafe", previous: previous)
         #expect(changed?.matches == ChatFind.matches("cafe", in: messages, foldedIds: folded))
-        let empty = await worker.search("absent", replacing: nil)
+        let empty = await worker.search(nil, query: "absent", previous: changed)
         #expect(empty?.matches.isEmpty == true)
     }
 
@@ -215,7 +217,9 @@ import UIKit
         let newest = pieces(last!)
         #expect(newest.map(\.0.string).joined().hasSuffix(String(words.prefix(50 * 60)).suffix(20)))
         #expect(newest.allSatisfy { TextKitPool.pooled($0.0, width: $0.1) != nil }, "the newest version stays pooled for drawing")
-        #expect(earlier.allSatisfy { TextKitPool.pooled($0.0, width: $0.1) == nil }, "replaced versions leave the draw pool")
+        let replaced = earlier.filter { old in !newest.contains { $0.0 === old.0 && $0.1 == old.1 } }
+        #expect(!replaced.isEmpty)
+        #expect(replaced.allSatisfy { TextKitPool.pooled($0.0, width: $0.1) == nil }, "only reused pieces stay pooled")
         #expect(TextLayout.streamSlots.count <= StreamSlots.limit)
         // The slot hands back only the newest version.
         let older = bubble(String(words.prefix(60)), id: "s1", scope: scope, streaming: true)
@@ -297,6 +301,179 @@ import UIKit
         }
         #expect(warm.count == expected)
         #expect(warm.count >= min(12, all))
+    }
+
+    @Test func giantFirstRowWaitsForLayoutQueue() async throws {
+        let code = "```swift\n" + String(repeating: "let x = 1\n", count: 3000) + "```\n" + UUID().uuidString
+        let chat = ChatViewController(session: session([code]))
+        let release = chat.debugHoldLayoutQueue()
+        chat.loadViewIfNeeded()
+        chat.view.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        chat.view.layoutIfNeeded()
+        #expect(chat.debugLayouts.contains { $0.key == nil })
+        #if !targetEnvironment(macCatalyst)
+        // Queue stopped at the opening width: neither intermediate width may land.
+        for width: CGFloat in [530, 380] {
+            chat.view.frame.size.width = width
+            chat.view.layoutIfNeeded()
+        }
+        let width = ReadableColumn.fit(pane: chat.tableView.bounds.width).width
+        let expected = (width * 2).rounded() / 2
+        let estimated = chat.debugLayouts.indices.filter { chat.debugLayouts[$0].key == nil }
+        #expect(!estimated.isEmpty)
+        #endif
+        #expect(chat.debugLayoutCorrectionPending)
+        release()
+        // A resize retains measured rows (including the day label) as estimates. The
+        // giant row can consume a whole batch, leaving non-nil keys still to correct.
+        for _ in 0..<200 where chat.debugLayoutCorrectionPending {
+            try await Task.sleep(for: .milliseconds(20))
+            #if !targetEnvironment(macCatalyst)
+            // Unlike retained estimates, newly measured rows must never land stale.
+            for i in estimated {
+                if let key = chat.debugLayouts[i].key { #expect(key.width == expected) }
+            }
+            #endif
+        }
+        #expect(!chat.debugLayoutCorrectionPending)
+        #expect(chat.debugLayouts.allSatisfy { $0.key != nil })
+        #if !targetEnvironment(macCatalyst)
+        #expect(ReadableColumn.fit(pane: chat.tableView.bounds.width).width == width)
+        for layout in chat.debugLayouts { #expect(layout.key?.width == expected) }
+        #endif
+        #expect(chat.debugLayouts.flatMap(pieces).contains { $0.0.string.contains("let x") })
+    }
+
+    @Test func resizeStartsAtReaderAndWorksOutward() {
+        var pending = IndexSet(integersIn: 0..<10_000)
+        let batch = ChatViewController.layoutBatch(pending, around: 8900, limit: 5)
+        #expect(batch == [8900, 8899, 8901, 8898, 8902])
+        for i in batch { pending.remove(i) }
+        #expect(ChatViewController.layoutBatch(pending, around: 8900, limit: 2) == [8897, 8903])
+    }
+
+    @Test func onlyVisibleStreamEdgesBypassPacing() {
+        let scope = UUID().uuidString
+        let first = bubble("One", id: "a", scope: scope, streaming: true)
+        let more = bubble("One two", id: "a", scope: scope, streaming: true)
+        let final = bubble("One two", id: "a", scope: scope, streaming: false)
+        #expect(ChatViewController.streamEdge(from: nil, to: first, visible: true))
+        #expect(!ChatViewController.streamEdge(from: first, to: more, visible: true))
+        #expect(ChatViewController.streamEdge(from: more, to: final, visible: true))
+        #expect(!ChatViewController.streamEdge(from: more, to: final, visible: false))
+    }
+
+    @Test func restoredDeletionLocksCachedRowsAgainstCardAndComposerWrites() {
+        let spy = session(["cached transcript"])
+        let chat = ChatViewController(session: spy)
+        chat.loadViewIfNeeded()
+        chat.retireRestoredChat()
+        _ = chat.input() // a later state change must not clear the lock
+        #expect(chat.composer.viewOnlyReason != nil)
+        chat.composer.text = "keep my draft"
+        chat.composer.submit()
+        #expect(chat.composer.text == "keep my draft")
+        #expect(!chat.sendFromCard("send", display: "send"))
+        #expect(spy.messages.count == 1)
+    }
+
+    @Test func openFenceAppendsMatchFullParseAndDelimiterFallsBack() throws {
+        let prefix = "```swift\n" + String(repeating: "let a = 1\n", count: 260)
+        let previous = MarkdownRenderer.render(prefix, style: style, streaming: true)
+        let source = prefix + "let b = 2\n"
+        let next = try #require(TextLayout.extendFence(source, previous: previous))
+        let full = MarkdownRenderer.render(source, style: style, streaming: true)
+        guard case .code(_, let body, let attr, let lines) = next.blocks.first,
+              case .code(_, let expected, let text, let count) = full.blocks.first else {
+            Issue.record("Expected code"); return
+        }
+        #expect(body == expected && lines == count && attr.isEqual(to: text))
+        #expect(TextLayout.extendFence(source + "```\nOutside", previous: next) == nil)
+        #expect(TextLayout.extendFence("x" + source, previous: previous) == nil)
+    }
+
+    @Test func resizeRepairsCarryOnlyUntouchedIndicesAcrossStreamSplices() {
+        var pending = IndexSet(0..<10000)
+        pending.remove(51)
+        ChatRowDiff.splicePending(&pending, replacing: 1..<3, withCount: 3)
+        #expect(pending.count == 9997)
+        #expect(!pending.contains(52))
+        #expect(pending.contains(10000))
+        #expect(!pending.contains(2))
+    }
+
+    @Test func streamPrefixDiffMatchesFullDiffAcrossCoalescedUpdates() {
+        var messages = (0..<80).map { ChatMessage(id: "m\($0)", role: .assistant, parts: [.text("reply \($0)")], timestamp: now, rowId: nil) }
+        func input() -> ChatRowBuilder.Input { .init(messages: messages, isRunning: true, botName: "Ivy", expanded: [], now: now, scope: "diff") }
+        var model = ChatRowModel()
+        model.rebuildAll(input(), syncMessages: 80, oldestShown: nil)
+        model.reveal(1000)
+        let old = Array(model.shown)
+        model.markShownSnapshot()
+        for i in [77, 79] {
+            messages[i].parts = [.text("new stream \(i)")]
+            model.rebuildNewest(input(), fromMessage: i)
+        }
+        #expect(model.unchangedSuffix > 50)
+        let fast = ChatRowDiff.make(old: old, new: model.shown, unchangedSuffix: model.unchangedSuffix)
+        let full = ChatRowDiff.make(old: old, new: model.shown)
+        #expect(fast.changed == full.changed && fast.inserts == full.inserts && fast.deletes == full.deletes)
+        model.hide(keeping: 8)
+        #expect(model.unchangedSuffix == 0)
+    }
+
+    @Test func widthAndStreamChangeKeepTheOriginalCharacterWithoutThePool() throws {
+        let scope = UUID().uuidString
+        let text = String(repeating: "A paragraph that wraps across several lines. ", count: 24)
+        func measured(_ value: String, _ width: CGFloat) -> RowLayout {
+            TextLayout.layout(bubble(value, id: "reply", scope: scope, streaming: true), width: width, style: style)
+        }
+        let narrow = measured(text, 340)
+        let wide = measured(text + "new words", 620)
+        guard case .bubble(let before) = narrow.content, case .bubble(let after) = wide.content else {
+            Issue.record("Expected bubbles"); return
+        }
+        let first = try #require(before.blocks.first)
+        let second = try #require(after.blocks.first)
+        let piece = try #require(first.pieces.first)
+        let line = try #require(piece.lines.dropFirst(6).first)
+        let y = before.frame.minY + first.frame.minY + first.textFrame.minY + piece.frame.minY + line.y + 2
+        let saved = try #require(ChatViewController.ReadingLine.capture(narrow, y: y))
+        let destination = try #require(second.pieces.first)
+        let expected = try #require(destination.lines.last { $0.character <= line.character })
+        let top = after.frame.minY + second.frame.minY + second.textFrame.minY + destination.frame.minY
+        #expect(saved.position(in: wide) == top + expected.y + 2)
+    }
+
+    @Test func readingLineSurvivesPoolMissAndEqualHeightBlockMovement() throws {
+        let source = "Intro\n\n```swift\nlet x = 1\nlet y = 2\n```\n\n| A | B |\n|---|---|\n| one | two |"
+        let row = bubble(source, id: "anchor", scope: UUID().uuidString, streaming: true)
+        let layout = TextLayout.layout(row, width: 390, style: style, keep: false)
+        guard case .bubble(var bubble) = layout.content else { Issue.record("No bubble"); return }
+        #expect(bubble.blocks.count == 3)
+        for i in bubble.blocks.indices {
+            let block = bubble.blocks[i]
+            let piece = try #require(block.pieces.first)
+            let y = bubble.frame.minY + block.frame.minY + block.textFrame.minY + piece.frame.midY
+            let line = try #require(ChatViewController.ReadingLine.capture(layout, y: y))
+            bubble.blocks[i].frame.origin.y += 9
+            let moved = RowLayout(height: layout.height, content: .bubble(bubble))
+            #expect(line.position(in: moved) == y + 9)
+        }
+    }
+
+    @Test func streamedCodeReusesCompletedPieces() {
+        let scope = UUID().uuidString
+        let prefix = "```swift\n" + String(repeating: "let x = 1\n", count: 480)
+        func render(_ tail: String) -> [NSAttributedString] {
+            let row = bubble(prefix + tail, id: "code", scope: scope, streaming: true)
+            return pieces(TextLayout.layout(row, width: 402, style: style, keep: true)).map { $0.0 }
+        }
+        let a = render("let b")
+        let b = render("let b = 42")
+        #expect(a.count > 1)
+        #expect(a.first === b.first)
+        #expect(b.last?.string.contains("42") == true)
     }
 
     // MARK: VoiceOver label (finding 6)

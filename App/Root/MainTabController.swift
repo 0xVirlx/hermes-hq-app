@@ -123,10 +123,11 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
     /// Styles the system `UITabBar` for custom themes in the iOS look so selected and unselected icons/labels read with
     /// the skin's own `tabSelected` / `tabIdle` colours instead of leaving unselected items in UIKit's unthemed default.
     private func applyTabBarAppearance() {
-        let standard = Theme.isStandard(Theme.shared.state)
+        let traits = tabBar.traitCollection
+        let standard = ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self]) { $0.isStandardLook }
         let appearance = tabBar.standardAppearance.copy()
-        let selectedColor: UIColor? = standard ? nil : HQPalette.tabSelected.resolvedColor(with: tabBar.traitCollection)
-        let idleColor: UIColor? = standard ? nil : HQPalette.tabIdle.resolvedColor(with: tabBar.traitCollection)
+        let selectedColor: UIColor? = standard ? nil : HQPalette.tabSelected.resolvedColor(with: traits)
+        let idleColor: UIColor? = standard ? nil : HQPalette.tabIdle.resolvedColor(with: traits)
         tabBar.tintColor = selectedColor
         tabBar.unselectedItemTintColor = idleColor
         for layout in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance, appearance.compactInlineLayoutAppearance] {
@@ -562,8 +563,9 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
         applyTabBarAppearance()
         NotificationCenter.default.addObserver(self, selector: #selector(themeDidChange), name: Theme.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleOpenClawSideChat(_:)), name: .hqOpenClawOpenSideChat, object: nil)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self, UITraitAccessibilityContrast.self]) { (self: MainTabController, _) in
-            self.applyTabBarAppearance()
+        // The controller sees an appearance change before the bar inherits it. Resolve the tints when the bar updates.
+        tabBar.registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeGenerationTrait.self, UITraitAccessibilityContrast.self]) { [weak self] (_: UITabBar, _) in
+            self?.applyTabBarAppearance()
         }
         #if targetEnvironment(macCatalyst)
         if !isTabBarHidden { setTabBarHidden(true, animated: false) }

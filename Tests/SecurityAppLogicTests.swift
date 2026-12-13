@@ -201,10 +201,10 @@ import Testing
         #expect(CompleteTaskIntent.authenticationPolicy == .requiresAuthentication)
         #expect(RunJobIntent.authenticationPolicy == .requiresAuthentication)
         #expect(AskBotIntent.authenticationPolicy == .requiresAuthentication)
+        #if !targetEnvironment(macCatalyst)
         if #available(iOS 27.0, *) {
             #expect(CreateHQReminderIntent.authenticationPolicy == .requiresAuthentication)
         }
-        #if !targetEnvironment(macCatalyst)
         #expect(TaskCheckOffIntent.authenticationPolicy == .requiresAuthentication)
         #endif
     }

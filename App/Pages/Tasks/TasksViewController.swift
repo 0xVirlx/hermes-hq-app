@@ -8,6 +8,22 @@
 import SwiftUI
 import UIKit
 
+extension ListPullCycle {
+    /// A pull owns both reads, not just the first list snapshot to arrive. Keep the
+    /// existing generation and watchdog even if either endpoint stalls.
+    @discardableResult
+    func refresh(_ scroll: UIScrollView, list: @escaping @MainActor @Sendable () async -> Void,
+                 companion: @escaping @MainActor @Sendable () async -> Void) -> Task<Void, Never> {
+        let token = begin(scroll)
+        return Task { [weak self] in
+            async let primary: Void = list()
+            async let secondary: Void = companion()
+            _ = await (primary, secondary)
+            self?.finish(token)
+        }
+    }
+}
+
 final class TasksViewController: UIViewController, UICollectionViewDelegate, UISearchResultsUpdating,
                                   UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     private nonisolated enum Section: Hashable {
@@ -23,7 +39,7 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
     /// `found`: a search's Goals group (any status), over its To Do and Done.
     nonisolated enum GoalGroupKey: String, Hashable { case active, someday, achieved, letGo, found }
     private nonisolated enum Item: Hashable {
-        case filters, task(String), skeleton(Int), slow, week, viewEmpty(String)
+        case filters, task(String), skeleton(Int), week, viewEmpty(String)
         /// [goals] A goal's card (its id), "+ New Goal", and the view with no goals.
         case goal(String), newGoal, goalsEmpty
         /// [goals] Step 2: the shelf (its heading and cards, one cell).
@@ -152,9 +168,13 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
     private var searchCapsule: PageBarCapsule?
     private var scopeObserver: UUID?
     private var minuteTimer: Timer?
-    private var refreshStarted: Date?
-    private let slowClock = SlowLoadClock()
-    private lazy var skeleton = HQDelayedShow(after: HQMotion.loadingRevealDelay, while: { [weak self] in self.map { !$0.store.hasList && $0.store.loading } ?? false },
+    private let pull = ListPullCycle()
+    private lazy var slowClock: SlowLoadClock = {
+        let clock = SlowLoadClock()
+        clock.onSlow = { [weak self] in self?.reload(animated: false) }
+        return clock
+    }()
+    private lazy var skeleton = HQDelayedShow(after: RosterStateCopy.indicatorAfter, while: { [weak self] in self.map { !$0.store.hasList && $0.store.loading } ?? false },
                                               onShow: { [weak self] in self?.reload(animated: false) })
     private var updateAsked = false
     private var ideas: TaskIdeasStore { TasksHub.ideas(for: store) }
@@ -482,7 +502,6 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
         searchCapsule = PageBarCapsule.search(on: self, page: "tasks", placeholder: "Search Tasks", updater: self)
         configureDataSource()
         claimStore()
-        slowClock.onSlow = { [weak self] in self?.setNeedsReload() }
         scopeObserver = scope.observe { [weak self] _ in self?.filtersChanged(animated: false) }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (vc: TasksViewController, _) in vc.reload(animated: false) }
         store.prepare()
@@ -841,19 +860,19 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
             cell.backgroundConfiguration = .clear()
             cell.accessibilityIdentifier = "goals.shelf.cell"
         }
-        let slowCell = UICollectionView.CellRegistration<SoftCardListCell, Item> { [weak self] cell, _, _ in
+        let skeletonCell = UICollectionView.CellRegistration<SoftCardListCell, Int> { [weak self] cell, _, stage in
             cell.contentConfiguration = UIHostingConfiguration {
-                PageSlowNote(retry: { [weak self] in
-                    guard let self else { return }
-                    self.slowClock.restart()
-                    self.reload(animated: false)
-                    Task { await self.store.refresh(force: true) }
-                }, identifier: "tasks.slow")
+                if stage == 0 {
+                    ProgressView().padding().accessibilityLabel("Loading")
+                } else {
+                    PageSlowNote(retry: { [weak self] in
+                        guard let self else { return }
+                        self.slowClock.restart()
+                        self.reload(animated: false)
+                        Task { await self.store.refresh(force: true) }
+                    }, identifier: "tasks.slow")
+                }
             }.hqMargins().margins(.all, 0)
-            cell.backgroundConfiguration = .clear()
-        }
-        let skeletonCell = UICollectionView.CellRegistration<SoftCardListCell, Int> { cell, _, _ in
-            cell.contentConfiguration = UIHostingConfiguration { PageSkeletonRow() }.hqMargins().margins(.all, 0)
             cell.backgroundConfiguration = .clear()
         }
         let overviewSmartCell = UICollectionView.CellRegistration<SoftCardListCell, Item> { [weak self] cell, _, _ in
@@ -908,7 +927,6 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
             case .ideaNote(let note): return cv.dequeueConfiguredReusableCell(using: ideaNoteCell, for: path, item: note)
             case .task(let id): return cv.dequeueConfiguredReusableCell(using: taskCell, for: path, item: id)
             case .skeleton(let n): return cv.dequeueConfiguredReusableCell(using: skeletonCell, for: path, item: n)
-            case .slow: return cv.dequeueConfiguredReusableCell(using: slowCell, for: path, item: item)
             case .week: return cv.dequeueConfiguredReusableCell(using: weekCell, for: path, item: item)
             case .viewEmpty(let text): return cv.dequeueConfiguredReusableCell(using: emptyCell, for: path, item: text)
             case .offer(let id): return cv.dequeueConfiguredReusableCell(using: offerCell, for: path, item: id)
@@ -1154,12 +1172,9 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
 
         var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
         let showingSkeleton = !store.hasList && store.loading && skeleton.isShown
-        slowClock.update(loading: showingSkeleton)
         if showingSkeleton {
             snapshot.appendSections([.skeleton])
-            if slowClock.slow { snapshot.appendItems([.slow], toSection: .skeleton) }
-            let count = slowClock.slow ? RosterStateCopy.slowSkeletonRows : 8
-            snapshot.appendItems((0..<count).map { .skeleton($0) }, toSection: .skeleton)
+            snapshot.appendItems([.skeleton(slowClock.slow ? 1 : 0)], toSection: .skeleton)
         }
         var ideasShown = false
         var goalsFound = false
@@ -1335,13 +1350,7 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
         searchCapsule?.searchItem?.isEnabled = live
         updateEmptyState(listState)
         skeleton.update(waiting: !store.hasList && store.loading)
-        if let started = refreshStarted, !store.loading {
-            let wait = max(0, 0.5 - Date().timeIntervalSince(started))
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                self?.refreshStarted = nil
-                self?.collectionView.refreshControl?.endRefreshing()
-            }
-        }
+        slowClock.update(loading: !store.hasList && store.loading)
     }
 
     // MARK: Views
@@ -1654,12 +1663,11 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
     }
 
     private func pulledToRefresh() {
-        refreshStarted = Date()
-        Task { await store.refresh(force: true) }
-        if isOverviewRoot || current == .suggested || DeviceWord.isMac { Task { await ideas.refresh(force: true) } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            self?.refreshStarted = nil
-            self?.collectionView.refreshControl?.endRefreshing()
+        let suggested = (isOverviewRoot || current == .suggested || DeviceWord.isMac) ? ideas : nil
+        pull.refresh(collectionView) { [store] in
+            await store.refresh(force: true)
+        } companion: {
+            await suggested?.refresh(force: true)
         }
     }
 
@@ -2024,28 +2032,20 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
         // moves to Done.
         PagesHaptics.success()
         ticking.insert(id)
-        reload(animated: false)
         HQAnnounce.say("Done: \(task.title)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + (HQMotion.reduced ? 0.1 : TaskCheckOff.tick)) { [weak self] in
+        let save = TaskCheckOff.submit(id, store: store, reduced: HQMotion.reduced) { _ = blowAway(id) }
+        if HQMotion.reduced { reload(animated: false) }
+        Task { [weak self] in
+            let saved = await save.value
             guard let self else { return }
-            let blown = self.blowAway(id)
-            Task {
-                // The save moves the row at once (the store shows it before the gateway answers), so it waits until
-                // the dust's front is most of the way across: the list closes behind the dust, not under what stands.
-                if blown { try? await Task.sleep(for: .seconds(TaskCheckOff.sweep * 0.8)) }
-                let saved = await self.store.setDone(id, true)
-                if saved { self.offerUndoDone(task) } else { PagesHaptics.error() }   // the notice says why
-                self.ticking.remove(id)
-                self.reload(animated: true)
-                guard blown else { return }
-                // Where the row went (Done on show, its next date, or back where it was when the save was refused)
-                // it comes back in once the list has settled.
-                try? await Task.sleep(for: .seconds(0.35))
-                self.dusted.remove(id)
-                if let path = self.dataSource.indexPath(for: .task(id)), let cell = self.collectionView.cellForItem(at: path) {
-                    UIView.animate(withDuration: HQMotion.pane) { cell.contentView.alpha = 1 }   // motion-ok: opacity only
-                }
+            self.ticking.remove(id)
+            self.dusted.remove(id)
+            if let path = self.dataSource.indexPath(for: .task(id)) {
+                self.collectionView.cellForItem(at: path)?.contentView.alpha = 1
             }
+            self.reload(animated: true)
+            if !saved { PagesHaptics.error() }
+            else if self.store.task(id)?.isDone == true { self.offerUndoDone(task) }
         }
     }
 
@@ -2057,6 +2057,12 @@ final class TasksViewController: UIViewController, UICollectionViewDelegate, UIS
               TaskDust.play(over: cell.contentView, in: collectionView) else { return false }
         dusted.insert(id)
         cell.contentView.alpha = 0
+        // A slow PATCH must not keep the optimistic destination invisible.
+        DispatchQueue.main.asyncAfter(deadline: .now() + TaskCheckOff.sweep) { [weak self] in
+            guard let self, self.dusted.remove(id) != nil,
+                  let path = self.dataSource.indexPath(for: .task(id)) else { return }
+            self.collectionView.cellForItem(at: path)?.contentView.alpha = 1
+        }
         return true
     }
 

@@ -380,7 +380,7 @@ public sealed record PluginInfo(string Name, string? Key, string Version, string
     public bool IsKanban => Name == "kanban";
     public bool CanUninstall => Source is "user" or "git";
     /// The name as Marketplace shows it ("Weather Now" for weather-now).
-    public string Title => DisplayName.Title(Name);
+    public string Title => Name == GBrainHome.PluginName ? "GBrain" : DisplayName.Title(Name);
 
     public string? SourceWords => Source switch
     {

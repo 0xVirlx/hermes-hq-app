@@ -56,6 +56,44 @@ public class CapabilitiesAndPluginUpdatesParityTests
 
     // ---------------------------------------------------------------- AddOnChanges & AddOnReminder
 
+    [Theory]
+    [InlineData("missing", false, 0)]
+    [InlineData("disabled", false, 0)]
+    [InlineData("enabled", true, 1)]
+    [InlineData("enabled", false, 3)]
+    public async Task GBrainChecksOneBotAndRescansOnlyWhenEnabledAndWritable(string status, bool readOnly, int requests)
+    {
+        var reads = new List<string>();
+        var (session, rpc, api) = CreateApi(http: req =>
+        {
+            reads.Add(req.RequestUri!.PathAndQuery);
+            return JsonResponse(HttpStatusCode.OK, reads.Count == 3
+                ? """[{"name":"hermes-hq-gbrain","label":"GBrain","tab":{"path":"gbrain"},"entry":"dist/index.js"}]""" : "[]");
+        });
+        await using var connection = rpc;
+        using var gateway = session;
+        api.RpcOverride = async (method, args, _, _) =>
+        {
+            await Task.Yield();
+            Assert.Equal("plugins.manage", method);
+            Assert.Equal("list", args.Text("action"));
+            Assert.Equal("ivy", args.Text("profile"));
+            return N(status == "missing" ? """{"plugins":[]}""" :
+                $$"""{"plugins":[{"name":"hermes-hq-gbrain","key":"git:hermes-hq-gbrain","status":"{{status}}"}]}""");
+        };
+        var (plugin, pages) = await GBrainHome.ReadAsync(api, "ivy", readOnly, CancellationToken.None);
+        Assert.Equal(status != "missing", plugin != null);
+        Assert.Equal(status == "enabled", plugin?.Enabled == true);
+        Assert.Equal(requests, reads.Count);
+        Assert.All(reads, path => Assert.EndsWith("?profile=ivy", path));
+        if (requests == 3)
+        {
+            Assert.Equal("/api/dashboard/plugins/rescan?profile=ivy", reads[1]);
+            Assert.Equal(GBrainHome.PluginName, Assert.Single(pages!).Name);
+        }
+        else Assert.Empty(pages ?? []);
+    }
+
     [Fact]
     public void AddOnChangesIdentifiesHQPluginsAndDisplayMetadata()
     {
@@ -77,7 +115,7 @@ public class CapabilitiesAndPluginUpdatesParityTests
 
         Assert.Equal("0.9.94", AddOnChanges.DefaultTargetVersion("hermes-hq-push"));
         Assert.Equal("3.13.1", AddOnChanges.DefaultTargetVersion("hermes-hq-browser"));
-        Assert.Equal("0.4.0-beta.2", AddOnChanges.DefaultTargetVersion("hermes-hq-proactive"));
+        Assert.Equal("0.8.0-beta.4", AddOnChanges.DefaultTargetVersion("hermes-hq-proactive"));
         Assert.Null(AddOnChanges.DefaultTargetVersion("web-clipper"));
 
         Assert.Equal(
@@ -156,16 +194,18 @@ public class CapabilitiesAndPluginUpdatesParityTests
         Assert.Equal("0.9.93", merged[2].Version);
         Assert.Equal("0.9.92", merged[3].Version);
 
-        // Curated notes populated for all three first-party plugins
+        // Curated notes populated for all first-party plugins
         Assert.NotEmpty(AddOnChanges.BuiltInChanges("hermes-hq-push", after: null));
         Assert.NotEmpty(AddOnChanges.BuiltInChanges("hermes-hq-browser", after: null));
         Assert.NotEmpty(AddOnChanges.BuiltInChanges("hermes-hq-proactive", after: null));
         Assert.NotEmpty(AddOnChanges.BuiltInChanges("hermes-hq-gbrain", after: null));
         Assert.Equal("GBrain (Beta)", AddOnChanges.DisplayTitle("hermes-hq-gbrain"));
-        Assert.Equal("0.1.0-beta.1", AddOnChanges.DefaultTargetVersion("hermes-hq-gbrain"));
+        Assert.Equal("0.1.0-beta.2", AddOnChanges.DefaultTargetVersion("hermes-hq-gbrain"));
+        Assert.Equal("0.1.0-beta.2", Assert.Single(AddOnChanges.BuiltInChanges("hermes-hq-gbrain", after: "0.1.0-beta.1")).Version);
+        Assert.Equal("0.8.0-beta.4", Assert.Single(AddOnChanges.BuiltInChanges("hermes-hq-proactive", after: "0.8.0-beta.3")).Version);
 
         // BestTargetVersion never prefers a raw commit SHA over a real version
-        Assert.Equal("0.4.0-beta.2", AddOnChanges.BestTargetVersion(null, "9f2c1ab", "hermes-hq-proactive"));
+        Assert.Equal("0.8.0-beta.4", AddOnChanges.BestTargetVersion(null, "9f2c1ab", "hermes-hq-proactive"));
         Assert.Equal("0.9.99", AddOnChanges.BestTargetVersion("0.9.99", "0.9.74", "hermes-hq-push"));
         Assert.Equal("0.9.91", AddOnChanges.BestTargetVersion("0.9.80", "0.9.91", "hermes-hq-push"));
 

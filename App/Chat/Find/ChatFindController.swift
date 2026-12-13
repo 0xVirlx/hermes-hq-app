@@ -8,20 +8,19 @@ final class ChatFindController: NSObject, UITextFieldDelegate {
     private weak var chat: ChatViewController?
     let bar = ChatFindBar()
     private(set) var query = ""
-    private(set) var matches: [ChatFindMatch] = []
+    private var scan: ChatFind.Scan?
+    private var count: Int { scan?.count ?? 0 }
+    private var selected: ChatFindMatch? { current.flatMap { scan?.match(at: $0) } }
     private(set) var current: Int?
     private(set) var isActive = false
     /// Bubbles' searchable text, rebuilt when the messages or folded voice turns change.
-    private var index = ChatFind.Index()
-    private var counts: [String: Int] = [:]
-    private var searchTask: Task<Void, Never>?
-    private var selectedPlace: (revision: Int, match: ChatFindMatch, place: (rowId: String, occurrence: Int))?
-    private var needsSearch = false
-    private var resetSelection = false
     private var unitsStale = true
     private var lastFoldedIds: Set<String> = []
     private var lastFoldedRowIds: Set<Int> = []
-    private var researchWork: DispatchWorkItem?
+    private var researchWork: Task<Void, Never>?
+    private var liveUpdate: Task<Void, Never>?
+    private let worker = ChatFind.Index()
+    private var selectedPlace: (revision: Int, match: ChatFindMatch, place: (rowId: String, occurrence: Int))?
 
     init(chat: ChatViewController) {
         self.chat = chat
@@ -41,7 +40,6 @@ final class ChatFindController: NSObject, UITextFieldDelegate {
         let seed = selectedText.flatMap { ChatFind.normalized($0).isEmpty ? nil : $0 }
         if let seed {
             researchWork?.cancel()
-            researchWork = nil
             query = seed
             bar.field.text = seed
             bar.textChanged()
@@ -71,19 +69,15 @@ final class ChatFindController: NSObject, UITextFieldDelegate {
         isActive = false
         researchWork?.cancel()
         researchWork = nil
-        searchTask?.cancel()
-        searchTask = nil
-        index = ChatFind.Index()
-        selectedPlace = nil
-        counts = [:]
-        needsSearch = false
-        resetSelection = false
         AppLog.trace("chatui", "find closed \(AppLog.tag(scope: chat.scope))")
         bar.field.resignFirstResponder()
         query = ""
         bar.field.text = ""
         bar.textChanged()
-        matches = []
+        liveUpdate?.cancel()
+        liveUpdate = nil
+        scan = nil
+        selectedPlace = nil
         current = nil
         update()
         chat.hideFindBar(bar)
@@ -94,62 +88,59 @@ final class ChatFindController: NSObject, UITextFieldDelegate {
 
     private func queryChanged() {
         query = bar.field.text ?? ""
-        searchTask?.cancel()
-        searchTask = nil
-        // A pending input deadline is never pushed back by another keystroke or a stream update.
-        if !resetSelection { researchWork?.cancel(); researchWork = nil }
-        resetSelection = true
-        schedule(after: 0.12)
+        research(keepCurrent: false)
     }
 
-    private func schedule(after delay: TimeInterval) {
-        guard researchWork == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.researchWork = nil
-            self.research(keepCurrent: !self.resetSelection)
-        }
-        researchWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
+    /// Leading timer, not a debounce: continuous streaming cannot push this deadline back.
+    /// Allow at most one scan and one dirty snapshot. Never cancel a scan just for a token.
     func messagesChanged() {
         unitsStale = true
-        guard isActive, !ChatFind.normalized(query).isEmpty else { return }
-        if searchTask != nil { needsSearch = true; return }
-        schedule(after: 0.3)
+        guard isActive, !ChatFind.normalized(query).isEmpty, liveUpdate == nil, researchWork == nil else { return }
+        liveUpdate = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            self?.research(keepCurrent: true)
+        }
     }
 
     private func research(keepCurrent: Bool) {
         guard isActive, let chat else { return }
-        resetSelection = false
-        needsSearch = false
-        var replacement: ChatFind.Snapshot?
-        if unitsStale {
+        liveUpdate?.cancel()
+        liveUpdate = nil
+        if researchWork != nil { unitsStale = true }
+        researchWork?.cancel()
+        researchWork = nil
+        if ChatFind.normalized(query).isEmpty {
+            scan = nil
+            current = nil
+            update()
+            chat.findHighlightsChanged()
+            return
+        }
+        var input: ChatFind.Input?
+        if unitsStale || scan == nil {
             let snap = chat.input()
             lastFoldedIds = snap.voiceFoldedIds
             lastFoldedRowIds = snap.voiceFoldedRowIds
-            replacement = ChatFind.Snapshot(messages: snap.messages, foldedIds: snap.voiceFoldedIds,
-                foldedRowIds: snap.voiceFoldedRowIds, excludedIds: Set(snap.threads.compactMap { $0.value.isEmpty ? nil : $0.key }),
+            input = ChatFind.Input(messages: snap.messages, foldedIds: lastFoldedIds, foldedRowIds: lastFoldedRowIds,
+                excludedIds: Set(snap.threads.compactMap { $0.value.isEmpty ? nil : $0.key }),
                 mediaMessageIds: Set(snap.media.attachments.compactMap { $0.value.isEmpty ? nil : $0.key }))
         }
-        searchTask?.cancel()
-        let term = query
-        searchTask = Task { [weak self, index, replacement] in
-            guard let result = await index.search(term, replacing: replacement), !Task.isCancelled,
-                  let self, self.isActive, self.query == term, let chat = self.chat else { return }
-            self.searchTask = nil
-            self.unitsStale = self.needsSearch
-            let previous = self.current.flatMap { self.matches.indices.contains($0) ? self.matches[$0] : nil }
-            self.matches = result.matches
-            self.counts = result.counts
+        // Until commit, a replacement query must snapshot again if this input is newer than scan.
+        let previous = scan
+        unitsStale = false
+        if !keepCurrent { current = nil }
+        researchWork = Task { [weak self, worker, query, input] in
+            guard let result = await worker.search(input, query: query, previous: previous),
+                  !Task.isCancelled, let self, self.isActive, self.query == query else { return }
+            let old = keepCurrent ? self.selected : nil
             self.selectedPlace = nil
-            self.current = ChatFind.keepCurrent(keepCurrent ? previous : nil, in: self.matches)
-            AppLog.trace("chatui", "find \(AppLog.tag(scope: chat.scope)): \(self.matches.count) match(es)")
+            self.scan = result
+            self.current = result.selection(old)
+            self.researchWork = nil
             self.update()
-            chat.findHighlightsChanged()
-            if !keepCurrent || previous == nil { self.reveal() }
-            if self.needsSearch { self.schedule(after: 0.3) }
+            self.chat?.findHighlightsChanged()
+            if old == nil { self.reveal() }
+            if self.unitsStale { self.messagesChanged() }
         }
     }
 
@@ -173,26 +164,25 @@ final class ChatFindController: NSObject, UITextFieldDelegate {
     }
 
     /// [mac] Stress test 2026-10-28 #15: Edit › Find Next / Find Previous (⌘G / ⇧⌘G) have something to step to.
-    var canStep: Bool { isActive && matches.count > 1 }
+    var canStep: Bool { isActive && scan?.query == ChatFind.normalized(query) && count > 1 }
 
     func step(forward: Bool) {
         guard canStep else { return }
         Haptics.play(.selection)
-        current = ChatFind.step(current, count: matches.count, forward: forward)
+        current = ChatFind.step(current, count: count, forward: forward)
         update()
         chat?.findHighlightsChanged()
         reveal()
     }
 
     private func reveal() {
-        guard let current, matches.indices.contains(current) else { return }
-        chat?.revealFindMatch(matches[current])
+        if let selected { chat?.revealFindMatch(selected) }
     }
 
     private func update() {
         let session = chat?.session
         let hasOlder = session?.hasOlder == true
-        bar.setCount(ChatFind.countText(current: current, total: matches.count, query: query, hasOlder: hasOlder), canStep: canStep)
+        bar.setCount(ChatFind.countText(current: current, total: count, query: query, hasOlder: hasOlder), canStep: canStep)
         let earlier: ChatFindBar.Earlier
         if !hasOlder || ChatFind.normalized(query).isEmpty { earlier = .hidden }
         else if session?.isLoadingOlder == true { earlier = .loading }
@@ -204,8 +194,8 @@ final class ChatFindController: NSObject, UITextFieldDelegate {
 
     /// The query and which of this bubble's occurrences is the current one (nil: none here), or nil when nothing is found.
     func highlight(forRow rowId: String) -> ChatFindHighlight? {
-        guard isActive, !ChatFind.normalized(query).isEmpty, !matches.isEmpty else { return nil }
-        let place = current.flatMap { matches.indices.contains($0) ? drawnPlace(of: matches[$0]) : nil }
+        guard isActive, !ChatFind.normalized(query).isEmpty, scan?.query == ChatFind.normalized(query), count > 0 else { return nil }
+        let place = selected.map { drawnPlace(of: $0) }
         return ChatFindHighlight(query: query, current: place?.rowId == rowId ? place?.occurrence : nil)
     }
 
@@ -214,13 +204,8 @@ final class ChatFindController: NSObject, UITextFieldDelegate {
     func drawnPlace(of match: ChatFindMatch) -> (rowId: String, occurrence: Int) {
         let revision = chat?.model.rowRevision ?? -1
         if let saved = selectedPlace, saved.revision == revision, saved.match == match { return saved.place }
-        var place = (rowId: match.rowId, occurrence: match.occurrence)
-        let prefix = "\(match.messageId)|b"
-        if match.rowId.hasPrefix(prefix), let part = Int(match.rowId.dropFirst(prefix.count)),
-           let start = chat?.findBubbleParts(ofMessage: match.messageId)?.last(where: { $0 <= part }), start < part {
-            place.rowId = "\(prefix)\(start)"
-            for p in start..<part { place.occurrence += counts["\(prefix)\(p)"] ?? 0 }
-        }
+        let place = scan?.drawnPlace(match, bubbleParts: chat?.findBubbleParts(ofMessage: match.messageId))
+            ?? (rowId: match.rowId, occurrence: match.occurrence)
         selectedPlace = (revision, match, place)
         return place
     }

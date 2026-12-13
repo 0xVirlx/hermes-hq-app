@@ -23,11 +23,12 @@ enum AppearanceRows {
     static let workingRing = "row:working-ring"
     static let topEdge = "row:top-edge"
     static let thinkingBar = "row:thinking-drive"
+    static let chatBackground = "row:chat-background"
 
     /// Whether Appearance draws `row` on this device (Thinking Bar lives in Appearance › Chats on both iOS and Mac).
     static func contains(_ row: String) -> Bool {
         switch row {
-        case lightOrDark, desktopLook, highContrast, desktopRadius, uiScale, density, workingRing, topEdge, thinkingBar: true
+        case lightOrDark, desktopLook, highContrast, desktopRadius, uiScale, density, workingRing, topEdge, thinkingBar, chatBackground: true
         case windowTransparency: DeviceWord.isMac
         default: false
         }
@@ -292,21 +293,15 @@ struct AppearanceSections: View {
             chatBubblesRow(state)
             if !state.desktopLook { backgroundsRow(state) }
             if BackdropLines.offered {
-                Toggle(isOn: Binding(get: { Backdrop.chats.lookLines }, set: { on in
-                    Haptics.play(.selection)
-                    Backdrop.chats.setLookLines(on)
-                })) {
-                    SettingsRowLabel(title: BackdropLines.title, systemImage: "map")
-                }
-                .tint(Color.hqTintText)
-                .accessibilityHint("Show faint lines behind OpenClaw chats.")
-                .accessibilityIdentifier("theme.backgroundLines")
+                OpenClawChatBackgroundRow()
+                    .revealRow(AppearanceRows.chatBackground, revealed)
             }
             thinkingBarRow
         } header: { header(.chats) }
         .hqFormGroup([
             ("Chat Bubbles", state.desktopLook ? "\(state.appliedDesktopCorners) pt" : BubbleStyles.shown(state.bubbleStyle).title),
             ("Backgrounds", state.desktopLook ? nil : (BackdropWords.summary ?? "None")),
+            (BackdropWords.title(.chats), BackdropLines.offered ? BackdropLines.name(Backdrop.chats.lookLines) : nil),
             ("Thinking Bar", model.thinkingDrive.title)
         ])
     }

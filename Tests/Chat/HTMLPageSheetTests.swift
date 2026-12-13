@@ -28,22 +28,26 @@ struct HTMLPageSheetTests {
         // oversized message was rejected intact. A valid request still needs the owner's confirmation.
         let html = """
         <html><body><button id=b data-hermes-send="Show only Facebook">F</button>
-        <script>window.addEventListener('load',function(){
-          window.hermes.send('x'.repeat(600)).then(function(r){
-            if (!r.ok && r.error === 'too_long') document.getElementById('b').click();
-          });
+        <script>window.addEventListener('load', async function() {
+            const result = await window.hermes.send('x'.repeat(600));
+            document.title = result.error || 'accepted';
+            if (!result.ok && result.error === 'too_long') document.getElementById('b').click();
         })</script></body></html>
         """
         let shown = try open(html) { prompts.append($0) }
         defer { shown.window.isHidden = true }
-        for _ in 0..<60 where shown.page.presentedViewController == nil {
+        for _ in 0..<60 {
+            if shown.page.presentedViewController is UIAlertController, shown.page.debugWebTitle == "too_long" { break }
             try await Task.sleep(for: .milliseconds(100))
         }
-        let confirmation = try #require(shown.page.presentedViewController as? UIAlertController)
-        #expect(confirmation.title == "Send Message to Otto?")
-        #expect(confirmation.message?.hasSuffix("\n\nShow only Facebook") == true)
-        #expect(confirmation.actions.map(\.title) == ["Cancel", "Send"])
-        #expect(prompts.isEmpty)
+        #expect(shown.page.debugWebTitle == "too_long", "a 600-character prompt is refused, not cut")
+        #expect(prompts.isEmpty, "a scripted click cannot authorize a hidden turn")
+        let alert = try #require(shown.page.presentedViewController as? UIAlertController)
+        #expect(alert.title == "Send Message to Otto?")
+        #expect(alert.message?.hasSuffix("\n\nShow only Facebook") == true)
+        #expect(alert.actions.map(\.title) == ["Cancel", "Send"])
+        #expect(alert.actions.contains { $0.style == .cancel })
+        #expect(alert.actions.contains { $0.style == .default && $0.title == "Send" })
     }
 
     @Test func pagesAreHTMLByName() {

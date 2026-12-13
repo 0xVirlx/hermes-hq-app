@@ -2,7 +2,7 @@
 // spellings and descriptions, including when a Hermes command has the same name.
 import Foundation
 
-nonisolated struct OpenClawCommands: Sendable {
+nonisolated struct OpenClawCommands: Equatable, Sendable {
     private(set) var sections: [SlashCatalog.Section] = []
     private var takesArguments: Set<String> = []
     private var choices: [String: [ComposerDrawerModel.Item]] = [:]

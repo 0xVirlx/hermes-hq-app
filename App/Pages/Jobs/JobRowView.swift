@@ -17,7 +17,7 @@ struct JobRowModel: Hashable {
     var key: String
     var title: String
     var subtitle: String
-    var failed: Bool
+    var failure: JobFailure?
     var running: Bool
     var paused: Bool
     var overdue = false
@@ -28,7 +28,7 @@ struct JobRowModel: Hashable {
     var owner = ""
     var head: JSONValue?
 
-    var lead: JobWords.RowLead { JobWords.rowLead(running: running, failed: failed, overdue: overdue, paused: paused) }
+    var lead: JobWords.RowLead { JobWords.rowLead(running: running, failed: failure != nil, overdue: overdue, paused: paused) }
 }
 
 struct JobRowView: View {
@@ -156,11 +156,12 @@ struct JobSectionHeaderView: View {
     var count: Int
     var open: Bool
     var toggle: (() -> Void)?
+    var dismiss: (() -> Void)?
     /// [soft-cards] The section stands on a soft card: the name starts where the rows' pictures do, and as far under
     /// the card's top as the last row's words stand over its foot.
     var onCard = false
 
-    var body: some View {
+    private var heading: some View {
         HStack(spacing: dp(6)) {
             // [Mac AAA 2026-11-16] The triangle and the spinner share one slot, so "Needs Attention" and "Running"
             // start on one edge (the spinner's name stood 8 pt left of the triangle's).
@@ -176,15 +177,27 @@ struct JobSectionHeaderView: View {
             // Owner 2026-11-17 (Mac calls Q12): folded, Completed says no count of its own; "Show 1 Completed" under it
             // does (it read "Completed 1", then "Show 1 Completed").
             JobsHeaderWords(title: section.rawValue, count: section == .completed && !open ? nil : count)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    var body: some View {
+        HStack(spacing: dp(6)) {
+            heading
             Spacer(minLength: 8)
-            if section == .completed, open, let toggle {
+            if let action = dismiss ?? (open ? toggle : nil) {
                 // A 44 pt target inside the header's own padding (UX study #169), so the header keeps its height.
-                Button(action: toggle) {
-                    Text("Hide").padding(.top, dp(20)).padding(.bottom, dp(6)).contentShape(Rectangle())
+                Button(action: action) {
+                    Text(dismiss == nil ? "Hide" : "Dismiss")
+                        .fixedSize().padding(.top, dp(20)).padding(.bottom, dp(6)).contentShape(Rectangle())
                 }
+                    .buttonStyle(.plain)
                     .font(Font.hq(.subheadline))
                     .foregroundStyle(Color.hqTint)
                     .padding(.top, -dp(20)).padding(.bottom, -dp(6))
+                    .accessibilityLabel(dismiss == nil ? "Hide" : "Dismiss Failures")
+                    .accessibilityIdentifier(dismiss == nil ? "jobs.hide-completed" : "jobs.dismiss-failures")
             }
         }
         .padding(.horizontal, onCard ? ListGutter.side + BackdropCards.side : ListGutter.side)
@@ -192,8 +205,6 @@ struct JobSectionHeaderView: View {
         .padding(.top, onCard ? 12 + BackdropCards.grown(9) - 10 * (BackdropCards.textSize - 1) : 20)
         .padding(.bottom, dp(6))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
