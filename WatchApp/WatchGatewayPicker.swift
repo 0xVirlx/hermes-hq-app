@@ -43,6 +43,9 @@ struct WatchGatewayButton: View {
     /// 40 pt on the 40 mm (162 pt wide), in proportion on the larger screens (about 51 pt on the 49 mm).
     private static var itemWidth: CGFloat { (WKInterfaceDevice.current().screenBounds.width * 0.25).rounded(.down) }
 
+    /// The header's name (arrow included) is cut with an ellipsis at this width, so the system clock at the top right stays.
+    private static var headerWidth: CGFloat { (WKInterfaceDevice.current().screenBounds.width * 0.45).rounded(.down) }
+
     private func name(arrow: Bool) -> some View {
         // In the clock's row the clock sits between this and the gear; the system drops the time when this item is wider
         // than it leaves (measured on the 40 mm: 42 pt shows it, 44 pt hides it, whatever the text), so the whole item,
@@ -59,7 +62,7 @@ struct WatchGatewayButton: View {
                 .foregroundStyle(Color.white.opacity(header ? 0.95 : 0.6))
                 .lineLimit(1).truncationMode(.tail)
         }
-        .frame(maxWidth: header ? nil : Self.itemWidth, alignment: header ? .trailing : .leading)
+        .frame(maxWidth: header ? Self.headerWidth : Self.itemWidth, alignment: .leading)
         .offset(y: header ? 0 : -10)
     }
 }

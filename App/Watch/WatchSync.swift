@@ -247,6 +247,10 @@ import WatchConnectivity
     /// Keeps the handoff inside `contextBudget`: the other gateways' rosters go first, the biggest one first.
     nonisolated static func fit(_ handoff: WatchHandoff, budget: Int = contextBudget) -> WatchHandoff {
         var handoff = handoff
+        // The grey preview lines are the least needed part: they go first (every gateway's), then whole rosters.
+        if ((try? handoff.encoded().count) ?? 0) > budget {
+            for a in handoff.accounts.indices { for b in handoff.accounts[a].bots.indices { handoff.accounts[a].bots[b].preview = nil } }
+        }
         while ((try? handoff.encoded().count) ?? 0) > budget,
               let index = handoff.accounts.indices.filter({ handoff.accounts[$0].id != handoff.current && !handoff.accounts[$0].bots.isEmpty })
                   .max(by: { handoff.accounts[$0].bots.count < handoff.accounts[$1].bots.count }) {
@@ -268,7 +272,8 @@ nonisolated struct WatchSyncRoster: Sendable {
         bots.filter { !$0.hidden }.map {
             WatchRosterBot(profile: $0.id, name: $0.name, session: $0.canonicalSessionId, unread: $0.unread,
                            faceKey: ShareRosterRows.imageKey(head: $0.head, profile: $0.id),
-                           pinned: $0.pinned, lastActive: $0.lastActive?.timeIntervalSince1970.rounded())
+                           pinned: $0.pinned, lastActive: $0.lastActive?.timeIntervalSince1970.rounded(),
+                           preview: WatchPreview.line(RosterPreview.cleanPreviewText($0.preview)))
         }
     }
 }

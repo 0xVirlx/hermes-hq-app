@@ -108,7 +108,8 @@ nonisolated enum WatchAllGateways {
                 result.append(WatchBot(id: id, name: bot.name, avatar: avatar(account, bot),
                                        unread: bot.unread && !read.contains(id) ? 1 : 0, activity: activity,
                                        gateway: account.id, gatewayName: account.label, profile: bot.profile,
-                                       sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive))
+                                       sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive,
+                                       preview: bot.preview))
                 activity -= 1
             }
         }
