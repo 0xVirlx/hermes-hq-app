@@ -233,12 +233,18 @@ watchOS has no Speech framework, so the watch can't hear words itself the way th
   as an ordinary message. Nothing of ours runs while it is open.
 - **Hermes**: the watch records (`WatchApp/WatchRecorder.swift`, `AVAudioRecorder`, AAC in M4A at 24 kHz mono, as the
   iPhone's `DictationRecorder`) and reads the microphone level every 0.1 s. `WatchSilenceDetector` turns levels into
-  speech and quiet: the room's quiet level starts at the first reading and follows it (down at once, up 2 dB a second),
-  speech is 12 dB above it and above -45 dBFS, and needs two readings in a row (one loud reading, a tap on the table,
-  is not a word). After the first word the first 0.7 s of quiet (a breath) fill nothing; then the ring around Send fills
+  speech and quiet. The room's quiet level (`floor`) is the lowest reading of the first 0.5 s, never above -40 dBFS (a
+  person who speaks at once doesn't set it to their voice). Speech starts at 12 dB above it and -45 dBFS, two readings in
+  a row (one loud reading, a tap on the table, is not a word), and is kept at 6 dB above it (hysteresis: softer syllables
+  don't end a sentence). A dip of up to 0.3 s inside speech (hangover) is still speech. The floor never rises during
+  speech or the hangover; in quiet it rises 2 dB a second, only after 1 s of unbroken quiet and only from readings within
+  8 dB of it (a fan turning on is followed, a long sentence can't drag it up). Missing readings (a late timer) are not
+  quiet: each reading counts 0.1 s whenever it arrives. After the first word the first 0.7 s of quiet (counted from the
+  end of the hangover, a breath) fill nothing; then the ring around Send fills
   evenly over 2.0 s (drawn from the clock every frame, `TimelineView(.animation)`) and 2.7 s of quiet send the take.
-  Nothing else delays it: the first quiet reading after a word counts as quiet at once (the room's level stays put
-  while there is speech), so the ring's clock starts at the last word. A word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
+  Nothing else delays it: the ring's clock starts after the last word and its hangover. The end of a take happens once: a second
+  Send, the ring full again or the chat closing while the words travel send nothing more (`WatchDictation`, and the
+  recorder deactivates its audio session once). A word empties the ring in 0.2 s; tapping Send sends at once; X cancels and deletes the recording. Eight seconds
   without a word end with "No Speech Detected"; a take ends at 60 s. The waveform (`WatchWaveform`) draws the last 15 levels and lives the whole take: quiet readings push level 0, so
   the bars run down to a calm swell (low bars, a wave drifting across them, phase from the clock in a `TimelineView`),
   and speech lifts each bar above it as before. Reduce Motion: in quiet the bars rest, small and still. DEBUG

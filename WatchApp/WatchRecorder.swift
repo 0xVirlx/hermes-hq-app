@@ -17,6 +17,10 @@ import Foundation
     private let speechToTextEnabled: @MainActor () async -> Bool?
     private let file = FileManager.default.temporaryDirectory.appendingPathComponent("dictation-\(UUID().uuidString).m4a")
     private var recorder: AVAudioRecorder?
+    /// The audio session is ours from `prepare` until the first stop or transcribe; deactivated once, never twice.
+    private var sessionActive = false
+    /// The take has been handed to `transcribe` (or stopped): it ends once.
+    private var ended = false
 
     init(transcribe: @escaping Transcribe, speechToTextEnabled: @escaping @MainActor () async -> Bool?) {
         self.transcribeAudio = transcribe
@@ -31,6 +35,7 @@ import Foundation
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .default)
             try session.setActive(true)
+            sessionActive = true
             let recorder = try AVAudioRecorder(url: file, settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48000
             ])
@@ -61,6 +66,7 @@ import Foundation
                 var elapsed: TimeInterval = 0
                 while !Task.isCancelled, elapsed < Self.longest {
                     try? await Task.sleep(for: .milliseconds(Int(Self.tick * 1000)))
+                    guard !Task.isCancelled else { break }
                     guard let recorder = self?.recorder, recorder.isRecording else { break }
                     recorder.updateMeters()
                     elapsed += Self.tick
@@ -75,6 +81,9 @@ import Foundation
     }
 
     func transcribe() async throws -> String {
+        // Once: a second call (or one after `stop`) has no recording to send.
+        guard !ended else { throw WatchDictationFailure.notSent }
+        ended = true
         recorder?.stop()
         recorder = nil
         deactivate()
@@ -84,6 +93,7 @@ import Foundation
     }
 
     func stop() {
+        ended = true
         recorder?.stop()
         recorder?.deleteRecording()
         recorder = nil
@@ -92,6 +102,8 @@ import Foundation
     }
 
     private func deactivate() {
+        guard sessionActive else { return }
+        sessionActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

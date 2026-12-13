@@ -119,26 +119,46 @@ nonisolated struct WatchSilenceCountdown: Equatable, Sendable {
 /// Speech or quiet from the microphone's level (`AVAudioRecorder.averagePower`, dBFS), a reading at a time. Pure, so
 /// sequences of levels are tested without a microphone.
 ///
-/// The quiet level of the room is followed (`floor`): it starts at the first reading (taken right after the tap,
-/// before anyone speaks), goes down at once and up slowly while it is quiet. A reading counts as speech when it is
-/// `margin` dB above it and above `minimumSpeech`, so steady noise (a fan, traffic) is not speech, and it takes
-/// `speechReadings` readings in a row. Until the first speech nothing counts down (the person may still be
-/// thinking); after `noSpeechLimit` without speech the take ends.
+/// The quiet level of the room is followed (`floor`). Speech starts when `speechReadings` readings in a row are
+/// `margin` dB above it (and above `minimumSpeech`), and lasts while readings stay `holdMargin` dB above it: one
+/// threshold to get in, a lower one to stay, so softer syllables don't end a sentence. A short dip in the middle of
+/// speech (`hangover`) still counts as speech; the quiet, and the ring's grace period, begin after it.
+///
+/// The floor never rises during speech or the hangover. In quiet it rises (`floorRise` dB a second) only after
+/// `floorRiseDelay` of unbroken quiet, and only from readings near it, so a fan turning on is followed but a long
+/// sentence of quiet syllables can't drag it up. At the start it is the lowest reading of the first `startup`
+/// seconds, never above `startCeiling`, so a person who speaks at once doesn't set the floor to their voice. Until the
+/// first speech nothing counts down; after `noSpeechLimit` without speech the take ends.
 nonisolated struct WatchSilenceDetector: Equatable, Sendable {
     static let margin = 12.0
+    /// Speech already begun is kept at this margin over the floor.
+    static let holdMargin = 6.0
     static let minimumSpeech = -45.0
+    static let minimumHold = -48.0
     static let noSpeechLimit: TimeInterval = 8
     /// Readings in a row above the speech level before it counts as speech: one loud reading (a tap on the table, a
     /// cough, a door) is not a word and doesn't empty the ring.
     static let speechReadings = 2
     /// How fast the quiet level may rise while quiet (dB a second): a fan turning on doesn't count as speech for long.
     static let floorRise = 2.0
+    /// Quiet readings within this many dB of the floor may raise it.
+    static let floorRiseBand = 8.0
+    /// Unbroken quiet needed before the floor may rise.
+    static let floorRiseDelay: TimeInterval = 1.0
+    /// A dip this long (or shorter) in the middle of speech is still speech.
+    static let hangover: TimeInterval = 0.3
+    static let startup: TimeInterval = 0.5
+    static let startCeiling = -40.0
 
     private(set) var floor: Double?
     private(set) var heardSpeech = false
     private(set) var waited: TimeInterval = 0
     private var ended = false
     private var speechRun = 0
+    private var inSpeech = false
+    private var hangoverLeft: TimeInterval = 0
+    private var quietTime: TimeInterval = 0
+    private var elapsed: TimeInterval = 0
 
     /// dBFS → 0…1 for the waveform: -50 dB and below is flat, -10 dB and above is full.
     static func level(_ decibels: Double) -> Double {
@@ -150,15 +170,39 @@ nonisolated struct WatchSilenceDetector: Equatable, Sendable {
         guard !ended else { return nil }
         let db = decibels.isFinite ? decibels : -160
         let level = Self.level(db)
-        guard let quiet = floor else {
-            floor = db
-            return wait(level, seconds)
+        var quiet = floor ?? min(db, Self.startCeiling)
+        let starting = elapsed < Self.startup - 0.0001
+        elapsed += seconds
+        // Lower at once, but not in the middle of speech; the start takes the lowest reading.
+        if db < quiet, starting || !inSpeech { quiet = db }
+        let enters = db >= max(quiet + Self.margin, Self.minimumSpeech)
+        let holds = db >= max(quiet + Self.holdMargin, Self.minimumHold)
+
+        if inSpeech {
+            if holds {
+                hangoverLeft = Self.hangover
+            } else if hangoverLeft > 0.0001 {
+                hangoverLeft -= seconds
+            } else {
+                inSpeech = false
+                speechRun = 0
+            }
         }
-        let isSpeech = db >= max(quiet + Self.margin, Self.minimumSpeech)
-        if db < quiet { floor = db } else if !isSpeech { floor = min(db, quiet + Self.floorRise * seconds) }
-        speechRun = isSpeech ? speechRun + 1 : 0
-        if isSpeech && speechRun >= Self.speechReadings {
+        if inSpeech {
+            floor = quiet
+            quietTime = 0
+            return .speech(level)
+        }
+        speechRun = enters ? speechRun + 1 : 0
+        if enters { quietTime = 0 } else { quietTime += seconds }
+        if !starting, quietTime >= Self.floorRiseDelay, db >= quiet, db < quiet + Self.floorRiseBand {
+            quiet = min(db, quiet + Self.floorRise * seconds)
+        }
+        floor = quiet
+        if speechRun >= Self.speechReadings {
+            inSpeech = true
             heardSpeech = true
+            hangoverLeft = Self.hangover
             return .speech(level)
         }
         // A single loud reading counts as the quiet it was (or the waiting, before the first word).
