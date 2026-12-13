@@ -189,7 +189,10 @@ private struct WatchCarouselRow: View {
                     }
                 }
             VStack(spacing: 0) {
-                Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                HStack(spacing: 3) {
+                    Text(bot.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                    if bot.showsPin { WatchPinMark() }
+                }
                 // All Gateways Together: where the bot lives, small under its name.
                 if let gateway = bot.gatewayName {
                     Text(gateway).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
@@ -215,6 +218,7 @@ private enum WatchBarPart: Hashable { case keyboard, face, microphone }
 private struct WatchRootView: View {
     let store: WatchStore
     @State private var path: [WatchRoute] = []
+    @Environment(\.scenePhase) private var scenePhase
     /// Bots list → chat. The chat is the stack's root content, not a pushed route, so the bot's portrait can fly
     /// into the bar (a system push cannot carry one view across two screens). Threads and Settings still push.
     @State private var entry: WatchChatEntry = .list
@@ -314,6 +318,10 @@ private struct WatchRootView: View {
             guard url.scheme == "hermeshq-watch", url.host == "bots" else { return }
             if navigationState != .bots { path = []; openRoute = nil; entry = .list }
         }
+        // A stale handoff is asked for again when the app comes to the front or shows the bots (`WatchHandoffRefresh`).
+        .onAppear { WatchLink.shared.askForHandoff() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { WatchLink.shared.askForHandoff() } }
+        .onChange(of: entry) { _, now in if now == .list { WatchLink.shared.askForHandoff() } }
     }
 
     // MARK: flying pieces
@@ -726,7 +734,7 @@ private struct WatchRootView: View {
             ZStack {
                 if store.local.botsView == .list {
                     WatchBotsListView(
-                        bots: carouselBots, hiddenID: entry.showsChat && !backDrag.revealsList ? (openCarouselID ?? openRoute?.bot) : nil,
+                        bots: carouselBots, groupBy: store.groupBy, hiddenID: entry.showsChat && !backDrag.revealsList ? (openCarouselID ?? openRoute?.bot) : nil,
                         focus: $carouselFocused, identity: crownKeeper.identity, position: $listPosition,
                         open: { bot in if entry == .list { openChat(bot) } },
                         settings: { if entry == .list { path.append(.settings) } },
@@ -1703,6 +1711,14 @@ private struct WatchSettingsView: View {
                 }
                 .pickerStyle(.navigationLink)
                 .accessibilityIdentifier("watch.settings.botsView")
+                // Only the list has groups; the carousel doesn't (the iPhone's choice is the default until one is made here).
+                if store.local.botsView == .list {
+                    Picker(WatchGroupBy.settingTitle, selection: Binding(get: { store.groupBy }, set: store.setGroupBy)) {
+                        ForEach(WatchGroupBy.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.navigationLink)
+                    .accessibilityIdentifier("watch.settings.groupBy")
+                }
             }
             // Compact: the four switches are one tight block, no explanatory footers (the hints are for VoiceOver).
             Section {

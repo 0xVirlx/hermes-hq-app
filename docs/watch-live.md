@@ -161,6 +161,14 @@ Filter › Sort By (`BotSortOrder`), which the iPhone keeps **per gateway**:
   (`AppModel.botsChanged` → `WatchSync.rosterChanged`, which skips a change the watch has no use for).
 - All Gateways Together: gateways stay in groups in the iPhone's group order, each group in its own gateway's sort, as on
   the iPhone.
+- **Pinned first (v8).** In both views (carousel and list), under Recent Activity and Manual and with an iPhone that sends no
+  sort, pinned bots are on top, in the order the iPhone sent them (`WatchBotOrder.pinnedFirst`, a stable partition; Manual
+  used to leave a pin wherever it was dragged). A message sent here never moves a pinned bot nor goes above one. In All
+  Gateways Together the pins of every gateway come first (gateway order), then each gateway's group. In the list under Sections
+  the first block is **Pinned**, as on the iPhone; under None the pins are on top with no header. A pinned bot wears a small
+  `pin.fill` (8 pt, accent colour) right of its name, in the list and under the portrait in the carousel (`WatchPinMark`): it
+  is fixed size, so a long name is cut, not the pin, and it is clear of the unread badge, which stays on the portrait's rim.
+  VoiceOver says "pinned" after the name. Screens `pinned-list-49.png`, `pinned-carousel-49.png`; DEBUG `-WatchDemoGroups pinned`.
 - Sections: the order sent is the iPhone's list order as it is (pins, then sections), so with Group By › Sections the
   watch keeps it until it has news of its own.
 
@@ -174,6 +182,51 @@ the chat gives way to the list, before the carousel is put back on the opened bo
 with the carousel standing, the view scrolls back to the bot in the middle by id (`HermesWatchApp`'s `store.bots` change),
 so the bot in the middle stays in the middle even if its row moved. Not checked on a real watch or in the simulator's
 UI: the unit tests (`WatchBotOrderTests`) cover the order and the holding, not the scroll.
+
+## How fast a change reaches the watch (v8)
+
+| What changes on the iPhone | Reaches the watch |
+| --- | --- |
+| A pin, a bot's section, the order, Sort By, unread, a last message (the Bots list rebuilds: `BotStore.rebuild` → `AppModel.botsChanged` → `WatchSync.rosterChanged`, which compares `WatchSyncRoster.rows`, where pin, section, order and `manual` are part) | the handoff is sent 1 s after the last change (the burst delay in `WatchSync.schedule`), only while the iPhone app runs and a paired watch has the app |
+| Group By (a defaults key, `hq.bots.groupBy`, watched with the dictation setting) | the same, 1 s after the key changes |
+| Any of them while the app on the iPhone is not running | next time it runs, or when the watch asks (below) |
+| Delivery of a context | the system decides when the watch app gets it (`didReceiveApplicationContext`: at once with the app in front and the iPhone near, else at its next launch or wake) |
+
+**Asking (`WatchHandoffRefresh`, `WatchHandoffRequest`).** When the watch app comes to the front (`scenePhase` `.active`), appears,
+or returns to the bots list, and the last handoff it got is older than 30 s (or none came since launch) and the iPhone is
+reachable (`WCSession.isReachable`), it sends the message `watchWantsHandoff` (`sendMessage`, with a reply handler); at most once
+in 30 s whatever the triggers. The iPhone reads its Bots list again (`WatchSync.rosterSource`, the current gateway's
+`BotStore`), builds the handoff from its state of that moment **even when nothing changed**, sends it as the context when it differs from
+the last one, and returns it in the reply (an identical context is not delivered again; a reply always is). The watch takes the
+reply as any handoff. A handoff that arrives by either way counts as fresh, equal to the last one or not. An iPhone build that
+doesn't know the message answers with an error or nothing, so nothing is lost; no retry before 30 s. Unreachable (iPhone far
+away or its app not able to run): no ask, the watch keeps the last handoff. Not measured on a real pair: the reply carries the whole
+handoff (under the 100,000-byte budget); if the system refuses a reply that size, the context send still delivers it.
+
+## Group By in the list (v8)
+
+Settings › Bots View › **List** adds a second row, **Group By**: **Sections** or **None**, as Filter › Group By on the iPhone
+(`BotGroupBy`, key `hq.bots.groupBy`). With the carousel the row is hidden and the carousel is unchanged.
+(`WatchGroupBy`, `WatchBotGroups`, HermesKit/Watch/WatchGroups.swift; screens `list-sections-49.png`, `list-none-49.png`,
+`settings-list-49.png`, `settings-carousel-49.png`, `list-sections-40.png`.)
+
+- **What the iPhone sends.** `WatchHandoff.groupBy` (`sections` or `none`) and, per bot, `WatchRosterBot.section` (the name
+  `BotList.compose` files it under; nil for an unassigned bot or a pinned one). The sections' order is not sent: it is the order of
+  each section's first bot in the roster the iPhone sent, which is how `compose` orders them. Group chats are not on the watch, so
+  they are not sent. A change of Group By (a defaults key, watched with the dictation setting) or of a bot's section or pin sends a
+  new handoff after the usual 1 s (`rosterChanged` compares the rows, and `section` is part of them).
+- **Default and override.** The watch follows the iPhone until the person picks a value in Settings; that value is the watch's own
+  from then on (`WatchLocalSettings.groupBy`, nil until chosen; no way back to "follow the iPhone" short of reinstalling).
+  An iPhone that sends nothing is **None**: one list, no headers. A saved choice a later build wrote that this one doesn't know is dropped.
+- **Sections.** Small grey headers (11 pt semibold, like a system List section header), the bots under each in the order the iPhone's
+  Sort By gives, a section with no bot has no header, **Unassigned** has one only when it holds a bot and another header exists.
+  When there is nothing to name (no section, no pin) Sections looks like None. The Settings tile stays last. **None**: one list in the
+  iPhone's order, no header.
+- **All Gateways Together.** Gateways keep their groups. Under Sections each gateway has its own sections, headed
+  "Section · Gateway" ("Unassigned · Gateway"), in the iPhone's gateway order: two gateways may both have a "Work" and they are
+  not the same section. Under None it is the one combined list.
+- **Budget.** `section` is a short string per bot and `groupBy` one word. `WatchSync.fit` still cuts the grey preview lines first
+  and then other gateways' rosters; the sections stay (`WatchGroupSyncTests`).
 
 ## Screens
 
