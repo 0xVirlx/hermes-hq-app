@@ -645,7 +645,7 @@ private struct WatchRootView: View {
             ZStack {
                 if store.local.botsView == .list {
                     WatchBotsListView(
-                        bots: carouselBots, hiddenID: entry.showsChat ? (openCarouselID ?? openRoute?.bot) : nil,
+                        bots: carouselBots, groupBy: store.groupBy, hiddenID: entry.showsChat ? (openCarouselID ?? openRoute?.bot) : nil,
                         focus: $carouselFocused, position: $listPosition,
                         open: { bot in if entry == .list { openChat(bot) } },
                         settings: { if entry == .list { path.append(.settings) } },
@@ -1487,6 +1487,14 @@ private struct WatchSettingsView: View {
                 }
                 .pickerStyle(.navigationLink)
                 .accessibilityIdentifier("watch.settings.botsView")
+                // Only the list has groups; the carousel doesn't (the iPhone's choice is the default until one is made here).
+                if store.local.botsView == .list {
+                    Picker(WatchGroupBy.settingTitle, selection: Binding(get: { store.groupBy }, set: store.setGroupBy)) {
+                        ForEach(WatchGroupBy.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.navigationLink)
+                    .accessibilityIdentifier("watch.settings.groupBy")
+                }
             }
             // Compact: the four switches are one tight block, no explanatory footers (the hints are for VoiceOver).
             Section {

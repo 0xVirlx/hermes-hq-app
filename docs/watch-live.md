@@ -175,6 +175,31 @@ with the carousel standing, the view scrolls back to the bot in the middle by id
 so the bot in the middle stays in the middle even if its row moved. Not checked on a real watch or in the simulator's
 UI: the unit tests (`WatchBotOrderTests`) cover the order and the holding, not the scroll.
 
+## Group By in the list (v8)
+
+Settings › Bots View › **List** adds a second row, **Group By**: **Sections** or **None**, as Filter › Group By on the iPhone
+(`BotGroupBy`, key `hq.bots.groupBy`). With the carousel the row is hidden and the carousel is unchanged.
+(`WatchGroupBy`, `WatchBotGroups`, HermesKit/Watch/WatchGroups.swift; screens `list-sections-49.png`, `list-none-49.png`,
+`settings-list-49.png`, `settings-carousel-49.png`, `list-sections-40.png`.)
+
+- **What the iPhone sends.** `WatchHandoff.groupBy` (`sections` or `none`) and, per bot, `WatchRosterBot.section` (the name
+  `BotList.compose` files it under; nil for an unassigned bot or a pinned one). The sections' order is not sent: it is the order of
+  each section's first bot in the roster the iPhone sent, which is how `compose` orders them. Group chats are not on the watch, so
+  they are not sent. A change of Group By (a defaults key, watched with the dictation setting) or of a bot's section or pin sends a
+  new handoff after the usual 1 s (`rosterChanged` compares the rows, and `section` is part of them).
+- **Default and override.** The watch follows the iPhone until the person picks a value in Settings; that value is the watch's own
+  from then on (`WatchLocalSettings.groupBy`, nil until chosen; no way back to "follow the iPhone" short of reinstalling).
+  An iPhone that sends nothing is **None**: one list, no headers. A saved choice a later build wrote that this one doesn't know is dropped.
+- **Sections.** Small grey headers (11 pt semibold, like a system List section header), the bots under each in the order the iPhone's
+  Sort By gives, a section with no bot has no header, **Unassigned** has one only when it holds a bot and another header exists.
+  When there is nothing to name (no section, no pin) Sections looks like None. The Settings tile stays last. **None**: one list in the
+  iPhone's order, no header.
+- **All Gateways Together.** Gateways keep their groups. Under Sections each gateway has its own sections, headed
+  "Section · Gateway" ("Unassigned · Gateway"), in the iPhone's gateway order: two gateways may both have a "Work" and they are
+  not the same section. Under None it is the one combined list.
+- **Budget.** `section` is a short string per bot and `groupBy` one word. `WatchSync.fit` still cuts the grey preview lines first
+  and then other gateways' rosters; the sections stay (`WatchGroupSyncTests`).
+
 ## Screens
 
 | Gateway state | Watch |

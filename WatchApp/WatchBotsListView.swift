@@ -28,6 +28,8 @@ struct WatchSettingsIcon: View {
 /// keyboard and microphone buttons are not here (writing and dictating are in the chat).
 struct WatchBotsListView: View {
     let bots: [WatchBot]
+    /// Group By (Settings, else the iPhone's): Sections puts small headers over the blocks, None is one list.
+    var groupBy: WatchGroupBy = .none
     /// The bot whose chat is open or opening: its tile's portrait stays out while the chat shows.
     let hiddenID: String?
     var focus: FocusState<Bool>.Binding
@@ -41,12 +43,22 @@ struct WatchBotsListView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 4) {
-                ForEach(bots) { bot in
-                    Button { open(bot) } label: { WatchBotTile(bot: bot, portrait: Self.portrait) }
-                        .buttonStyle(WatchTileStyle())
-                        .id(bot.id)
-                        .accessibilityLabel(bot.spokenLabel)
-                        .accessibilityIdentifier("watch.bot.\(bot.id)")
+                ForEach(WatchBotGroups.blocks(bots, groupBy: groupBy)) { block in
+                    if let title = block.title {
+                        // As a system List section header on watchOS: small, grey, no case change, left aligned.
+                        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 8).padding(.top, 6).padding(.bottom, 1)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("watch.list.header")
+                    }
+                    ForEach(block.bots) { bot in
+                        Button { open(bot) } label: { WatchBotTile(bot: bot, portrait: Self.portrait) }
+                            .buttonStyle(WatchTileStyle())
+                            .id(bot.id)
+                            .accessibilityLabel(bot.spokenLabel)
+                            .accessibilityIdentifier("watch.bot.\(bot.id)")
+                    }
                 }
                 Button(action: settings) {
                     HStack(spacing: 6) {

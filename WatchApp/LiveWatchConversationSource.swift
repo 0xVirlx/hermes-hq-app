@@ -53,7 +53,7 @@ import Foundation
             WatchBot(id: bot.profile, name: bot.name, avatar: WatchAvatar.remote(WatchFaces.expected(profile: bot.profile, gateway: account.id)),
                      unread: bot.unread && !readBots.contains(bot.profile) ? 1 : 0, activity: count - index,
                      sort: account.sortMode, pinned: bot.pinned ?? false, lastActive: bot.lastActive,
-                     preview: bot.preview)
+                     preview: bot.preview, section: bot.section)
         }
     }
 

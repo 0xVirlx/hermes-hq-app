@@ -35,6 +35,7 @@ import WatchConnectivity
     private var defaultsObserver: NSObjectProtocol?
     private var modelObservers: [NSObjectProtocol] = []
     private var lastDictation: WatchDictationSource?
+    private var lastGroupBy: BotGroupBy?
     private var started = false
 
     func start() {
@@ -48,6 +49,7 @@ import WatchConnectivity
         }
         // Settings › Voice writes Live Words and Words From to the defaults; only a change of the result is sent.
         lastDictation = Self.dictation
+        lastGroupBy = BotGroupBy.saved
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
             Task { @MainActor in WatchSync.shared.dictationMaybeChanged() }
         }
@@ -65,6 +67,9 @@ import WatchConnectivity
     }
 
     private func dictationMaybeChanged() {
+        // Filter › Group By is a defaults key too (`BotGroupBy.key`): the list's grouping follows it.
+        let group = BotGroupBy.saved
+        if group != lastGroupBy { lastGroupBy = group; schedule() }
         let now = Self.dictation
         guard now != lastDictation else { return }
         lastDictation = now
@@ -118,7 +123,8 @@ import WatchConnectivity
         let parkedManual = parkedRosters.manualGateways
         let models = saved.map { Self.favoriteModels(for: $0) } ?? [:]
         let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked,
-                                   parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order)
+                                   parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order,
+                                   groupBy: BotGroupBy.saved.rawValue)
         guard let data = try? handoff.encoded() else { return }
         if data != lastSent {
             do {
@@ -226,8 +232,9 @@ import WatchConnectivity
                                     models: [String: [WatchModelChoice]] = [:],
                                     parked: [String: [WatchRosterBot]] = [:],
                                     parkedManual: Set<String> = [],
-                                    allGateways: Bool? = nil, gatewayOrder: [String]? = nil) -> WatchHandoff {
-        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder) }
+                                    allGateways: Bool? = nil, gatewayOrder: [String]? = nil,
+                                    groupBy: String? = nil) -> WatchHandoff {
+        guard let saved else { return WatchHandoff(current: nil, accounts: [], dictation: dictation, allGateways: allGateways, gatewayOrder: gatewayOrder, groupBy: groupBy) }
         let accounts: [WatchAccount] = saved.accounts.compactMap { stored in
             guard (stored.engine ?? .hermes) == .hermes else { return nil }
             let key = stored.key
@@ -250,7 +257,8 @@ import WatchConnectivity
         let keyByGateway = Dictionary(saved.accounts.compactMap { stored in stored.gatewayAccount.map { ($0.id, stored.key) } },
                                       uniquingKeysWith: { first, _ in first })
         return fit(WatchHandoff(current: current, accounts: accounts, dictation: dictation,
-                                allGateways: allGateways, gatewayOrder: gatewayOrder.map { $0.compactMap { keyByGateway[$0] } }))
+                                allGateways: allGateways, gatewayOrder: gatewayOrder.map { $0.compactMap { keyByGateway[$0] } },
+                                groupBy: groupBy))
     }
 
     /// The Sort By the watch is told for a gateway whose roster the iPhone has (nil for one it hasn't: nothing to order).
@@ -282,12 +290,23 @@ nonisolated struct WatchSyncRoster: Sendable {
     /// Filter › Sort By › Manual is on for this gateway (else Recent Activity).
     var manual = false
 
+    /// Each bot's section name as the Bots list files it (`BotList.compose`: a pinned bot is in Pinned, so it has none).
+    static func sections(_ bots: [Bot]) -> [String: String] {
+        var named: [String: String] = [:]
+        for block in BotList.compose(bots) {
+            guard case .user(let name) = block.id else { continue }
+            for bot in block.bots { named[bot.id] = name }
+        }
+        return named
+    }
+
     var rows: [WatchRosterBot] {
-        bots.filter { !$0.hidden }.map {
+        let sections = Self.sections(bots)
+        return bots.filter { !$0.hidden }.map {
             WatchRosterBot(profile: $0.id, name: $0.name, session: $0.canonicalSessionId, unread: $0.unread,
                            faceKey: ShareRosterRows.imageKey(head: $0.head, profile: $0.id),
                            pinned: $0.pinned, lastActive: $0.lastActive?.timeIntervalSince1970.rounded(),
-                           preview: WatchPreview.line(RosterPreview.cleanPreviewText($0.preview)))
+                           preview: WatchPreview.line(RosterPreview.cleanPreviewText($0.preview)), section: sections[$0.id])
         }
     }
 }

@@ -85,6 +85,8 @@ import WatchKit
             if screen == .historyStart { demo.pageDelay = .seconds(3) }
             if screen == .historyError { demo.failingPages = 1 }
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
+            // DEBUG `-WatchDemoGroups`: made-up sections for the bots list's Group By.
+            if arguments.contains("-WatchDemoGroups") { demo.fileInSections() }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.
             let defaults = UserDefaults(suiteName: "WatchDemo") ?? .standard
@@ -105,6 +107,9 @@ import WatchKit
             // DEBUG `-WatchBotsView list|carousel`: the Bots View setting as a person set it.
             if let flag = arguments.firstIndex(of: "-WatchBotsView"), arguments.indices.contains(flag + 1),
                let view = WatchBotsView(rawValue: arguments[flag + 1]) { local.botsView = view }
+            // DEBUG `-WatchGroupBy sections|none`: Settings › Group By as a person set it.
+            if let flag = arguments.firstIndex(of: "-WatchGroupBy"), arguments.indices.contains(flag + 1),
+               let group = WatchGroupBy(rawValue: arguments[flag + 1]) { local.groupBy = group }
             local.save(defaults)
             if screen.isGatewayDemo { return WatchDemoGateways.store(screen: screen, defaults: defaults) }
             return WatchStore(source: demo, appState: screen.appState, defaults: defaults)
@@ -154,6 +159,10 @@ import WatchKit
     func setAutoSend(_ on: Bool) { local.autoSend = on; local.save(defaults) }
     /// Settings › Bots View: the carousel or the list; the bots screen follows at once.
     func setBotsView(_ view: WatchBotsView) { local.botsView = view; local.save(defaults) }
+    /// Settings › Group By (shown with the list only): this watch's own choice from now on.
+    func setGroupBy(_ groupBy: WatchGroupBy) { local.groupBy = groupBy; local.save(defaults) }
+    /// What the list does: the watch's own choice, else the iPhone's, else None.
+    var groupBy: WatchGroupBy { WatchGroupBy.effective(local: local.groupBy, phone: handoff?.groupBy) }
 
     func take(_ handoff: WatchHandoff?) {
         self.handoff = handoff
