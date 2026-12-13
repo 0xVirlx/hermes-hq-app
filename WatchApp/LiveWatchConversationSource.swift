@@ -21,6 +21,8 @@ import Foundation
     /// Sent from the watch and not read back yet, and the watch's own notes ("Not sent…"); dropped with the chat.
     private var echoes: [WatchMessage] = []
     private var loadingOlder = false
+    /// The last older page could not be read; Try Again (`loadOlder`) clears it.
+    private var olderFailed = false
     private var replying: Set<String> = []
     private var readBots: Set<String> = []
     private var refresher: Task<Void, Never>?
@@ -96,6 +98,7 @@ import Foundation
         guard conversation == openConversation, history.loaded else { return .loading }
         if history.capped { return .capped }
         if loadingOlder { return .loadingOlder }
+        if olderFailed { return .olderFailed }
         return history.canLoadOlder ? .more : .complete
     }
 
@@ -121,6 +124,7 @@ import Foundation
         history = WatchHistory()
         echoes = []
         loadingOlder = false
+        olderFailed = false
         refresher?.cancel()
         refresher = nil
     }
@@ -161,6 +165,7 @@ import Foundation
         guard conversation == openConversation, history.canLoadOlder, !loadingOlder,
               let session = roster(conversation)?.session else { return }
         loadingOlder = true
+        olderFailed = false
         changed()
         Task {
             defer { if self.openConversation == conversation { self.loadingOlder = false; self.changed() } }
@@ -172,7 +177,12 @@ import Foundation
                   gained < WatchHistory.minVisible {
                 guard let data = try? await self.get("/api/sessions/\(Self.pathPart(session))/messages",
                                                      query: WatchWire.messagesQuery(profile: conversation, offset: self.history.rowsRead)),
-                      let page = try? WatchWire.page(data), self.openConversation == conversation else { return }
+                      let page = try? WatchWire.page(data) else {
+                    // No answer or an unreadable one: say so at the top (Try Again asks once more).
+                    if self.openConversation == conversation { self.olderFailed = true }
+                    return
+                }
+                guard self.openConversation == conversation else { return }
                 let before = self.history.messages.count
                 self.history.takeOlder(page)
                 gained += max(0, self.history.messages.count - before)

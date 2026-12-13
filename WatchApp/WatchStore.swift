@@ -81,6 +81,9 @@ import WatchKit
             let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:))
                 ?? (screen == .heavy ? DemoWatchConversationSource(heavy: true)
                     : screen.isRich ? DemoWatchConversationSource(rich: true) : DemoWatchConversationSource(asking: screen.asksQuestion))
+            if screen == .historyLoading { demo.pageDelay = .seconds(3600) }
+            if screen == .historyStart { demo.pageDelay = .seconds(3) }
+            if screen == .historyError { demo.failingPages = 1 }
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.

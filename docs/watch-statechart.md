@@ -66,10 +66,11 @@ Screenshot names refer to the local acceptance evidence, not resources committed
 | Dictation setting | `.watch` | `settings-chosen-49.png` | Picked on the watch; kept until the iPhone's value changes |
 | Scroll | `WatchScrollState.atEnd` | `chat-49.png`, `chat-40.png`, `chat-entry-49.png` | Scroll upward or content growth beyond the threshold. Every chat opens here |
 | History | `WatchHistoryStatus.loading` | — (live only; a spinner above the messages) | The newest page arrives → `more` / `complete`; the chat is placed at its end |
-| History | `.more` | `history-older-before.png` | The person scrolls to the top → `loadingOlder` |
-| History | `.loadingOlder` | — (a spinner above the oldest message, about 0.4 s in the demo) | The page arrives → `more`, `complete` or `capped`; a failed read → `more` |
-| History | `.complete` | `chat-entry-49.png` (short demo chat) | Self-loop; the gateway has nothing older |
-| History | `.capped` | `history-cap.png`, `history-cap-40.png` | Grey note "Showing the latest 200 messages. Older ones are on your iPhone."; nothing older is read |
+| History | `.more` | `history-older-before.png` | The person scrolls to the top (or the status turns `more` with the top already on screen) → `loadingOlder`. A small "Load earlier" button sits above the oldest message as a fallback |
+| History | `.loadingOlder` | `top-loading-49.png`, `top-loading-40.png` (small spinner and "Loading earlier messages") | The page arrives → `more`, `complete` or `capped`; a failed read → `olderFailed` |
+| History | `.olderFailed` | `top-error-49.png`, `top-error-40.png` | "Couldn't load earlier messages" and Try Again (`loadOlder`) → `loadingOlder`. Nothing is asked again by itself |
+| History | `.complete` | `top-start-49.png` | Self-loop; the gateway has nothing older: a small "Start of the conversation" above the first message |
+| History | `.capped` | `history-cap.png`, `history-cap-40.png` | `top-cap-49.png`: grey note "Older messages are on your iPhone" with an Open on iPhone button (Handoff to this chat, `WatchOnPhoneSheet`); nothing older is read |
 | Scroll | `.moreBelow` | `chat-reading.png` | More than 24 pt below the end; informational (the arrow is now driven by `WatchChromeVisibility`, below) |
 | System input | Outside the app's enums (OS-owned `TextFieldLink` input) | `write.png` | Done sends once; Cancel sends nothing |
 | Widget | Stateless launcher (no app enum) | `complication.png`, `complication-gallery.png`, `complication-opened.png` | Tap opens the app; no counter, refresh loop or network |
@@ -215,8 +216,10 @@ The presentation enum prevents independent booleans from showing competing sheet
 | --- | --- | --- |
 | `shown` → the person scrolls up ≥ 8 pt → `hiding` | `scrolledUp()` | Bottom bar slides down, Back slides up. Only the person's movement counts: not `.animating` scrolls, an older page arriving, content growth, the chat being placed, a rubber-band bounce past the end |
 | `hiding` → 0.32 s → `hidden`, or `shown` if the end is under it | `settled(atBottom:)` | The arrow may not come before this: bar and arrow are never visible together |
-| `hidden` → scroll down ≥ 8 pt (not at the end) / tap on text or empty space → `arrow` | `scrolledDown()`, `tapped()` | A small glass arrow rises from the bottom edge, alone. A tap on a button, card or thread link goes to that control, not here |
-| `arrow` → tap again / scroll up → `hidden` | `tapped()`, `scrolledUp()` | The arrow slides down |
+| `hidden` → scroll down ≥ 8 pt (not at the end) → `arrow` | `scrolledDown()` | A small glass arrow rises from the bottom edge, alone |
+| `hidden` → tap on text or empty space → `shown` | `tapped()` | Back (top left) and the bottom bar return together (`scrolled-tap-49.png`); both follow the one flag `backVisible == barsVisible`. A tap on a button, card or thread link goes to that control, not here |
+| `arrow` → scroll up → `hidden` | `scrolledUp()` | The arrow slides down |
+| `arrow` → tap on text or empty space → `arrowLeaving` → `shown` | `tapped()` | The arrow leaves first, then Back and the bar return together |
 | `arrow` → arrow tap or scrolling reaches the end (< 4 pt) → `arrowLeaving` → 0.32 s → `shown` | `reachedBottom()`, `settled(atBottom:)` | The arrow leaves first, then the bar and Back return (`scroll-49.mp4`: no frame has both) |
 | `hidden` → reaches the end → `shown` | `reachedBottom()` | Bar returns at once |
 | any → dictation active / any presentation (approval sheet, alert) / failure alert → `locked` | `setLocked(_:)` | Hidden controls come back (via `arrowLeaving` if the arrow is up); scrolling no longer hides them until unlocked |
@@ -236,3 +239,6 @@ The presentation enum prevents independent booleans from showing competing sheet
 - There is no gateway switcher on the watch yet, so the unreachable screens have no "switch gateway" button: Try Again is the only way out besides relaunching.
 - The current `sent` callback is admitted only in an idle chat. The UI disables normal input while working/streaming or awaiting approval. No queue, stop button or remote approval race is claimed.
 - Pending approval has no automatic exit in the demo; all user choice exits remain available. A production source must supply expiry and cross-client resolution events.
+## Swipe right = Back (`WatchBackSwipe`)
+
+A chat opened from the bots list is the stack's root content with its own flight, so the system's swipe-back has nothing to pop. `WatchChatView` has a simultaneous `DragGesture(minimumDistance: 24)`: when it ends with `WatchBackSwipe.isBack(width:height:)` (width > 40 pt and more than twice the height, to the right) and no sheet is up, it runs `goBack()`, the Back button's own path (a `.click` haptic, dictation cancelled, the portrait flies out). It needs no start at the edge. A thread is pushed by the system and keeps the system's swipe-back (`stage.back == nil`).

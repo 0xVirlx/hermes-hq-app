@@ -639,7 +639,7 @@ private struct WatchRootView: View {
                 case .working, .streaming:
                     present(.init(bot: "scout", conversation: "scout", title: "Scout"))
                     store.startReply(to: "A short plan", in: "scout")
-                case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge, .rich, .richScrolled, .richTable, .richWide, .richCards,
+                case .chat, .details, .history, .historyCap, .historyLoading, .historyStart, .historyError, .botMenu, .thinkingGauge, .rich, .richScrolled, .richTable, .richWide, .richCards,
                      .richUnsupported: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched, .allGateways, .heavy: break
@@ -745,6 +745,8 @@ private struct WatchChatView: View {
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     /// The chat has been placed at its end once: reaching the top after that is the person's own scrolling.
     @State private var settled = false
+    /// The visible part reaches the top of the transcript (so an older page is due when the status turns `.more`).
+    @State private var nearTop = false
     /// While an older page is on its way, what is on screen stays put (not observed: it changes every frame).
     @State private var olderPage = OlderPageHold()
     /// The controls (bottom bar, Back) slide out while the person reads toward older messages (see `WatchChromeVisibility`).
@@ -803,7 +805,11 @@ private struct WatchChatView: View {
                 // A tap on text or empty space brings the arrow (or takes it away). Buttons, cards and thread links
                 // take their own taps first, so those never reach this.
                 .contentShape(Rectangle())
-                .onTapGesture { chromeEvent { $0.tapped() } }
+                .onTapGesture {
+                    // The controls came back by a tap: the next scroll up (the same direction as the last) hides them again.
+                    tracker.detector.reset()
+                    chromeEvent { $0.tapped() }
+                }
             }
             .scrollPosition($position)
             // The last message ends above the bar, not under its buttons.
@@ -829,13 +835,19 @@ private struct WatchChatView: View {
             // Rows added above (the spinner, then the older page) push the offset down by their height, so the
             // messages on screen don't move.
             .onScrollGeometryChange(for: WatchScrollSpot.self) { (geometry: ScrollGeometry) -> WatchScrollSpot in
-                WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.contentOffset.y)
+                // `scrollTo(y:)` counts from the content's top edge as it rests under the top inset (0 = at the top), while
+                // `visibleRect.minY` is negative there: add the inset back.
+                WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top)
             } action: { (old: WatchScrollSpot, new: WatchScrollSpot) in
                 holdOlderPage(old, new)
             }
             // The first page arrived (a live chat opens empty): start at its end.
             .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
                 if !loading { position.scrollTo(edge: .bottom) }
+            }
+            // The status turned `.more` with the top already on screen (the first page came in): ask by itself.
+            .onChange(of: store.history(in: route.conversation)) { _, status in
+                if status == .more, nearTop, settled { loadOlderNow() }
             }
             // Which way the person scrolls (hysteresis in the detector) and whether the very end is reached.
             .onScrollGeometryChange(for: WatchScrollSample.self) { (geometry: ScrollGeometry) -> WatchScrollSample in
@@ -874,12 +886,12 @@ private struct WatchChatView: View {
             .toolbar {
                 if let back = stage.back {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { dictation.cancel(); back() } label: { corner("chevron.left") }
+                        Button { goBack() } label: { corner("chevron.left") }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Back").accessibilityIdentifier("watch.back")
-                            .offset(x: stage.placed ? 0 : -80, y: barsOut && !reduceMotion ? -90 : 0)
-                            .opacity(barsOut && reduceMotion ? 0 : 1)
-                            .allowsHitTesting(!barsOut)
+                            .offset(x: stage.placed ? 0 : -80, y: backOut && !reduceMotion ? -90 : 0)
+                            .opacity(backOut && reduceMotion ? 0 : 1)
+                            .allowsHitTesting(!backOut)
                     }
                 }
             }
@@ -937,10 +949,13 @@ private struct WatchChatView: View {
                 if scrollState == .atEnd { scrollRequest += 1 }
             }
         }
+        // A clearly horizontal swipe to the right, anywhere in a chat opened from the list, is Back. (The chat is the
+        // stack's root content with its own flight, so the system's swipe-back has nothing to pop; a thread, which is
+        // pushed, keeps the system's.) Vertical scrolling and taps never reach it: see `WatchBackSwipe`.
         .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
-            guard let back = stage.back, drag.startLocation.x < 30, drag.translation.width > 50,
-                  abs(drag.translation.height) < 40 else { return }
-            dictation.cancel(); back()
+            guard stage.back != nil, presentation == .none,
+                  WatchBackSwipe.isBack(width: drag.translation.width, height: drag.translation.height) else { return }
+            goBack()
         })
         // No navigation title: a bot's name can be long and the bar keeps only Back. The name stays for VoiceOver
         // (the portrait in the bar and the header line below).
@@ -1015,14 +1030,29 @@ private struct WatchChatView: View {
 
     /// Only the person's own scrolling reads older pages, never the first layout before the chat is at its end.
     private func nearTopChanged(_ nearTop: Bool) {
+        self.nearTop = nearTop
         guard nearTop, settled, store.history(in: route.conversation) == .more else { return }
+        loadOlderNow()
+    }
+
+    /// The next older page (by reaching the top, or the Load earlier / Try Again button): what is on screen stays put.
+    private func loadOlderNow() {
         olderPage.waiting = true
+        olderPage.firstID = store.messages(in: route.conversation).first?.id
         store.loadOlder(in: route.conversation)
+    }
+
+    /// Back to the bots list: the Back button and a swipe to the right (same flight, same click).
+    private func goBack() {
+        guard let back = stage.back else { return }
+        WKInterfaceDevice.current().play(.click)
+        dictation.cancel(); back()
     }
 
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
         guard olderPage.waiting else { return }
-        if new.height != old.height {
+        // Only an older page arriving is held; the spinner or the error replacing one another at the top are meant to be seen.
+        if new.height != old.height, store.messages(in: route.conversation).first?.id != olderPage.firstID {
             let target = old.offset + (new.height - old.height)
             if abs(new.offset - target) > 1 { position.scrollTo(y: target) }
         }
@@ -1040,6 +1070,8 @@ private struct WatchChatView: View {
                 position.scrollTo(id: "details", anchor: .top)
             }
             return true
+        case .historyStart:
+            return false   // scrolled by hand (axe swipes): the person's own scrolling reads the older page
         case .historyCap:
             // Read older pages as scrolling to the top would, until the cap, then show the top.
             Task {
@@ -1050,6 +1082,14 @@ private struct WatchChatView: View {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
                 try? await Task.sleep(for: .milliseconds(300))
+                position.scrollTo(edge: .top)
+            }
+            return true
+        case .historyLoading, .historyError:
+            // The top of the transcript as the person's own scrolling reaches it: the chat asks for an older page itself.
+            Task {
+                try? await Task.sleep(for: .milliseconds(800))
+                settled = true
                 position.scrollTo(edge: .top)
             }
             return true
@@ -1069,18 +1109,13 @@ private struct WatchChatView: View {
     }
     #endif
 
-    /// Above the oldest message shown: the first page or an older one on its way, or the note that the cap is reached.
-    @ViewBuilder private var historyRow: some View {
-        switch store.history(in: route.conversation) {
-        case .loading, .loadingOlder:
-            ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("watch.history.loading")
-        case .capped:
-            Text(WatchHistory.cappedNote)
-                .font(.caption2).foregroundStyle(.secondary)
-                .accessibilityIdentifier("watch.history.capped")
-        case .more, .complete:
-            EmptyView()
-        }
+    /// Above the oldest message shown (`WatchHistoryTopView`).
+    private var historyRow: some View {
+        WatchHistoryTopView(
+            status: store.history(in: route.conversation),
+            hasMessages: !store.messages(in: route.conversation).isEmpty,
+            chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread),
+            loadEarlier: loadOlderNow)
     }
 
     /// A compact request: tapping it opens the approval sheet. It carries no decision buttons.
@@ -1301,6 +1336,8 @@ private struct WatchChatView: View {
         CGSize(width: stage.placed ? 0 : direction * 150, height: barsOut && !reduceMotion ? 90 : 0)
     }
     private var barsOut: Bool { !chrome.barsVisible }
+    /// Back goes out and returns with the bar (one flag in `WatchChromeVisibility`).
+    private var backOut: Bool { !chrome.backVisible }
     /// With Reduce Motion the controls fade instead of sliding.
     private var barFade: Double { barsOut && reduceMotion ? 0 : 1 }
     /// The keyboard and microphone are the flying layer's while the portrait flies (they are the same buttons).
@@ -1344,6 +1381,8 @@ private final class ScrollTracker {
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
 private final class OlderPageHold {
     var waiting = false
+    /// The oldest message when the read began: while it is still the first, only the top row changed (spinner, error).
+    var firstID: String?
 }
 
 /// A corner button of a bottom bar, as big as the system's toolbar buttons (Back): 34 pt, 30 pt on the narrowest
