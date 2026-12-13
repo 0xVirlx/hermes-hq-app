@@ -46,6 +46,10 @@ struct WatchGatewayButton: View {
     /// The header's name (arrow included) is cut with an ellipsis at this width, so the system clock at the top right stays.
     private static var headerWidth: CGFloat { (WKInterfaceDevice.current().screenBounds.width * 0.45).rounded(.down) }
 
+    /// The single header line is drawn this far above where the toolbar centres it, in the clock's own row (measured on the
+    /// 49 and 40 mm simulators: the line's centre then matches the clock's).
+    static let headerRaise: CGFloat = 11
+
     private func name(arrow: Bool) -> some View {
         // In the clock's row the clock sits between this and the gear; the system drops the time when this item is wider
         // than it leaves (measured on the 40 mm: 42 pt shows it, 44 pt hides it, whatever the text), so the whole item,
@@ -63,7 +67,7 @@ struct WatchGatewayButton: View {
                 .lineLimit(1).truncationMode(.tail)
         }
         .frame(maxWidth: header ? Self.headerWidth : Self.itemWidth, alignment: .leading)
-        .offset(y: header ? 0 : -10)
+        .offset(y: header ? -Self.headerRaise : -10)
     }
 }
 

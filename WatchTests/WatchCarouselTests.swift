@@ -41,6 +41,69 @@ import Testing
         #expect(carousel.phase == .settled && carousel.centered == "scout" && carousel.showsSideButtons)
     }
 
+    @Test func portraitGrowsOnTheSnapTargetBeforeTheScrollStops() {
+        var carousel = WatchCarousel()
+        carousel.settle(on: "atlas")
+        carousel.scrollingBegan()
+        _ = carousel.center(on: "nova")                      // passing rows only click
+        // The scroll view reports the end of the snap, but the finger is still down: nothing grows.
+        carousel.snapTarget("scout")
+        #expect(!carousel.canApproach(targetOffset: 0, pitch: 130) && carousel.phase == .scrolling)
+        carousel.released()
+        // Released, the target is still far away: no growth yet.
+        #expect(!carousel.canApproach(targetOffset: 100, pitch: 130))
+        let tooFar = carousel.approach(targetOffset: 100, pitch: 130)
+        #expect(!tooFar && !carousel.showsSideButtons)
+        // Within 0.4 row of the middle it starts growing, on the target, and the buttons come with it.
+        let grew = carousel.approach(targetOffset: 50, pitch: 130)
+        #expect(grew)
+        #expect(carousel.phase == .settled && carousel.centered == "scout" && carousel.showsSideButtons && carousel.isArriving)
+        // A row passing the middle on the way (a click) does not take the growth away from the target.
+        let again = carousel.center(on: "nova"), clicked = carousel.center(on: "scout")
+        #expect(!again)                                      // already counted
+        #expect(clicked)
+        #expect(carousel.centered == "scout")
+        // The stop only confirms it.
+        carousel.finishScroll(nearest: "scout")
+        #expect(carousel.phase == .settled && carousel.centered == "scout" && carousel.target == nil && !carousel.isArriving)
+    }
+
+    @Test func aFingerBackWhileArrivingShrinksAtOnce() {
+        var carousel = WatchCarousel()
+        carousel.settle(on: "atlas")
+        carousel.scrollingBegan()
+        carousel.snapTarget("nova"); carousel.released()
+        let grew = carousel.approach(targetOffset: 10, pitch: 130)
+        #expect(grew && carousel.showsSideButtons)
+        carousel.scrollingBegan()                           // the finger returns
+        #expect(carousel.phase == .scrolling && !carousel.showsSideButtons && carousel.target == nil && !carousel.released)
+        // The old target does not survive into the next scroll.
+        let stale = carousel.approach(targetOffset: 0, pitch: 130)
+        #expect(!stale)
+    }
+
+    @Test func aStopWithoutAKnownTargetRestsOnTheNearestBot() {
+        var carousel = WatchCarousel()
+        carousel.settle(on: "atlas")
+        carousel.scrollingBegan()
+        carousel.finishScroll(nearest: "nova")
+        #expect(carousel.phase == .settled && carousel.centered == "nova")
+        // A target reported before the lift (a prediction) is not trusted at a stop.
+        carousel.scrollingBegan()
+        carousel.snapTarget("scout")
+        carousel.finishScroll(nearest: "nova")
+        #expect(carousel.centered == "nova")
+        // An opening chat is never undone by a late stop.
+        _ = carousel.open()
+        carousel.finishScroll(nearest: "atlas")
+        #expect(carousel.phase == .opening && carousel.centered == "nova")
+        // Targets are only taken while the list moves.
+        var resting = WatchCarousel()
+        resting.settle(on: "atlas")
+        resting.snapTarget("nova")
+        #expect(resting.target == nil)
+    }
+
     @Test func centredBotIsTheNearestToTheMiddle() {
         let rows: [(id: String, midY: Double)] = [("a", 20), ("b", 130), ("c", 250)]
         #expect(WatchCarousel.centeredID(rows, viewportMid: 125) == "b")
@@ -64,21 +127,75 @@ import Testing
     }
 
     @Test func settledPortraitIsBigAndClearsTheButtonRow() {
-        // 49 mm: 205 x 251, the bar's buttons (34 pt) start at 251 - 4 - 34 = 213.
-        let big = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, buttonRowTop: 213, nameHeight: 18)
-        #expect(big.diameter > 140 && big.diameter <= 205 - 16)
+        // 49 mm: 205 x 251, the bar's buttons (34 pt) start at 251 - 4 - 34 = 213; a header ending at 35 pt.
+        let big = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 35, buttonRowTop: 213, nameHeight: 18)
+        #expect(big.diameter > 130 && big.diameter <= 205 - 16)
         #expect(big.centerY + big.diameter / 2 + 4 + 18 + 4 <= 213)        // portrait and name end above the buttons
-        #expect(big.centerY - big.diameter / 2 >= 251 * 0.14 - 1)          // and start below the clock's row
+        #expect(big.centerY - big.diameter / 2 >= 35 + 4)                  // and start 4 pt under the header
         // 40 mm: 162 x 197, buttons of 30 pt start at 163.
-        let small = WatchCarousel.settledPortrait(screenWidth: 162, screenHeight: 197, buttonRowTop: 163, nameHeight: 18)
-        #expect(small.diameter > 100)
+        let small = WatchCarousel.settledPortrait(screenWidth: 162, screenHeight: 197, headerBottom: 29, buttonRowTop: 163, nameHeight: 18)
+        #expect(small.diameter > 90)
         #expect(small.centerY + small.diameter / 2 + 4 + 18 + 4 <= 163)
+        #expect(small.centerY - small.diameter / 2 >= 29 + 4)
         // Bigger than the moving portrait (82 pt on 40 mm), so the neighbours are pushed off the screen.
-        #expect(small.diameter > WatchCarousel.portraitSize(screenWidth: 162, button: 30) + 20)
+        #expect(small.diameter > WatchCarousel.portraitSize(screenWidth: 162, button: 30) + 8)
         // Two lines under the name (All Gateways Together) leave less room; a tiny screen never goes negative.
-        let two = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, buttonRowTop: 213, nameHeight: 30)
+        let two = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 35, buttonRowTop: 213, nameHeight: 30)
         #expect(two.diameter == big.diameter - 12)
-        #expect(WatchCarousel.settledPortrait(screenWidth: 100, screenHeight: 50, buttonRowTop: 10, nameHeight: 30).diameter == 0)
+        #expect(WatchCarousel.settledPortrait(screenWidth: 100, screenHeight: 50, headerBottom: 10, buttonRowTop: 10, nameHeight: 30).diameter == 0)
+    }
+
+    @Test func settledPortraitNeverReachesUnderTheHeader() {
+        // A taller bar (a real watch) pushes the portrait down and makes it smaller, never over the header.
+        let simulator = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 35, buttonRowTop: 213, nameHeight: 18)
+        for bottom in stride(from: 20.0, through: 80.0, by: 2.5) {
+            let p = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: bottom, buttonRowTop: 213, nameHeight: 18)
+            #expect(p.centerY - p.diameter / 2 >= bottom + WatchCarousel.settledGap)
+            #expect(p.centerY + p.diameter / 2 + WatchCarousel.settledGap + 18 + WatchCarousel.settledGap <= 213)
+            #expect(p.diameter <= simulator.diameter || bottom < 35)
+        }
+        let lower = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 60, buttonRowTop: 213, nameHeight: 18)
+        #expect(lower.diameter < simulator.diameter)
+        // Unmeasured (0): 14 % of the height stands in, still with the gap.
+        let unmeasured = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 0, buttonRowTop: 213, nameHeight: 18)
+        #expect(unmeasured.centerY - unmeasured.diameter / 2 >= 251 * 0.14 + 4)
+    }
+
+    @Test func settledPortraitShrinksWithLargeText() {
+        // The name line grows with Dynamic Type (about 18 pt at the default, 30 pt at the largest sizes), All
+        // Gateways Together adds the gateway's line: the portrait gives way, the gaps stay.
+        var last = Double.infinity
+        for name in [18.0, 20.0, 24.0, 30.0, 42.0] {
+            for (width, height, top, row) in [(205.0, 251.0, 38.0, 213.0), (162.0, 197.0, 31.0, 163.0)] {
+                let p = WatchCarousel.settledPortrait(screenWidth: width, screenHeight: height, headerBottom: top, buttonRowTop: row, nameHeight: name)
+                #expect(p.centerY - p.diameter / 2 >= top + 4)
+                #expect(p.centerY + p.diameter / 2 + 4 + name + 4 <= row)
+                if width == 205 { #expect(p.diameter <= last); last = p.diameter }
+            }
+        }
+        // 40 mm at the largest text and two lines: still positive and clear on both sides.
+        let tight = WatchCarousel.settledPortrait(screenWidth: 162, screenHeight: 197, headerBottom: 31, buttonRowTop: 163, nameHeight: 54)
+        #expect(tight.diameter >= 0 && tight.diameter < 80)
+    }
+
+    @Test func settingsIsCentredBetweenTheHeaderAndTheBottom() {
+        for (w, h, top, name) in [(205.0, 251.0, 38.0, 18.0), (162.0, 197.0, 31.0, 18.0), (162.0, 197.0, 31.0, 54.0), (205.0, 251.0, 60.0, 30.0)] {
+            let p = WatchCarousel.settledSettings(screenWidth: w, screenHeight: h, headerBottom: top, bottomInset: 4, nameHeight: name)
+            let above = (p.centerY - p.diameter / 2) - top
+            let below = (h - 4) - (p.centerY + p.diameter / 2 + 4 + name)
+            #expect(above >= 4)                                  // clear of the header
+            #expect(abs((above - 4) - below) < 0.5)              // the block sits in the middle of the room (4 pt kept clear of the header)
+            #expect(p.diameter <= w - 16)
+        }
+        // Calmer than a bot's portrait: a share of it, still centred in the free room and never under the header.
+        let bot = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, headerBottom: 38, buttonRowTop: 213, nameHeight: 18)
+        let settings = WatchCarousel.settledSettings(screenWidth: 205, screenHeight: 251, headerBottom: 38, bottomInset: 4, nameHeight: 18,
+                                                     limit: bot.diameter * WatchCarousel.settingsShare)
+        #expect(settings.diameter <= bot.diameter * WatchCarousel.settingsShare)
+        #expect(settings.diameter > bot.diameter * 0.7)
+        let above = (settings.centerY - settings.diameter / 2) - 38
+        let below = (251.0 - 4) - (settings.centerY + settings.diameter / 2 + 4 + 18)
+        #expect(abs((above - 4) - below) < 0.5)
     }
 
     @Test func theCarouselOwnsTheCrownOnlyWhileItIsTheTopScreen() {

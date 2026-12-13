@@ -43,4 +43,28 @@ struct WatchPreviewSyncTests {
         #expect(WatchSync.fit(full, budget: size).accounts[0].bots.allSatisfy { $0.preview != nil })   // it fits: untouched
         #expect(size < WatchSync.contextBudget)                                                          // 30 lines are well within it
     }
+
+    /// #1149 v7: cutting the preview lines never removes a bot or what names its face, so no portrait goes missing.
+    @Test func cuttingTheLinesKeepsEveryBotAndItsFaceKey() throws {
+        let saved = SavedAccounts(current: one.key, accounts: [one])
+        let bots = (0..<40).map { bot("bot\($0)", preview: String(repeating: "word ", count: 30)) }
+        let full = WatchSync.handoff(saved: saved, roster: WatchSyncRoster(account: one.key, bots: bots))
+        let fitted = WatchSync.fit(full, budget: try full.encoded().count - 1)
+        #expect(fitted.accounts[0].bots.map(\.profile) == full.accounts[0].bots.map(\.profile))
+        #expect(fitted.accounts[0].bots.map(\.faceKey) == full.accounts[0].bots.map(\.faceKey))
+        #expect(fitted.accounts[0].bots.count == 40)
+    }
+}
+
+@Suite("Watch asks the iPhone for faces") @MainActor struct WatchFaceResendTests {
+    @Test func aRequestMakesTheIPhoneSendThoseFacesAgain() {
+        let sync = WatchSync.shared
+        let ask = [WatchFaceRequest(gateway: "parked-\(UUID().uuidString)", profile: "otto", faceKey: "k")]
+        let key = WatchFaceLedger.key(gateway: ask[0].gateway, profile: "otto")
+        #expect(sync.faces.isDue(key, faceKey: "k"))
+        sync.watchLacks(ask)                                            // nothing recorded: still due
+        #expect(sync.faces.isDue(key, faceKey: "k"))
+        let message = WatchFaceRequest.message(ask)
+        #expect(message.flatMap(WatchFaceRequest.items(in:)) == ask)    // what the watch sends is what the iPhone reads
+    }
 }

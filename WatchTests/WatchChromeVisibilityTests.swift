@@ -14,22 +14,56 @@ import Testing
         #expect(chrome.phase == .hiding && !chrome.barsVisible && !chrome.arrowVisible)
         // Scrolling back down (or a tap) while the bar is still leaving must not bring the arrow in on top of it.
         chrome.scrolledDown(); chrome.tapped()
-        #expect(chrome.phase == .hiding)
+        #expect(chrome.phase == .hiding)   // a tap while sliding out waits for the slide
         chrome.settled(atBottom: false)
         #expect(chrome.phase == .hidden)
     }
 
-    @Test func scrollingDownOrTappingBringsTheArrowAndTappingAgainTakesItAway() {
+    @Test func scrollingDownBringsTheArrowAndScrollingUpTakesItAway() {
         var chrome = WatchChromeVisibility()
         chrome.scrolledUp(); chrome.settled(atBottom: false)
         chrome.scrolledDown()
         #expect(chrome.phase == .arrow && chrome.arrowVisible && !chrome.barsVisible)
-        chrome.tapped()
-        #expect(chrome.phase == .hidden)
-        chrome.tapped()
-        #expect(chrome.phase == .arrow)
         chrome.scrolledUp()
         #expect(chrome.phase == .hidden)
+    }
+
+    @Test func aTapWhileHiddenBringsBackAndTheBarTogether() {
+        var chrome = WatchChromeVisibility()
+        chrome.scrolledUp(); chrome.settled(atBottom: false)
+        #expect(!chrome.backVisible && !chrome.barsVisible)
+        chrome.tapped()
+        #expect(chrome.phase == .shown)
+        #expect(chrome.backVisible && chrome.barsVisible && !chrome.arrowVisible)
+        // A second tap changes nothing; the next scroll up hides both again at once.
+        chrome.tapped()
+        #expect(chrome.phase == .shown)
+        chrome.scrolledUp()
+        #expect(!chrome.backVisible && !chrome.barsVisible)
+    }
+
+    @Test func aTapWhileTheArrowIsUpSendsItAwayThenBackAndTheBarReturn() {
+        var chrome = WatchChromeVisibility()
+        chrome.scrolledUp(); chrome.settled(atBottom: false); chrome.scrolledDown()
+        chrome.tapped()
+        #expect(chrome.phase == .arrowLeaving)
+        #expect(!chrome.arrowVisible && !chrome.barsVisible)
+        chrome.settled(atBottom: false)
+        #expect(chrome.phase == .shown && chrome.backVisible && chrome.barsVisible)
+    }
+
+    @Test func backAndTheBarAreAlwaysTogether() {
+        var chrome = WatchChromeVisibility()
+        let events: [(inout WatchChromeVisibility) -> Void] = [
+            { $0.scrolledUp() }, { $0.scrolledDown() }, { $0.tapped() }, { $0.reachedBottom() },
+            { $0.settled(atBottom: false) }, { $0.setLocked(true) }, { $0.setLocked(false) },
+        ]
+        var seed: UInt64 = 11
+        for _ in 0..<3000 {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            events[Int(seed >> 33) % events.count](&chrome)
+            #expect(chrome.backVisible == chrome.barsVisible)
+        }
     }
 
     @Test func theArrowLeavesBeforeTheBarReturns() {
@@ -127,5 +161,22 @@ import Testing
         detector.reset()
         #expect(detector.feed(40) == nil)       // the jump after a reset is not a scroll
         #expect(detector.feed(30) == .up)
+    }
+}
+
+@Suite("Watch swipe to go back") struct WatchBackSwipeTests {
+    @Test func aClearlyHorizontalMoveToTheRightIsBack() {
+        #expect(WatchBackSwipe.isBack(width: 60, height: 5))
+        #expect(WatchBackSwipe.isBack(width: 45, height: -20))   // just over 2:1
+        #expect(WatchBackSwipe.isBack(width: 120, height: 59))
+    }
+
+    @Test func shortOrDiagonalOrVerticalOrLeftwardMovesAreNot() {
+        #expect(!WatchBackSwipe.isBack(width: 40, height: 0))     // not past 40 pt
+        #expect(!WatchBackSwipe.isBack(width: 30, height: 2))
+        #expect(!WatchBackSwipe.isBack(width: 60, height: 40))    // diagonal
+        #expect(!WatchBackSwipe.isBack(width: 60, height: 30))    // exactly 2:1 is not clearly horizontal
+        #expect(!WatchBackSwipe.isBack(width: 8, height: 90))     // scrolling
+        #expect(!WatchBackSwipe.isBack(width: -80, height: 0))    // to the left
     }
 }

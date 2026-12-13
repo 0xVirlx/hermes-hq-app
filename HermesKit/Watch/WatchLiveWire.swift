@@ -128,7 +128,7 @@ nonisolated struct WatchHistoryPage: Equatable, Sendable {
 /// The messages of the one chat on screen: the newest page first, older pages on demand, never more than `cap`.
 nonisolated struct WatchHistory: Equatable, Sendable {
     static let cap = 200
-    static let cappedNote = "Showing the latest 200 messages. Older ones are on your iPhone."
+    static let cappedNote = "Older messages are on your iPhone"
 
     private(set) var messages: [WatchMessage] = []
     /// Stored rows read so far counted from the newest: the offset of the next older page.

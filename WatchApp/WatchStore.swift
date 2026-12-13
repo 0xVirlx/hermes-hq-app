@@ -48,7 +48,7 @@ import WatchKit
          defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil, now: @escaping () -> Date = Date.init,
          live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) },
          faces: @escaping (WatchAccount, WatchRosterBot) -> WatchAvatar? = {
-             WatchFaces.url(ifPresent: $1.profile, gateway: $0.id).map(WatchAvatar.remote)
+             WatchAvatar.remote(WatchFaces.expected(profile: $1.profile, gateway: $0.id))
          }) {
         self.source = source
         self.appState = appState
@@ -81,6 +81,9 @@ import WatchKit
             let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:))
                 ?? (screen == .heavy ? DemoWatchConversationSource(heavy: true)
                     : screen.isRich ? DemoWatchConversationSource(rich: true) : DemoWatchConversationSource(asking: screen.asksQuestion))
+            if screen == .historyLoading { demo.pageDelay = .seconds(3600) }
+            if screen == .historyStart { demo.pageDelay = .seconds(3) }
+            if screen == .historyError { demo.failingPages = 1 }
             if let level = WatchDemoScreen.thinking(arguments) { demo.setLevel(level, for: "atlas") }
             // The demo's own defaults, as if the iPhone had said Hermes (its simulated recording and countdown);
             // `-WatchDictation device` stands for an iPhone that dictates on the device.
@@ -287,6 +290,7 @@ import WatchKit
     }
 
     private func facesChanged() {
+        WatchAvatarImages.shared.invalidate()
         (source as? LiveWatchConversationSource)?.rebuildBots()
         revision += 1
     }
@@ -302,6 +306,11 @@ import WatchKit
 
     /// The gateway's name beside the clock; a notice screen has no source of its own, so the chosen gateway names it.
     var environmentName: String {
+        #if DEBUG
+        // -WatchGatewayName <text>: a long name for the header's ellipsis and overlap checks.
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-WatchGatewayName"), i + 1 < args.count { return args[i + 1] }
+        #endif
         if isAllGateways { return WatchAllGateways.shortTitle }
         let name = source.environmentName
         return name.isEmpty ? selectedGateway?.label ?? "" : name

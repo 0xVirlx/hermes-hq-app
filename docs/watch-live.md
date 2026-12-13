@@ -46,6 +46,18 @@ It is sent again, a second after things go quiet, whenever the sign-in's Keychai
 changes (`shareRosterChanged`, `shareLeaving`). Each bot's face follows as a 120 px PNG (`transferFile`, metadata
 `face` = profile) when its head or photo changes. Nothing secret is logged.
 
+**Faces that didn't arrive (v7).** The iPhone's record of sent faces (`WatchFaceLedger`, in memory) marks a face sent only
+when `session(_:didFinish:error:)` reports its transfer without an error (metadata: `gateway`, `face`/`gatewayFace`,
+`faceKey`); while it is on its way it isn't queued again, after an error it is due at the next sync. Before, it was marked
+when queued, so a transfer that failed, was cancelled by a watch app update or was removed on the watch was never sent
+again in that process. The watch asks for what it lacks: 20 s after a handoff (and after activation), then every 60 s
+while something is still missing (five rounds), it lists the bots whose roster entry has a `faceKey` and whose file isn't in
+`WatchFaces` (every gateway the iPhone can send for, parked ones too, not SSH ones; at most 30; at most one ask a minute)
+and sends `{watchFaceRequest: [{gateway, profile, faceKey}]}` (`sendMessage`, `transferUserInfo` when the iPhone isn't
+reachable). The iPhone forgets those entries and sends the files again (`WatchSync.watchLacks`). An older watch never asks
+and works as before; an older iPhone ignores the message. `WatchFaces.prune` keeps the folder of every gateway the handoff
+names, so a parked gateway's faces (All Gateways) stay.
+
 The watch stores the handoff in its own Keychain item (`WatchVault`, service `ai.hermes.hqnative.watch.handoff`,
 `kSecAttrAccessibleAfterFirstUnlock`) and the faces in its Application Support folder.
 
@@ -59,8 +71,8 @@ cookies, plus the Cloudflare Access headers, go only to the gateway's own host a
 | --- | --- | --- |
 | Session still good | `GET /api/auth/me` | On start and on Try Again |
 | Bots | none: the iPhone's roster | REST `GET /api/profiles` has no Bot Chat id and no `has_avatar` (`hermes_cli/web_routers/profiles.py`); the roster with `canonical_session` is RPC `profiles.list` only |
-| Faces | none: the iPhone's PNGs | Avatars are RPC `profiles.get_asset` only; no HTTP route |
-| A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages` (`limit`, `offset`, `order=latest` → `db.get_messages(latest=True, offset=…)`; there is no `before` cursor); offset counts stored rows from the newest, so the watch moves it by the rows that arrived since (`WatchHistory.takeLatest`); newest 30 first, 30 older per scroll to the top, at most 200 kept; resolves the compression tip. The Bot Chat is hidden, so `GET /api/sessions` never lists it |
+| Faces | none: the iPhone's PNGs, files beside the handoff (`WatchSync.sendFaces`); the watch shows them through one shared loader with retries (`WatchAvatarLoader`) | Avatars are RPC `profiles.get_asset` only; no HTTP route |
+| A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages` (`limit`, `offset`, `order=latest` → `db.get_messages(latest=True, offset=…)`; there is no `before` cursor); offset counts stored rows from the newest, so the watch moves it by the rows that arrived since (`WatchHistory.takeLatest`); newest 30 first, 30 older per scroll to the top, at most 200 kept; resolves the compression tip. The watch asks the gateway itself (no relay through the iPhone); a read that fails shows "Couldn't load earlier messages" with Try Again at the top of the chat (`WatchHistoryStatus.olderFailed`). The Bot Chat is hidden, so `GET /api/sessions` never lists it |
 | Is a turn running | `GET /api/plugins/hermes-hq-push/serve/working`, `/sessions/working` | Optional (Hermes HQ plugin); without them a reply is done once it stays the same for two reads |
 
 The watch shows the same bubbles as the iPhone's chat for the same history: `VisibleText.lines` (HermesKit/Chat/VisibleText.swift) holds the rules the iPhone's `Hydration`, `TimelineNotes`, `CronDeliveries`, `AskCards`, `DraftCards` and `MessageAlertCards` use, so there is one copy. Tool rows, silent replies (`[SILENT]`, `NO_REPLY`, bracketed stand-ins), notes, cards, cron runs that ask nothing, bot deliveries, hidden rows and the scaffolding Hermes writes around a message are left out; answers to cards show their words. Hidden rows still count toward the offset (it counts stored rows); a newest page with fewer than 10 bubbles reads further back (up to 6 pages).

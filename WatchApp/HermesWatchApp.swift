@@ -7,6 +7,7 @@ import WatchKit
     var body: some Scene {
         WindowGroup {
             WatchRootView(store: store)
+                .modifier(WatchDebugTextSize())
                 // The app's dark appearance accent (ThemeTrait), without importing UIKit.
                 .tint(Color(red: 107 / 255, green: 176 / 255, blue: 1))
         }
@@ -84,9 +85,7 @@ struct WatchAvatarView: View {
             case .asset(let asset):
                 Image(asset).resizable().scaledToFill()
             case .remote(let url):
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { initial }
-                }
+                WatchRemoteAvatar(url: url) { initial }
             case nil:
                 initial
             }
@@ -222,11 +221,11 @@ private struct WatchRootView: View {
     /// The bar's face as the chat last measured it: the carousel's buttons wait at the bar's places before any chat opened this run.
     @State private var lastFace: CGRect?
     @State private var launch: WatchChatLaunch?
-    @State private var settleTask: Task<Void, Never>?
     /// The carousel keeps the order it first showed (opening a bot moves it to the top of `store.bots`, which would
     /// shift the rows under the flying portrait); bots that appear later are added at the end.
     @State private var carouselOrder: [String] = []
     @State private var epoch = 0
+    @State private var settleTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A plain fade instead of the portrait's flight: Reduce Motion, and the list (its tiles scroll, so a flight has no fixed start).
     private var simpleTransition: Bool { reduceMotion || store.local.botsView == .list }
@@ -240,7 +239,8 @@ private struct WatchRootView: View {
         #endif
         return spring
     }
-    private static let restSpring = Animation.spring(duration: 0.35, bounce: 0.05)
+    /// A short, calm spring without overshoot: the portrait grows and shrinks in about 0.3 s.
+    private static let restSpring = Animation.spring(duration: 0.3, bounce: 0)
     /// Growing and shrinking at rest; Reduce Motion: a short plain ease.
     private var restAnimation: Animation { reduceMotion ? .easeInOut(duration: 0.2) : Self.restSpring }
 
@@ -250,12 +250,28 @@ private struct WatchRootView: View {
     }
     private var pitch: CGFloat { portraitSize + (store.isAllGateways ? 36 : 26) }
     /// Room under the portrait for the bot's name (and, in All Gateways Together, its gateway's).
-    private var nameHeight: CGFloat { store.isAllGateways ? 30 : 18 }
+    /// The name is a footnote line, so it grows with the text size (and the gateway's small line under it does not).
+    @ScaledMetric(relativeTo: .footnote) private var nameLine: CGFloat = 18
+    private var nameHeight: CGFloat { (nameLine + (store.isAllGateways ? 12 : 0)).rounded(.up) }
+    /// Where the header ends on the screen, as the system laid it out on this very watch (a real one has a different
+    /// bar from the simulator): the bottom of the gateway's line where the toolbar put it, less the raise the line is
+    /// drawn with (an offset is not part of the frame that is measured).
+    @State private var headerMaxY: CGFloat = 0
+    private var headerBottom: CGFloat { headerMaxY > 0 ? headerMaxY - WatchGatewayButton.headerRaise : 0 }
     /// The resting portrait: big, above the bar's button row, the same on every screen size.
     private var settledPortrait: (diameter: CGFloat, centerY: CGFloat) {
         let screen = WatchScreen.bounds
         let p = WatchCarousel.settledPortrait(screenWidth: Double(screen.width), screenHeight: Double(screen.height),
-                                              buttonRowTop: Double(barFrame(.face).midY - side / 2), nameHeight: Double(nameHeight))
+                                              headerBottom: Double(headerBottom), buttonRowTop: Double(barFrame(.face).midY - side / 2), nameHeight: Double(nameHeight))
+        return (CGFloat(p.diameter), CGFloat(p.centerY))
+    }
+    /// The Settings element at rest: centred between the header and the screen's bottom (no button row under it).
+    private var settledSettings: (diameter: CGFloat, centerY: CGFloat) {
+        let screen = WatchScreen.bounds
+        let p = WatchCarousel.settledSettings(screenWidth: Double(screen.width), screenHeight: Double(screen.height),
+                                              headerBottom: Double(headerBottom), bottomInset: Double(WatchBarMetrics.bottomInset),
+                                              nameHeight: Double(nameHeight),
+                                              limit: Double(settledPortrait.diameter) * WatchCarousel.settingsShare)
         return (CGFloat(p.diameter), CGFloat(p.centerY))
     }
     private var settledRect: CGRect {
@@ -372,7 +388,6 @@ private struct WatchRootView: View {
 
     private func openChat(_ bot: WatchBot) {
         guard entry == .list else { return }
-        settleTask?.cancel()
         // All Gateways Together: a bot of another gateway makes that gateway the one read, before the chat opens.
         store.focus(bot)
         openCarouselID = bot.id
@@ -436,22 +451,57 @@ private struct WatchRootView: View {
     private func scrollPhaseChanged(_ phase: ScrollPhase) {
         settleTask?.cancel()
         store.carouselMoving(phase != .idle)
-        if phase == .idle {
-            settleTask = Task {
-                try? await Task.sleep(for: .milliseconds(90))
-                guard !Task.isCancelled, carousel.phase != .opening else { return }
-                let id = tracker.centeredID() ?? carousel.centered
-                withAnimation(restAnimation) { carousel.settle(on: id) }
+        switch phase {
+        case .idle:
+            // The snap has stopped: rest on its target at once (normally the portrait has been growing for a while).
+            // The scroll view also reports a brief idle between the finger's lift and the deceleration; that one has
+            // the row still off the middle, so it waits a moment for the next phase before it counts.
+            guard carousel.phase != .opening else { return }
+            let nearest = tracker.centeredID()
+            let off = nearest.flatMap { tracker.midYs[$0] }.map { abs($0 - tracker.viewportMid) } ?? 0
+            if off <= 3 || carousel.phase == .settled {
+                withAnimation(restAnimation) { carousel.finishScroll(nearest: nearest) }
+            } else {
+                settleTask = Task {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard !Task.isCancelled, carousel.phase != .opening else { return }
+                    withAnimation(restAnimation) { carousel.finishScroll(nearest: tracker.centeredID()) }
+                }
             }
-        } else if carousel.phase == .settled {
-            withAnimation(restAnimation) { carousel.scrollingBegan() }
+        case .tracking, .interacting:
+            // A finger (or the crown) is back: small at once, even in the middle of arriving.
+            if carousel.phase == .settled { withAnimation(restAnimation) { carousel.scrollingBegan() } }
+        case .decelerating, .animating:
+            // The portrait that already grows on the snap's target keeps growing; any other moving list is small.
+            if carousel.phase == .settled && !carousel.isArriving { withAnimation(restAnimation) { carousel.scrollingBegan() } }
+            // From the lift on, the target the scroll view reports is where the snap ends.
+            if carousel.phase == .scrolling && !carousel.released { carousel.released(); approachTarget() }
+        @unknown default: break
         }
+    }
+
+    /// The scroll view says which row the snap will end on (called when the finger lifts or the crown stops).
+    private func snapTargetKnown(row: Int) {
+        let ids = carouselBots.map(\.id) + [WatchCarousel.settingsID]
+        guard ids.indices.contains(row) else { return }
+        // Only a moving list takes it, and only a new row is a change (an unchanged @State write would re-run the
+        // scroll behaviour, which calls back here).
+        guard carousel.phase == .scrolling, carousel.target != ids[row] else { return }
+        carousel.snapTarget(ids[row])
+        approachTarget()
+    }
+
+    /// Starts the growth on the target once it is near the middle.
+    private func approachTarget() {
+        guard let id = carousel.target, let midY = tracker.midYs[id],
+              carousel.canApproach(targetOffset: Double(midY - tracker.viewportMid), pitch: Double(pitch)) else { return }
+        withAnimation(restAnimation) { _ = carousel.approach(targetOffset: Double(midY - tracker.viewportMid), pitch: Double(pitch)) }
     }
 
     /// A row moved: the bot nearest the middle changed, one haptic click for each bot passed.
     private func rowMoved() {
-        guard let id = tracker.centeredID(), carousel.center(on: id) else { return }
-        WKInterfaceDevice.current().play(.click)
+        if let id = tracker.centeredID(), carousel.center(on: id) { WKInterfaceDevice.current().play(.click) }
+        approachTarget()
     }
 
     private var ownsCrown: Bool {
@@ -475,6 +525,7 @@ private struct WatchRootView: View {
     /// the list's last tile, not a button up here.
     private var headerContent: some View {
         WatchGatewayButton(store: store, style: .header) { takeCrown() }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerMaxY = $0 }
     }
 
     @ToolbarContentBuilder private var listToolbar: some ToolbarContent {
@@ -521,8 +572,8 @@ private struct WatchRootView: View {
                         resting: carousel.phase == .settled,
                         isCentered: carousel.centeredIsSettings,
                         reduceMotion: reduceMotion,
-                        settledDiameter: settledPortrait.diameter,
-                        settledOffset: settledPortrait.centerY - mid,
+                        settledDiameter: settledSettings.diameter,
+                        settledOffset: settledSettings.centerY - mid,
                         nameHeight: nameHeight,
                         portraitHidden: false,
                         onMidY: { tracker.midYs[WatchCarousel.settingsID] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
@@ -547,7 +598,9 @@ private struct WatchRootView: View {
             // The big portrait reaches under the clock's row: no fade where the list meets it.
             .scrollEdgeEffectHidden(true, for: .top)
             .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
-            .scrollTargetBehavior(.viewAligned)
+            .scrollTargetBehavior(WatchCarouselSnap(pitch: pitch, rows: carouselBots.count + 1) { row in
+                snapTargetKnown(row: row)
+            })
             .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
             .onScrollPhaseChange { _, phase in scrollPhaseChanged(phase) }
             .onAppear {
@@ -639,7 +692,7 @@ private struct WatchRootView: View {
                 case .working, .streaming:
                     present(.init(bot: "scout", conversation: "scout", title: "Scout"))
                     store.startReply(to: "A short plan", in: "scout")
-                case .chat, .details, .history, .historyCap, .botMenu, .thinkingGauge, .rich, .richScrolled, .richTable, .richWide, .richCards,
+                case .chat, .details, .history, .historyCap, .historyLoading, .historyStart, .historyError, .botMenu, .thinkingGauge, .rich, .richScrolled, .richTable, .richWide, .richCards,
                      .richUnsupported: present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                 case .settings: path = [.settings]
                 case .bots, .empty, .emptySSH, .unreachable, .unreachableTailscale, .gateways, .gatewaySwitched, .allGateways, .heavy: break
@@ -651,6 +704,24 @@ private struct WatchRootView: View {
 }
 
 /// Where each carousel row is: changes every frame while scrolling, so not observed.
+/// `.viewAligned` that also tells the carousel which row it snaps to, as soon as the finger lifts, so the portrait can
+/// grow together with the arrival instead of after the deceleration has ended. After the system's own alignment the
+/// target rect starts at `row * pitch` (the content margins lie outside it).
+private struct WatchCarouselSnap: ScrollTargetBehavior {
+    let pitch: CGFloat
+    let rows: Int
+    let known: @MainActor (Int) -> Void
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        ViewAlignedScrollTargetBehavior().updateTarget(&target, context: context)
+        // The system also probes rows at rest (velocity 0) while it lays out; only a real lift counts.
+        guard pitch > 0, rows > 0, context.velocity.dy != 0 else { return }
+        let row = min(max(0, Int((target.rect.origin.y / pitch).rounded())), rows - 1)
+        let known = known
+        DispatchQueue.main.async { MainActor.assumeIsolated { known(row) } }
+    }
+}
+
 private final class CarouselTracker {
     var midYs: [String: CGFloat] = [:]
     var frames: [String: CGRect] = [:]
@@ -745,6 +816,8 @@ private struct WatchChatView: View {
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     /// The chat has been placed at its end once: reaching the top after that is the person's own scrolling.
     @State private var settled = false
+    /// The visible part reaches the top of the transcript (so an older page is due when the status turns `.more`).
+    @State private var nearTop = false
     /// While an older page is on its way, what is on screen stays put (not observed: it changes every frame).
     @State private var olderPage = OlderPageHold()
     /// The controls (bottom bar, Back) slide out while the person reads toward older messages (see `WatchChromeVisibility`).
@@ -803,7 +876,11 @@ private struct WatchChatView: View {
                 // A tap on text or empty space brings the arrow (or takes it away). Buttons, cards and thread links
                 // take their own taps first, so those never reach this.
                 .contentShape(Rectangle())
-                .onTapGesture { chromeEvent { $0.tapped() } }
+                .onTapGesture {
+                    // The controls came back by a tap: the next scroll up (the same direction as the last) hides them again.
+                    tracker.detector.reset()
+                    chromeEvent { $0.tapped() }
+                }
             }
             .scrollPosition($position)
             // The last message ends above the bar, not under its buttons.
@@ -829,13 +906,19 @@ private struct WatchChatView: View {
             // Rows added above (the spinner, then the older page) push the offset down by their height, so the
             // messages on screen don't move.
             .onScrollGeometryChange(for: WatchScrollSpot.self) { (geometry: ScrollGeometry) -> WatchScrollSpot in
-                WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.contentOffset.y)
+                // `scrollTo(y:)` counts from the content's top edge as it rests under the top inset (0 = at the top), while
+                // `visibleRect.minY` is negative there: add the inset back.
+                WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top)
             } action: { (old: WatchScrollSpot, new: WatchScrollSpot) in
                 holdOlderPage(old, new)
             }
             // The first page arrived (a live chat opens empty): start at its end.
             .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
                 if !loading { position.scrollTo(edge: .bottom) }
+            }
+            // The status turned `.more` with the top already on screen (the first page came in): ask by itself.
+            .onChange(of: store.history(in: route.conversation)) { _, status in
+                if status == .more, nearTop, settled { loadOlderNow() }
             }
             // Which way the person scrolls (hysteresis in the detector) and whether the very end is reached.
             .onScrollGeometryChange(for: WatchScrollSample.self) { (geometry: ScrollGeometry) -> WatchScrollSample in
@@ -874,12 +957,12 @@ private struct WatchChatView: View {
             .toolbar {
                 if let back = stage.back {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { dictation.cancel(); back() } label: { corner("chevron.left") }
+                        Button { goBack() } label: { corner("chevron.left") }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Back").accessibilityIdentifier("watch.back")
-                            .offset(x: stage.placed ? 0 : -80, y: barsOut && !reduceMotion ? -90 : 0)
-                            .opacity(barsOut && reduceMotion ? 0 : 1)
-                            .allowsHitTesting(!barsOut)
+                            .offset(x: stage.placed ? 0 : -80, y: backOut && !reduceMotion ? -90 : 0)
+                            .opacity(backOut && reduceMotion ? 0 : 1)
+                            .allowsHitTesting(!backOut)
                     }
                 }
             }
@@ -937,10 +1020,13 @@ private struct WatchChatView: View {
                 if scrollState == .atEnd { scrollRequest += 1 }
             }
         }
+        // A clearly horizontal swipe to the right, anywhere in a chat opened from the list, is Back. (The chat is the
+        // stack's root content with its own flight, so the system's swipe-back has nothing to pop; a thread, which is
+        // pushed, keeps the system's.) Vertical scrolling and taps never reach it: see `WatchBackSwipe`.
         .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
-            guard let back = stage.back, drag.startLocation.x < 30, drag.translation.width > 50,
-                  abs(drag.translation.height) < 40 else { return }
-            dictation.cancel(); back()
+            guard stage.back != nil, presentation == .none,
+                  WatchBackSwipe.isBack(width: drag.translation.width, height: drag.translation.height) else { return }
+            goBack()
         })
         // No navigation title: a bot's name can be long and the bar keeps only Back. The name stays for VoiceOver
         // (the portrait in the bar and the header line below).
@@ -1015,14 +1101,29 @@ private struct WatchChatView: View {
 
     /// Only the person's own scrolling reads older pages, never the first layout before the chat is at its end.
     private func nearTopChanged(_ nearTop: Bool) {
+        self.nearTop = nearTop
         guard nearTop, settled, store.history(in: route.conversation) == .more else { return }
+        loadOlderNow()
+    }
+
+    /// The next older page (by reaching the top, or the Load earlier / Try Again button): what is on screen stays put.
+    private func loadOlderNow() {
         olderPage.waiting = true
+        olderPage.firstID = store.messages(in: route.conversation).first?.id
         store.loadOlder(in: route.conversation)
+    }
+
+    /// Back to the bots list: the Back button and a swipe to the right (same flight, same click).
+    private func goBack() {
+        guard let back = stage.back else { return }
+        WKInterfaceDevice.current().play(.click)
+        dictation.cancel(); back()
     }
 
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
         guard olderPage.waiting else { return }
-        if new.height != old.height {
+        // Only an older page arriving is held; the spinner or the error replacing one another at the top are meant to be seen.
+        if new.height != old.height, store.messages(in: route.conversation).first?.id != olderPage.firstID {
             let target = old.offset + (new.height - old.height)
             if abs(new.offset - target) > 1 { position.scrollTo(y: target) }
         }
@@ -1040,6 +1141,8 @@ private struct WatchChatView: View {
                 position.scrollTo(id: "details", anchor: .top)
             }
             return true
+        case .historyStart:
+            return false   // scrolled by hand (axe swipes): the person's own scrolling reads the older page
         case .historyCap:
             // Read older pages as scrolling to the top would, until the cap, then show the top.
             Task {
@@ -1050,6 +1153,14 @@ private struct WatchChatView: View {
                     try? await Task.sleep(for: .milliseconds(100))
                 }
                 try? await Task.sleep(for: .milliseconds(300))
+                position.scrollTo(edge: .top)
+            }
+            return true
+        case .historyLoading, .historyError:
+            // The top of the transcript as the person's own scrolling reaches it: the chat asks for an older page itself.
+            Task {
+                try? await Task.sleep(for: .milliseconds(800))
+                settled = true
                 position.scrollTo(edge: .top)
             }
             return true
@@ -1069,18 +1180,13 @@ private struct WatchChatView: View {
     }
     #endif
 
-    /// Above the oldest message shown: the first page or an older one on its way, or the note that the cap is reached.
-    @ViewBuilder private var historyRow: some View {
-        switch store.history(in: route.conversation) {
-        case .loading, .loadingOlder:
-            ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("watch.history.loading")
-        case .capped:
-            Text(WatchHistory.cappedNote)
-                .font(.caption2).foregroundStyle(.secondary)
-                .accessibilityIdentifier("watch.history.capped")
-        case .more, .complete:
-            EmptyView()
-        }
+    /// Above the oldest message shown (`WatchHistoryTopView`).
+    private var historyRow: some View {
+        WatchHistoryTopView(
+            status: store.history(in: route.conversation),
+            hasMessages: !store.messages(in: route.conversation).isEmpty,
+            chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread),
+            loadEarlier: loadOlderNow)
     }
 
     /// A compact request: tapping it opens the approval sheet. It carries no decision buttons.
@@ -1301,6 +1407,8 @@ private struct WatchChatView: View {
         CGSize(width: stage.placed ? 0 : direction * 150, height: barsOut && !reduceMotion ? 90 : 0)
     }
     private var barsOut: Bool { !chrome.barsVisible }
+    /// Back goes out and returns with the bar (one flag in `WatchChromeVisibility`).
+    private var backOut: Bool { !chrome.backVisible }
     /// With Reduce Motion the controls fade instead of sliding.
     private var barFade: Double { barsOut && reduceMotion ? 0 : 1 }
     /// The keyboard and microphone are the flying layer's while the portrait flies (they are the same buttons).
@@ -1344,6 +1452,8 @@ private final class ScrollTracker {
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
 private final class OlderPageHold {
     var waiting = false
+    /// The oldest message when the read began: while it is still the first, only the top row changed (spinner, error).
+    var firstID: String?
 }
 
 /// A corner button of a bottom bar, as big as the system's toolbar buttons (Back): 34 pt, 30 pt on the narrowest
@@ -1438,5 +1548,23 @@ struct WatchWaveform: View {
             .animation(.linear(duration: 0.1), value: levels)
         }
         .accessibilityIdentifier("watch.dictation.wave")
+    }
+}
+
+/// DEBUG `-WatchTextSize xxxLarge|accessibility3`: the simulator's watchOS cannot change the system text size
+/// (`simctl ui content_size` is not supported), so a launch argument sets the same environment value.
+private struct WatchDebugTextSize: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-WatchTextSize"), i + 1 < args.count {
+            switch args[i + 1] {
+            case "xxxLarge": return AnyView(content.dynamicTypeSize(.xxxLarge))
+            case "accessibility3": return AnyView(content.dynamicTypeSize(.accessibility3))
+            default: break
+            }
+        }
+        #endif
+        return AnyView(content)
     }
 }

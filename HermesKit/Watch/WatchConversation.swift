@@ -357,6 +357,9 @@ extension WatchConversationSource {
     private var changed: @MainActor () -> Void = {}
     /// How long an older page takes to arrive.
     var pageDelay: Duration = .milliseconds(400)
+    /// The next this many older pages fail, as a gateway that doesn't answer would (DEBUG `historyError`, the tests).
+    var failingPages = 0
+    private var olderFailed = false
 
     func start(changed: @escaping @MainActor () -> Void, failed: @escaping @MainActor (WatchFailure) -> Void) {
         self.changed = changed
@@ -372,6 +375,7 @@ extension WatchConversationSource {
         guard conversation == openChat, history.loaded else { return .loading }
         if history.capped { return .capped }
         if loadingOlder { return .loadingOlder }
+        if olderFailed { return .olderFailed }
         return history.canLoadOlder ? .more : .complete
     }
 
@@ -388,15 +392,24 @@ extension WatchConversationSource {
         openChat = nil
         history = WatchHistory()
         loadingOlder = false
+        olderFailed = false
     }
 
     func loadOlder(in conversation: String) {
         guard conversation == openChat, history.canLoadOlder, !loadingOlder else { return }
         loadingOlder = true
+        olderFailed = false
         changed()
         Task {
             try? await Task.sleep(for: pageDelay)
             guard openChat == conversation, loadingOlder else { return }
+            if failingPages > 0 {
+                failingPages -= 1
+                loadingOlder = false
+                olderFailed = true
+                changed()
+                return
+            }
             history.takeOlder(page(conversation, offset: history.rowsRead))
             loadingOlder = false
             changed()

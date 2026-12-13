@@ -27,7 +27,7 @@ import WatchConnectivity
     private var roster: WatchSyncRoster?
     private var lastSent: Data?
     /// Face keys already handed to the watch, by gateway and profile.
-    private var sentFaces: [String: String] = [:]
+    private(set) var faces = WatchFaceLedger()
     /// The other gateways' saved rosters (`WatchParkedRosters`).
     private let parkedRosters = WatchParkedRosters()
     private var pending: Task<Void, Never>?
@@ -103,6 +103,13 @@ import WatchConnectivity
         return session.activationState == .activated && session.isPaired && session.isWatchAppInstalled
     }
 
+    /// The watch's roster names faces its disk lacks: send them again, parked gateways' included.
+    func watchLacks(_ items: [WatchFaceRequest]) {
+        for item in items { faces.forget(WatchFaceLedger.key(gateway: item.gateway, profile: item.profile)) }
+        AppLog.note("watch", "watch asked for \(items.count) face(s)")
+        schedule()
+    }
+
     private func send() {
         guard watchReady else { return }
         let saved = try? AccountVault.app.load()
@@ -131,30 +138,37 @@ import WatchConnectivity
     /// gateway only). File metadata: `gateway` is whose; `face` for the current gateway, `gatewayFace` for the others,
     /// so a watch that predates the gateway list files only the current gateway's faces.
     private func sendFaces(current: String?, parked: [String: [Bot]]) {
-        struct Due { let gateway: String; let bot: Bot; let photo: URL?; let isCurrent: Bool; let live: Bool }
+        struct Due { let gateway: String; let key: String; let bot: Bot; let photo: URL?; let isCurrent: Bool; let live: Bool }
         var due: [Due] = []
         if let roster {
-            for bot in roster.bots where !bot.hidden && sentFaces[roster.account + "|" + bot.id] != faceKey(bot, photo: true) {
-                due.append(Due(gateway: roster.account, bot: bot, photo: ShareRosterWriter.photo(for: bot)?.url, isCurrent: roster.account == current, live: true))
+            for bot in roster.bots where !bot.hidden && faces.isDue(WatchFaceLedger.key(gateway: roster.account, profile: bot.id), faceKey: faceKey(bot, photo: true)) {
+                due.append(Due(gateway: roster.account, key: faceKey(bot, photo: true), bot: bot, photo: ShareRosterWriter.photo(for: bot)?.url, isCurrent: roster.account == current, live: true))
             }
         }
         for (gateway, bots) in parked where gateway != roster?.account {
             for bot in bots.filter({ !$0.hidden }).prefix(WatchParkedRoster.maxBots)
-            where sentFaces[gateway + "|" + bot.id] != faceKey(bot, photo: false) {
-                due.append(Due(gateway: gateway, bot: bot, photo: nil, isCurrent: gateway == current, live: false))
+            where faces.isDue(WatchFaceLedger.key(gateway: gateway, profile: bot.id), faceKey: faceKey(bot, photo: false)) {
+                due.append(Due(gateway: gateway, key: faceKey(bot, photo: false), bot: bot, photo: nil, isCurrent: gateway == current, live: false))
             }
         }
         guard !due.isEmpty else { return }
-        for item in due { sentFaces[item.gateway + "|" + item.bot.id] = faceKey(item.bot, photo: item.live) }
+        // Not recorded as sent yet: `didFinish` does that when the transfer ends without an error.
+        for item in due { faces.queued(WatchFaceLedger.key(gateway: item.gateway, profile: item.bot.id), faceKey: item.key) }
         Task.detached(priority: .utility) {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WatchFaces", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             for item in due {
                 let png = item.photo.flatMap { ShareRosterWriter.photoPNG(at: $0) } ?? ShareRosterWriter.face(for: item.bot)
-                guard let png else { continue }
+                guard let png else {
+                    await MainActor.run { WatchSync.shared.faces.finished(WatchFaceLedger.key(gateway: item.gateway, profile: item.bot.id), faceKey: item.key, error: true) }
+                    continue
+                }
                 let file = folder.appendingPathComponent(UUID().uuidString + ".png")
-                guard (try? png.write(to: file)) != nil else { continue }
-                let metadata = [item.isCurrent ? "face" : "gatewayFace": item.bot.id, "gateway": item.gateway]
+                guard (try? png.write(to: file)) != nil else {
+                    await MainActor.run { WatchSync.shared.faces.finished(WatchFaceLedger.key(gateway: item.gateway, profile: item.bot.id), faceKey: item.key, error: true) }
+                    continue
+                }
+                let metadata = [item.isCurrent ? "face" : "gatewayFace": item.bot.id, "gateway": item.gateway, "faceKey": item.key]
                 await MainActor.run { _ = WCSession.default.transferFile(file, metadata: metadata) }
             }
         }
@@ -288,21 +302,44 @@ extension WatchSync: WCSessionDelegate {
         session.activate()
         Task { @MainActor in
             WatchSync.shared.lastSent = nil
-            WatchSync.shared.sentFaces = [:]
+            WatchSync.shared.faces.forgetAll()
             WatchSync.shared.schedule()
         }
     }
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
         let installed = session.isWatchAppInstalled
         Task { @MainActor in
-            if !installed { WatchSync.shared.lastSent = nil; WatchSync.shared.sentFaces = [:] }
+            if !installed { WatchSync.shared.lastSent = nil; WatchSync.shared.faces.forgetAll() }
             WatchSync.shared.schedule()
         }
+    }
+
+    /// A face file's transfer ended: sent only if it did without an error, else it is due again at the next sync.
+    nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        let meta = fileTransfer.file.metadata
+        guard let gateway = meta?["gateway"] as? String, let key = meta?["faceKey"] as? String,
+              let profile = (meta?["face"] ?? meta?["gatewayFace"]) as? String else { return }
+        let failed = error != nil
+        Task { @MainActor in
+            WatchSync.shared.faces.finished(WatchFaceLedger.key(gateway: gateway, profile: profile), faceKey: key, error: failed)
+            if failed { AppLog.note("watch", "face not delivered"); WatchSync.shared.schedule() }
+        }
+    }
+
+    /// The watch lacks these faces (`WatchFaceRequest`): forgotten, so the next sync sends them again.
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard let items = WatchFaceRequest.items(in: userInfo) else { return }
+        Task { @MainActor in WatchSync.shared.watchLacks(items) }
     }
 
     /// The watch asks to send a message to a bot's Bot Chat; the answer says whether it went.
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
+        if let items = WatchFaceRequest.items(in: message) {
+            Task { @MainActor in WatchSync.shared.watchLacks(items) }
+            replyHandler(WatchRelayMessage.reply(error: nil))
+            return
+        }
         if let settings = WatchRelaySettings(message) { return Self.relaySettings(settings, reply: UncheckedReply(replyHandler)) }
         guard let relay = WatchRelayMessage(message) else { replyHandler(WatchRelayMessage.reply(error: "Not sent.")); return }
         let reply = UncheckedReply(replyHandler)

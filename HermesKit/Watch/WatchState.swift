@@ -95,6 +95,44 @@ nonisolated enum WatchHistoryStatus: String, Sendable {
     case complete
     /// The cap is reached: older messages stay on the iPhone (`WatchHistory.cappedNote`).
     case capped
+    /// The last read of an older page failed; nothing is asked again until the person taps Try Again.
+    case olderFailed
+}
+
+/// What the very top of a chat shows above its oldest message (`WatchHistoryTopView`), from the history status.
+nonisolated enum WatchHistoryTop: String, Sendable {
+    /// Nothing (an empty chat that is complete).
+    case none
+    /// The newest page, or an older one, is on its way: a small spinner (older: with \"Loading earlier messages\").
+    case spinner, loadingEarlier
+    /// There is more on the gateway but it has not been asked for: a small \"Load earlier\" button (reaching the top asks by itself).
+    case loadEarlier
+    /// The cap is reached: \"Older messages are on your iPhone\" with a Handoff button.
+    case onPhone
+    /// The chat's first message is on screen.
+    case start
+    /// \"Couldn't load earlier messages\" and Try Again.
+    case failed
+
+    static func of(_ status: WatchHistoryStatus, hasMessages: Bool) -> WatchHistoryTop {
+        switch status {
+        case .loading: .spinner
+        case .loadingOlder: .loadingEarlier
+        case .more: .loadEarlier
+        case .capped: .onPhone
+        case .complete: hasMessages ? .start : .none
+        case .olderFailed: .failed
+        }
+    }
+}
+
+/// A swipe to the right anywhere in a chat opened from the bots list = Back. Only a clearly horizontal move counts, so
+/// vertical scrolling and taps are left alone.
+nonisolated enum WatchBackSwipe {
+    static let minimumWidth = 40.0
+    static func isBack(width: Double, height: Double) -> Bool {
+        width > minimumWidth && abs(width) > 2 * abs(height)
+    }
 }
 
 nonisolated enum WatchScrollState: String, Sendable { case atEnd, moreBelow }
@@ -225,6 +263,8 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
     private(set) var locked = false
 
     var barsVisible: Bool { phase == .shown }
+    /// Back (top left) and the bottom bar always come and go together: one flag.
+    var backVisible: Bool { barsVisible }
     var arrowVisible: Bool { phase == .arrow }
     /// True while a slide is running and `settled(atBottom:)` is due after it.
     var needsSettling: Bool { phase == .hiding || phase == .arrowLeaving }
@@ -245,12 +285,14 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
         if phase == .hidden { phase = .arrow }
     }
 
-    /// A tap on the transcript's text or empty space (never on a link, card or button): the arrow comes or goes.
+    /// A tap on the transcript's text or empty space (never on a link, card or button) while the controls are out: Back
+    /// and the bottom bar come back together (through the arrow's exit when it is up, so the bar and the arrow are never
+    /// on screen together). The down-arrow itself only comes from scrolling down.
     mutating func tapped() {
         guard !locked else { return }
         switch phase {
-        case .hidden: phase = .arrow
-        case .arrow: phase = .hidden
+        case .hidden: phase = .shown
+        case .arrow: phase = .arrowLeaving
         default: break
         }
     }
@@ -295,6 +337,17 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
     /// The bot nearest the centre (the one a tap opens).
     private(set) var centered: String?
 
+    /// Where the snap will end while the list still moves (known from the finger's lift on), nil when unknown.
+    private(set) var target: String?
+    /// The finger (or crown) has let go: only from then on is `target` the real end of the snap; while it is down the
+    /// scroll view keeps predicting where a lift now would end.
+    private(set) var released = false
+    /// The bot nearest the middle right now (one click each time it changes); `centered` follows it except while the
+    /// list is arriving at its target, when the portrait has already begun to grow on the target.
+    private var nearest: String?
+    /// The portrait already grows on the snap's target while the last of the deceleration is still running.
+    var isArriving: Bool { phase == .settled && target != nil && released }
+
     /// The side buttons are on screen only while the list rests.
     var showsSideButtons: Bool { phase == .settled && centered != nil && !centeredIsSettings }
 
@@ -303,7 +356,43 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
     static let settingsID = "\u{1}settings"
     var centeredIsSettings: Bool { centered == Self.settingsID }
 
-    mutating func scrollingBegan() { if phase != .opening { phase = .scrolling } }
+    mutating func scrollingBegan() {
+        guard phase != .opening else { return }
+        phase = .scrolling
+        target = nil
+        released = false
+    }
+
+    /// The scroll view let go and decelerates towards the target it last reported.
+    mutating func released(_ yes: Bool = true) { if phase == .scrolling, released != yes { released = yes } }
+
+    /// The scroll view knows where the snap will end (`updateTarget`, at the finger's lift). Only a moving list takes it.
+    mutating func snapTarget(_ id: String?) {
+        guard phase == .scrolling, let id, id != target else { return }
+        target = id
+    }
+
+    /// How close to the middle the target row must come (in rows) before the portrait starts to grow on it: it grows
+    /// together with the arrival, not at the end of the deceleration and not at the finger's lift.
+    static let growthStart: Double = 0.4
+
+    /// A row moved: when the target is near enough to the middle the portrait starts to grow on it now. True when it did.
+    func canApproach(targetOffset: Double, pitch: Double) -> Bool {
+        phase == .scrolling && released && target != nil && pitch > 0 && abs(targetOffset) <= pitch * Self.growthStart
+    }
+
+    @discardableResult mutating func approach(targetOffset: Double, pitch: Double) -> Bool {
+        guard canApproach(targetOffset: targetOffset, pitch: pitch), let id = target else { return false }
+        centered = id
+        phase = .settled
+        return true
+    }
+
+    /// The scroll came to a stop: the list rests on its target (or, with none known, the bot nearest the middle).
+    mutating func finishScroll(nearest id: String?) {
+        guard phase != .opening else { return }
+        settle(on: (released ? target : nil) ?? id ?? centered)
+    }
 
     /// The centred bot's chat is opening (a tap on the portrait or a side button). Only a rest can open: a chat
     /// is never opened while the list moves. The side buttons fly to the chat's bar, so they are not "away".
@@ -316,14 +405,18 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
 
     /// The bot at the centre changed while the list moves. True when it really did (one haptic click each).
     @discardableResult mutating func center(on id: String?) -> Bool {
-        guard id != centered else { return false }
-        centered = id
+        guard id != nearest else { return false }
+        nearest = id
+        if !isArriving { centered = id }
         return true
     }
 
     /// The list came to rest on `id`.
     mutating func settle(on id: String?) {
         centered = id
+        nearest = id
+        target = nil
+        released = false
         phase = .settled
     }
 
@@ -356,14 +449,35 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
         min(limit, screenWidth - 2 * (button + 8 + 2))
     }
 
+    /// The minimum clear space between the resting portrait and the header above it or the name below it.
+    static let settledGap: Double = 4
+
     /// The resting portrait, grown on purpose until no neighbour is left on screen: its diameter and where its centre
-    /// sits (screen points from the top). It stands between the clock's row and the button row of the chat's bar, with
-    /// the bot's name (`nameHeight`) and a 4 pt gap above the buttons, and is never wider than the screen less 16 pt.
-    static func settledPortrait(screenWidth: Double, screenHeight: Double, buttonRowTop: Double, nameHeight: Double)
-        -> (diameter: Double, centerY: Double) {
-        let top = (screenHeight * 0.14).rounded()
-        let room = buttonRowTop - 4 - nameHeight - 4 - top
+    /// sits (screen points from the top). It is the biggest circle that fits between the header's real bottom edge
+    /// (`headerBottom`: the lowest of the gateway's name and the navigation bar's bottom, measured on the screen; 0
+    /// while unmeasured, then 14 % of the height stands in) and the button row of the chat's bar (`buttonRowTop`),
+    /// with the bot's name (`nameHeight`, as tall as its text size makes it) and `settledGap` above and below, and
+    /// never wider than the screen less 16 pt. It never reaches under the header.
+    static func settledPortrait(screenWidth: Double, screenHeight: Double, headerBottom: Double, buttonRowTop: Double,
+                                nameHeight: Double) -> (diameter: Double, centerY: Double) {
+        let top = (headerBottom > 0 ? headerBottom : screenHeight * 0.14).rounded(.up) + settledGap
+        let room = buttonRowTop - settledGap - nameHeight - settledGap - top
         let diameter = max(0, min(screenWidth - 16, room)).rounded(.down)
         return (diameter, top + diameter / 2)
+    }
+
+    /// The Settings element at rest has no button row under it, so the icon and its caption are centred in all the room
+    /// between the header (`headerBottom` plus `settledGap`) and the display's bottom edge (`bottomInset` kept free):
+    /// no bigger than `limit` (a share of a resting bot's portrait, so the gear never fills the screen) nor the room or
+    /// the screen less 16 pt, the block of icon, 4 pt and caption in the middle.
+    static let settingsShare: Double = 0.8
+
+    static func settledSettings(screenWidth: Double, screenHeight: Double, headerBottom: Double, bottomInset: Double,
+                                nameHeight: Double, limit: Double = .infinity) -> (diameter: Double, centerY: Double) {
+        let top = (headerBottom > 0 ? headerBottom : screenHeight * 0.14).rounded(.up) + settledGap
+        let available = screenHeight - bottomInset - top
+        let diameter = max(0, min(limit, screenWidth - 16, available - settledGap - nameHeight)).rounded(.down)
+        let block = diameter + settledGap + nameHeight
+        return (diameter, top + (available - block) / 2 + diameter / 2)
     }
 }
