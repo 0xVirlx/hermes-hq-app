@@ -74,6 +74,7 @@ cookies, plus the Cloudflare Access headers, go only to the gateway's own host a
 | Faces | none: the iPhone's PNGs, files beside the handoff (`WatchSync.sendFaces`); the watch shows them through one shared loader with retries (`WatchAvatarLoader`) | Avatars are RPC `profiles.get_asset` only; no HTTP route |
 | A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages` (`limit`, `offset`, `order=latest` → `db.get_messages(latest=True, offset=…)`; there is no `before` cursor); offset counts stored rows from the newest, so the watch moves it by the rows that arrived since (`WatchHistory.takeLatest`); newest 30 first, 30 older per scroll to the top, at most 200 kept; resolves the compression tip. The watch asks the gateway itself (no relay through the iPhone); a read that fails shows "Couldn't load earlier messages" with Try Again at the top of the chat (`WatchHistoryStatus.olderFailed`). The Bot Chat is hidden, so `GET /api/sessions` never lists it |
 | Is a turn running | `GET /api/plugins/hermes-hq-push/serve/working`, `/sessions/working` | Optional (Hermes HQ plugin); without them a reply is done once it stays the same for two reads |
+| The bot's questions and approvals | `GET /api/plugins/hermes-hq-push/watch/asks?session=&bot=`, `POST …/watch/asks/{id}?session=&bot=` | Hermes HQ plugin 0.9.105 (`hermes-hq-push/docs/watch-api.md`); an older plugin's 404 means no cards, as before. See "Questions and approvals" below |
 
 The watch shows the same bubbles as the iPhone's chat for the same history: `VisibleText.lines` (HermesKit/Chat/VisibleText.swift) holds the rules the iPhone's `Hydration`, `TimelineNotes`, `CronDeliveries`, `AskCards`, `DraftCards` and `MessageAlertCards` use, so there is one copy. Tool rows, silent replies (`[SILENT]`, `NO_REPLY`, bracketed stand-ins), notes, cards, cron runs that ask nothing, bot deliveries, hidden rows and the scaffolding Hermes writes around a message are left out; answers to cards show their words. Hidden rows still count toward the offset (it counts stored rows); a newest page with fewer than 10 bubbles reads further back (up to 6 pages).
 
@@ -95,14 +96,43 @@ own port and key), not on the gateway the iPhone signs in to. So:
   origin, as before. The chat shows the typed text only; the note reaches the model alone.
 - **Reply**: the watch reads the chat every 1.5 s (`WatchReplyWatch`): "Working…" until the bot's answer after the
   message is in and no turn runs; a haptic when it ends. The answer appears whole, not word by word.
-- **Approvals**: requests reach clients over the WebSocket only, and the HTTP answer route
-  (`POST /api/plugins/hermes-hq-push/approvals/{id}`) needs the action token that comes in a push. The live watch
-  shows no approval cards yet; the demo keeps its card and sheet.
-- **Questions** (the bot's `clarify`): the watch has the card, sheet and inline views (`WatchQuestion`, `WatchApp/WatchQuestionViews.swift`,
-  `WatchInlineViews.swift`), but a live gateway sends a question and takes its answer only over the WebSocket, which a
-  watch app can't open. So `LiveWatchConversationSource` has no questions and `answer(_:toQuestion:in:)` returns false.
-  TODO: they will arrive through the Hermes HQ plugin (like the push approvals' action token); until then only the demo
-  (`-WatchDemoScreen question`) shows them.
+- **Questions and approvals**: see the next section.
+
+## Questions and approvals
+
+A turn that waits on the bot's question (`clarify`) or on a command approval reaches the iPhone over the WebSocket
+(`clarify.request`, `approval.request`), which a watch app can't open. The Hermes HQ plugin (0.9.105) reads the same
+list over HTTP and answers through Hermes's own answer path (`SessionAuthority.respond`, what the iPhone's
+`clarify.respond` / `approval.respond` reach), so Hermes publishes `clarify.settled` / `approval.settled` and the card
+goes from the iPhone too. The plugin's contract is `hermes-hq-push/docs/watch-api.md`; the watch's side is
+`WatchAsksWire` (HermesKit/Watch/WatchAsksWire.swift) and `LiveWatchConversationSource`.
+
+- **When it reads**: `GET /watch/asks?session=<Bot Chat>&bot=<profile>` when the chat opens, every 3 s while a turn
+  runs (the answer's own `working`, or the watch waiting for a reply), every 8 s otherwise, at once when a reply ends
+  and when the app comes back on screen (`WatchStore.resumed`). Only the chat on screen is read; closing it stops the
+  reads. `bot`, not `profile`: Hermes sends a plugin request whose `?profile=` names another bot to that bot's own
+  plugin host, where no chat runs.
+- **Cards**: each waiting one is a message at the end of the chat (`WatchAsk.message`, id `ask-<id>`): a question is
+  the existing question card, sheet or inline entry (`WatchQuestion`, Inline Questions); an approval is the existing
+  approval card and sheet or inline buttons (Inline Approvals), with only the decisions Hermes offers
+  (`WatchMessage.approvalChoices`): Run, Reject, and More… when Allow for This Chat or Always Allow is offered. A
+  command longer than the plugin shows whole (8,000 characters) can only be rejected on the watch, with a line that
+  says so. The demo's "Demo approval" line stays the demo's.
+- **Answering**: a tap sends at once (`POST /watch/asks/{id}`, `{"answer": …}` or `{"choice": "once" | "session" |
+  "always" | "deny"}`). A question shows the answer while it goes, then the card goes; an approval turns into a short
+  line ("Run Once…") and goes. No answer at all, or 502–504, is sent once more (the plugin takes the same answer twice
+  as one). 409/410 (answered on the iPhone, timed out, the turn ended): the card goes with "Already answered, or no
+  longer waiting." Any other failure brings the card back waiting (a new id, so its view starts over) with "Your answer
+  wasn't sent. Tap it again to retry." or "Your decision wasn't sent. Try again."
+- **Wrist taps** (`WatchAskHaptic`): a click on a decision, `.notification` when a question or approval comes in while
+  the chat is open (not for those already there when it opened), `.success` when Hermes took the answer, `.failure`
+  when it wasn't sent. The simulator plays none: check them on a watch.
+- **An older plugin**: its 404 (FastAPI's own `{"detail": "Not Found"}`) or a 501 means no cards and no more reads
+  until the chat opens again, exactly as before 0.9.105.
+- **Checking it**: `-WatchDemoScreen liveQuestion|liveQuestionSheet|liveApproval|liveApprovalSheet` runs the live source
+  on a made-up gateway in the plugin's own format (`WatchDemoLiveAsks`); add `-WatchInline questions` or
+  `-WatchInline approvals` for the inline entries. `WatchAsksTests` covers the decoding, the requests, the answers and
+  when it reads.
 
 ## Gateway list on the watch
 

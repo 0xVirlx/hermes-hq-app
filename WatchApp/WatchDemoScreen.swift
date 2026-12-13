@@ -31,6 +31,9 @@ enum WatchDemoScreen: String, CaseIterable {
     case settings
     /// Atlas's bot menu (a tap on its portrait in the chat): picture, name, model, thinking level.
     case botMenu
+    /// The live source on a made-up gateway in the Hermes HQ plugin's format (`WatchDemoLiveAsks`): Scout's chat waits
+    /// on a question, Nova's on a command approval; `…Sheet` opens it full screen.
+    case liveQuestion, liveQuestionSheet, liveApproval, liveApprovalSheet
     /// Atlas's thinking gauge, opened from its menu; `-WatchThinking <level>` sets the level it starts at.
     case thinkingGauge
     /// Three demo gateways (Demo, Studio, Lab over SSH) and the gateway list open.
@@ -62,6 +65,7 @@ enum WatchDemoScreen: String, CaseIterable {
     }
 
     var isGatewayDemo: Bool { [.gateways, .gatewaySwitched, .allGateways, .settings].contains(self) }
+    var isLiveAsks: Bool { [.liveQuestion, .liveQuestionSheet, .liveApproval, .liveApprovalSheet].contains(self) }
 
     /// How many messages Atlas's chat holds on this screen (paged like a gateway's), if it isn't the usual demo.
     var asksQuestion: Bool { self == .question }
@@ -109,7 +113,7 @@ enum WatchDemoScreen: String, CaseIterable {
         case .bots, .chat, .details, .thread, .working, .streaming, .approval, .question, .history, .historyCap, .historyLoading,
              .historyStart, .historyError, .settings, .botMenu,
              .thinkingGauge, .gateways, .gatewaySwitched, .allGateways, .rich, .richScrolled, .richTable, .richWide, .richCards,
-             .richUnsupported, .heavy: .bots
+             .richUnsupported, .heavy, .liveQuestion, .liveQuestionSheet, .liveApproval, .liveApprovalSheet: .bots
         }
     }
 }

@@ -3,6 +3,7 @@ import WatchKit
 
 @main struct HermesWatchApp: App {
     @State private var store = WatchStore.launch()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -20,6 +21,10 @@ import WatchKit
                 .modifier(WatchDebugTextSize())
                 // The app's dark appearance accent (ThemeTrait), without importing UIKit.
                 .tint(Color(red: 107 / 255, green: 176 / 255, blue: 1))
+        }
+        // Back on the wrist: a question or approval may have come in meanwhile.
+        .onChange(of: scenePhase) { old, new in
+            if new == .active && old != .active { store.resumed() }
         }
     }
 }
@@ -814,6 +819,8 @@ private struct WatchRootView: View {
                 switch screen {
                 case .approval: present(.init(bot: "nova", conversation: "nova", title: "Nova"))
                 case .question: present(.init(bot: "scout", conversation: "scout", title: "Scout"))
+                case .liveQuestion, .liveQuestionSheet: present(.init(bot: "scout", conversation: "scout", title: "Scout"))
+                case .liveApproval, .liveApprovalSheet: present(.init(bot: "nova", conversation: "nova", title: "Nova"))
                 case .thread:
                     present(.init(bot: "atlas", conversation: "atlas", title: "Atlas"))
                     path = [.init(bot: "atlas", conversation: "weekend-thread", title: "Atlas", isThread: true)]
@@ -1044,7 +1051,7 @@ private struct WatchChatView: View {
             get: { presentation == .approvalMore && store.pendingApproval(in: route.conversation) != nil },
             set: { if !$0 && presentation == .approvalMore { presentation = .none } }
         )) {
-            WatchApprovalMoreSheet(decide: decide)
+            WatchApprovalMoreSheet(decide: decide, message: store.pendingApproval(in: route.conversation))
         }
         .sheet(isPresented: Binding(
             get: { presentation.isApprovalSheet && store.pendingApproval(in: route.conversation) != nil },
@@ -1397,6 +1404,13 @@ private struct WatchChatView: View {
         case .botMenu, .thinkingGauge:
             botMenu = true
             return false
+        case .liveQuestionSheet, .liveApprovalSheet:
+            // Once the plugin's answer is in and the card is on screen: the request full screen, as a tap opens it.
+            Task {
+                try? await Task.sleep(for: .milliseconds(1500))
+                presentation = screen == .liveQuestionSheet ? .questionSheet : .approvalSheet
+            }
+            return false
         case .rich, .richScrolled, .richTable, .richWide, .richCards, .richUnsupported:
             guard let target = screen.richTarget else { return false }
             Task {
@@ -1454,14 +1468,22 @@ private struct WatchChatView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
-                    Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
+                    if message.askID == nil {
+                        Text("Demo approval · nothing will run").font(.caption2).foregroundStyle(.secondary)
+                    } else if !message.offers(.runOnce) {
+                        Text(WatchApprovalWords.tooLong).font(.caption2).foregroundStyle(.secondary)
+                    }
                     // Small screen, small controls: compact glass capsules, not the system's full-height buttons.
-                    WatchSheetButton(title: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) { decide(.runOnce) }
-                        .accessibilityIdentifier("watch.approval.run")
+                    if message.offers(.runOnce) {
+                        WatchSheetButton(title: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) { decide(.runOnce) }
+                            .accessibilityIdentifier("watch.approval.run")
+                    }
                     WatchSheetButton(title: WatchApprovalChoice.reject.buttonTitle, tint: .red.opacity(0.6)) { decide(.reject) }
                         .accessibilityIdentifier("watch.approval.reject")
-                    WatchSheetButton(title: "More…") { presentation = .approvalOptions }
-                        .accessibilityIdentifier("watch.approval.more")
+                    if message.offersMore {
+                        WatchSheetButton(title: "More…") { presentation = .approvalOptions }
+                            .accessibilityIdentifier("watch.approval.more")
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, 6)
@@ -1472,11 +1494,15 @@ private struct WatchChatView: View {
             .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
         }
         .confirmationDialog("More…", isPresented: presenting(.approvalOptions), titleVisibility: .visible) {
-            Button(WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
-            Button("Always Allow…") {
-                Task {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    if presentation.isApprovalSheet { presentation = .alwaysAllowConfirmation }
+            if message.offers(.allowForChat) {
+                Button(WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
+            }
+            if message.offers(.alwaysAllow) {
+                Button("Always Allow…") {
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if presentation.isApprovalSheet { presentation = .alwaysAllowConfirmation }
+                    }
                 }
             }
             Button("Cancel", role: .cancel) { }
@@ -1484,11 +1510,12 @@ private struct WatchChatView: View {
         .confirmationDialog("Always Allow This Command?", isPresented: presenting(.alwaysAllowConfirmation), titleVisibility: .visible) {
             Button(WatchApprovalChoice.alwaysAllow.buttonTitle, role: .destructive) { decide(.alwaysAllow) }
             Button("Cancel", role: .cancel) { }
-        } message: { Text("Demo only. No permission is saved and nothing is run.") }
+        } message: { Text(message.askID == nil ? "Demo only. No permission is saved and nothing is run." : WatchApprovalWords.always) }
     }
 
     private func decide(_ choice: WatchApprovalChoice) {
         presentation = .none
+        WKInterfaceDevice.current().play(.click)
         store.approve(choice, in: route.conversation)
     }
 

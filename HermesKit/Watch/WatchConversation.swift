@@ -52,6 +52,10 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var cards: [WatchCard] = []
     /// A question from the bot with answers to pick from (`WatchQuestion.swift`); the message's text is the question.
     var question: WatchQuestion? = nil
+    /// A live question's or approval's id on the gateway (`WatchAsk`); nil for the demo's and for the chat's messages.
+    var askID: String? = nil
+    /// The decisions a live approval takes (`WatchAsk`), in the iPhone's order; nil: all of them (the demo).
+    var approvalChoices: [WatchApprovalChoice]? = nil
 
     /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
     var commandSummary: String {
@@ -215,6 +219,9 @@ nonisolated enum WatchMessageFormatter {
     func loadChatSettings(for bot: String) async
     /// Change them; answers what the chat has now. Throws `WatchSettingsFailure` (its words are shown).
     func applyChatSettings(_ settings: WatchChatSettings, for bot: String) async throws -> WatchChatSettings
+    /// The app came back on screen: read again what may have changed while it was away (a live source's questions
+    /// and approvals).
+    func resumed()
 }
 
 extension WatchConversationSource {
@@ -233,6 +240,7 @@ extension WatchConversationSource {
     func applyChatSettings(_ settings: WatchChatSettings, for bot: String) async throws -> WatchChatSettings {
         throw WatchSettingsFailure.phoneAway
     }
+    func resumed() {}
 }
 
 /// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.

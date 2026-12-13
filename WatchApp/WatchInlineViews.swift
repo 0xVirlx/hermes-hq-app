@@ -155,6 +155,10 @@ struct WatchInlineApproval: View {
                     .font(.caption2.bold()).foregroundStyle(.orange)
                 Text(message.text).font(.footnote).fixedSize(horizontal: false, vertical: true)
                 Text(message.command ?? "").font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(4)
+                if !message.offers(.runOnce) {
+                    Text(WatchApprovalWords.tooLong).font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
@@ -162,16 +166,20 @@ struct WatchInlineApproval: View {
             .padding(.trailing, 14)
             .accessibilityIdentifier("watch.approval.inline")
             HStack(spacing: 10) {
-                WatchRoundButton(symbol: "checkmark", label: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) {
-                    decide(.runOnce)
+                if message.offers(.runOnce) {
+                    WatchRoundButton(symbol: "checkmark", label: WatchApprovalChoice.runOnce.buttonTitle, tint: WatchPalette.strong) {
+                        decide(.runOnce)
+                    }
+                    .accessibilityIdentifier("watch.approval.inline.run")
                 }
-                .accessibilityIdentifier("watch.approval.inline.run")
                 WatchRoundButton(symbol: "xmark", label: WatchApprovalChoice.reject.buttonTitle, tint: .red.opacity(0.7)) {
                     decide(.reject)
                 }
                 .accessibilityIdentifier("watch.approval.inline.reject")
-                WatchRoundButton(symbol: "ellipsis", label: "More", tint: .gray.opacity(0.5), action: more)
-                    .accessibilityIdentifier("watch.approval.inline.more")
+                if message.offersMore {
+                    WatchRoundButton(symbol: "ellipsis", label: "More", tint: .gray.opacity(0.5), action: more)
+                        .accessibilityIdentifier("watch.approval.inline.more")
+                }
             }
             .padding(.leading, 4)
             // Clear of the bottom bar when this is the last thing in the chat.
@@ -200,19 +208,27 @@ struct WatchRoundButton: View {
     }
 }
 
-/// Inline Approvals' "…": the two wider decisions on their own full screen.
+/// Inline Approvals' "…": the two wider decisions on their own full screen (only those the request offers).
 struct WatchApprovalMoreSheet: View {
     let decide: (WatchApprovalChoice) -> Void
+    /// The request: a live one offers only Hermes's own choices and says what Always Allow does; nil is the demo's.
+    var message: WatchMessage? = nil
     @State private var confirmingAlways = false
+
+    private func offers(_ choice: WatchApprovalChoice) -> Bool { message?.offers(choice) ?? true }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 8) {
                 Text("More").font(.footnote.bold()).foregroundStyle(.secondary)
-                WatchSheetButton(title: WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
-                    .accessibilityIdentifier("watch.approval.more.chat")
-                WatchSheetButton(title: WatchApprovalChoice.alwaysAllow.buttonTitle) { confirmingAlways = true }
-                    .accessibilityIdentifier("watch.approval.more.always")
+                if offers(.allowForChat) {
+                    WatchSheetButton(title: WatchApprovalChoice.allowForChat.buttonTitle) { decide(.allowForChat) }
+                        .accessibilityIdentifier("watch.approval.more.chat")
+                }
+                if offers(.alwaysAllow) {
+                    WatchSheetButton(title: WatchApprovalChoice.alwaysAllow.buttonTitle) { confirmingAlways = true }
+                        .accessibilityIdentifier("watch.approval.more.always")
+                }
             }
             .padding(.horizontal, 10)
             .frame(maxHeight: .infinity)
@@ -220,6 +236,14 @@ struct WatchApprovalMoreSheet: View {
         .confirmationDialog("Always Allow This Command?", isPresented: $confirmingAlways, titleVisibility: .visible) {
             Button(WatchApprovalChoice.alwaysAllow.buttonTitle, role: .destructive) { decide(.alwaysAllow) }
             Button("Cancel", role: .cancel) { }
-        } message: { Text("Demo only. No permission is saved and nothing is run.") }
+        } message: { Text(message?.askID == nil ? "Demo only. No permission is saved and nothing is run." : WatchApprovalWords.always) }
     }
+}
+
+/// The live approval's own lines (`WatchAsk`).
+enum WatchApprovalWords {
+    /// A command too long to show whole on the watch (the plugin cuts it): only Reject here.
+    static let tooLong = "Too long to approve on the watch. Approve it on your iPhone, or reject it here."
+    /// Always Allow's confirmation.
+    static let always = "Hermes will run this command from now on without asking."
 }
