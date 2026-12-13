@@ -285,9 +285,10 @@ nonisolated struct WatchChromeVisibility: Equatable, Sendable {
     }
 }
 
-/// The bots list as a vertical carousel: one bot always rests in the centre, large, with its name; the others are
-/// small and dim at the edges. While the list moves every portrait is a little smaller and the two side buttons
-/// (keyboard, microphone) are out of the screen; when it rests the centred portrait grows and the buttons slide in.
+/// The bots list as a vertical carousel: one bot always rests in the centre. While the list moves every portrait is
+/// small, the neighbours show and the two buttons (keyboard, microphone) are out of the screen; when it rests the
+/// centred portrait grows a lot (no other bot stays on screen), its name appears under it and the buttons slide in at
+/// the places they have in the chat's bottom bar, so opening the chat does not move them.
 nonisolated struct WatchCarousel: Equatable, Sendable {
     enum Phase: String, Sendable { case scrolling, settled, opening }
     private(set) var phase: Phase = .settled
@@ -321,6 +322,13 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
         phase = .settled
     }
 
+    /// Whether the carousel's scroll view should hold the Digital Crown: the list is showing (no chat on it or flying
+    /// back to it), nothing is pushed over it (Settings). A sheet (the gateways) asks again when it closes. The crown goes to the
+    /// view with focus; after a chat, Settings or a sheet has been up, focus has to be asked for again.
+    static func ownsCrown(entry: WatchChatEntry, pathIsEmpty: Bool) -> Bool {
+        entry == .list && pathIsEmpty
+    }
+
     /// The bot whose middle is nearest `viewportMid`; on a tie the earlier one in the list.
     static func centeredID(_ rows: [(id: String, midY: Double)], viewportMid: Double) -> String? {
         var best: (id: String, distance: Double)?
@@ -337,8 +345,20 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
         return min(1, abs(distance) / pitch)
     }
 
-    /// The centred portrait is as wide as the screen leaves room for the two side buttons next to it, at most `limit`.
+    /// The portrait's size while the list moves (and the neighbours': they are smaller still): as wide as the screen leaves
+    /// room for a button on each side of it, at most `limit`.
     static func portraitSize(screenWidth: Double, button: Double, limit: Double = 104) -> Double {
         min(limit, screenWidth - 2 * (button + 8 + 2))
+    }
+
+    /// The resting portrait, grown on purpose until no neighbour is left on screen: its diameter and where its centre
+    /// sits (screen points from the top). It stands between the clock's row and the button row of the chat's bar, with
+    /// the bot's name (`nameHeight`) and a 4 pt gap above the buttons, and is never wider than the screen less 16 pt.
+    static func settledPortrait(screenWidth: Double, screenHeight: Double, buttonRowTop: Double, nameHeight: Double)
+        -> (diameter: Double, centerY: Double) {
+        let top = (screenHeight * 0.14).rounded()
+        let room = buttonRowTop - 4 - nameHeight - 4 - top
+        let diameter = max(0, min(screenWidth - 16, room)).rounded(.down)
+        return (diameter, top + diameter / 2)
     }
 }

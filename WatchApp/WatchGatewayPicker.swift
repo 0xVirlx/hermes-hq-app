@@ -10,9 +10,12 @@ private struct WatchGatewaySwitcher: ViewModifier {
     let namesAlways: Bool
     /// False while a chat covers the list: the chat has its own bar and the name is not drawn twice.
     let shown: Bool
+    /// The gateway list was closed (the bots list below takes the Digital Crown back).
+    let onDismiss: () -> Void
     @State private var showing: Bool
 
-    init(store: WatchStore, namesAlways: Bool, shown: Bool) {
+    init(store: WatchStore, namesAlways: Bool, shown: Bool, onDismiss: @escaping () -> Void) {
+        self.onDismiss = onDismiss
         self.store = store
         self.shown = shown
         self.namesAlways = namesAlways
@@ -30,7 +33,7 @@ private struct WatchGatewaySwitcher: ViewModifier {
                     ToolbarItem(placement: .topBarLeading) { label }
                 }
             }
-            .sheet(isPresented: $showing) {
+            .sheet(isPresented: $showing, onDismiss: onDismiss) {
                 WatchGatewayList(store: store) { showing = false }
             }
     }
@@ -69,8 +72,8 @@ private struct WatchGatewaySwitcher: ViewModifier {
 
 extension View {
     /// The gateway's name beside the clock, and the list of gateways behind it when there is more than one.
-    func watchGatewaySwitcher(_ store: WatchStore, namesAlways: Bool = true, shown: Bool = true) -> some View {
-        modifier(WatchGatewaySwitcher(store: store, namesAlways: namesAlways, shown: shown))
+    func watchGatewaySwitcher(_ store: WatchStore, namesAlways: Bool = true, shown: Bool = true, onDismiss: @escaping () -> Void = {}) -> some View {
+        modifier(WatchGatewaySwitcher(store: store, namesAlways: namesAlways, shown: shown, onDismiss: onDismiss))
     }
 }
 

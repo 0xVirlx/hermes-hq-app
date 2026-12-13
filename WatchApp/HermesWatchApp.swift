@@ -105,6 +105,8 @@ private struct WatchAvatarView: View {
 }
 
 /// One row of the bots carousel: the portrait (with the unread badge) and, under it, the name of the bot at rest.
+/// While the list moves the portraits are small and the neighbours show; at rest the centred portrait grows to
+/// `settledDiameter` (no other bot is left on screen) and sits at `settledOffset` from the row's middle.
 private struct WatchCarouselRow: View {
     let bot: WatchBot
     let size: CGFloat
@@ -112,26 +114,60 @@ private struct WatchCarouselRow: View {
     /// Where the viewport's middle is, in the carousel's coordinate space.
     let viewportMid: CGFloat
     let resting: Bool
+    let isCentered: Bool
     let showsName: Bool
     let reduceMotion: Bool
+    /// The resting portrait's diameter, how far it sits from the row's middle, and the room for the name under it.
+    let settledDiameter: CGFloat
+    let settledOffset: CGFloat
+    let nameHeight: CGFloat
     /// The portrait is flying (or has flown) into the chat: this one stays invisible so it is not drawn twice.
     let portraitHidden: Bool
     let onMidY: (CGFloat) -> Void
     let onPortraitFrame: (CGRect) -> Void
 
+    private var big: Bool { resting && isCentered }
+    private var diameter: CGFloat { big ? settledDiameter : size }
+
     var body: some View {
-        VStack(spacing: 4) {
-            WatchAvatarView(bot: bot, name: bot.name, size: size)
+        // The row itself keeps its pitch and its place (what the scroll view and the centre detection look at); the
+        // portrait and the name move inside it.
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: pitch)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("carousel")).midY } action: { onMidY($0) }
+            .overlay { portrait.offset(y: big ? settledOffset : 0) }
+            // Farther from the middle: smaller and dimmer. While the list moves every portrait is a little smaller;
+            // at rest the neighbours are gone and the middle one is big. Reduce Motion keeps the sizes and fades.
+            .visualEffect { content, proxy in
+                let distance = proxy.frame(in: .named("carousel")).midY - viewportMid
+                let away = WatchCarousel.falloff(distance: distance, pitch: pitch)
+                let scale = reduceMotion ? 1 : (1 - 0.5 * away) * (resting ? 1 : 0.86)
+                let opacity = resting && !isCentered ? 0 : 1 - 0.55 * away
+                return content.scaleEffect(scale).opacity(opacity)
+            }
+            // The grown portrait is taller than the row: its whole area opens the chat; invisible neighbours do not.
+            .contentShape(Rectangle().inset(by: -max(0, (settledDiameter + nameHeight - pitch) / 2)))
+            .allowsHitTesting(!(resting && !isCentered))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(bot.spokenLabel)
+            .accessibilityAddTraits(.isButton)
+    }
+
+    private var portrait: some View {
+        ZStack {
+            WatchAvatarView(bot: bot, name: bot.name, size: diameter)
                 .opacity(portraitHidden ? 0 : 1)
                 // Gone at once: the flying copy takes over from the first frame, a fading original would show twice.
                 .transaction(value: portraitHidden) { $0.animation = nil }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onPortraitFrame($0) }
-                .overlay(alignment: .topTrailing) {
+                .overlay {
+                    // On the rim at the lower right (the gear and the gateway sit at the top right).
                     if bot.unread > 0 {
                         Text("\(bot.unread)").font(.caption2.bold())
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .glassEffect(.regular.tint(.blue), in: .capsule)
-                            .offset(x: 4, y: -2)
+                            .offset(x: diameter * 0.354, y: diameter * 0.354)
                             .accessibilityLabel("\(bot.unread) unread")
                     }
                 }
@@ -143,24 +179,11 @@ private struct WatchCarouselRow: View {
                         .accessibilityIdentifier("watch.bot.gateway")
                 }
             }
+            .frame(height: nameHeight, alignment: .top)
+            .offset(y: diameter / 2 + 4 + nameHeight / 2)
             .opacity(showsName ? 1 : 0)
             .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: pitch)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("carousel")).midY } action: { onMidY($0) }
-        // Farther from the middle: smaller and dimmer. While the list moves every portrait is a little smaller; at
-        // rest the middle one grows. Reduce Motion keeps the sizes and only dims.
-        .visualEffect { content, proxy in
-            let distance = proxy.frame(in: .named("carousel")).midY - viewportMid
-            let away = WatchCarousel.falloff(distance: distance, pitch: pitch)
-            let scale = reduceMotion ? 1 : (1 - 0.5 * away) * (resting ? 1 : 0.86)
-            return content.scaleEffect(scale).opacity(1 - 0.55 * away)
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(bot.spokenLabel)
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -184,10 +207,15 @@ private struct WatchRootView: View {
     @State private var openCarouselID: String?
     @State private var carousel = WatchCarousel()
     @State private var carouselPosition = ScrollPosition(idType: String.self)
+    /// The Digital Crown belongs to the carousel's scroll view; it has to be asked for again once a chat, Settings or
+    /// the gateway list has been up (focus stays where it last was, on the chat's transcript).
+    @FocusState private var carouselFocused: Bool
     @State private var tracker = CarouselTracker()
     /// Where the centred portrait rests, on screen: where a flight starts and ends.
     @State private var restRect: CGRect = .zero
     @State private var barFrames: [WatchBarPart: CGRect] = [:]
+    /// The bar's face as the chat last measured it: the carousel's buttons wait at the bar's places before any chat opened this run.
+    @State private var lastFace: CGRect?
     @State private var launch: WatchChatLaunch?
     @State private var settleTask: Task<Void, Never>?
     /// The carousel keeps the order it first showed (opening a bot moves it to the top of `store.bots`, which would
@@ -206,12 +234,27 @@ private struct WatchRootView: View {
         return spring
     }
     private static let restSpring = Animation.spring(duration: 0.35, bounce: 0.05)
+    /// Growing and shrinking at rest; Reduce Motion: a short plain ease.
+    private var restAnimation: Animation { reduceMotion ? .easeInOut(duration: 0.2) : Self.restSpring }
 
     private var side: CGFloat { WatchCornerIcon.side }
     private var portraitSize: CGFloat {
         CGFloat(WatchCarousel.portraitSize(screenWidth: Double(WatchScreen.bounds.width), button: Double(side)))
     }
     private var pitch: CGFloat { portraitSize + (store.isAllGateways ? 36 : 26) }
+    /// Room under the portrait for the bot's name (and, in All Gateways Together, its gateway's).
+    private var nameHeight: CGFloat { store.isAllGateways ? 30 : 18 }
+    /// The resting portrait: big, above the bar's button row, the same on every screen size.
+    private var settledPortrait: (diameter: CGFloat, centerY: CGFloat) {
+        let screen = WatchScreen.bounds
+        let p = WatchCarousel.settledPortrait(screenWidth: Double(screen.width), screenHeight: Double(screen.height),
+                                              buttonRowTop: Double(barFrame(.face).midY - side / 2), nameHeight: Double(nameHeight))
+        return (CGFloat(p.diameter), CGFloat(p.centerY))
+    }
+    private var settledRect: CGRect {
+        let p = settledPortrait, screen = WatchScreen.bounds
+        return CGRect(x: screen.midX - p.diameter / 2, y: p.centerY - p.diameter / 2, width: p.diameter, height: p.diameter)
+    }
     private var carouselBots: [WatchBot] {
         // All Gateways Together keeps the iPhone's order of gateways and bots as it is.
         if store.isAllGateways { return store.bots }
@@ -243,7 +286,7 @@ private struct WatchRootView: View {
     private func barFrame(_ part: WatchBarPart) -> CGRect {
         // The corner buttons report their place with the slide-in offset still on them, so only the face (which has
         // none) is trusted; the buttons sit beside it.
-        if let face = barFrames[.face] {
+        if let face = barFrames[.face] ?? lastFace {
             switch part {
             case .face: return face
             case .keyboard: return face.offsetBy(dx: -(side + WatchBarMetrics.gap), dy: 0)
@@ -259,12 +302,8 @@ private struct WatchRootView: View {
         return CGRect(x: x, y: screen.maxY - side - WatchBarMetrics.bottomInset, width: side, height: side)
     }
 
-    /// Next to the resting portrait, on its left or right.
-    private func carouselFrame(_ part: WatchBarPart) -> CGRect {
-        let rest = restRect == .zero ? CGRect(x: WatchScreen.bounds.midX - portraitSize / 2, y: 60, width: portraitSize, height: portraitSize) : restRect
-        let x = part == .keyboard ? rest.minX - 8 - side : rest.maxX + 8
-        return CGRect(x: x, y: rest.midY - side / 2, width: side, height: side)
-    }
+    /// The carousel's buttons wait exactly where the chat's bar has its own, in the bar's lower row.
+    private func carouselFrame(_ part: WatchBarPart) -> CGRect { barFrame(part) }
 
     /// The tapped portrait and the two side buttons: each one view, moved and resized in one motion, in screen
     /// coordinates, above everything else.
@@ -330,6 +369,7 @@ private struct WatchRootView: View {
         // All Gateways Together: a bot of another gateway makes that gateway the one read, before the chat opens.
         store.focus(bot)
         openCarouselID = bot.id
+        restRect = settledRect
         carousel.settle(on: bot.id)
         _ = carousel.open()
         epoch += 1
@@ -391,11 +431,10 @@ private struct WatchRootView: View {
                 try? await Task.sleep(for: .milliseconds(90))
                 guard !Task.isCancelled, carousel.phase != .opening else { return }
                 let id = tracker.centeredID() ?? carousel.centered
-                if let id, let frame = tracker.frames[id] { restRect = frame }
-                withAnimation(Self.restSpring) { carousel.settle(on: id) }
+                withAnimation(restAnimation) { carousel.settle(on: id) }
             }
         } else if carousel.phase == .settled {
-            withAnimation(Self.restSpring) { carousel.scrollingBegan() }
+            withAnimation(restAnimation) { carousel.scrollingBegan() }
         }
     }
 
@@ -403,6 +442,20 @@ private struct WatchRootView: View {
     private func rowMoved() {
         guard let id = tracker.centeredID(), carousel.center(on: id) else { return }
         WKInterfaceDevice.current().play(.click)
+    }
+
+    private var ownsCrown: Bool {
+        WatchCarousel.ownsCrown(entry: entry, pathIsEmpty: path.isEmpty)
+    }
+
+    /// Asks for focus now and once more after the views above have settled (the chat layer leaves the tree and the
+    /// push animation ends a moment after the state changes).
+    private func takeCrown() {
+        carouselFocused = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if ownsCrown { carouselFocused = false; carouselFocused = true }
+        }
     }
 
     private var carouselList: some View {
@@ -414,13 +467,16 @@ private struct WatchRootView: View {
                         WatchCarouselRow(
                             bot: bot, size: portraitSize, pitch: pitch, viewportMid: mid,
                             resting: carousel.phase == .settled,
+                            isCentered: carousel.centered == bot.id,
                             showsName: carousel.phase == .settled && carousel.centered == bot.id,
                             reduceMotion: reduceMotion,
+                            settledDiameter: settledPortrait.diameter,
+                            settledOffset: settledPortrait.centerY - mid,
+                            nameHeight: nameHeight,
                             portraitHidden: entry.showsChat && (openCarouselID ?? openRoute?.bot) == bot.id,
                             onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id); rowMoved() },
                             onPortraitFrame: { frame in
                                 tracker.frames[bot.id] = frame
-                                if carousel.phase == .settled, carousel.centered == bot.id, restRect != frame { restRect = frame }
                             }
                         )
                         .id(bot.id)
@@ -439,11 +495,14 @@ private struct WatchRootView: View {
                 .scrollTargetLayout()
             }
             .scrollPosition($carouselPosition)
+            .focused($carouselFocused)
+            .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
             .scrollTargetBehavior(.viewAligned)
             .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
             .onScrollPhaseChange { _, phase in scrollPhaseChanged(phase) }
             .onAppear {
                 if carouselOrder.isEmpty { carouselOrder = store.bots.map(\.id) }
+                takeCrown()
                 if carousel.centered == nil { carousel.settle(on: carouselBots.first?.id) }
             }
             .onChange(of: store.bots.map(\.id)) { _, ids in
@@ -469,7 +528,7 @@ private struct WatchRootView: View {
                     WatchChatView(store: store, route: route, open: { path.append($0) }, stage: WatchChatStage(
                         placed: entry.isPlaced,
                         holdsFace: entry.isFlying,
-                        landing: { barFrames[$0] = $1 },
+                        landing: { barFrames[$0] = $1; if $0 == .face { lastFace = $1 } },
                         back: closeChat,
                         launch: entry == .open ? launch : nil,
                         consumeLaunch: { launch = nil }
@@ -495,7 +554,7 @@ private struct WatchRootView: View {
                     }
                 }
             }
-            .watchGatewaySwitcher(store, shown: entry == .list)
+            .watchGatewaySwitcher(store, shown: entry == .list) { takeCrown() }
             .navigationDestination(for: WatchRoute.self) { route in
                 if route == .settings {
                     WatchSettingsView(store: store)

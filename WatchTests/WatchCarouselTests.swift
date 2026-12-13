@@ -62,4 +62,30 @@ import Testing
         #expect(WatchCarousel.portraitSize(screenWidth: 205, button: 34) == 104)    // 49 mm: the full size
         #expect(WatchCarousel.portraitSize(screenWidth: 162, button: 30) == 162 - 2 * 40)  // 40 mm: smaller
     }
+
+    @Test func settledPortraitIsBigAndClearsTheButtonRow() {
+        // 49 mm: 205 x 251, the bar's buttons (34 pt) start at 251 - 4 - 34 = 213.
+        let big = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, buttonRowTop: 213, nameHeight: 18)
+        #expect(big.diameter > 140 && big.diameter <= 205 - 16)
+        #expect(big.centerY + big.diameter / 2 + 4 + 18 + 4 <= 213)        // portrait and name end above the buttons
+        #expect(big.centerY - big.diameter / 2 >= 251 * 0.14 - 1)          // and start below the clock's row
+        // 40 mm: 162 x 197, buttons of 30 pt start at 163.
+        let small = WatchCarousel.settledPortrait(screenWidth: 162, screenHeight: 197, buttonRowTop: 163, nameHeight: 18)
+        #expect(small.diameter > 100)
+        #expect(small.centerY + small.diameter / 2 + 4 + 18 + 4 <= 163)
+        // Bigger than the moving portrait (82 pt on 40 mm), so the neighbours are pushed off the screen.
+        #expect(small.diameter > WatchCarousel.portraitSize(screenWidth: 162, button: 30) + 20)
+        // Two lines under the name (All Gateways Together) leave less room; a tiny screen never goes negative.
+        let two = WatchCarousel.settledPortrait(screenWidth: 205, screenHeight: 251, buttonRowTop: 213, nameHeight: 30)
+        #expect(two.diameter == big.diameter - 12)
+        #expect(WatchCarousel.settledPortrait(screenWidth: 100, screenHeight: 50, buttonRowTop: 10, nameHeight: 30).diameter == 0)
+    }
+
+    @Test func theCarouselOwnsTheCrownOnlyWhileItIsTheTopScreen() {
+        #expect(WatchCarousel.ownsCrown(entry: .list, pathIsEmpty: true))
+        #expect(!WatchCarousel.ownsCrown(entry: .list, pathIsEmpty: false))      // Settings is pushed over it
+        for entry in [WatchChatEntry.mounting, .entering, .open, .leaving] {     // a chat on it, or flying back to it
+            #expect(!WatchCarousel.ownsCrown(entry: entry, pathIsEmpty: true))
+        }
+    }
 }
