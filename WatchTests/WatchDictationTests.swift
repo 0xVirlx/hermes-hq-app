@@ -115,12 +115,22 @@ import Testing
     @Test func aRisingRoomIsFollowedSlowly() {
         var detector = WatchSilenceDetector()
         _ = run(Array(repeating: -60.0, count: 5), into: &detector)
-        // A loud fan comes on: it reads as speech at first, then the quiet level catches up only at 2 dB a second.
+        // A loud fan comes on: it reads as speech at first, and the quiet level doesn't move while it does.
         _ = run([-40.0, -40.0], into: &detector)
         #expect(detector.floor == -60)
-        let quietAgain = run(Array(repeating: -58.0, count: 10), into: &detector)
-        #expect(quietAgain.allSatisfy { if case .silence = $0 { true } else { false } })
+        // Then it is quiet (after the hangover) and the quiet level catches up only at 2 dB a second, after a second.
+        let quietAgain = run(Array(repeating: -58.0, count: 20), into: &detector)
+        #expect(quietAgain.dropFirst(3).allSatisfy { if case .silence = $0 { true } else { false } })
         #expect((detector.floor ?? 0) <= -58)
+    }
+
+    @Test func aFanTurningOnIsFollowedAfterASecondOfQuiet() {
+        var detector = WatchSilenceDetector()
+        _ = run(Array(repeating: -60.0, count: 5), into: &detector)
+        _ = run(Array(repeating: -53.0, count: 4), into: &detector)       // the first second in all: nothing moves yet
+        #expect(detector.floor == -60)
+        _ = run(Array(repeating: -53.0, count: 40), into: &detector)      // then 2 dB a second, up to the fan
+        #expect(detector.floor == -53)
     }
 
     @Test func aSilentMicrophoneAndOddReadingsAreSafe() {
@@ -270,6 +280,127 @@ import Testing
     }
 }
 
+
+/// A made-up talker, reading by reading (a tenth of a second each): deterministic, no microphone.
+private struct Talker {
+    private var state: UInt64 = 12345
+    mutating func random() -> Double {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Double((state >> 33) % 10_000) / 10_000
+    }
+    /// Syllables between `loud` and `soft` dB; every `dipEvery` readings a dip of one or two readings to `dip`.
+    mutating func sentence(readings: Int, loud: Double, soft: Double, dip: Double, dipEvery: Int) -> [Double] {
+        var out: [Double] = []
+        var index = 0
+        while out.count < readings {
+            index += 1
+            if index % dipEvery == 0 { out += Array(repeating: dip, count: 1 + index % 2) } else { out.append(loud + (soft - loud) * random()) }
+        }
+        return Array(out.prefix(readings))
+    }
+}
+
+/// Speech that keeps going must not turn into "quiet": the take was sent by itself while the person still spoke.
+@Suite("Watch silence detector on long speech") struct WatchSilenceLongSpeechTests {
+    private struct Result {
+        var longestSilence: TimeInterval = 0
+        var sentAt: Int?
+        var speech = 0
+        var floor = 0.0
+        var firstSpeech: Int?
+    }
+
+    private func play(_ levels: [Double]) -> Result {
+        var detector = WatchSilenceDetector(), countdown = WatchSilenceCountdown(), result = Result()
+        var run: TimeInterval = 0
+        for (index, level) in levels.enumerated() {
+            guard let event = detector.feed(decibels: level, seconds: 0.1) else { continue }
+            countdown.apply(event)
+            if case .silence(let seconds) = event, detector.heardSpeech {
+                run += seconds
+                result.longestSilence = max(result.longestSilence, run)
+            } else { run = 0 }
+            if case .speech = event { result.speech += 1; if result.firstSpeech == nil { result.firstSpeech = index } }
+            if countdown.shouldSend, result.sentAt == nil { result.sentAt = index + 1 }
+        }
+        result.floor = detector.floor ?? 0
+        return result
+    }
+
+    private let background = Array(repeating: -55.0, count: 5)
+
+    /// The take that went out by itself: a soft talker, the short dips between syllables read as quiet, each one
+    /// raised the floor a little, and 14 s in no syllable was 12 dB above it any more.
+    @Test func aSoftTalkerIsNotSentWhileTalking() {
+        var talker = Talker()
+        let sentence = talker.sentence(readings: 300, loud: -34, soft: -40, dip: -46, dipEvery: 4)
+        let result = play(background + sentence)
+        #expect(result.sentAt == nil)
+        #expect(result.longestSilence <= WatchSilenceDetector.hangover + 0.0001)
+        #expect(result.floor <= -54)                            // the quiet level didn't creep up under the voice
+    }
+
+    @Test func twentySecondsOfVaryingSpeechNeverCountAsQuiet() {
+        var talker = Talker()
+        let sentence = talker.sentence(readings: 200, loud: -20, soft: -38, dip: -45, dipEvery: 6)
+        let result = play(background + sentence)
+        #expect(result.sentAt == nil)
+        #expect(result.longestSilence <= WatchSilenceDetector.hangover + 0.0001)
+        #expect(result.longestSilence == 0)                     // the dips (0.1–0.2 s) are inside the hangover
+    }
+
+    @Test func speechFromTheVeryFirstReadingIsHeardAndQuietAfterItSends() {
+        var talker = Talker()
+        let sentence = talker.sentence(readings: 30, loud: -20, soft: -28, dip: -45, dipEvery: 8)
+        let tail = Array(repeating: -55.0, count: 40)
+        let result = play(sentence + tail)
+        #expect(result.firstSpeech == 1)                        // two readings in a row; the first alone waits
+        // The last speech reading, the 0.3 s hangover, then 2.7 s of quiet: 3.0 s after the words, ±0.15 s.
+        let afterWords = Double(result.sentAt! - sentence.count) / 10
+        #expect(abs(afterWords - (WatchSilenceDetector.hangover + WatchSilenceCountdown.total)) <= 0.15)
+    }
+
+    @Test func aBreathOfHalfASecondFillsNothing() {
+        var detector = WatchSilenceDetector(), countdown = WatchSilenceCountdown()
+        let levels = background + Array(repeating: -24.0, count: 20) + Array(repeating: -55.0, count: 5) + Array(repeating: -24.0, count: 5)
+        for level in levels { if let event = detector.feed(decibels: level, seconds: 0.1) { countdown.apply(event); if case .silence = event { #expect(countdown.progress == 0) } } }
+        #expect(!countdown.shouldSend)
+    }
+
+    @Test func aKnockDuringTheQuietDoesNotResetIt() {
+        var plain = Array(repeating: -24.0, count: 15) + Array(repeating: -55.0, count: 40)
+        plain.insert(contentsOf: Array(repeating: -55.0, count: 5), at: 0)
+        var knocked = plain
+        knocked[5 + 15 + 12] = -12                              // one loud reading in the middle of the quiet
+        #expect(play(plain).sentAt != nil)
+        #expect(play(knocked).sentAt == play(plain).sentAt)
+    }
+
+    @Test func aFanFromTheStartIsNotSpeech() {
+        let result = play(Array(repeating: -35.0, count: 70))
+        #expect(result.speech == 0)
+    }
+
+    @Test func aLoudRoomDoesNotHideSpeech() {
+        var talker = Talker()
+        let room = (0..<40).map { _ in -38 + 6 * talker.random() }
+        let words = Array(repeating: -20.0, count: 25)
+        var detector = WatchSilenceDetector()
+        let before = room.compactMap { detector.feed(decibels: $0, seconds: 0.1) }
+        #expect(!before.contains { if case .speech = $0 { true } else { false } })
+        let during = words.compactMap { detector.feed(decibels: $0, seconds: 0.1) }
+        #expect(during.dropFirst().allSatisfy { if case .speech = $0 { true } else { false } })
+        #expect(detector.heardSpeech)
+    }
+
+    @Test func missingReadingsAreNotQuiet() {
+        var detector = WatchSilenceDetector()
+        for level in background + Array(repeating: -24.0, count: 10) { _ = detector.feed(decibels: level, seconds: 0.1) }
+        // A late timer: nothing is fed for a while, then speech goes on. No event in between, no ring.
+        #expect(detector.feed(decibels: -26, seconds: 0.1) == .speech(WatchSilenceDetector.level(-26)))
+    }
+}
+
 /// Levels a tenth of a second apart through the detector and the countdown, on a made-up clock.
 private struct Take {
     var detector = WatchSilenceDetector()
@@ -302,6 +433,7 @@ private struct Take {
         var take = Take()
         take.quiet(0.5)         // the room's level
         take.talk(1.2)
+        take.quiet(WatchSilenceDetector.hangover)       // the hangover still counts as speech; the quiet starts after it
         take.rings = []
         return take
     }
