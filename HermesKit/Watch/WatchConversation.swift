@@ -372,6 +372,29 @@ extension WatchConversationSource {
         if heavy { conversations["atlas"] = WatchDemoHeavy.chat() }
     }
 
+    #if DEBUG
+    /// DEBUG `-WatchDemoPaged N` with `-WatchDemoScreen heavy` (baseline measurements): Atlas's chat holds `count` very long
+    /// answers and is read a page at a time, like a gateway's (30 when it opens, 30 older per scroll to the top, 200 at most).
+    init(heavyPaged count: Int) {
+        conversations["atlas"] = WatchDemoHeavy.chat(count: count)
+        paged = ["atlas"]
+    }
+
+    /// DEBUG `-WatchDemoBots N` (baseline measurements): the roster grows to `count` bots; the made-up ones borrow the three
+    /// bundled portraits in turn (so every row decodes an image) and have a one-line chat each.
+    func fillRoster(_ count: Int) {
+        let faces = ["AvatarAtlas", "AvatarNova", "AvatarScout"]
+        while bots.count < count {
+            let n = bots.count + 1
+            let id = String(format: "demo-bot-%02d", n)
+            bots.append(WatchBot(id: id, name: String(format: "Demo %02d", n), avatar: .asset(faces[n % faces.count]),
+                                 unread: n % 5 == 0 ? 1 : 0, activity: 0,
+                                 preview: "Short note \(n): nothing needs your attention."))
+            conversations[id] = [WatchMessage(id: "hello-\(id)", isUser: false, text: "Hello from Demo \(n).")]
+        }
+    }
+    #endif
+
     static func longChat(_ count: Int) -> [WatchMessage] {
         (1...max(count, 1)).map { n in
             WatchMessage(id: "long-\(n)", isUser: n % 2 == 1,

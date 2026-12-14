@@ -68,6 +68,13 @@ import WatchKit
         watch(source)
     }
 
+    #if DEBUG
+    /// The integer after a DEBUG launch flag, if any.
+    static func intArgument(_ flag: String, _ arguments: [String]) -> Int? {
+        arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil }
+    }
+    #endif
+
     /// The store a launch starts with. The watch has no sign-in of its own: until the iPhone hands a gateway over,
     /// there is none, and the notice says where to add one. DEBUG `-WatchDemoScreen` runs the demo fixtures instead.
     static func launch(arguments: [String] = ProcessInfo.processInfo.arguments) -> WatchStore {
@@ -79,8 +86,12 @@ import WatchKit
         }
         if let screen = WatchDemoScreen(arguments: arguments) {
             let demo = screen.longHistory.map(DemoWatchConversationSource.init(longHistory:))
-                ?? (screen == .heavy ? DemoWatchConversationSource(heavy: true)
+                ?? (screen == .heavy && Self.intArgument("-WatchDemoPaged", arguments) != nil
+                    ? DemoWatchConversationSource(heavyPaged: Self.intArgument("-WatchDemoPaged", arguments) ?? 30)
+                    : screen == .heavy ? DemoWatchConversationSource(heavy: true)
                     : screen.isRich ? DemoWatchConversationSource(rich: true) : DemoWatchConversationSource(asking: screen.asksQuestion))
+            // DEBUG `-WatchDemoBots N`: a roster of N bots (baseline measurements).
+            if let count = Self.intArgument("-WatchDemoBots", arguments) { demo.fillRoster(count) }
             if screen == .historyLoading { demo.pageDelay = .seconds(3600) }
             if screen == .historyStart { demo.pageDelay = .seconds(3) }
             if screen == .historyError { demo.failingPages = 1 }
@@ -459,7 +470,12 @@ import WatchKit
         // The parsed messages go with the chat's messages (only the chat on screen is kept).
         WatchRichCache.shared.removeAll()
     }
-    func loadOlder(in conversation: String) { source.loadOlder(in: conversation) }
+    func loadOlder(in conversation: String) {
+        #if DEBUG
+        if source.history(in: conversation) == .more { WatchPerfMonitor.begin("chat.older") }
+        #endif
+        source.loadOlder(in: conversation)
+    }
     /// The app is back on screen: the open chat's questions and approvals are read again (a live gateway).
     func resumed() { source.resumed() }
     func markRead(_ bot: String) {
