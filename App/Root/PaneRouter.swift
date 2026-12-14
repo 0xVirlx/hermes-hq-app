@@ -178,8 +178,8 @@ extension ChatViewController {
     /// The same conversation (the same bot's own chat, or the same stored chat).
     func isSameChat(as other: ChatViewController) -> Bool {
         if session === other.session { return true }
-        guard let a = session as? LiveChatSession, let b = other.session as? LiveChatSession, a.profile == b.profile,
-              a.account.id == b.account.id,   // [#1263] two gateways can both have a `default` bot
+        guard let a = session as? LiveChatSession, let b = other.session as? LiveChatSession,
+              a.account.id == b.account.id, a.profile == b.profile,
               a.menus.isBotChat == b.menus.isBotChat else { return false }
         if a.menus.isBotChat { return true }
         guard let left = a.storedSessionId ?? a.resolvedStoredId, let right = b.storedSessionId ?? b.resolvedStoredId else { return false }
@@ -191,9 +191,9 @@ extension ChatViewController {
     var paneMemoryKey: String? {
         if let live = session as? LiveChatSession {
             let profile = live.profile.isEmpty ? "default" : live.profile
-            let scope = live.account.id   // [#1263] a profile name is only unique within its gateway
-            if live.menus.isBotChat { return "bot:\(scope):" + profile }
-            return (live.storedSessionId ?? live.resolvedStoredId).map { "chat:\(scope):\(profile):\($0)" }
+            let key = ScopedBotKey(accountId: live.account.id, profile: profile).wireKey
+            if live.menus.isBotChat { return "bot:" + key }
+            return (live.storedSessionId ?? live.resolvedStoredId).map { "chat:\(key):\($0)" }
         }
         #if DEBUG
         return session.title.isEmpty ? nil : "demo:" + session.title   // the demo's stand-in chats
@@ -268,12 +268,11 @@ extension MainTabController {
 
     /// The lists mark the row of the chat, job or More page on show in the right pane (cleared in the phone layout).
     func paneSelectionChanged() {
-        var bot: String?, session: String?, room: String?, account: String?
+        var bot: ScopedBotKey?, session: String?, room: String?
         let root = split.flatMap { $0.isDouble ? $0.detail.viewControllers.first : nil }
         if let chat = root as? ChatViewController, let live = chat.session as? LiveChatSession {
             if live.menus.isBotChat {
-                bot = live.profile
-                account = live.account.id
+                bot = ScopedBotKey(accountId: live.account.id, profile: live.profile)
             } else if let id = live.storedSessionId ?? live.resolvedStoredId {
                 session = live.profile + "\u{1F}" + id
             }
@@ -282,7 +281,7 @@ extension MainTabController {
         } else if let chat = root as? ChatViewController {
             #if DEBUG
             if let match = services.bots.first(where: { $0.name == chat.session.title }) {
-                bot = match.id
+                bot = ScopedBotKey(accountId: services.account?.id ?? "", profile: match.id)
             } else if let match = services.sessions.first(where: { SessionRowView.title($0) == chat.session.title || $0.title == chat.session.title }) {
                 session = match.profile + "\u{1F}" + match.id
             }
@@ -292,7 +291,7 @@ extension MainTabController {
         }
         let double = split?.isDouble ?? false
         services.setListsBesideChat(double)   // the list beside a chat keeps its on-screen refresh
-        botsViewController.markOnShow(bot, room: room, account: account, keepsSelection: double)
+        botsViewController.markOnShow(bot, room: room, keepsSelection: double)
         sessionsViewController.markOnShow(session, keepsSelection: double)
         pages?.jobs?.markOnShow((root as? JobDetailViewController)?.jobKey, keepsSelection: double)
         pages?.more?.markOnShow(root, keepsSelection: double)
@@ -303,7 +302,7 @@ extension MainTabController {
         #if targetEnvironment(macCatalyst)
         // [bots-rail] the rail's head [rail-more] or room [chats-under] or a chat listed under its bot
         if split?.isViewLoaded == true {
-            split?.macSidebar.markOpen(bot: double ? bot : nil, room: double ? room : nil, chat: double ? session : nil)
+            split?.macSidebar.markOpen(bot: double ? bot?.profile : nil, room: double ? room : nil, chat: double ? session : nil)
             split?.macWorkspaceBar.sync()
         }
         // [start-page] A start page not yet written on has nothing for the inspector: it stays put away until then.

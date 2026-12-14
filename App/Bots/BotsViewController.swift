@@ -1871,16 +1871,15 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         // [botslist] The pick may come while this list has never been on screen (a launch that lands on Sessions or in a
         // chat; Bot Info › Bot Chat from there): its own rows are then stale or empty, so the bot is looked up in the
         // roster itself, and a pick made before the first roster arrives waits for it (parity §3 L227).
-        guard let bot = botsByID[id] ?? services.bots.first(where: { $0.id == id }) else {
+        // A gateway promotion can precede the list reload. Its old row may have the same profile and a different chat.
+        guard let bot = services.bots.first(where: { $0.id == id }) else {
             if !services.botsLoaded { pendingOpen = (id, Date().addingTimeInterval(Self.pendingOpenWait)) }
             return
         }
         pendingOpen = nil
         ChatViewController.dropHeldPush()   // [mac-feel] the Mac opens the newest pick; a chat still held gives way
         guard let navigation = navigationController, !opening else { return }
-        // [m9/ipad] already on show beside the list: nothing is built. [#1263] Two gateways can each have a bot with
-        // this profile name (`default`): the chat on show is this one only if it belongs to the focused gateway too.
-        if paneKeepsSelection, onShowKey == id, onShowAccount == nil || onShowAccount == services.account?.id { return }
+        if paneKeepsSelection, onShowKey == ScopedBotKey(accountId: services.account?.id ?? "", profile: id) { return }
         // [botslist] Asked while another tab shows (and this page was perhaps never built): the chat opens where it can
         // be seen, on the Bots tab (L227).
         if !isViewLoaded || view.window == nil, let tabs = navigation.tabBarController, tabs.selectedViewController !== navigation,
@@ -1932,29 +1931,28 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     /// Two panes: the row of the chat on show stays marked while the list shows.
     private var paneKeepsSelection = false
     /// The bot whose chat the right pane shows (kept so the mark comes back after the list reloads).
-    private var onShowKey: String?
-    /// [#1263] The gateway that bot's chat belongs to (nil: not told).
-    private var onShowAccount: String?
+    private var onShowKey: ScopedBotKey?
     /// [groups] The group chat the right pane shows (its room key), marked like a bot's row.
     private var onShowRoom: String?
 
     /// After the list's rows changed: the mark is put back (a relaunch reopens the chat before the list has rows).
     private func remarkOnShow() {
         if paneKeepsSelection, onShowKey != nil || onShowRoom != nil {
-            markOnShow(onShowKey, room: onShowRoom, account: onShowAccount, keepsSelection: true)
+            markOnShow(onShowKey, room: onShowRoom, keepsSelection: true)
         }
     }
 
     /// Marks the row (and tile) of the bot whose chat the right pane shows, or of the group chat (`room`); nil clears it.
-    func markOnShow(_ id: String?, room: String? = nil, account: String? = nil, keepsSelection: Bool) {
+    func markOnShow(_ id: ScopedBotKey?, room: String? = nil, keepsSelection: Bool) {
         // [more-bots] The copies beside the pane (the Mac's Tools › Bots, the iPad's More › Bots) mark the row too.
-        if !inMore { for copy in Self.moreCopies.allObjects { copy.markOnShow(id, room: room, account: account, keepsSelection: keepsSelection) } }
+        if !inMore { for copy in Self.moreCopies.allObjects { copy.markOnShow(id, room: room, keepsSelection: keepsSelection) } }
         paneKeepsSelection = keepsSelection
         onShowKey = keepsSelection ? id : nil
-        onShowAccount = keepsSelection ? account : nil
         onShowRoom = keepsSelection ? room : nil
         guard isViewLoaded, dataSource != nil else { return }
-        let items = (id.map { [Item.row($0), Item.tile($0)] } ?? []) + (room.map { [Item.room($0), Item.roomTile($0)] } ?? [])
+        let items = (id.map { key in
+            [Item.row(key.profile), Item.tile(key.profile), Item.scopedRow(key.wireKey), Item.scopedTile(key.wireKey)]
+        } ?? []) + (room.map { [Item.room($0), Item.roomTile($0)] } ?? [])
         let paths = items.compactMap { dataSource.indexPath(for: $0) }
         for path in collectionView.indexPathsForSelectedItems ?? [] where !paths.contains(path) {
             collectionView.deselectItem(at: path, animated: false)

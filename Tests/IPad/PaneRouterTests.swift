@@ -46,11 +46,11 @@ import UIKit
         }
     }
     #endif
-    static func rig() throws -> Rig {
+    static func rig(services: any AppServices = FakeAppServices()) throws -> Rig {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1366, height: 1024)
-        let tabs = MainTabController(services: FakeAppServices()) { ChatViewController(session: $0) }
+        let tabs = MainTabController(services: services) { ChatViewController(session: $0) }
         let split = RootSplitController(tabs: tabs, size: window.bounds.size)
         split.setDebugSize(width: nil, height: nil)
         window.rootViewController = split

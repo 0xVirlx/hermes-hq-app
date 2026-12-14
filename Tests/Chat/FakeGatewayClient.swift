@@ -28,8 +28,8 @@ nonisolated final class FakeGatewayClient: GatewayClient, Sendable {
     let account: GatewayAccount
     private let state = Mutex(State())
 
-    init(ready: JSONValue? = ["heartbeat": true, "change_events": true, "replay_epoch": "fixture-epoch"]) {
-        account = GatewayAccount(id: "http://127.0.0.1:9717|tester", baseURL: URL(string: "http://127.0.0.1:9717")!,
+    init(account: GatewayAccount? = nil, ready: JSONValue? = ["heartbeat": true, "change_events": true, "replay_epoch": "fixture-epoch"]) {
+        self.account = account ?? GatewayAccount(id: "http://127.0.0.1:9717|tester", baseURL: URL(string: "http://127.0.0.1:9717")!,
                                  kind: .password, username: "tester", label: "fixture")
         state.withLock { $0.ready = ready }
     }
