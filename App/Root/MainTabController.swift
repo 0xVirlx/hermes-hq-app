@@ -61,7 +61,8 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
         #if targetEnvironment(macCatalyst)
         if isViewLoaded {
             if !isTabBarHidden { setTabBarHidden(true, animated: false) }
-            if split?.isViewLoaded == true { split?.macSidebar.rebuild() }   // [mac]
+            // [mac] [all-gateways] Made again only when the places look different (`MacSidebar.placesChanged`).
+            if split?.isViewLoaded == true { split?.macSidebar.placesChanged() }
         }
         #else
         if isViewLoaded { desktopTabBar.sync() }       // [desktoplook] the tabs changed (Kanban / Artifacts, a switch)

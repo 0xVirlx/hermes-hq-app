@@ -671,4 +671,39 @@ import Testing
         #expect(SidebarUsage.shown(plans, prefs: off("codex")).map(\.provider) == ["anthropic"])
         #expect(SidebarUsage.shown(plans, prefs: off("claude")).map(\.provider) == ["openai-codex"])
     }
+
+    /// [all-gateways] Phase 1a: a focus hop to another gateway and back (a chat opened there) never empties the block,
+    /// so the Mac's foot doesn't fold and unfold, and asks no gateway again. The block holds every gateway's accounts
+    /// (#1164), so the hop changes nothing that is shown.
+    @MainActor @Test func aFocusHopToAnotherGatewayAndBackNeverEmptiesTheBlock() async {
+        let clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var currentAcc: String? = "acc-1"
+        let engine = SidebarUsageEngine()
+        engine.now = { clock }
+        engine.currentAccount = { currentAcc }
+        engine.sleep = { _ in await Task.yield() }
+        var reads = 0
+        engine.fetcherFor = { account in
+            { _ in
+                reads += 1
+                if account == "acc-1" { return catalogJSON(codexSessionUsed: 20, codexWeeklyUsed: 30, nousLeft: 0.90) }
+                return catalogJSON(includeCodex: false, nousLeft: 0.50)
+            }
+        }
+        engine.refresh(reason: .initial)
+        await engine.waitForIdle()
+        let shown = engine.rows.rows.map(\.title)
+        #expect(shown == ["Codex", "Nous"])
+        let readsBefore = reads
+        var emptied = false
+        engine.onChange = { if engine.blocks.isEmpty { emptied = true } }
+        for hop in ["acc-2", "acc-1"] {
+            currentAcc = hop
+            engine.refresh(reason: .initial)
+            #expect(engine.rows.rows.map(\.title) == shown, "the same block on \(hop)")
+            await engine.waitForIdle()
+        }
+        #expect(!emptied, "no empty block between the two gateways")
+        #expect(reads == readsBefore, "a fresh snapshot needs no read")
+    }
 }
