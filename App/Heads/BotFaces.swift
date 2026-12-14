@@ -114,7 +114,13 @@ final class BotFaces {
     /// [all-gateways] Registers a secondary gateway's photo store alongside the primary store.
     func registerSecondary(_ secondary: BotPhotoStore) {
         let accountId = secondary.account.id
-        if store === secondary { return }
+        if store === secondary {
+            // The primary gateway is being demoted into the pool (focus moved to another gateway): `use(_:)` for the new
+            // primary follows in the same turn. Keep this store registered as a secondary so that call does not detach
+            // it, and its bots keep their pictures. Nothing is purged or decoded again: it is the same store.
+            secondaryStores[accountId] = secondary
+            return
+        }
         if let existing = secondaryStores[accountId] {
             if existing === secondary { return }
             detach(existing)
