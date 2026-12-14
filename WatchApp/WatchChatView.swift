@@ -392,6 +392,13 @@ struct WatchChatView: View {
             try? await Task.sleep(for: .milliseconds(1200))
             if dictation.phase.showsComposer { startDictation() }
         }
+        // `-WatchSendDemo <text>`: the chat sends this once it has settled (the stream measurements, no dictation needed).
+        .task {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard let flag = arguments.firstIndex(of: "-WatchSendDemo"), arguments.indices.contains(flag + 1) else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            store.send(arguments[flag + 1], in: route.conversation)
+        }
         #endif
         .onAppear {
             richHost.present = { richSheet = $0 }
