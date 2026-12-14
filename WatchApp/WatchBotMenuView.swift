@@ -188,6 +188,8 @@ struct WatchBotMenuView<Portrait: View>: View {
             do {
                 try await store.applyChatSettings(next, for: bot)
                 withAnimation(.snappy) { pending = nil }
+            } catch is CancellationError {
+                withAnimation(.snappy) { pending = nil }   // cancelled (the menu went away): nothing to say
             } catch {
                 WKInterfaceDevice.current().play(.failure)
                 withAnimation(.snappy) {

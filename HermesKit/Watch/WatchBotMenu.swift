@@ -224,6 +224,8 @@ nonisolated struct WatchSettingsFailure: Error, Equatable, Sendable {
     var message: String
     static let phoneAway = WatchSettingsFailure(message: "Not changed. Keep your iPhone nearby and try again.")
     static let oldPhone = WatchSettingsFailure(message: "Update Hermes HQ on your iPhone to change this.")
+    /// The request reached the iPhone and no answer came in time: the change may have been made.
+    static let unconfirmed = WatchSettingsFailure(message: "Not confirmed. Check the chat's settings.")
 }
 
 /// The bot menu's screen: the menu itself, or the thinking gauge in its place (the Model list is pushed on top).

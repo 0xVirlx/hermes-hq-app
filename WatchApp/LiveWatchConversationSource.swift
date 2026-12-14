@@ -14,6 +14,9 @@ import WatchKit
 
     let fetch: Fetch   // internal: also used by WatchLiveEvents.swift
     private let relay: any WatchRelay
+    /// The id of the message being relayed, kept while its try ended without an answer, so the same words sent again are
+    /// the same message to the iPhone (`WatchRelayLedger`), not a second one.
+    private var relayIDs = WatchRelayIDs()
     var changed: @MainActor () -> Void = {}   // internal: WatchLiveEvents.swift
     private var failed: @MainActor (WatchFailure) -> Void = { _ in }
 
@@ -462,8 +465,18 @@ import WatchKit
                     return
                 }
                 do {
-                    if !start.sent { try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id)) }
+                    if !start.sent {
+                        let id = self.relayIDs.id(for: text, in: conversation, now: Date())
+                        try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id, id: id))
+                        self.relayIDs.settle(in: conversation)
+                    }
+                } catch is CancellationError {
+                    // The person left (or the app did): nothing to say, and the id stays for a try with the same words.
+                    continuation.finish(throwing: CancellationError())
+                    return
                 } catch {
+                    // The iPhone's own answer (sent, or its refusal) ends the message; no answer (away, unconfirmed) keeps its id.
+                    if case .refused = error as? WatchRelayError { self.relayIDs.settle(in: conversation) }
                     var words = (error as? WatchRelayError)?.message ?? WatchRelayError.phoneAway.message
                     // The iPhone sends only to its own current gateway: say which one to switch to, by its name.
                     if words == WatchRelayMessage.otherGateway { words = WatchRelayMessage.notSent(toGateway: self.account.label) }
@@ -596,8 +609,15 @@ import WatchKit
         let model = settings.model.flatMap { $0 == before?.model ? nil : $0 }
         let level = settings.levels.isEmpty || settings.level == before?.level && model == nil ? nil : settings.level
         guard model != nil || level != nil else { return before ?? settings }
-        let state = try await relay.settings(WatchRelaySettings(profile: bot, name: roster.name, model: model?.id,
+        let state: WatchRelaySettingsState
+        do {
+            state = try await relay.settings(WatchRelaySettings(profile: bot, name: roster.name, model: model?.id,
                                                                 provider: model?.provider, reasoning: level, gateway: account.id))
+        } catch let failure as WatchSettingsFailure where failure == .unconfirmed {
+            // The change may have been made: what the chat has now is read again, and the menu shows that.
+            await loadChatSettings(for: bot)
+            throw failure
+        }
         var after = state.settings(favorites: favoriteModels)
         if state.reasoning.isEmpty { after.level = settings.level }
         chatSettingsRead[bot] = after
