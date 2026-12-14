@@ -7,69 +7,93 @@ import Testing
 @Suite("Watch older pages") struct WatchOlderPagingTests {
     @Test func reachingTheTopAsksOnce() {
         var paging = WatchOlderPaging()
-        #expect(paging.topChanged(true, settled: true, more: true, waiting: false))
+        let ask1 = paging.topChanged(true, settled: true, more: true, waiting: false)
+        #expect(ask1)
         // The page is on its way: the status is not `.more`, nothing more is asked.
-        #expect(!paging.topChanged(true, settled: true, more: false, waiting: true))
+        let ask2 = paging.topChanged(true, settled: true, more: false, waiting: true)
+        #expect(!ask2)
     }
 
     @Test func aPageArrivingOverTheTopAsksForNoOtherPage() {
         var paging = WatchOlderPaging()
-        #expect(paging.topChanged(true, settled: true, more: true, waiting: false))
+        let ask3 = paging.topChanged(true, settled: true, more: true, waiting: false)
+        #expect(ask3)
         paging.requested()
         // The page's rows are in, the status is `.more` again and the view still shows the top (the cascade).
-        #expect(!paging.statusChanged(more: true, settled: true, waiting: false))
+        let ask4 = paging.statusChanged(more: true, settled: true, waiting: false)
+        #expect(!ask4)
         paging.pageEnded()
-        #expect(!paging.statusChanged(more: true, settled: true, waiting: false))
+        let ask5 = paging.statusChanged(more: true, settled: true, waiting: false)
+        #expect(!ask5)
         // A second look at the same top (the scroll view says it again) asks for nothing either.
-        #expect(!paging.topChanged(true, settled: true, more: true, waiting: false))
+        let ask6 = paging.topChanged(true, settled: true, more: true, waiting: false)
+        #expect(!ask6)
     }
 
     @Test func leavingTheTopAndReachingItAgainAsksForTheNextPage() {
         var paging = WatchOlderPaging()
-        #expect(paging.topChanged(true, settled: true, more: true, waiting: false))
+        let ask7 = paging.topChanged(true, settled: true, more: true, waiting: false)
+        #expect(ask7)
         paging.requested()
         // The page is held in place: the top is out of view while the read still counts as under way …
-        #expect(!paging.topChanged(false, settled: true, more: false, waiting: true))
+        let ask8 = paging.topChanged(false, settled: true, more: false, waiting: true)
+        #expect(!ask8)
         paging.pageEnded()
         // … and the person scrolls back up.
-        #expect(paging.topChanged(true, settled: true, more: true, waiting: false))
+        let ask9 = paging.topChanged(true, settled: true, more: true, waiting: false)
+        #expect(ask9)
     }
 
     @Test func aTopThatStayedInViewIsRearmedByLeavingIt() {
         var paging = WatchOlderPaging()
-        #expect(paging.topChanged(true, settled: true, more: true, waiting: false))
+        let ask10 = paging.topChanged(true, settled: true, more: true, waiting: false)
+        #expect(ask10)
         paging.requested()
         paging.pageEnded()                                  // still at the top: not armed
-        #expect(!paging.statusChanged(more: true, settled: true, waiting: false))
-        #expect(!paging.topChanged(false, settled: true, more: true, waiting: false))   // scrolled down a little
-        #expect(paging.topChanged(true, settled: true, more: true, waiting: false))     // and up again
+        let ask11 = paging.statusChanged(more: true, settled: true, waiting: false)
+        #expect(!ask11)
+        let ask12 = paging.topChanged(false, settled: true, more: true, waiting: false)   // scrolled down a little
+        #expect(!ask12)
+        let ask13 = paging.topChanged(true, settled: true, more: true, waiting: false)     // and up again
+        #expect(ask13)
     }
 
     @Test func theTopReachedBeforeTheChatSettledIsReadWhenThePageComes() {
         var paging = WatchOlderPaging()
         // The top is in view while the first page is still loading (the status is not `.more`, the chat not settled).
-        #expect(!paging.topChanged(true, settled: false, more: false, waiting: false))
-        #expect(!paging.statusChanged(more: true, settled: false, waiting: false))
-        #expect(paging.statusChanged(more: true, settled: true, waiting: false))
-        #expect(!paging.statusChanged(more: true, settled: true, waiting: false))      // once
+        let ask14 = paging.topChanged(true, settled: false, more: false, waiting: false)
+        #expect(!ask14)
+        let ask15 = paging.statusChanged(more: true, settled: false, waiting: false)
+        #expect(!ask15)
+        let ask16 = paging.statusChanged(more: true, settled: true, waiting: false)
+        #expect(ask16)
+        let ask17 = paging.statusChanged(more: true, settled: true, waiting: false)      // once
+        #expect(!ask17)
     }
 
     @Test func contentShorterThanTheScreenReadsPagesUntilItFillsIt() {
         var paging = WatchOlderPaging()
-        #expect(paging.layoutChanged(fits: true, settled: true, more: true, waiting: false))
+        let ask18 = paging.layoutChanged(fits: true, settled: true, more: true, waiting: false)
+        #expect(ask18)
         paging.requested()
-        #expect(!paging.layoutChanged(fits: true, settled: true, more: true, waiting: true))     // under way
-        #expect(paging.layoutChanged(fits: true, settled: true, more: true, waiting: false))     // still short: the next
+        let ask19 = paging.layoutChanged(fits: true, settled: true, more: true, waiting: true)     // under way
+        #expect(!ask19)
+        let ask20 = paging.layoutChanged(fits: true, settled: true, more: true, waiting: false)     // still short: the next
+        #expect(ask20)
         paging.requested()
-        #expect(!paging.layoutChanged(fits: false, settled: true, more: true, waiting: false))   // it fills the screen
-        #expect(!paging.layoutChanged(fits: true, settled: false, more: true, waiting: false))   // not placed yet
-        #expect(!paging.layoutChanged(fits: true, settled: true, more: false, waiting: false))   // nothing older
+        let ask21 = paging.layoutChanged(fits: false, settled: true, more: true, waiting: false)   // it fills the screen
+        #expect(!ask21)
+        let ask22 = paging.layoutChanged(fits: true, settled: false, more: true, waiting: false)   // not placed yet
+        #expect(!ask22)
+        let ask23 = paging.layoutChanged(fits: true, settled: true, more: false, waiting: false)   // nothing older
+        #expect(!ask23)
     }
 
     @Test func theLoadEarlierButtonCountsAsARead() {
         var paging = WatchOlderPaging()
         paging.requested()                                  // the button
         paging.pageEnded()                                  // the page is in, the top is out of view
-        #expect(paging.topChanged(true, settled: true, more: true, waiting: false))
+        let ask24 = paging.topChanged(true, settled: true, more: true, waiting: false)
+        #expect(ask24)
     }
 }
