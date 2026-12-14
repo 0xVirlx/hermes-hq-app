@@ -1875,7 +1875,9 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         pendingOpen = nil
         ChatViewController.dropHeldPush()   // [mac-feel] the Mac opens the newest pick; a chat still held gives way
         guard let navigation = navigationController, !opening else { return }
-        if paneKeepsSelection, onShowKey == id { return }   // [m9/ipad] already on show beside the list: nothing is built
+        // [m9/ipad] already on show beside the list: nothing is built. [#1263] Two gateways can each have a bot with
+        // this profile name (`default`): the chat on show is this one only if it belongs to the focused gateway too.
+        if paneKeepsSelection, onShowKey == id, onShowAccount == nil || onShowAccount == services.account?.id { return }
         // [botslist] Asked while another tab shows (and this page was perhaps never built): the chat opens where it can
         // be seen, on the Bots tab (L227).
         if !isViewLoaded || view.window == nil, let tabs = navigation.tabBarController, tabs.selectedViewController !== navigation,
@@ -1928,22 +1930,25 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     private var paneKeepsSelection = false
     /// The bot whose chat the right pane shows (kept so the mark comes back after the list reloads).
     private var onShowKey: String?
+    /// [#1263] The gateway that bot's chat belongs to (nil: not told).
+    private var onShowAccount: String?
     /// [groups] The group chat the right pane shows (its room key), marked like a bot's row.
     private var onShowRoom: String?
 
     /// After the list's rows changed: the mark is put back (a relaunch reopens the chat before the list has rows).
     private func remarkOnShow() {
         if paneKeepsSelection, onShowKey != nil || onShowRoom != nil {
-            markOnShow(onShowKey, room: onShowRoom, keepsSelection: true)
+            markOnShow(onShowKey, room: onShowRoom, account: onShowAccount, keepsSelection: true)
         }
     }
 
     /// Marks the row (and tile) of the bot whose chat the right pane shows, or of the group chat (`room`); nil clears it.
-    func markOnShow(_ id: String?, room: String? = nil, keepsSelection: Bool) {
+    func markOnShow(_ id: String?, room: String? = nil, account: String? = nil, keepsSelection: Bool) {
         // [more-bots] The copies beside the pane (the Mac's Tools › Bots, the iPad's More › Bots) mark the row too.
-        if !inMore { for copy in Self.moreCopies.allObjects { copy.markOnShow(id, room: room, keepsSelection: keepsSelection) } }
+        if !inMore { for copy in Self.moreCopies.allObjects { copy.markOnShow(id, room: room, account: account, keepsSelection: keepsSelection) } }
         paneKeepsSelection = keepsSelection
         onShowKey = keepsSelection ? id : nil
+        onShowAccount = keepsSelection ? account : nil
         onShowRoom = keepsSelection ? room : nil
         guard isViewLoaded, dataSource != nil else { return }
         let items = (id.map { [Item.row($0), Item.tile($0)] } ?? []) + (room.map { [Item.room($0), Item.roomTile($0)] } ?? [])

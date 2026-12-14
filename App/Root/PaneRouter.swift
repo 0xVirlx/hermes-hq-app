@@ -179,6 +179,7 @@ extension ChatViewController {
     func isSameChat(as other: ChatViewController) -> Bool {
         if session === other.session { return true }
         guard let a = session as? LiveChatSession, let b = other.session as? LiveChatSession, a.profile == b.profile,
+              a.account.id == b.account.id,   // [#1263] two gateways can both have a `default` bot
               a.menus.isBotChat == b.menus.isBotChat else { return false }
         if a.menus.isBotChat { return true }
         guard let left = a.storedSessionId ?? a.resolvedStoredId, let right = b.storedSessionId ?? b.resolvedStoredId else { return false }
@@ -190,8 +191,9 @@ extension ChatViewController {
     var paneMemoryKey: String? {
         if let live = session as? LiveChatSession {
             let profile = live.profile.isEmpty ? "default" : live.profile
-            if live.menus.isBotChat { return "bot:" + profile }
-            return (live.storedSessionId ?? live.resolvedStoredId).map { "chat:\(profile):\($0)" }
+            let scope = live.account.id   // [#1263] a profile name is only unique within its gateway
+            if live.menus.isBotChat { return "bot:\(scope):" + profile }
+            return (live.storedSessionId ?? live.resolvedStoredId).map { "chat:\(scope):\(profile):\($0)" }
         }
         #if DEBUG
         return session.title.isEmpty ? nil : "demo:" + session.title   // the demo's stand-in chats
@@ -264,11 +266,12 @@ extension MainTabController {
 
     /// The lists mark the row of the chat, job or More page on show in the right pane (cleared in the phone layout).
     func paneSelectionChanged() {
-        var bot: String?, session: String?, room: String?
+        var bot: String?, session: String?, room: String?, account: String?
         let root = split.flatMap { $0.isDouble ? $0.detail.viewControllers.first : nil }
         if let chat = root as? ChatViewController, let live = chat.session as? LiveChatSession {
             if live.menus.isBotChat {
                 bot = live.profile
+                account = live.account.id
             } else if let id = live.storedSessionId ?? live.resolvedStoredId {
                 session = live.profile + "\u{1F}" + id
             }
@@ -287,7 +290,7 @@ extension MainTabController {
         }
         let double = split?.isDouble ?? false
         services.setListsBesideChat(double)   // the list beside a chat keeps its on-screen refresh
-        botsViewController.markOnShow(bot, room: room, keepsSelection: double)
+        botsViewController.markOnShow(bot, room: room, account: account, keepsSelection: double)
         sessionsViewController.markOnShow(session, keepsSelection: double)
         pages?.jobs?.markOnShow((root as? JobDetailViewController)?.jobKey, keepsSelection: double)
         pages?.more?.markOnShow(root, keepsSelection: double)
