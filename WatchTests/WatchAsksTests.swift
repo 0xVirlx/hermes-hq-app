@@ -76,6 +76,8 @@ nonisolated private final class AsksGateway: @unchecked Sendable {
     let source = LiveWatchConversationSource(account: account(), relay: StubAsksRelay(), fetch: gateway.fetch)
     source.askInterval = .milliseconds(20)
     source.idleRefresh = .seconds(30)
+    source.asksIdle = .seconds(30)
+    source.isActive = { true }
     source.answerSettle = .milliseconds(10)
     source.answerRetry = .milliseconds(10)
     if let taps { source.haptic = { taps.all.append($0) } } else { source.haptic = { _ in } }
@@ -314,7 +316,7 @@ nonisolated private final class AsksGateway: @unchecked Sendable {
         source.open("otto")
         await eventually { gateway.count("GET", asksPath) >= 4 }      // every askInterval while the turn runs
         #expect(gateway.count("GET", asksPath) >= 4)
-        gateway.set("GET", asksPath, (emptyJSON, 200))              // the turn ended: every idleRefresh (30 s here)
+        gateway.set("GET", asksPath, (emptyJSON, 200))              // the turn ended: every asksIdle (30 s here)
         await eventually { !source.messages(in: "otto").contains { $0.askID != nil } }
         try await Task.sleep(for: .milliseconds(60))
         let idle = gateway.count("GET", asksPath)

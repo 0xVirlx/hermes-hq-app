@@ -102,7 +102,7 @@ nonisolated struct WatchAccount: Codable, Hashable, Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.httpShouldHandleCookies = false
-        request.timeoutInterval = 20
+        request.timeoutInterval = 10
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let bearer, !bearer.isEmpty {

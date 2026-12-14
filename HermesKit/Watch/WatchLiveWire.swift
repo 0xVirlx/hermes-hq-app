@@ -58,6 +58,29 @@ nonisolated enum WatchWire {
                                 rowIDs: rows.compactMap(rowID))
     }
 
+    /// A fingerprint of the newest `last` rows of a page (their ids, roles and words): the same for the same rows however
+    /// the gateway words the rest of the answer (counts, times), different when a row is added or its words grow. Cheap:
+    /// no `VisibleText`, no cards, no `WatchMessage`. nil when the answer is not a page.
+    static func signature(_ data: Data, last: Int = 1) -> Int? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rows = object["messages"] as? [[String: Any]] else { return nil }
+        var hasher = Hasher()
+        for row in rows.suffix(last) {
+            hasher.combine(rowID(row))
+            hasher.combine(row["role"] as? String)
+            hasher.combine(rowText(row))
+            hasher.combine((row["tool_calls"] as? [Any])?.count ?? 0)
+        }
+        hasher.combine(rows.count >= last)
+        return hasher.finalize()
+    }
+
+    /// A page and the fingerprint of its newest row, read together (one parse of the JSON for the fingerprint, one for the
+    /// page). Meant for a background task.
+    static func read(_ data: Data) throws -> (page: WatchHistoryPage, signature: Int?) {
+        (try page(data), signature(data))
+    }
+
     /// The bubbles of a page of stored rows (oldest first): what the iPhone's chat draws for the same rows, by
     /// `VisibleText` (the iPhone's own rules, shared with it). The bot's words and the person's; tool rows, tool calls,
     /// notes, cards, silent replies and the scaffolding Hermes writes around a message are left out.
@@ -158,7 +181,11 @@ nonisolated struct WatchHistory: Equatable, Sendable {
     var wantsMore: Bool { canLoadOlder && messages.count < Self.minVisible }
 
     /// The newest page (first open, or a refresh while open). New rows since the last read move the older pages' offset.
-    mutating func takeLatest(_ page: WatchHistoryPage, limit: Int = WatchWire.pageSize) {
+    /// True when anything changed (what is shown, the offset, the status): a read that found nothing new is no reason to
+    /// redraw the chat.
+    @discardableResult
+    mutating func takeLatest(_ page: WatchHistoryPage, limit: Int = WatchWire.pageSize) -> Bool {
+        let before = self
         let newer = newestRow.map { before in page.rowIDs.filter { $0 > before }.count } ?? 0
         if !loaded || (newer >= limit && newer == page.rows) {
             // First read, or more new rows than one page holds: start again from the newest page.
@@ -177,6 +204,7 @@ nonisolated struct WatchHistory: Equatable, Sendable {
         if let newest = page.rowIDs.max() { newestRow = max(newestRow ?? newest, newest) }
         if let id = page.session { session = id }
         enforceCap()
+        return self != before
     }
 
     /// An older page, put above what is shown. Rows already shown (the offset moved under us) are not repeated.

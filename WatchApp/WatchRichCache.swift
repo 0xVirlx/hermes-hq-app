@@ -52,9 +52,10 @@ nonisolated final class WatchRichDocument: @unchecked Sendable {
 
     init(markdown: String) {
         let parsed = Array(WatchRichText.blocks(markdown).prefix(WatchRichText.maxSheetBlocks))
+        let count = WatchRichPreview.shownCount(parsed)
         raw = parsed
-        shown = WatchRichPreview.shownCount(parsed)
-        styled = (0..<parsed.count).map { $0 < shown ? Self.block(parsed[$0]) : nil }
+        shown = count
+        styled = parsed.enumerated().map { index, block in index < count ? Self.block(block) : nil }
     }
 
     private func block(at index: Int) -> Block {
