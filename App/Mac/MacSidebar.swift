@@ -1050,22 +1050,8 @@ final class MacSidebar: UIView {
         // pages added later (the 2026-11-22 divider read as a second list, "Places", with rules of its own).
         // [sidebar-separators] With the separators the user put between them.
         var unplaced = placeRows
-        // The folded rail keeps upstream's Chats/Bots pair and its chrome hairline. This is not the retired
-        // main-place/page divider: the open sidebar and its editable separators still follow the saved order.
-        if folded && !showsBots {
-            var messaging: [Row] = []
-            for tag in [HQTab.sessions.rawValue, HQTab.bots.rawValue] {
-                if let index = unplaced.firstIndex(where: { $0.item.tag == tag }) {
-                    messaging.append(unplaced.remove(at: index))
-                }
-            }
-            for row in messaging { addPlaceRow(row, folded: folded, into: nav) }
-            if !messaging.isEmpty && !unplaced.isEmpty {
-                let line = MacRailLine(wide: false)
-                line.accessibilityIdentifier = "mac-sidebar.messaging-line"
-                nav.addArrangedSubview(line)
-            }
-        }
+        // [rail-user-order] Folded or open, the same SidebarLayout entries in the same order: no forced Chats/Bots pair
+        // and no hairline of its own. Every separator is the user's (PR #1221).
         separators = []
         for entry in SidebarLayout.entries(for: tabs.services.account?.id, openClaw: tabs.services.account?.isOpenClaw == true) {
             if entry.isSeparator {
