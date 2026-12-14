@@ -53,6 +53,18 @@ struct WatchSettingsView: View {
                 Text(store.dictationChoice.origin)
                     .accessibilityIdentifier("watch.settings.origin")
             }
+            // Which build is on the wrist: small, muted, the last thing in the list.
+            if let build = WatchBuildInfo.line() {
+                Section {
+                    Text(build)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .multilineTextAlignment(.center)
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("watch.settings.version")
+                }
+            }
         }
         .navigationTitle("Settings")
     }
