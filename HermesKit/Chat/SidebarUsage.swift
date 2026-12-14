@@ -24,8 +24,11 @@ nonisolated struct SidebarUsageRow: Hashable, Sendable, Identifiable {
 
     /// What stands inside the folded rail's ring: the tightest percentage left ("100%", "62%", "0%"), or "!" when
     /// rate-limited with no numeric gauge.
-    var ringText: String {
-        if let tightest { return SidebarUsage.figure(tightest) }
+    var ringText: String { ringText(.left) }
+
+    /// The ring's figure in the bar's direction (what is used, with Show Used).
+    func ringText(_ direction: UsageBarDirection) -> String {
+        if let tightest { return SidebarUsage.figure(tightest, direction) }
         return "!"
     }
 }
@@ -181,23 +184,26 @@ nonisolated enum SidebarUsage {
     }
 
     /// "62%": what is left, as the bar's own figure.
-    static func figure(_ gauge: UsageGauge) -> String { UsageLimitsModel.percent(gauge.left) }
+    static func figure(_ gauge: UsageGauge) -> String { figure(gauge, .left) }
+
+    /// The same in the bar's direction (Settings › Appearance › Usage Bars): "38%" used.
+    static func figure(_ gauge: UsageGauge, _ direction: UsageBarDirection) -> String { direction.percent(left: gauge.left) }
 
     /// Under the pointer: the provider and every allowance in full ("Session: 62% left · resets in 2h 14m").
-    static func tip(_ row: SidebarUsageRow) -> String {
+    static func tip(_ row: SidebarUsageRow, _ direction: UsageBarDirection = .left) -> String {
         let head = row.accountCount > 1 ? "\(row.title) (\(row.accountCount) accounts)" : row.title
         var lines = [head]
-        lines += row.all.map { "\(shortTitle($0)): \($0.detail)" }
+        lines += row.all.map { "\(shortTitle($0)): \($0.detail(direction))" }
         if let note = row.note { lines.append(note) }
         if row.accountCount > 1 { lines.append("Click for per-account details") }
         return lines.joined(separator: "\n")
     }
 
     /// What VoiceOver reads for a plan: "Claude. Session, 62% left, resets in 2h 14m. Weekly, 24% left."
-    static func spoken(_ row: SidebarUsageRow) -> String {
+    static func spoken(_ row: SidebarUsageRow, _ direction: UsageBarDirection = .left) -> String {
         let head = row.accountCount > 1 ? "\(row.title), \(row.accountCount) accounts" : row.title
         var parts = [head]
-        parts += row.all.map { [shortTitle($0), $0.leftText, $0.reset].compactMap { $0 }.joined(separator: ", ") }
+        parts += row.all.map { [shortTitle($0), $0.text(direction), $0.reset].compactMap { $0 }.joined(separator: ", ") }
         if let note = row.note { parts.append(note) }
         return parts.joined(separator: ". ")
     }

@@ -1472,6 +1472,7 @@ private struct OpenClawProviderCard: View {
     var provider: OpenClawModelsModel.ProviderRow
     var wide: Bool
     @State private var openDetails: Set<String> = []
+    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
 
     private typealias Profile = OpenClawModelsModel.ProfileRow
 
@@ -1827,12 +1828,12 @@ private struct OpenClawProviderCard: View {
             HStack {
                 Text(window.label).font(OCLook.rowNote).foregroundStyle(Color.hqLabel2)
                 Spacer(minLength: 0)
-                Text("\(Int(left.rounded()))% left").font(Font.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel)
+                Text(usageBars.text(left: left / 100)).font(Font.hq(.footnote, weight: .semibold)).foregroundStyle(Color.hqLabel)
             }
             Capsule().fill(OCColor.inset).frame(height: dp(4))
                 .overlay(alignment: .leading) {
                     GeometryReader { geo in
-                        Capsule().fill(tone).frame(width: geo.size.width * CGFloat(left) / 100)
+                        Capsule().fill(tone).frame(width: geo.size.width * CGFloat(usageBars.fill(left: left / 100)))
                     }
                 }
                 .accessibilityHidden(true)

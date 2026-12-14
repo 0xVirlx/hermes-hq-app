@@ -286,7 +286,7 @@ nonisolated extension ModelPanelModel {
                 return FactPart(title: fact.title, figure: "", words: shortPrice(price) + " per 1M", spoken: spoken)
             case "Plan":
                 let spoken = fact.spoken ?? fact.value
-                if fact.value.hasSuffix(" left"), let space = fact.value.firstIndex(of: " ") {
+                if UsageBarDirection.allCases.contains(where: { fact.value.hasSuffix(" " + $0.word) }), let space = fact.value.firstIndex(of: " ") {
                     return FactPart(title: fact.title, figure: String(fact.value[..<space]), words: String(fact.value[space...]), spoken: spoken)
                 }
                 guard fact.caption != "Plan" else { return FactPart(title: fact.title, figure: "", words: fact.value, spoken: spoken) }
@@ -346,7 +346,7 @@ nonisolated extension ModelPanelModel {
         guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
             return ModelPanelState.Fact(title: "Plan", value: limit, caption: "Plan")
         }
-        if parts[1].hasSuffix(" left") { return ModelPanelState.Fact(title: "Plan", value: parts[1], caption: parts[0], spoken: limit) }
+        if UsageBarDirection.allCases.contains(where: { parts[1].hasSuffix(" " + $0.word) }) { return ModelPanelState.Fact(title: "Plan", value: parts[1], caption: parts[0], spoken: limit) }
         let caption = parts[1].prefix(1).uppercased() + parts[1].dropFirst()
         return ModelPanelState.Fact(title: "Plan", value: parts[0], caption: caption, spoken: limit)
     }

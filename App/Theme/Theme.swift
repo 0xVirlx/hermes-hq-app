@@ -297,6 +297,7 @@ final class Theme {
         Backdrop.app.reset()
         Backdrop.chats.reset()
         WorkingRing.isOn = false
+        UsageBarDirection.chosen = .left
         reload()
     }
 

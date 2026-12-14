@@ -16,6 +16,7 @@ struct UsageDashboard: View {
     @State private var hovered: UsageReport.Day?
     /// [Mac AAA 2026-11-16] The headline's height, so "No Usage Yet" can sit where every page's empty state does.
     @State private var headlineHeight: CGFloat = 0
+    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left   // [usage-bars]
 
     enum Metric: String, CaseIterable, Identifiable {
         case tokens = "Tokens", sessions = "Sessions"
@@ -204,8 +205,8 @@ struct UsageDashboard: View {
                             ForEach(prov.windows) { w in
                                 share(
                                     name: w.label,
-                                    value: "\(Int((w.leftFraction * 100).rounded()))% left",
-                                    part: w.leftFraction,
+                                    value: usageBars.text(left: w.leftFraction),
+                                    part: usageBars.fill(left: w.leftFraction),
                                     note: w.resetAt.map { "Resets \(UsageDates.until($0, now: Date()))" }
                                 )
                             }
