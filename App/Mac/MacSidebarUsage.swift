@@ -413,7 +413,7 @@ private final class UsageRing: UIControl {
         let chrome = MacSidebar.chrome
         // 38 pt outer ring with 2.5 pt stroke leaves 33 pt inner diameter — plenty of room for "100%" without clipping.
         side = (38 * chrome).rounded()
-        share = row.tightest.map { direction.fill(left: $0.left) } ?? (direction == .left ? 0 : 1)
+        share = row.ringFill(direction)
         ink = row.tightest.map(MacSidebarUsage.ink) ?? HQPalette.orange
         super.init(frame: .zero)
 

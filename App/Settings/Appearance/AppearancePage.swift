@@ -491,7 +491,7 @@ struct AppearanceSections: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Resets both Hermes and OpenClaw themes, the look, Light or Dark, text size, chat bubbles, and backgrounds.")
+                Text("Resets both Hermes and OpenClaw themes, the look, Light or Dark, text size, chat bubbles, backgrounds, and Usage Bars.")
             }
         } footer: {
             HQSectionFooter {

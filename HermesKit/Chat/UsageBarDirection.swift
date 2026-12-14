@@ -80,12 +80,16 @@ nonisolated enum UsageBarDirection: String, CaseIterable, Identifiable, Sendable
     /// "84% left" or "16% used".
     func text(left: Double) -> String { "\(percent(left: left)) \(word)" }
 
-    /// A money allowance in words, with the amounts the gateway shows: "$7.50 of $10.00 left" or "25% of $10.00 used".
-    /// Missing amounts read as nothing, as the billing page always has ("" of "" left).
-    func amountLine(remaining: String?, total: String?, left: Double) -> String {
+    /// A money allowance in words, with the amounts the gateway shows: "$7.50 of $10.00 left" or "$2.50 of $10.00 used".
+    /// Show Used says the amount spent when the gateway gave it (`spent`), else the share ("25% of $10.00 used"), else
+    /// just the share. Show Left reads missing amounts as nothing, as the billing page always has ("" of "" left).
+    func amountLine(remaining: String?, spent: String?, total: String?, left: Double) -> String {
         switch self {
         case .left: "\(remaining ?? "") of \(total ?? "") left"
-        case .used: total.map { "\(percent(left: left)) of \($0) used" } ?? text(left: left)
+        case .used:
+            if let spent, let total { "\(spent) of \(total) used" }
+            else if let total { "\(percent(left: left)) of \(total) used" }
+            else { text(left: left) }
         }
     }
 

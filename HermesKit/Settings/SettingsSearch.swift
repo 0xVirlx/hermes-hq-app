@@ -106,8 +106,9 @@ nonisolated enum SettingsSearch {
     static let introSplashLabel = "Greeting on Empty Chats"
     static let showTaskProgressLabel = "Show Task Progress"
     static let fileBrowserLabel = "Files Button in Chats"
-    /// [working-ring] Theme › Working Ring: the ring that travels round a working bot or chat.
+    /// [usage-bars] Appearance › Usage › Usage Bars (#1242): Show Left or Show Used.
     static let usageBarsLabel = "Usage Bars"
+    /// [working-ring] Theme › Working Ring: the ring that travels round a working bot or chat.
     static let workingRingLabel = "Working Ring"
     static let workingRingNote = "Working Ring is the moving line around a bot or chat while it works. Off, its working dots and “Working…” still show."
     static let sendWhileBusyLabel = "Send While Replying"   // [send-while-busy]
@@ -183,7 +184,7 @@ nonisolated enum SettingsSearch {
         // [working-ring] On Theme, beside Density (both looks).
         .init(id: "app:working-ring", label: workingRingLabel, context: "Appearance", keywords: ["working animation", "ring", "arc", "outline", "glow", "spinner", "busy", "running", "motion"], target: .root("row:working-ring")),
         // [usage-bars] Appearance › Usage: which way the usage bars and rings read.
-        .init(id: "app:usage-bars", label: usageBarsLabel, context: "Appearance", keywords: ["usage", "limits", "left", "used", "remaining", "allowance", "quota", "plan", "bar", "ring", "fill", "drain", "percent", "progress", "show left", "show used"], target: .root("row:usage-bars")),
+        .init(id: "app:usage-bars", label: usageBarsLabel, context: "Appearance", keywords: ["usage limits", "limits", "allowance", "quota", "used", "remaining", "show used"], target: .root("row:usage-bars")),
         .init(id: "app:density", label: "Density", context: "Appearance", keywords: ["compact", "dense", "smaller rows", "fit more", "ui scale", "zoom", "smaller text"], target: .root("row:density")),
         // [macpass-settings] The control's own name: "scale" found only Density and Desktop Look.
         .init(id: "app:ui-scale", label: "UI Scale", context: "Appearance", keywords: ["text size", "bigger text", "smaller text", "larger", "zoom", "make text bigger", "font", "font size", "type size"], target: .root("row:ui-scale")),

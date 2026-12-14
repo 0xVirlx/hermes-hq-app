@@ -287,7 +287,9 @@ nonisolated extension ModelPanelModel {
             case "Plan":
                 let spoken = fact.spoken ?? fact.value
                 if UsageBarDirection.allCases.contains(where: { fact.value.hasSuffix(" " + $0.word) }), let space = fact.value.firstIndex(of: " ") {
-                    return FactPart(title: fact.title, figure: String(fact.value[..<space]), words: String(fact.value[space...]), spoken: spoken)
+                    // Show Used would read "18% used · Included · 38% used": the plan's share names its window ("38% weekly used").
+                    let figure = String(fact.value[..<space])
+                    return FactPart(title: fact.title, figure: figure, words: String(planSummary(fact).dropFirst(figure.count)), spoken: spoken)
                 }
                 guard fact.caption != "Plan" else { return FactPart(title: fact.title, figure: "", words: fact.value, spoken: spoken) }
                 let caption = fact.caption.prefix(1).lowercased() + fact.caption.dropFirst()
@@ -337,6 +339,16 @@ nonisolated extension ModelPanelModel {
     static func cardFacts(_ facts: [ModelPanelState.Fact]) -> [ModelPanelState.Fact] {
         guard context(facts) != nil else { return facts }
         return facts.filter { $0.title != ModelPanelState.Fact.usedTitle && $0.title != ModelPanelState.Fact.contextTitle }
+    }
+
+    /// The plan's share as one phrase beside other figures (the Mac selector's line, the + menu's subtitle): "62% left"
+    /// stays as it is, but "38% used" says which allowance it is of ("38% weekly used"), since the context's share
+    /// beside it also reads "used".
+    static func planSummary(_ fact: ModelPanelState.Fact) -> String {
+        guard fact.value.hasSuffix(" " + UsageBarDirection.used.word), fact.caption != "Plan", !fact.caption.isEmpty,
+              let space = fact.value.firstIndex(of: " ") else { return fact.value }
+        let window = fact.caption.prefix(1).lowercased() + fact.caption.dropFirst()
+        return "\(fact.value[..<space]) \(window) \(UsageBarDirection.used.word)"
     }
 
     /// "Weekly · 62% left" reads "62% left" over "Weekly"; "Rate limited · back in 2 h" reads "Rate limited" over

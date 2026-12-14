@@ -386,6 +386,7 @@ struct BillingPageView: View {
                 Text(title).foregroundStyle(Color.hqLabel)
                 Spacer()
                 Text(BillingText.money(usageBars.amountLine(remaining: RosterText.trimmed(bar["remaining_display"]),
+                                                              spent: RosterText.trimmed(bar["spent_display"]),
                                                               total: RosterText.trimmed(bar["total_display"]), left: left)))
                     .foregroundStyle(Color.hqLabel2)
             }

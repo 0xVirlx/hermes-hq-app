@@ -307,10 +307,6 @@ nonisolated struct UsageGauge: Hashable, Sendable, Identifiable {
     var left: Double
     /// "resets in 6d 3h"
     var reset: String?
-    /// "86% left"
-    var leftText: String { "\(UsageLimitsModel.percent(left)) left" }
-    /// "86% left · resets in 6d 3h"
-    var detail: String { detail(.left) }
     /// "84% left" or "16% used", by the Usage Bars setting.
     func text(_ direction: UsageBarDirection) -> String { direction.text(left: left) }
     /// "16% used · resets in 6d 3h"
@@ -432,8 +428,8 @@ nonisolated enum UsageLimitsModel {
         }
     }
 
-    /// The ⋯ row's subtitle: the chat's provider's tightest allowance ("Weekly · 86% left"), or its rate limit.
-    static func menuSubtitle(_ options: ModelOptions?, provider: String, now: Date = Date(), direction: UsageBarDirection = .left) -> String? {
+    /// The ⋯ row's subtitle: the chat's provider's tightest allowance ("Weekly · 86% left", or "Weekly · 14% used" with Show Used), or its rate limit.
+    static func menuSubtitle(_ options: ModelOptions?, provider: String, now: Date = Date(), direction: UsageBarDirection) -> String? {
         guard let options, let row = options.row(matching: provider) else { return nil }
         if let limit = row.limit, limit.account, !passed(limit.resetsAt, now) { return "Rate limited" + (limit.resetsAt.map { " · back \(UsageDates.until($0, now: now))" } ?? "") }
         let gauges = blocks(ModelOptions(providers: [row]), currentProvider: provider, now: now).flatMap(\.gauges)

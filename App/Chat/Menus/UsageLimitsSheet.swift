@@ -429,7 +429,7 @@ struct UsageLimitsView: View {
                                 Text(row.label).foregroundStyle(Color.hqLabel)
                             }
                             if let bar = row.bar {
-                                UsageBar(left: bar, tint: Color.hqTint)
+                                UsageBar(left: bar, tint: Color.hqTint, followsUsageBars: false)
                             }
                         }
                         .accessibilityElement(children: .combine)
@@ -700,9 +700,13 @@ struct UsageQuietBalanceRow: View {
     }
 }
 
-/// What is left decides an allowance's colour: the tint, orange under a quarter, red under a tenth.
+/// What is left decides an allowance's colour: the tint, orange under a quarter, red under a tenth (`SidebarUsage.level`).
 private func usageColor(_ left: Double) -> Color {
-    left < 0.1 ? Color.hqRed : left < 0.25 ? Color.hqOrange : Color.hqTint
+    switch SidebarUsage.level(left: left) {
+    case .low: Color.hqRed
+    case .warning: Color.hqOrange
+    case .fine: Color.hqTint
+    }
 }
 
 /// "Resets in 3h 24m · 4:10 PM"
@@ -751,13 +755,15 @@ struct UsageBar: View {
     var left: Double
     var elapsed: Double?
     var height: CGFloat = 8
-    /// A bar that isn't an allowance (the chat's context) keeps one colour, and its `left` is the share to draw as
-    /// it is (the context bar always shows used): it doesn't follow the Usage Bars setting.
+    /// A bar that isn't an allowance (the chat's context) keeps one colour.
     var tint: Color?
+    /// False for a bar that isn't an allowance: its `left` is the share to draw as it is (the context bar always
+    /// shows used), so it doesn't follow Settings › Appearance › Usage Bars.
+    var followsUsageBars = true
     @AppStorage(UsageBarDirection.key) private var stored: UsageBarDirection = .left
 
     var body: some View {
-        let direction: UsageBarDirection = tint == nil ? stored : .left
+        let direction: UsageBarDirection = followsUsageBars ? stored : .left
         let fill = direction.fill(left: left)
         GeometryReader { proxy in
             let width = proxy.size.width
@@ -852,6 +858,7 @@ struct UsageHeadlineCard: View {
                 .trim(from: 0, to: max(0.001, direction.fill(left: gauge.left)))
                 .stroke(usageColor(gauge.left), style: StrokeStyle(lineWidth: dp(8), lineCap: .round))
                 .rotationEffect(.degrees(-90))
+                .opacity(direction.fill(left: gauge.left) > 0 ? 1 : 0)   // nothing used draws no dot
             VStack(spacing: -1) {
                 Text(direction.percent(left: gauge.left))
                     .font(Font.hq(.title3, weight: .semibold)).monospacedDigit()

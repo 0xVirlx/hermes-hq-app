@@ -248,7 +248,7 @@ struct UsageDashboard: View {
             Capsule().fill(Color(uiColor: HQPalette.separator)).frame(height: dp(6))
                 .overlay(alignment: .leading) {
                     GeometryReader { box in
-                        Capsule().fill(Color.hqTint).frame(width: max(6, box.size.width * min(1, max(0, part))))
+                        Capsule().fill(Color.hqTint).frame(width: part > 0 ? max(6, box.size.width * min(1, part)) : 0)   // [usage-bars] nothing used draws nothing
                     }
                 }
                 .accessibilityHidden(true)

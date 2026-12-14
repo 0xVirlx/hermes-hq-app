@@ -381,7 +381,7 @@ final class ChatMenus: NSObject, ModelSwitchUI {
         let usedFact = state.facts.first { $0.title == ModelPanelState.Fact.usedTitle }
         let contextSummary: String? = usedFact.map { "\($0.value) context" }
             ?? state.facts.first { $0.title == ModelPanelState.Fact.contextTitle }.map { "\($0.value) context" }
-        let weeklySummary = state.facts.first { $0.title == "Plan" }?.value
+        let weeklySummary = state.facts.first { $0.title == "Plan" }.map(ModelPanelModel.planSummary)
         return ComposerModelCard(name: state.name, provider: state.provider,
                                  providerSlug: providerSlug, modelId: modelId,
                                  thinkingLabel: thinking,
