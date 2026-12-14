@@ -27,23 +27,27 @@ of it.
 | Where | One gateway mode | All Gateways mode |
 |---|---|---|
 | Sidebar foot (Mac) and Settings › Gateways | The app's mode: All Gateways, or one gateway (= the whole app on it, as before). Add Gateway…, Manage Gateways… | Same: the app's mode. |
-| Page top, a page that takes sections (Bots; Sessions, New Chat, Tasks, Tiles in phase 2) | **No selector.** At most the gateway's name as a plain line where the page had one (Bots, Sessions), no menu. | **All Gateways** (sections) plus each Hermes gateway (that page shows only that one). The page's own filter (D3). **All in One List** too on a page that draws it (D11, phase 2). |
-| Page top, a page that shows one gateway (Terminal, Files, Changes, Kanban, Star Map, Spawn Tree, Settings and the Gateway page, Messaging, Marketplace / Capabilities / Connectors, plugin pages, Import Sessions; Jobs and More) | **No selector.** Jobs, More and Kanban keep the gateway's name as a plain line; a page tab shows nothing. | Each Hermes gateway only, **no All Gateways item**. The pick is the shared pages gateway (D4). |
+| Page top, a page that takes sections (Bots; Sessions, New Chat, Tasks, Tiles in phase 2) | **No page selector.** The title is the gateway switcher it always was (a button opening the gateway menu, id `gateway-switcher`); one gateway mode is unchanged. | **All Gateways** (sections) plus each Hermes gateway (that page shows only that one). The page's own filter (D3). **All in One List** too on a page that draws it (D11, phase 2). |
+| Page top, a page that shows one gateway (Terminal, Files, Changes, Kanban, Star Map, Spawn Tree, Settings and the Gateway page, Messaging, Marketplace / Capabilities / Connectors, plugin pages, Import Sessions; Jobs and More) | **No page selector.** Jobs, More and Kanban keep the gateway switcher they had; a page tab shows nothing. | **Phase 1: the same switcher as in one gateway mode** (its gateway menu). Phase 2: each Hermes gateway only, **no All Gateways item**; the pick is the shared pages gateway (D4). |
 
 Rules:
 
 1. The foot and Settings hold the global mode. One gateway means the whole app is on that gateway.
 2. A page's own selector exists only while All Gateways is in effect (two or more Hermes gateways saved, a Hermes one in
-   use). `GatewayPageSelector.isShown`.
+   use), and in phase 1 only on a sections page (Bots). `GatewayPageSelector.isShown(_:allGatewaysInEffect:)`.
+   Everywhere else the title is the gateway switcher it always was.
 3. A sections page offers All Gateways plus each gateway. `GatewayPageSelector.items(.sections, …)`.
-4. A one-gateway page offers each gateway only. `GatewayPageSelector.items(.single, …)`.
+4. A one-gateway page will offer each gateway only (`GatewayPageSelector.items(.single, …)`), moving that page's
+   gateway and nothing else (D3, D4). Until phase 2 draws that, it keeps the switcher: a pick there would switch the
+   whole app and contradict D3.
 5. A sections page that draws All in One List (D11) offers it between All Gateways and the gateways:
    `GatewayPageSelector.items(.sections, …, mergedList: true)`, `GatewayTitleSwitcher(mergedList:)`. No page draws it
    in phase 1, so no menu shows it yet; a saved One List on a page that doesn't draw it shows the sections.
-6. Bots follows the same rule. Before this change its title menu was the global switcher: it offered "All Gateways"
-   whenever two Hermes gateways were saved, also in one gateway mode (`GatewayTitleSwitcher.allGatewaysItem` was gated
-   by `AllGatewaysMode.canEnable`, not by the mode), and picking a gateway turned All Gateways off. Now, in one gateway
-   mode, it is a plain line; in All Gateways mode it filters the Bots page only.
+6. Bots is the one page with its own selector in phase 1. Before this change its title menu was the global switcher: it
+   offered "All Gateways" whenever two Hermes gateways were saved, also in one gateway mode, and picking a gateway
+   turned All Gateways off. Now, in one gateway mode, every page's title is the switcher exactly as before (the
+   gateway menu, `GatewayTitleSwitcher.menuContent()`, id `gateway-switcher`); in All Gateways mode the Bots title
+   filters the Bots page only.
 
 A page's line names what the page shows: "All Gateways" only on a sections page showing sections. Sessions said "All
 Gateways" while it listed one gateway; until it takes sections (phase 2) it is a one-gateway page and names that gateway.
@@ -123,19 +127,19 @@ in phase 2.
 | Page | Kind | Phase 1 | Target |
 |---|---|---|---|
 | Bots | sections | sections; selector All Gateways + each (filter); one set of view settings (D10) | All in One List (D11, phase 2) |
-| Sessions | sections | one gateway (the one in use); selector each gateway | sections (phase 2) |
+| Sessions | sections | one gateway (the one in use); the gateway switcher | sections (phase 2) |
 | New Chat | sections | one gateway | sections (phase 2) |
-| Tasks | sections | one gateway (pages gateway); selector each gateway | sections (phase 2) |
-| Tiles | sections | one gateway (pages gateway); selector each gateway | sections (phase 2) |
-| Jobs, More | one gateway | selector each gateway | — |
-| Files, Terminal, Changes | one gateway | selector each gateway | — |
-| Kanban, Star Map, Spawn Tree | one gateway | selector each gateway | — |
-| Settings, the Gateway page | one gateway | selector each gateway | — |
-| Messaging, Marketplace, Capabilities, Connectors, plugin pages | one gateway | selector each gateway | — |
-| Import Sessions | one gateway | selector each gateway | — |
+| Tasks | sections | one gateway (pages gateway); no selector yet | sections (phase 2) |
+| Tiles | sections | one gateway (pages gateway); no selector yet | sections (phase 2) |
+| Jobs, More | one gateway | the gateway switcher (selector in phase 2) | — |
+| Files, Terminal, Changes | one gateway | the gateway switcher (selector in phase 2) | — |
+| Kanban, Star Map, Spawn Tree | one gateway | the gateway switcher (selector in phase 2) | — |
+| Settings, the Gateway page | one gateway | the gateway switcher (selector in phase 2) | — |
+| Messaging, Marketplace, Capabilities, Connectors, plugin pages | one gateway | the gateway switcher (selector in phase 2) | — |
+| Import Sessions | one gateway | the gateway switcher (selector in phase 2) | — |
 
-Every page tab built by `PagesTabs.pageTab` gets the selector (`PagesTabs.attachTitleSwitcher`,
-`labelsInOneGatewayMode: false`: nothing new in one gateway mode).
+Every page tab built by `PagesTabs.pageTab` is wired for the selector (`PagesTabs.attachTitleSwitcher`,
+`labelsInOneGatewayMode: false`: nothing new in one gateway mode); it shows nothing until phase 2 draws it.
 
 ## 5. The Mac sidebar on a cross-gateway open (phase 1)
 
