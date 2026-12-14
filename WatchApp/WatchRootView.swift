@@ -120,6 +120,7 @@ struct WatchRootView: View {
     private func centeredBot(in bots: [WatchBot]) -> WatchBot? { carousel.centered.flatMap { id in bots.first { $0.id == id } } }
 
     var body: some View {
+        let _ = WatchPerf.count(.rootBody)
         Group {
             if let notice = store.appState.notice {
                 WatchNoticeView(notice: notice, retryPhase: store.retryPhase, store: store) { store.tryAgain() }

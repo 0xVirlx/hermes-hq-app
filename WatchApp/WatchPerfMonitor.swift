@@ -23,6 +23,8 @@ nonisolated enum WatchTrace {
 ///   milliseconds by which those stretches overshot 16.7, then the counters since launch (`WatchPerf`) and `extra`;
 /// - `stall`, each stretch above 50 ms as it ends;
 /// - `mark`, an event (a chat opened or closed) with the counters at that moment;
+/// - `mark chat.content ms=…`: the chat's first message came on screen, `ms` after `begin chat.open` (once per open;
+///   a chat whose messages come from the network later says so late);
 /// - `done name=… first_ms=… settle_ms=…`: an interval begun with `begin` (`launch` from the process's start, `chat.open`,
 ///   `chat.back`, `carousel`): `first_ms` is when the first frame after it (after `firstFrame` for `launch`) was
 ///   committed, `settle_ms` when the last busy (>= 2 ms) stretch ended before the main thread stayed quiet for 0.5 s,
@@ -51,6 +53,8 @@ nonisolated enum WatchTrace {
     private var busy = 0.0, longest = 0.0, slow = 0, spans = 0, over17 = 0, hitch = 0.0
     private var tracked: [Tracked] = []
     private let launched = CFAbsoluteTimeGetCurrent()
+    /// When the last `chat.open` began and whether its first message is still awaited (`contentShown`).
+    private var openBegan: CFAbsoluteTime?
 
     static func startIfAsked(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         guard arguments.contains("-WatchPerfLog"), shared.observer == nil else { return }
@@ -68,7 +72,15 @@ nonisolated enum WatchTrace {
     static func begin(_ name: String, since: CFAbsoluteTime? = nil) {
         guard shared.observer != nil else { return }
         shared.tracked.removeAll { $0.name == name }
+        if name == "chat.open" { shared.openBegan = since ?? CFAbsoluteTimeGetCurrent() }
         shared.begin(name, since: since ?? CFAbsoluteTimeGetCurrent(), awaitingFirst: false)
+    }
+
+    /// The chat's first message was drawn: `mark chat.content ms=…` since the last `begin chat.open`, once.
+    static func contentShown() {
+        guard shared.observer != nil, let began = shared.openBegan else { return }
+        shared.openBegan = nil
+        shared.emit(String(format: "mark chat.content ms=%.1f", (CFAbsoluteTimeGetCurrent() - began) * 1000))
     }
 
     /// `begin`, unless an interval of that name is still running (a scroll's many phase changes are one interval).

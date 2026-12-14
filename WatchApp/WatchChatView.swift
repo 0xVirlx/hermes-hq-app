@@ -220,6 +220,9 @@ struct WatchChatView: View {
                 ForEach(messages) { message in
                     messageView(message)
                         .id(message.id)
+                        #if DEBUG
+                        .onAppear { WatchPerfMonitor.contentShown() }
+                        #endif
                 }
                 if dictation.phase.hasBubble {
                     HStack {
