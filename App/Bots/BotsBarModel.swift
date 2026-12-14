@@ -201,7 +201,9 @@ nonisolated struct BotsViewSettings: Codable, Equatable, Sendable {
         }
     }
 
-    static func chatsChoice(for bot: String) -> BotChatsChoice { BotChatsPrefs.own(bot) ?? chatsUnder }
+    static func chatsChoice(for bot: String, account: String? = nil) -> BotChatsChoice {
+        BotChatsPrefs.own(bot, account: account) ?? chatsUnder
+    }
     static var chatsInUse: Bool { chatsUnder.mode != .off || BotChatsPrefs.ownInUse }
 
     /// Sort By from the shared set; nil in one-gateway mode, where each gateway's own store decides.

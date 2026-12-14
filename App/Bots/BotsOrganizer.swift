@@ -207,11 +207,14 @@ import UIKit
 
     /// [chats-under] "Chats Under <bot>": Same as All Bots, Off, Pinned Only, Pinned + Recent, and the recent count.
     func chatsUnderNode(for bot: Bot) -> BotMenuNode {
-        let own = BotChatsPrefs.own(bot.id)
+        // The menu is built for the row's own gateway (the full menu opens only for the focused gateway's bots), and a
+        // pick later applies to that gateway, whichever one is focused by then.
+        let account = services.account?.id
+        let own = BotChatsPrefs.own(bot.id, account: account)
         let all = BotsView.chatsUnder
         let current = own ?? all
         let children = BotChatsChoice.menuNodes(current: current, own: own != nil, all: all) { [weak self] picked in
-            self?.host?.setChatsUnder(picked, for: bot.id)
+            self?.host?.setChatsUnder(picked, for: bot.id, account: account)
         }
         var node = BotMenuNode(title: "Chats Under \(bot.name)", image: "bubble.left.and.bubble.right", kind: .submenu(children))
         node.identifier = "bot-menu.chats-under"
