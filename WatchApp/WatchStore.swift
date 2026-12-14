@@ -427,6 +427,10 @@ import WatchKit
         if !carouselIsMoving && openChats.isEmpty { shownOrder = idealBots.map(\.id) } else { shownOrder = bots.map(\.id) }
     }
 
+    /// Fetch this bot's chat ahead of the tap: the carousel has stood on it for more than 0.6 s, or the list shows it with
+    /// something unread. A hook only for now: the cache behind it comes with the chat data package (#1149).
+    func prefetch(_ bot: WatchBot) {}
+
     /// The carousel's finger or fling started (`true`) or it came to rest (`false`: a pending change applies now).
     func carouselMoving(_ moving: Bool) {
         guard moving != carouselIsMoving else { return }
