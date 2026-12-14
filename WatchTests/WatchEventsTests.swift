@@ -425,14 +425,16 @@ private func collect(_ follow: WatchEventFollower.Follow, until stop: (WatchEven
     }
 
     @Test func longPollsThatBringEventsAreSpacedByThePace() async {
+        let started = #"{"ok":true,"events":[{"seq":4,"type":"turn.started","admission_id":"a"}],"cursor":"e1:4"}"#
         let one = #"{"ok":true,"events":[{"seq":5,"type":"delta","text":"A"}],"cursor":"e1:5"}"#
         let two = #"{"ok":true,"events":[{"seq":6,"type":"delta","text":"B"}],"cursor":"e1:6"}"#
-        let empty = #"{"ok":true,"events":[],"cursor":"e1:6"}"#
-        let script = ScriptedTransport([.poll(200, one), .poll(200, two), .poll(200, empty)])
+        let script = ScriptedTransport([.poll(200, started), .poll(200, one), .poll(200, two)])
         let began = ContinuousClock.now
-        let result = await collect(pacedFollower(script, pace: .milliseconds(200)).follow(after: "e1:4")) { $0.event == .delta("B") }
-        #expect(result.frames.count == 2)
-        #expect(ContinuousClock.now - began >= .milliseconds(180))   // the second poll waited for the pace after the first one's events
+        let result = await collect(pacedFollower(script, pace: .milliseconds(300)).follow(after: "e1:3")) { $0.event == .delta("B") }
+        #expect(result.frames.count == 3)
+        // One pause (after the poll with words), not two: the poll with `turn.started` was followed at once.
+        let spent = ContinuousClock.now - began
+        #expect(spent >= .milliseconds(280) && spent < .milliseconds(550))
     }
 
     @Test func aPollGapEndsTheFollow() async {

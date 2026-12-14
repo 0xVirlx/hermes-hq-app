@@ -99,7 +99,7 @@ nonisolated struct WatchEventFollower: Sendable {
     var maxFailures = 3
     /// Long-polls only: the gateway answers 0.25 s after the first event, so a bot that writes all the time would make 3 or
     /// 4 requests a second. A poll that brought events is followed by the next no sooner than this after it began: the
-    /// words come in batches, but the radio is not asked for them every 300 ms.
+    /// words come in batches, but the radio is not asked for them every 300 ms (only a poll with words is followed by the pause).
     var pollPace: Duration = .seconds(2)
 
     private final class Box: @unchecked Sendable {
@@ -190,7 +190,10 @@ nonisolated struct WatchEventFollower: Sendable {
                         if let next { cursor = next }
                         failures = superseded && frames.isEmpty ? failures + 1 : 0
                         let spent = ContinuousClock.now - began
-                        if !frames.isEmpty, spent < pollPace { try? await Task.sleep(for: pollPace - spent) }
+                        // Only a poll that brought words is paced: the one that brought `turn.started` is followed at once,
+                        // so the first words arrive 0.25 s after they were written.
+                        let words = frames.contains { if case .delta = $0.event { true } else { false } }
+                        if words, spent < pollPace { try? await Task.sleep(for: pollPace - spent) }
                     }
                 } catch {
                     if Task.isCancelled || error is CancellationError { out.finish(); return }
