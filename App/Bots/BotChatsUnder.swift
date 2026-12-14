@@ -165,6 +165,47 @@ nonisolated enum BotChatsUnder {
         return (chats, more)
     }
 
+    /// One entry of an All Gateways list block: the bot or group chat row, and under a bot its chat rows and \"N more\".
+    enum Entry: Equatable, Sendable {
+        case scopedBot(String)
+        case scopedRoom(String)
+        case chat(bot: String, row: ChatRow)
+        case more(bot: String, count: Int)
+    }
+
+    /// A bot's chat rows and \"N more\" as entries (`rows`), for whichever list asks.
+    static func entries(for bot: String, picked: (shown: [SessionSummary], more: Int), opensMore: Bool) -> [Entry] {
+        let laid = rows(for: picked, opensMore: opensMore)
+        var out: [Entry] = laid.chats.map { .chat(bot: bot, row: $0) }
+        if laid.more > 0 { out.append(.more(bot: bot, count: laid.more)) }
+        return out
+    }
+
+    /// An All Gateways bot row and, when it belongs to the gateway the app is on (the only one whose chats are loaded),
+    /// its chats under it, as the single-gateway list draws them. Hidden bots list none.
+    static func entries(for item: ScopedBotItem, primaryId: String?, opensMore: Bool,
+                        pick: (String) -> (shown: [SessionSummary], more: Int)) -> [Entry] {
+        var out: [Entry] = [.scopedBot(item.wireKey)]
+        if item.accountId == primaryId, !item.bot.hidden {
+            out += entries(for: item.bot.id, picked: pick(item.bot.id), opensMore: opensMore)
+        }
+        return out
+    }
+
+    /// What one gateway's section lists, bots and group chats merged by recent activity, each bot with its chats.
+    static func entries(for group: GatewayRosterGroup, roster: UnifiedGatewayRoster, primaryId: String?, opensMore: Bool,
+                        pick: (String) -> (shown: [SessionSummary], more: Int)) -> [Entry] {
+        group.mergedRows().flatMap { row -> [Entry] in
+            switch row {
+            case .bot(let wireKey):
+                guard let item = roster.botsByWireKey[wireKey] else { return [.scopedBot(wireKey)] }
+                return entries(for: item, primaryId: primaryId, opensMore: opensMore, pick: pick)
+            case .room(let wireKey):
+                return [.scopedRoom(wireKey)]
+            }
+        }
+    }
+
     /// One menu action shared by Sessions (including a project's page), the Bots list and the open Mac sidebar.
     @MainActor static func shortcutNode(_ session: SessionSummary, services: any AppServices) -> BotMenuNode? {
         guard let store = (services as? SessionsServices)?.sessionStore else { return nil }
