@@ -28,6 +28,15 @@ nonisolated struct UsageGlance: Hashable, Sendable {
         return "resets " + UsageLimitsModel.clock(resetsAt, now: now, calendar: calendar, locale: locale)
     }
 
+    /// The reset as a tile row has room for it: "7 PM", "Fri 6 PM", "Dec 31" (a 12-hour clock drops zero minutes).
+    /// Nothing when the gateway gave no time or the time has passed.
+    func shortReset(now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String? {
+        guard let resetsAt, resetsAt > now else { return nil }
+        let long = UsageLimitsModel.clock(resetsAt, now: now, calendar: calendar, locale: locale)
+        // A 12-hour clock on the hour drops its zeros ("7:00 PM" → "7 PM"); a 24-hour one keeps them ("18:00").
+        return long.replacingOccurrences(of: ":00 ", with: " ")
+    }
+
     /// "Today 56% left · resets 7:26 PM"
     func line(now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
         [leftLine, resetLine(now: now, calendar: calendar, locale: locale)].compactMap { $0 }.joined(separator: " · ")
@@ -91,9 +100,10 @@ nonisolated enum LimitsTileWords {
     static func allowances(for size: QuickTileSize) -> Int {
         switch size {
         case .mini, .small: 1
-        case .wide, .banner: 3
-        case .tallCard: 4
-        case .large, .extraLarge: 5
+        case .wide, .banner: 4
+        case .tallCard: 5
+        case .large: 6
+        case .extraLarge: 8
         }
     }
 
@@ -112,6 +122,51 @@ nonisolated enum LimitsTileWords {
         let shown = glances.prefix(allowances(for: size))
         let lines = shown.map { $0.line(now: now, calendar: calendar, locale: locale) }
         return ([shown.first?.provider].compactMap { $0 } + lines).joined(separator: ". ")
+    }
+}
+
+/// How the Limits tile lays its allowances out at each size (pure, so the choices are tested without a view).
+nonisolated enum LimitsTileLayout: Equatable, Sendable {
+    /// The tightest allowance alone, its bar at the foot.
+    case single
+    /// The tightest on the left, every other allowance as a row on the right.
+    case split
+    /// Every allowance as a row, one under the other, spread over the height.
+    case stack
+    /// Rows in a grid of this many columns, under a line naming the bot and its provider.
+    case grid(columns: Int)
+    /// One column per allowance in a row across the tile.
+    case strip
+
+    static func of(_ size: QuickTileSize, count: Int) -> LimitsTileLayout {
+        switch size {
+        case .mini, .small: return .single
+        case .wide: return count > 1 ? .split : .single
+        case .tallCard: return .stack
+        case .banner: return .strip
+        case .large: return .grid(columns: 2)
+        case .extraLarge: return .grid(columns: count <= 4 ? 2 : (count <= 6 ? 3 : 4))
+        }
+    }
+
+    /// Whether the tile names the bot and its provider on a line of its own.
+    static func namesBot(_ size: QuickTileSize) -> Bool { size == .large || size == .extraLarge }
+
+    /// Rows of at most `columns`, in order; the last may be short.
+    static func rows<T>(_ items: [T], columns: Int) -> [[T]] {
+        let width = max(1, columns)
+        return stride(from: 0, to: items.count, by: width).map { Array(items[$0..<min($0 + width, items.count)]) }
+    }
+
+    /// How big a row's figure is: with only one or two allowances each row is given more room, so the tile is not
+    /// left with an empty foot.
+    static func bigFigures(count: Int, size: QuickTileSize) -> Bool {
+        switch size {
+        case .tallCard: return count <= 3
+        case .large: return count <= 4
+        case .extraLarge, .banner: return true
+        default: return false
+        }
     }
 }
 

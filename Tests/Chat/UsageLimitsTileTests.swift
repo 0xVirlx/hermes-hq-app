@@ -77,8 +77,50 @@ struct LimitsTileWordsTests {
 
     @Test func howManyAllowancesEachSizeShows() {
         #expect(LimitsTileWords.allowances(for: .small) == 1 && LimitsTileWords.allowances(for: .mini) == 1)
-        #expect(LimitsTileWords.allowances(for: .wide) == 3 && LimitsTileWords.allowances(for: .banner) == 3)
-        #expect(LimitsTileWords.allowances(for: .tallCard) == 4 && LimitsTileWords.allowances(for: .large) == 5 && LimitsTileWords.allowances(for: .extraLarge) == 5)
+        #expect(LimitsTileWords.allowances(for: .wide) == 4 && LimitsTileWords.allowances(for: .banner) == 4)
+        #expect(LimitsTileWords.allowances(for: .tallCard) == 5 && LimitsTileWords.allowances(for: .large) == 6 && LimitsTileWords.allowances(for: .extraLarge) == 8)
+    }
+
+    @Test func eachSizeHasItsOwnLayout() {
+        #expect(LimitsTileLayout.of(.small, count: 4) == .single && LimitsTileLayout.of(.mini, count: 4) == .single)
+        #expect(LimitsTileLayout.of(.wide, count: 4) == .split)
+        #expect(LimitsTileLayout.of(.wide, count: 1) == .single)   // nothing to put on the right
+        #expect(LimitsTileLayout.of(.tallCard, count: 4) == .stack)
+        #expect(LimitsTileLayout.of(.banner, count: 4) == .strip)
+        #expect(LimitsTileLayout.of(.large, count: 4) == .grid(columns: 2) && LimitsTileLayout.of(.large, count: 6) == .grid(columns: 2))
+        #expect(LimitsTileLayout.of(.extraLarge, count: 4) == .grid(columns: 2))
+        #expect(LimitsTileLayout.of(.extraLarge, count: 6) == .grid(columns: 3))
+        #expect(LimitsTileLayout.of(.extraLarge, count: 8) == .grid(columns: 4))
+        #expect(LimitsTileLayout.namesBot(.large) && LimitsTileLayout.namesBot(.extraLarge) && !LimitsTileLayout.namesBot(.wide))
+    }
+
+    @Test func gridRowsKeepTheOrderAndTheLastMayBeShort() {
+        #expect(LimitsTileLayout.rows([1, 2, 3, 4, 5], columns: 2) == [[1, 2], [3, 4], [5]])
+        #expect(LimitsTileLayout.rows([1, 2], columns: 3) == [[1, 2]])
+        #expect(LimitsTileLayout.rows([Int](), columns: 2).isEmpty)
+        #expect(LimitsTileLayout.rows([1, 2, 3], columns: 0) == [[1], [2], [3]])
+    }
+
+    @Test func fewAllowancesGetBiggerFiguresSoNoGapIsLeft() {
+        #expect(LimitsTileLayout.bigFigures(count: 2, size: .tallCard) && !LimitsTileLayout.bigFigures(count: 4, size: .tallCard))
+        #expect(!LimitsTileLayout.bigFigures(count: 5, size: .tallCard))
+        #expect(LimitsTileLayout.bigFigures(count: 4, size: .large) && !LimitsTileLayout.bigFigures(count: 6, size: .large))
+        #expect(!LimitsTileLayout.bigFigures(count: 1, size: .small))
+    }
+
+    @Test func aRowsResetIsShortAndGoneWhenPassed() {
+        let utc = { () -> Calendar in var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }()
+        let us = Locale(identifier: "en_US")
+        func short(_ iso: String?) -> String? {
+            UsageGlance(title: "Weekly", left: 0.4, resetsAt: iso.flatMap { ISO8601DateFormatter().date(from: $0) }, provider: "Claude", level: .fine)
+                .shortReset(now: now, calendar: utc, locale: us)
+        }
+        #expect(short("2026-12-13T19:00:00Z") == "7 PM")          // later today, on the hour
+        #expect(short("2026-12-13T19:26:00Z") == "7:26 PM")       // later today, with minutes
+        #expect(short("2026-12-18T18:00:00Z")?.hasSuffix("6 PM") == true)   // this week: the weekday first
+        #expect(short("2026-12-30T18:00:00Z") == "Dec 30")        // further off: the date
+        #expect(short("2026-12-13T11:00:00Z") == nil)             // passed
+        #expect(short(nil) == nil)
     }
 
     @Test func voiceOverHearsEachStateAndTheProviderWithTheNumbers() {
@@ -267,6 +309,21 @@ struct LimitsTileLoadTests {
         gateway.online = false
         await model.loadLimits(force: true, source: gateway.source(""))
         #expect(gateway.reads == 1 && model.limitsGlance != nil)
+    }
+
+    @Test func aCatalogThatArrivesWhileTheReadFailsStillShows() async {
+        let gateway = Gateway()
+        let model = FavoritesLiveModel()
+        let source = gateway.source("ivy")
+        let key = ModelCatalogCache.Key(account: source.account, profile: "ivy", scope: "global")
+        // The gateway cannot answer the tile's read, but a chat's catalog lands in the cache meanwhile (nothing was there
+        // when the read began): the tile must not stay empty behind a spinner, or "Offline", with numbers at hand.
+        gateway.client.onCall { _, _ in
+            await MainActor.run { ModelCatalogCache.shared.store(ModelOptions(json: settled()), for: key) }
+            throw RPCError(code: -32000, message: "unreachable")
+        }
+        await model.loadLimits(force: false, source: source)
+        #expect(model.limitsGlance?.title == "Session" && model.limitsRead && !model.limitsLoading)
     }
 
     @Test func aColdGatewayShowsNoWrongPlanThenOneFollowUpFillsItIn() async {

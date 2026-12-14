@@ -1255,16 +1255,16 @@ struct FavoriteLimitsCard: View {
         let glances = dimmed ? [] : Array(model.limitsGlances.prefix(LimitsTileWords.allowances(for: size)))
         let glance = glances.first
         let title = tile.name.isEmpty ? "Limits" : tile.name
-        let wide = size == .wide || size == .banner
-        let tall = size == .tallCard || size == .large || size == .extraLarge
+        let layout = LimitsTileLayout.of(size, count: glances.count)
+        let namesBot = LimitsTileLayout.namesBot(size)
         let now = Date()
         let empty = LimitsTileWords.empty(glances: glances, dimmed: dimmed, loading: model.limitsLoading && !model.limitsRead,
                                           online: model.isGatewayOnline)
 
         VStack(alignment: .leading, spacing: dp(8)) {
             LiveCardHeader(symbol: "gauge.with.dots.needle.33percent", tint: glance.map(tint) ?? Color.hqTint, title: title) {
-                // Room for it: whose allowance this is.
-                if (wide || tall), let glance, let whose = whose(glance, withBot: wide) {
+                // Room for it: whose allowance this is (the bigger tiles say it on a line of their own).
+                if size != .small, !namesBot, let glance, let whose = whose(glance, withBot: size != .tallCard) {
                     Text(whose)
                         .font(Font.hq(.caption2, weight: .semibold))
                         .foregroundStyle(Color.hqLabel2)
@@ -1276,38 +1276,82 @@ struct FavoriteLimitsCard: View {
             }
 
             if let glance {
-                if wide {
-                    // Primary on the left with its own bar; further allowances stacked on the right, each with a bar.
-                    HStack(alignment: .top, spacing: dp(18)) {
+                if namesBot, let line = whose(glance, withBot: true, always: true) {
+                    Text(line)
+                        .font(Font.hq(.caption))
+                        .foregroundStyle(Color.hqLabel2)
+                        .lineLimit(1)
+                }
+                let big = LimitsTileLayout.bigFigures(count: glances.count, size: size)
+                switch layout {
+                case .single:
+                    // Words in the middle of what is left, the bar at the foot.
+                    Spacer(minLength: 0)
+                    lead(glance, now: now, figure: .largeTitle)
+                    Spacer(minLength: 0)
+                    UsageBar(left: glance.left, height: dp(6)).accessibilityHidden(true)
+                case .split:
+                    // Primary on the left with its own bar at the foot; every other allowance a row on the right.
+                    HStack(alignment: .top, spacing: dp(16)) {
                         VStack(alignment: .leading, spacing: dp(6)) {
-                            lead(glance, now: now)
+                            Spacer(minLength: 0)
+                            lead(glance, now: now, figure: .title)
+                            Spacer(minLength: 0)
                             UsageBar(left: glance.left, height: dp(6)).accessibilityHidden(true)
                         }
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        if glances.count > 1 {
-                            secondaries(Array(glances.dropFirst()), spacing: dp(10))
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        VStack(alignment: .leading, spacing: dp(6)) {
+                            ForEach(Array(glances.dropFirst().enumerated()), id: \.offset) { _, other in
+                                row(other, now: now, figure: .footnote, stacked: false)
+                                    .frame(maxHeight: .infinity, alignment: .center)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .frame(maxHeight: .infinity)
+                case .stack:
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(glances.enumerated()), id: \.offset) { _, each in
+                            row(each, now: now, figure: big ? .title2 : .headline, stacked: false)
+                                .frame(maxHeight: .infinity, alignment: .center)
                         }
                     }
-                    Spacer(minLength: 0)
-                } else if tall {
-                    // Top-aligned: primary figures, its bar right under them, then each further allowance as a row with its bar.
-                    lead(glance, now: now)
-                    UsageBar(left: glance.left, height: dp(6)).accessibilityHidden(true)
-                    if glances.count > 1 {
-                        secondaries(Array(glances.dropFirst()), spacing: dp(10))
-                            .padding(.top, dp(6))
+                    .frame(maxHeight: .infinity)
+                case .grid(let columns):
+                    let lines = LimitsTileLayout.rows(glances, columns: columns)
+                    VStack(alignment: .leading, spacing: dp(4)) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            HStack(alignment: .center, spacing: dp(18)) {
+                                ForEach(Array(line.enumerated()), id: \.offset) { _, each in
+                                    row(each, now: now, figure: big ? (size == .extraLarge ? .largeTitle : .title) : .title3, stacked: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                // A short last line keeps the columns of the lines above it.
+                                ForEach(0..<(columns - line.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity) }
+                            }
+                            .frame(maxHeight: .infinity)
+                        }
                     }
-                    Spacer(minLength: 0)
-                } else {
-                    lead(glance, now: now)
-                    Spacer(minLength: 0)
-                    UsageBar(left: glance.left, height: dp(6)).accessibilityHidden(true)
+                    .frame(maxHeight: .infinity)
+                case .strip:
+                    HStack(alignment: .center, spacing: dp(18)) {
+                        ForEach(Array(glances.enumerated()), id: \.offset) { _, each in
+                            row(each, now: now, figure: .title2, stacked: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
                 }
             } else {
                 Spacer(minLength: 0)
                 if model.limitsLoading && !model.limitsRead && !dimmed {
-                    ProgressView().controlSize(.small)
+                    // Words with the spinner: a spinner alone draws as a blank card where it does not animate (Mac).
+                    HStack(spacing: dp(8)) {
+                        ProgressView().controlSize(.small)
+                        Text(LimitsTileWords.loading)
+                            .font(Font.hq(.footnote))
+                            .foregroundStyle(Color.hqLabel2)
+                    }
                 } else {
                     Text(empty ?? LimitsTileWords.none)
                         .font(Font.hq(.footnote))
@@ -1325,14 +1369,16 @@ struct FavoriteLimitsCard: View {
                                                    online: model.isGatewayOnline, now: now))
     }
 
-    /// "Wren · Claude" with several bots and room for it (a wide tile), else "Claude".
-    private func whose(_ glance: UsageGlance, withBot: Bool) -> String? {
-        guard withBot, let context = MorePages.context else { return glance.provider }
-        guard context.botChoices.count > 1, let profile = model.limitsProfile else { return glance.provider }
+    /// "Wren · Claude" with several bots and room for it (a wide tile), else "Claude". `always`: the bot's name even
+    /// when it is the only one (the tile has a line to say it on).
+    private func whose(_ glance: UsageGlance, withBot: Bool, always: Bool = false) -> String? {
+        guard withBot, let context = MorePages.context, let profile = model.limitsProfile else { return glance.provider }
+        guard always || context.botChoices.count > 1 else { return glance.provider }
         return "\(context.botName(profile)) · \(glance.provider)"
     }
 
-    private func lead(_ glance: UsageGlance, now: Date) -> some View {
+    /// The tightest allowance as words: name, the figure with "left", and when it fills again.
+    private func lead(_ glance: UsageGlance, now: Date, figure: Font.TextStyle) -> some View {
         VStack(alignment: .leading, spacing: dp(2)) {
             Text(glance.title)
                 .font(Font.hq(.caption, weight: .semibold))
@@ -1340,7 +1386,7 @@ struct FavoriteLimitsCard: View {
                 .lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: dp(4)) {
                 Text(glance.percent)
-                    .font(Font.hq(.title3, weight: .bold))
+                    .font(Font.hq(figure, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(tint(glance))
                 Text("left")
@@ -1360,29 +1406,48 @@ struct FavoriteLimitsCard: View {
         }
     }
 
-    private func secondaries(_ others: [UsageGlance], spacing: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            ForEach(Array(others.enumerated()), id: \.offset) { _, other in
-                VStack(alignment: .leading, spacing: dp(3)) {
-                    compact(other)
-                    UsageBar(left: other.left, height: dp(4)).accessibilityHidden(true)
-                }
-            }
-        }
-    }
-
-    /// A further allowance: "Weekly   90%".
-    private func compact(_ glance: UsageGlance) -> some View {
-        HStack(spacing: dp(6)) {
-            Text(glance.title)
-                .font(Font.hq(.caption))
-                .foregroundStyle(Color.hqLabel2)
-                .lineLimit(1)
-            Spacer(minLength: 0)
+    /// One allowance: its name, the figure and "left", its own bar and when it fills again. `stacked` puts the figure
+    /// under the name (a narrow column); otherwise name and figure share a line.
+    private func row(_ glance: UsageGlance, now: Date, figure: Font.TextStyle, stacked: Bool) -> some View {
+        let reset = glance.shortReset(now: now).map { "resets " + $0 }
+        let figureText = HStack(alignment: .firstTextBaseline, spacing: dp(3)) {
             Text(glance.percent)
-                .font(Font.hq(.caption, weight: .semibold))
+                .font(Font.hq(figure, weight: .bold))
                 .monospacedDigit()
                 .foregroundStyle(tint(glance))
+            Text("left")
+                .font(Font.hq(.caption2))
+                .foregroundStyle(Color.hqLabel2)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        return VStack(alignment: .leading, spacing: dp(3)) {
+            if stacked {
+                Text(glance.title)
+                    .font(Font.hq(.caption, weight: .semibold))
+                    .foregroundStyle(Color.hqLabel2)
+                    .lineLimit(1)
+                figureText
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: dp(6)) {
+                    Text(glance.title)
+                        .font(Font.hq(.caption, weight: .semibold))
+                        .foregroundStyle(Color.hqLabel2)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                    figureText
+                }
+            }
+            UsageBar(left: glance.left, height: dp(5)).accessibilityHidden(true)
+            if let reset {
+                Text(reset)
+                    .font(Font.hq(.caption2))
+                    .foregroundStyle(Color.hqLabel2)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
     }
 }

@@ -1324,13 +1324,7 @@ final class FavoritesLiveModel {
         }
         limitsSource = source
         let key = ModelCatalogCache.Key(account: source.account, profile: profile, scope: "global")
-        if limitsGlances.isEmpty, let cached = ModelCatalogCache.shared.cached(key)
-            ?? ModelCatalogCache.shared.latest(account: source.account, normalizedProfile: SidebarUsage.normalizeProfile(profile)) {
-            // A chat's catalog: its numbers belong to this bot's logins, but it may be cold; the read below settles it.
-            limitsGlances = UsageGlances.all(cached, provider: cached.provider, settled: !UsageLimitsModel.worthAskingAgain(cached))
-            limitsRead = !limitsGlances.isEmpty
-            bump()
-        }
+        adoptCachedLimits(source)
         if !force, let last = lastLimitsAt, Date().timeIntervalSince(last) < 300 { return }
         guard !limitsLoading, source.isOnline() else { return }
         limitsLoading = true
@@ -1349,6 +1343,19 @@ final class FavoritesLiveModel {
         }
     }
 
+    /// The catalog some chat (or the sidebar) already read shows at once. A chat's catalog: its numbers belong to this
+    /// bot's logins, but it may be cold; the read settles it. Called before a read and again when that read fails, so
+    /// a catalog that arrived meanwhile is not left unshown behind an empty tile.
+    private func adoptCachedLimits(_ source: LimitsSource) {
+        guard limitsGlances.isEmpty, limitsProfile == source.profile else { return }
+        let key = ModelCatalogCache.Key(account: source.account, profile: source.profile, scope: "global")
+        guard let cached = ModelCatalogCache.shared.cached(key)
+            ?? ModelCatalogCache.shared.latest(account: source.account, normalizedProfile: SidebarUsage.normalizeProfile(source.profile)) else { return }
+        limitsGlances = UsageGlances.all(cached, provider: cached.provider, settled: !UsageLimitsModel.worthAskingAgain(cached))
+        limitsRead = !limitsGlances.isEmpty
+        bump()
+    }
+
     /// One `model.options` read for the tile. True when its answer is cold and worth one more read.
     private func readLimits(_ source: LimitsSource, final: Bool) async -> Bool {
         let key = ModelCatalogCache.Key(account: source.account, profile: source.profile, scope: "global")
@@ -1356,6 +1363,7 @@ final class FavoritesLiveModel {
         if !source.profile.isEmpty { params["profile"] = .string(source.profile) }
         guard let answer = try? await source.client.call("model.options", .object(params), timeout: ModelMenuContext.optionsTimeout) else {
             if final { settleLimits() }
+            adoptCachedLimits(source)   // the read failed (offline, slow): what is known still shows
             return false
         }
         guard limitsProfile == source.profile else { return false }   // the bot changed while it was read
