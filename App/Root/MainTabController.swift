@@ -253,7 +253,9 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate {
         let selectedTag = selectedViewController?.tabBarItem.tag
         let lists = builtTabs.filter { $0.tabBarItem.tag == HQTab.bots.rawValue || $0.tabBarItem.tag == HQTab.sessions.rawValue }
         guard !lists.isEmpty else { return }
-        pages = PagesTabs(services: services, makeChat: makeChat, host: self)
+        // A gateway whose Kanban was never probed here starts from the last one's answer (the probe settles it), or the
+        // Kanban place would leave the sidebar and come back a moment later.
+        pages = PagesTabs(services: services, makeChat: makeChat, host: self, unprobedKanban: pages?.availability)
         pages?.skipRestore()
         setViewControllers(lists + (pages?.tabs ?? []), animated: false)
         updateBadges()   // The focused gateway can have a different set of pinned tabs.
