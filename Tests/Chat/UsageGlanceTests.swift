@@ -160,9 +160,11 @@ struct TokenUsageRenameTests {
         #expect(Set(MoreSearch.rank(items, query: "usage").map(\.id)) == ["usage", "usage-limits"])
     }
 
-    @MainActor @Test func theLimitsRowIsNotOnOpenClawAndIsNoTab() {
+    @MainActor @Test func theLimitsRowIsNotOnOpenClawAndHasNoPlaceThere() {
         #expect(!MorePages.openClawPageIDs.contains("usage-limits"))
-        #expect(!TabChoice.pageIDs.contains("usage-limits"))
+        // A place on the Mac (its Tools, `UsageLimitsPlaceTests`), never on an OpenClaw gateway's sidebar or bar.
+        #expect(TabChoice.pageIDs.contains("usage-limits"))
+        #expect(TabOrder.displayed([.page("usage-limits")], openClaw: true).isEmpty)
     }
 }
 

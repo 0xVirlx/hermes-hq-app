@@ -907,8 +907,14 @@ Builder: read the exact field names of `totals`, `daily` and the action record i
   "Shows in a chat with this bot". Its catalog starts from the bot's own `global` catalog only (a chat's names that chat's
   model, not the bot's). It is a sheet, not a page: the row carries an action (`MoreRow.action`) and its page factory makes
   nothing, so More's list, search, a page tile, a Routine's Open Page step and the Limits tile each open exactly one sheet
-  (`QuickActionsRouter.openPage` sends it to `UsageLimitsLauncher.route`). No tab (`TabChoice`), no Mac sidebar Tool (the Mac
-  has the Chat menu and the sidebar's usage panel, whose button opens the launcher when no chat is open). Not on OpenClaw
+  (`QuickActionsRouter.openPage` sends it to `UsageLimitsLauncher.route`). On the **Mac** it is also one of the sidebar's **Tools** (owner: "linked from the tools
+  section"), a place as any other (`TabChoice.page("usage-limits")`, the last tag slot): Add to Sidebar / Settings › Tabs move it up
+  among the places, Remove from Sidebar puts it back, Move Up/Down order it, and the folded rail lists it in its Tools menu (or
+  as an icon row with its name as the tooltip once placed). Its place is a `SheetPlaceController` that is never selected: a click,
+  ⌘1…⌘9, Open Quickly and search all end in `MainTabController.pick`/`show` or `RootSplitController.switchPlace`, which open the
+  sheet (pointing the bot picker at the clicked row) and leave the page on show alone. The iPhone's and iPad's bar has no such
+  tab (Settings › Tabs does not offer it, More has no Pin to Tabs for it): its row stays in More, the Chat menu and the sidebar's usage
+  panel, whose button opens the launcher when no chat is open. Not on OpenClaw
   gateways (`openClawPageIDs`), as the ⋯ row. Search words: limits, allowance, quota, reset, plan, rate limit, credits.
   Row and sheet are "Usage & Limits"; the Favorites tile is "Limits". Favorites has a **Limits** tile (`QuickTileKind.limits`,
   a live card): the tightest allowance of that bot's provider, "Today 56% left · resets 7:26 PM" (`UsageGlances.all`, the bot's

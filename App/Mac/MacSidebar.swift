@@ -942,6 +942,9 @@ final class MacSidebar: UIView {
             let activate: () -> Void = { [weak self, weak row, weak controller] in
                 guard let self, let tabs = self.tabs, let controller else { return }
                 self.cancelPendingRowTaps()
+                // [usage-limits] #1243: a place that opens a sheet (Usage & Limits): nothing is selected, the sheet's bot
+                // picker points at this row (the "All Tools" row while the rail is folded: the tool's own row is hidden).
+                if SheetPlaceController.run(controller, anchor: row.map { $0.isHidden ? self.foldedTools ?? $0 : $0 }) { return }
                 // [preview-tab] Clicking the already-active Sessions/Bots rail icon while at its root toggles the
                 // middle list column (so you can unfold the list on demand while In-App Browser is open, or tuck it away).
                 // Skip this toggle when Settings is currently covering `macCanvas` so clicking the place exits Settings.
