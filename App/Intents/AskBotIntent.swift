@@ -140,12 +140,23 @@ struct AskBotIntent: AppIntent {
 
 nonisolated enum AskBotError: Error, LocalizedError, CustomLocalizedStringResourceConvertible {
     case message(String)
+    /// A share failure in the shortcut's words; keeps the failure for callers that act on it (the watch relay).
+    case share(ShareFailure, String)
 
-    var errorDescription: String? { if case .message(let text) = self { text } else { nil } }
+    var errorDescription: String? {
+        switch self { case .message(let text), .share(_, let text): text }
+    }
+    var shareFailure: ShareFailure? { if case .share(let failure, _) = self { failure } else { nil } }
     var localizedStringResource: LocalizedStringResource { "\(errorDescription ?? "")" }
 
     /// The sender's failure in a shortcut's words (its own copy talks about sharing).
     static func words(_ failure: ShareFailure, bot: String) -> AskBotError {
+        let said = shortcutWords(failure, bot: bot)
+        guard case .message(let text) = said else { return said }
+        return .share(failure, text)
+    }
+
+    private static func shortcutWords(_ failure: ShareFailure, bot: String) -> AskBotError {
         let name = bot.isEmpty ? "this bot" : bot
         return switch failure {
         case .signedOut: .message("Open HQ and sign in to your gateway, then run the shortcut again.")

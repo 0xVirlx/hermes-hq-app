@@ -27,7 +27,7 @@ import WatchConnectivity
     private var roster: WatchSyncRoster?
     private var lastSent: Data?
     /// Face keys already handed to the watch, by gateway and profile.
-    private(set) var faces = WatchFaceLedger()
+    var faces = WatchFaceLedger()   // internal: tests read and set it
     /// The other gateways' saved rosters (`WatchParkedRosters`).
     private let parkedRosters = WatchParkedRosters()
     private var pending: Task<Void, Never>?
@@ -39,7 +39,14 @@ import WatchConnectivity
     private var started = false
     /// The ids of the messages the watch relayed, and who waits for the one being sent.
     private var relayLedger = WatchRelayLedger()
+    /// Every answer owed for an id that is being sent: the first arrival's and the ones that came while it was sent.
     private var relayWaiters: [String: [UncheckedReply]] = [:]
+    /// The clock of the relay (`begin` and `finish` both read it); tests set theirs.
+    var clock: @MainActor () -> Date = { Date() }
+    /// How long a send may take before the watch is told it is unconfirmed: longer than the slowest send on this side
+    /// (`ShareSender`: `session.resume` 60 s + `prompt.submit` 60 s) and shorter than the watch's own wait
+    /// (`WatchLinkTransport.sendLimit`), so the watch hears the iPhone's words, not its own timeout.
+    var relayLimit: Duration = .seconds(160)
     /// What sends a relayed message (the Ask Bot shortcut's way); tests put their own.
     var sendRelayed: @MainActor (WatchRelayMessage) async throws -> Void = { relay in
         _ = try await AskBotIntent.send(profile: relay.profile, name: relay.name, message: relay.text, wait: false, origin: relay.origin)
@@ -401,7 +408,9 @@ extension WatchSync: WCSessionDelegate {
     }
 }
 
-/// WatchConnectivity's reply handler isn't marked Sendable; it is called once, from the main actor.
+/// WatchConnectivity's reply handler isn't marked Sendable. Each request answers through it exactly once: the handoff,
+/// message and settings branches from the main actor, the face request and an unknown message right away on
+/// WatchConnectivity's own queue (the handler may be called from any queue).
 nonisolated struct UncheckedReply: @unchecked Sendable {
     let handler: ([String: Any]) -> Void
     init(_ handler: @escaping ([String: Any]) -> Void) { self.handler = handler }
@@ -411,32 +420,71 @@ nonisolated struct UncheckedReply: @unchecked Sendable {
 extension WatchSync {
     /// Sends what the watch relays, once per id (`WatchRelayLedger`): an id that is being sent waits for that send's
     /// outcome, one that was sent gets its outcome again. The answer goes to `reply` (and to the ones that waited).
-    func relay(_ relay: WatchRelayMessage, reply: UncheckedReply, now: Date = Date()) async {
-        switch relayLedger.begin(id: relay.id, now: now) {
+    func relay(_ relay: WatchRelayMessage, reply: UncheckedReply) async {
+        let id = relay.id
+        let started = clock()
+        let begin = relayLedger.begin(id: id, now: started)
+        // A send that was still going when the ledger let go of its id: whoever waited for it is told it is unconfirmed.
+        for lapsed in relayLedger.takeLapsed() { answer(lapsed, error: WatchRelayMessage.unconfirmed) }
+        switch begin {
         case .answered(let error):
             reply.call(WatchRelayMessage.reply(error: error))
             return
         case .wait:
-            if let id = relay.id { relayWaiters[id, default: []].append(reply) }
+            if let id { relayWaiters[id, default: []].append(reply) }
             return
         case .send:
             break
         }
-        var failure: String?
+        // The watch's own wait is longer than this (`relayLimit`): a send that outlasts it ends as unconfirmed, here
+        // and for the watch, and a later outcome of that send still updates the ledger.
+        var watchdog: Task<Void, Never>?
+        if let id {
+            relayWaiters[id, default: []].append(reply)
+            watchdog = Task { [weak self, limit = relayLimit] in
+                try? await Task.sleep(for: limit)
+                guard !Task.isCancelled else { return }
+                self?.lapse(id)
+            }
+        }
+        let outcome: WatchRelayLedger.Outcome
         // The iPhone sends on its own current gateway only; the watch may be looking at another one.
         if let gateway = relay.gateway, let current = (try? AccountVault.app.load())?.current, gateway != current {
-            failure = WatchRelayMessage.otherGateway
+            outcome = .failed(WatchRelayMessage.otherGateway)
         } else {
             do {
                 try await sendRelayed(relay)
+                outcome = .sent
             } catch {
-                AppLog.note("watch", "relay not sent")
-                failure = "Not sent. Open Hermes HQ on your iPhone and try again."
+                outcome = Self.outcome(of: error)
+                AppLog.note("watch", "relay not sent (\(outcome.words == WatchRelayMessage.unconfirmed ? "unconfirmed" : "failed"))")
             }
         }
-        relayLedger.finish(id: relay.id, error: failure, now: Date())
-        let waiting = relay.id.flatMap { relayWaiters.removeValue(forKey: $0) } ?? []
-        for answer in [reply] + waiting { answer.call(WatchRelayMessage.reply(error: failure)) }
+        watchdog?.cancel()
+        relayLedger.finish(id: id, outcome: outcome, now: clock())
+        if let id { answer(id, error: outcome.words) } else { reply.call(WatchRelayMessage.reply(error: outcome.words)) }
+    }
+
+    /// Answers everyone who waits for `id`, once (an id answered by `lapse` has no waiters left).
+    private func answer(_ id: String, error: String?) {
+        for waiter in relayWaiters.removeValue(forKey: id) ?? [] { waiter.call(WatchRelayMessage.reply(error: error)) }
+    }
+
+    /// `relayLimit` ran out with the send of `id` still going.
+    private func lapse(_ id: String) {
+        relayLedger.finish(id: id, outcome: .unconfirmed(WatchRelayMessage.unconfirmed), now: clock())
+        answer(id, error: WatchRelayMessage.unconfirmed)
+    }
+
+    /// What a send's error says about the message: failures before `prompt.submit` mean nothing went out and the id may
+    /// be sent again; `unconfirmed`, and an error nobody told apart, mean it may have, so the id is kept.
+    nonisolated static func outcome(of error: Error) -> WatchRelayLedger.Outcome {
+        let failure = (error as? AskBotError)?.shareFailure ?? error as? ShareFailure
+        guard let failure else { return .unconfirmed(WatchRelayMessage.unconfirmed) }
+        switch failure {
+        case .unconfirmed: return .unconfirmed(WatchRelayMessage.unconfirmed)
+        default: return .failed("Not sent. Open Hermes HQ on your iPhone and try again.")
+        }
     }
 }
 

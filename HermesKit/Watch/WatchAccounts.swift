@@ -214,6 +214,8 @@ nonisolated struct WatchRelayMessage: Equatable, Sendable {
     /// The iPhone's answer: nothing on success, else `error` in words the watch shows as they are.
     static func reply(error: String?) -> [String: Any] { error.map { ["error": $0] } ?? ["ok": true] }
     static let otherGateway = "Not sent. Switch to this gateway on your iPhone first."
+    /// The iPhone sent it and couldn't tell whether it arrived. Not a failure to retry: the chat shows what happened.
+    static let unconfirmed = "HQ couldn’t confirm it arrived. Check the chat."
     /// The same line with the gateway's name, as the watch shows it (the iPhone's words name no gateway).
     static func notSent(toGateway name: String) -> String {
         name.isEmpty ? otherGateway : "Not sent. Switch to \(name) on your iPhone first."
