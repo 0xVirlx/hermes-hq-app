@@ -65,6 +65,12 @@ struct WatchChatView: View {
         })
     }
     @State private var dictation = WatchDictation()
+    /// What the messages open over the chat, once for all of them (a bubble only reports the tap: `WatchRichHost`).
+    @State private var richHost = WatchRichHost()
+    @State private var richModels = WatchRichModels()
+    @State private var richSheet: WatchRichSheet?
+    @State private var phoneTarget: WatchOpenTarget?
+    @State private var webURL: URL?
     @State private var scrollState: WatchScrollState = .atEnd
     @State private var scrollRequest = 0
     /// A chat opens at its end, the newest message, as on the iPhone. Jumps go by edge, never to a marker.
@@ -182,6 +188,25 @@ struct WatchChatView: View {
         .sheet(isPresented: $botMenu) {
             WatchBotMenuView(store: store, bot: route.bot, name: route.title) { WatchAvatarView(bot: bot, name: route.title, size: 32) }
         }
+        // The messages' own sheets: a link, a table, some code, \"Show more\", \"Open on iPhone\" (and its Handoff activity).
+        .sheet(item: $richSheet) { presented in WatchRichSheetView(sheet: presented, host: richHost) }
+        .sheet(isPresented: Binding(get: { phoneTarget != nil }, set: { if !$0 { phoneTarget = nil } })) {
+            WatchOnPhoneSheet(web: false).crownSheet()
+        }
+        .sheet(isPresented: Binding(get: { webURL != nil }, set: { if !$0 { webURL = nil } })) {
+            WatchOnPhoneSheet(web: true).crownSheet()
+        }
+        .userActivity(WatchOpenTarget.activityType, isActive: phoneTarget != nil) { activity in
+            guard let target = phoneTarget else { return }
+            activity.title = WatchOpenTarget.title
+            activity.isEligibleForHandoff = true
+            activity.addUserInfoEntries(from: target.userInfo)
+            activity.requiredUserInfoKeys = Set(target.userInfo.keys)
+        }
+        .userActivity(NSUserActivityTypeBrowsingWeb, isActive: webURL != nil) { activity in
+            activity.isEligibleForHandoff = true
+            activity.webpageURL = webURL
+        }
     }
 
     /// The transcript: its scroll view and what reads its scrolling (the controls, older pages, the end).
@@ -190,7 +215,9 @@ struct WatchChatView: View {
             // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
             VStack(alignment: .leading, spacing: 7) {
                 historyRow
-                ForEach(store.messages(in: route.conversation)) { message in
+                let messages = store.messages(in: route.conversation)
+                let _ = richModels.keep(messages.lazy.map(\.id))
+                ForEach(messages) { message in
                     messageView(message)
                         .id(message.id)
                 }
@@ -234,6 +261,8 @@ struct WatchChatView: View {
             }
         }
         .scrollPosition($position)
+        // A link in a message's words opens the link sheet (one action for the whole chat).
+        .environment(\.openURL, richHost.openLink)
         .id(crownKeeper.identity)
         .focused($transcriptFocused)
         .onChange(of: transcriptFocused) { _, focused in
@@ -377,6 +406,9 @@ struct WatchChatView: View {
         }
         #endif
         .onAppear {
+            richHost.present = { richSheet = $0 }
+            richHost.onPhone = { phoneTarget = $0 }
+            richHost.web = { webURL = $0 }
             store.open(route.conversation)
             store.markRead(route.conversation)
             #if DEBUG
@@ -690,8 +722,9 @@ struct WatchChatView: View {
         VStack(alignment: .leading, spacing: 5) {
             // No author line: the bubble's side and tint say who wrote it; VoiceOver hears the name.
             // Markdown, tables, code and cards as the watch draws them (WatchRichView); what it can't is "Open on iPhone".
-            WatchRichView(message: message, speaker: message.isUser ? "You" : route.title,
-                          chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread))
+            WatchRichView(model: richModels.model(for: message, speaker: message.isUser ? "You" : route.title,
+                                                  chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread)),
+                          host: richHost)
                 .equatable()
             ForEach(message.attachments, id: \.self) { attachment in
                 switch attachment {
