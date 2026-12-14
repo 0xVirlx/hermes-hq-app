@@ -6,6 +6,13 @@ import Foundation
 nonisolated enum WatchInline {
     /// `markdown` without unfinished markers (a reply still arriving), as an attributed string with its links.
     static func attributed(_ markdown: String) -> AttributedString {
+        // Words with no Markdown character in them (most table cells, list items and plain sentences) are the same words
+        // as attributed text: no `AttributedString(markdown:)`, which is the costly part. A bare address still becomes a link.
+        if !markdown.contains(where: { Self.marks.contains($0) }) {
+            var text = AttributedString(markdown)
+            linkify(&text)
+            return text
+        }
         WatchPerf.count(.inline)
         let shown = WatchMessageFormatter.displayMarkdown(markdown)
         var text = (try? AttributedString(markdown: shown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
@@ -15,6 +22,9 @@ nonisolated enum WatchInline {
         linkify(&text)
         return text
     }
+
+    /// Characters that can start Markdown inside a line (emphasis, code, links, images, HTML, entities, escapes).
+    private static let marks: Set<Character> = ["\\", "*", "_", "~", "`", "[", "]", "<", ">", "&", "!", "^"]
 
     private static let bareAddress = TRx(#"https?://[^\s<>"`]+"#)
 

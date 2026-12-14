@@ -288,4 +288,21 @@ nonisolated private final class ThreadLog: @unchecked Sendable {
         store.close("atlas")
         #expect(WatchRichCache.shared.cached(id: id, text: text) != nil)
     }
+
+    @Test func wordsWithoutMarkdownSkipTheMarkdownParserAndComeOutTheSame() {
+        let plain = ["Gate 4", "07:00 – 19:00", "Dogs on lead (free)", "  padded  ", "Two\nlines", "50% off, 3 + 4 = 7", "tag #12",
+                     "Read https://example.com/a. Then stop."]
+        let before = WatchPerf.value(.inline)
+        for text in plain {
+            let fast = WatchInline.attributed(text)
+            var slow = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+            WatchInline.linkify(&slow)
+            #expect(fast == slow)
+        }
+        #expect(WatchPerf.value(.inline) == before)
+        // Anything that can be Markdown still goes through the parser.
+        _ = WatchInline.attributed("A **bold** word")
+        _ = WatchInline.attributed("snake_case and a [link](https://example.com)")
+        #expect(WatchPerf.value(.inline) == before + 2)
+    }
 }
