@@ -5,8 +5,8 @@ nonisolated enum WatchBuildInfo {
     /// `short` is `CFBundleShortVersionString`, `build` is `CFBundleVersion`; blank or missing parts are left out.
     /// Nil (no line) when the bundle names neither.
     static func line(short: String?, build: String?) -> String? {
-        let short = short?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let build = build?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let short = nonBlank(short)
+        let build = nonBlank(build)
         switch (short, build) {
         case let (short?, build?): return "Version \(short) (\(build))"
         case let (short?, nil): return "Version \(short)"
@@ -20,8 +20,11 @@ nonisolated enum WatchBuildInfo {
         line(short: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
              build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
     }
-}
 
-private extension String {
-    nonisolated var nilIfEmpty: String? { isEmpty ? nil : self }
+    /// The text without surrounding blanks, or nil when nothing is left. (Not a `String` extension: HermesKit is also
+    /// built into the iPhone app, which already has a `nilIfEmpty`.)
+    private static func nonBlank(_ text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
 }
