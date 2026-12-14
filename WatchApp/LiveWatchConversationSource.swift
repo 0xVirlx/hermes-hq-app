@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WatchKit
 
 /// The watch's own reads of the gateway the iPhone is using (`WatchHandoff.active`), over HTTP only (WatchLiveWire.swift
@@ -7,6 +8,8 @@ import WatchKit
 @MainActor final class LiveWatchConversationSource: WatchConversationSource {
     /// One request: the body and the HTTP status. Tests put a stub here.
     typealias Fetch = @Sendable (URLRequest) async throws -> (Data, Int)
+
+    private nonisolated static let asksLog = Logger(subsystem: "hermeshq.watch", category: "asks")
 
     private(set) var account: WatchAccount
     var environmentName: String { account.label }
@@ -700,6 +703,10 @@ import WatchKit
         let listing: WatchAsksWire.Listing
         if let answer = try? await fetch(request) {
             listing = WatchAsksWire.listing(status: answer.1, body: answer.0)
+            // A failing read shows no cards and no error on the wrist: leave a trace (a plugin 500 hid cards before).
+            if !(200..<300).contains(answer.1) {
+                Self.asksLog.error("watch/asks answered \(answer.1, privacy: .public)")
+            }
         } else {
             listing = .unavailable
         }
