@@ -48,6 +48,11 @@ Rules:
 A page's line names what the page shows: "All Gateways" only on a sections page showing sections. Sessions said "All
 Gateways" while it listed one gateway; until it takes sections (phase 2) it is a one-gateway page and names that gateway.
 
+Where the line goes: under the page's large or inline title (the Bots list, Sessions); under a centred title on an
+iPhone page whose title is never large (Files, Changes: `subtitleView`); on the Mac, a place's first page leads its bar
+with its title or its own items (Tasks' view picker, Files' name and bot pop-up) and draws no large subtitle, so the
+line is a bar item after them (`MacPlaceTitle.setSelector`), put back at once when the page sets its items again.
+
 The page menus hold only these choices. Add Gateway…, Hermes Cloud…, Manage Agent and Manage Gateways… stay in the
 foot's menu and in Settings. On the iPhone and iPad (no sidebar foot) the app's mode is changed in Settings › Gateways.
 

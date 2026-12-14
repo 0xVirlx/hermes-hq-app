@@ -93,6 +93,9 @@ import UIKit
                 item.attributedSubtitle = nil
                 item.subtitle = nil
             }
+            #if targetEnvironment(macCatalyst)
+            if let host { MacPlaceTitle.setSelector(nil, for: host) }
+            #endif
             subtitleButtons = []
             onDeactivate?()
         }
@@ -215,9 +218,28 @@ import UIKit
         } else if let switching {
             announcedSwitch = switching
         }
-        if item.largeSubtitleView !== subtitleButtons[0] { item.largeSubtitleView = subtitleButtons[0] }
+        // [all-gateways] A page whose title is never large (Files, Changes, a workspace page on the iPhone) draws no
+        // large subtitle: its line goes under the centred title instead, or its selector (D3/D6) would not show. Still
+        // no `titleMenuProvider`, so the button's chevron is the only one. The Mac's bar draws the large subtitle under
+        // an inline title; a place's first page there leads with its title or its own items instead (`MacPlaceTitle`).
+        #if targetEnvironment(macCatalyst)
+        let onMacPlace = host.map { MacPlaceTitle.isMarked($0) } ?? false
+        #else
+        let onMacPlace = false
+        #endif
+        if onMacPlace {
+            #if targetEnvironment(macCatalyst)
+            item.subtitleView = nil
+            if let host { MacPlaceTitle.setSelector(subtitleButtons[0], for: host) }
+            #endif
+        } else if !DeviceWord.isMac && item.largeTitleDisplayMode == .never {
+            item.largeSubtitleView = nil
+            if item.subtitleView !== subtitleButtons[0] { item.subtitleView = subtitleButtons[0] }
+        } else {
+            if item.largeSubtitleView !== subtitleButtons[0] { item.largeSubtitleView = subtitleButtons[0] }
+            item.subtitleView = nil
+        }
         item.titleMenuProvider = nil
-        item.subtitleView = nil
         host?.navigationController?.navigationBar.setNeedsLayout()
         // What the menu shows per row (news, signed out, name, all-gateways mode): an open menu follows changes.
         let shown = ["all:\(AllGatewaysMode.isOn)", "filter:\(pageFilter.stored)", "shown:\(shownAccountId() ?? "")",
@@ -522,6 +544,8 @@ final class TallTouchButton: UIButton {
 final class TallTouchNavigationBar: UINavigationBar {
     #if targetEnvironment(macCatalyst)
     override func layoutSubviews() {
+        // [all-gateways] A place's page set its leading items again: its gateway selector goes back after them.
+        if let topItem { MacPlaceTitle.placeSelector(in: topItem) }
         super.layoutSubviews()
         // [mac-glass] Align list-pane inline titles onto `MacCanvas.leading` (16 pt, matching `ListGutter.side`)
         // across macOS versions so titles and rows share one crisp vertical rail while keeping trailing bar items anchored.

@@ -10,6 +10,59 @@ import UIKit
 @MainActor
 @Suite(.serialized)
 struct AllGatewaysSidebarTests {
+    // MARK: A place's gateway selector (phase 1c on the Mac)
+
+    @Test func aPlacesSelectorStandsAfterThePagesOwnLeadingItems() {
+        let page = UIViewController()
+        MacPlaceTitle.mark(page)
+        let own = UIBarButtonItem(title: "View", style: .plain, target: nil, action: nil)
+        page.navigationItem.leftBarButtonItems = [own]
+        let line = UIButton()
+        MacPlaceTitle.setSelector(line, for: page)
+        #expect(page.navigationItem.leftBarButtonItems?.count == 2)
+        #expect(page.navigationItem.leftBarButtonItems?.last?.customView === line)
+        // The page sets its items again (Tasks does as its view changes, also to none): the selector is back at once.
+        page.navigationItem.leftBarButtonItems = [own]
+        #expect(page.navigationItem.leftBarButtonItems?.count == 2)
+        #expect(page.navigationItem.leftBarButtonItems?.last?.customView === line)
+        page.navigationItem.leftBarButtonItems = nil
+        #expect(page.navigationItem.leftBarButtonItems?.count == 1)
+        #expect(page.navigationItem.leftBarButtonItems?.last?.customView === line)
+        page.navigationItem.leftBarButtonItem = own
+        #expect(page.navigationItem.leftBarButtonItems?.last?.customView === line)
+        // The bar's check as it lays out finds it standing: once.
+        MacPlaceTitle.placeSelector(in: page.navigationItem)
+        #expect(page.navigationItem.leftBarButtonItems?.count == 2)
+        // One gateway mode: gone.
+        MacPlaceTitle.setSelector(nil, for: page)
+        #expect(page.navigationItem.leftBarButtonItems?.count == 1)
+        #expect(MacPlaceTitle.selector(for: page) == nil)
+    }
+
+    @Test func aPlacesTitleLeadsBeforeItsSelector() {
+        let page = UIViewController()
+        page.title = "Tasks"
+        MacPlaceTitle.mark(page)
+        MacPlaceTitle.setSelector(UIButton(), for: page)
+        MacPlaceTitle.leadIfMarked(page)
+        let items = page.navigationItem.leftBarButtonItems ?? []
+        #expect(items.count == 2, "the title, then the selector")
+        #expect(!(items.first is MacPlaceTitle.SelectorItem))
+        #expect(items.last is MacPlaceTitle.SelectorItem)
+    }
+
+    @Test func anInlineTitleDrawsTheSelectorUnderItself() {
+        let page = UIViewController()
+        page.navigationItem.largeTitleDisplayMode = .inline
+        MacPlaceTitle.mark(page)
+        let line = UIButton()
+        MacPlaceTitle.setSelector(line, for: page)
+        #expect(page.navigationItem.largeSubtitleView === line)
+        #expect(page.navigationItem.leftBarButtonItems?.isEmpty ?? true)
+        MacPlaceTitle.setSelector(nil, for: page)
+        #expect(page.navigationItem.largeSubtitleView == nil)
+    }
+
     @Test func aGatewayFocusSetsThePlacesAgainWithoutRebuildingTheSidebar() {
         let tabs = MainTabController(services: FakeAppServices()) { _ in UIViewController() }
         let sidebar = MacSidebar(tabs: tabs)
