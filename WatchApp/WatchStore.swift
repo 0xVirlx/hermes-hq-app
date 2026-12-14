@@ -467,8 +467,7 @@ import WatchKit
             localPreview[previewKey(conversation)] = (line, now().timeIntervalSince1970.rounded(.up))
         }
         source.close(conversation); openChats.remove(conversation); revision += 1
-        // The parsed messages go with the chat's messages (only the chat on screen is kept).
-        WatchRichCache.shared.removeAll()
+        // The parsed messages stay: `WatchRichCache` has its own limits, and opening the chat again parses nothing.
     }
     func loadOlder(in conversation: String) {
         #if DEBUG
