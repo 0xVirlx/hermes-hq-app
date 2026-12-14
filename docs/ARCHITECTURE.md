@@ -468,6 +468,14 @@ merged here; their reports and the merge log are in `docs/m2-stream-reports.md`.
   transcribing/cancelled/sent states behind `WatchDictationEngine`: the demo simulates audio and transcription; with a
   gateway `RecordingWatchDictationEngine` records (AVAudioRecorder) and `WatchSpeechWire` posts the take to
   `POST /api/audio/transcribe`. Dictation set to Apple Watch uses the system's text input instead.
+- The watch chat's cost is in SwiftUI, not in our code, so it is kept small by structure (#1149 perf C): the chat
+  owns the sheets, Handoff activities and link action once for all messages (`WatchRichHost`; a bubble only reports
+  a tap), a bubble (`WatchRichView`) has no state or environment of its own, which is what lets `.equatable()` hold
+  (a `@State` in an equatable view made SwiftUI run its body on most passes of the chat; only the placeholder of a
+  long message, `WatchRichPending`, keeps one), the microphone's levels and the countdown are read in their own views
+  (`WatchDictationBubble`, `WatchSilenceRing`), and an older page is asked for once per reach of the top
+  (`WatchOlderPaging`). The recording starts before the gateway's Speech to Text setting is known
+  (`WatchDictationEngine.verify()` runs alongside and stops the take if it is off).
 - `WatchTests/` runs logic and formatting tests on a watch simulator. Full scope and phase-two boundaries:
   [watch-demo.md](watch-demo.md). Complete states, transitions, code symbols and screenshot inventory:
   [watch-statechart.md](watch-statechart.md).

@@ -314,11 +314,17 @@ nonisolated private final class StubGateway: @unchecked Sendable {
     @Test func hermesRefusingTheSessionAsksForTheIPhone() async {
         let gateway = StubGateway()
         gateway.set("/api/auth/me", Data(#"{"detail":"Not authenticated"}"#.utf8), 401)
+        gateway.set(messagesPath, Data(#"{"detail":"Not authenticated"}"#.utf8), 401)
         let source = LiveWatchConversationSource(account: account(), relay: StubRelay(), fetch: gateway.fetch)
         var failures: [WatchFailure] = []
+        // Starting asks nothing; the first chat read (or Try Again) finds the refusal.
         source.start(changed: {}, failed: { failures.append($0) })
+        #expect(gateway.paths.isEmpty)
+        source.open("otto")
         await eventually { !failures.isEmpty }
         #expect(failures == [.signInExpired])
+        #expect(await source.reconnect() == false)
+        #expect(failures == [.signInExpired, .signInExpired])
         let expired = LiveWatchConversationSource(account: account(bearer: "token-1", expires: 1), relay: StubRelay(), fetch: gateway.fetch)
         var early: [WatchFailure] = []
         expired.start(changed: {}, failed: { early.append($0) })
@@ -330,6 +336,7 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         #expect(await source.reconnect() == false)
         var failures: [WatchFailure] = []
         source.start(changed: {}, failed: { failures.append($0) })
+        source.open("otto")
         await eventually { !failures.isEmpty }
         #expect(failures.first == .unreachable)
     }
@@ -342,6 +349,7 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         let relay = StubRelay()
         let source = LiveWatchConversationSource(account: account(), relay: relay, fetch: gateway.fetch)
         source.pollInterval = .milliseconds(20)
+        source.isActive = { true }
         source.open("otto")
         await eventually { source.history(in: "otto") != .loading }
         source.send("What's next?", in: "otto")
@@ -430,7 +438,9 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         gateway.set(messagesPath, pageData([row(1, "assistant", "From Otto."), row(3, "assistant", "Newer.")]))
         source.close("ivy")
         source.open("otto")
-        await eventually { source.history(in: "otto") != .loading }
+        // Seen a moment ago: on screen at once from memory; the newest page is merged in when the gateway answers.
+        #expect(source.messages(in: "otto").map(\.text) == ["From Otto."])
+        await eventually { source.messages(in: "otto").count == 2 }
         #expect(source.messages(in: "otto").map(\.text) == ["From Otto.", "Newer."])
         #expect(gateway.paths.filter { $0.hasPrefix(messagesPath) }.count == reads + 1)
         // The chat's last page read is its newest (the questions-and-approvals read may come after it).

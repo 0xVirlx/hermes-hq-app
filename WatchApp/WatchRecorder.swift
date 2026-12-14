@@ -10,7 +10,7 @@ import Foundation
     /// The longest take; then the words are sent as if the person had stopped.
     static let longest: TimeInterval = 60
     static let tick: TimeInterval = 0.1
-    /// The gateway's setting is asked before recording, but a slow answer doesn't hold the microphone back.
+    /// The gateway's setting is asked while recording; a slow answer is taken as "on" after this long.
     static let checkLimit: Duration = .seconds(2)
 
     private let transcribeAudio: Transcribe
@@ -29,8 +29,7 @@ import Foundation
 
     func prepare() async throws {
         guard await AVAudioApplication.requestRecordPermission() else { throw WatchDictationFailure.microphoneOff }
-        // As the iPhone does before it records: no recording when Speech to Text is off (unknown counts as on).
-        if await enabledWithinLimit() == false { throw WatchDictationFailure.speechToTextOff }
+        // The recording starts at once: the gateway's Speech to Text setting is asked alongside (`verify`), not before.
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .default)
@@ -48,6 +47,15 @@ import Foundation
         } catch {
             stop()
             throw WatchDictationFailure.recordingFailed("didn’t start.")
+        }
+    }
+
+    /// As the iPhone does before it records: no recording when Speech to Text is off (unknown counts as on). Asked
+    /// while the microphone already records; when the answer is no, the take ends and is deleted.
+    func verify() async throws {
+        if await enabledWithinLimit() == false {
+            stop()
+            throw WatchDictationFailure.speechToTextOff
         }
     }
 

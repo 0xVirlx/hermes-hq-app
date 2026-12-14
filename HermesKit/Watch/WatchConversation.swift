@@ -36,7 +36,7 @@ nonisolated enum WatchAvatar: Hashable, Sendable {
     case remote(URL)
 }
 
-nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
+nonisolated struct WatchMessage: Identifiable, Hashable, Sendable, Codable {
     let id: String
     let isUser: Bool
     var text: String
@@ -56,6 +56,15 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var askID: String? = nil
     /// The decisions a live approval takes (`WatchAsk`), in the iPhone's order; nil: all of them (the demo).
     var approvalChoices: [WatchApprovalChoice]? = nil
+    /// A bot's answer that is still arriving (`WatchEventsWire`): `text` is its Markdown so far, this the words after it,
+    /// drawn as plain text until the next paragraph is whole (no Markdown parse per word). nil: the message is as it is.
+    var liveTail: String? = nil
+
+    /// `liveTail` is a moment of a streamed reply and never leaves memory: the kept chats (`WatchChatCache`) write and read
+    /// the rest (a message that was still arriving is kept, if at all, as its settled text).
+    private enum CodingKeys: String, CodingKey {
+        case id, isUser, text, attachments, threadID, replies, approval, command, note, cards, question, askID, approvalChoices
+    }
 
     /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
     var commandSummary: String {
@@ -64,7 +73,7 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     }
 }
 
-nonisolated enum WatchAttachment: Hashable, Sendable {
+nonisolated enum WatchAttachment: Hashable, Sendable, Codable {
     case image(String)
     case file(String)
 }
@@ -222,6 +231,8 @@ nonisolated enum WatchMessageFormatter {
     /// The app came back on screen: read again what may have changed while it was away (a live source's questions
     /// and approvals).
     func resumed()
+    /// The chat is likely to open next (the carousel rests on its bot): a live source reads its newest page ahead.
+    func prefetch(_ conversation: String)
 }
 
 extension WatchConversationSource {
@@ -241,6 +252,7 @@ extension WatchConversationSource {
         throw WatchSettingsFailure.phoneAway
     }
     func resumed() {}
+    func prefetch(_ conversation: String) {}
 }
 
 /// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.
@@ -371,6 +383,29 @@ extension WatchConversationSource {
     init(heavy: Bool) {
         if heavy { conversations["atlas"] = WatchDemoHeavy.chat() }
     }
+
+    #if DEBUG
+    /// DEBUG `-WatchDemoPaged N` with `-WatchDemoScreen heavy` (baseline measurements): Atlas's chat holds `count` very long
+    /// answers and is read a page at a time, like a gateway's (30 when it opens, 30 older per scroll to the top, 200 at most).
+    init(heavyPaged count: Int) {
+        conversations["atlas"] = WatchDemoHeavy.chat(count: count)
+        paged = ["atlas"]
+    }
+
+    /// DEBUG `-WatchDemoBots N` (baseline measurements): the roster grows to `count` bots; the made-up ones borrow the three
+    /// bundled portraits in turn (so every row decodes an image) and have a one-line chat each.
+    func fillRoster(_ count: Int) {
+        let faces = ["AvatarAtlas", "AvatarNova", "AvatarScout"]
+        while bots.count < count {
+            let n = bots.count + 1
+            let id = String(format: "demo-bot-%02d", n)
+            bots.append(WatchBot(id: id, name: String(format: "Demo %02d", n), avatar: .asset(faces[n % faces.count]),
+                                 unread: n % 5 == 0 ? 1 : 0, activity: 0,
+                                 preview: "Short note \(n): nothing needs your attention."))
+            conversations[id] = [WatchMessage(id: "hello-\(id)", isUser: false, text: "Hello from Demo \(n).")]
+        }
+    }
+    #endif
 
     static func longChat(_ count: Int) -> [WatchMessage] {
         (1...max(count, 1)).map { n in

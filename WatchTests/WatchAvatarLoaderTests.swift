@@ -106,6 +106,38 @@ private actor FakeDisk {
         for _ in 0..<400 where await disk.count(url) < 2 { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(await disk.count(url) == 2)
     }
+
+    @Test func oneFaceArrivingReadsOnlyThatFaceAgain() async {
+        let disk = FakeDisk()
+        let urls = (0..<6).map { face("bot\($0)") }
+        for url in urls { await disk.add(url) }
+        let loader = loader(disk)
+        for url in urls { loader.request(url) }
+        await settle { loader.images.count == 6 }
+        let before = urls.map { loader.version(for: $0) }
+        loader.invalidate(urls[2])                                  // WatchLink.onFace(url)
+        #expect(urls.map { loader.version(for: $0) } == before.enumerated().map { $0 == 2 ? $1 + 1 : $1 })
+        for url in urls { loader.request(url) }                     // every view's task runs; only the stale face is read
+        for _ in 0..<400 where await disk.count(urls[2]) < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(await disk.count(urls[2]) == 2)
+        for (index, url) in urls.enumerated() where index != 2 { #expect(await disk.count(url) == 1) }
+        #expect(loader.image(for: urls[2]) != nil)                  // the old picture stayed up meanwhile
+    }
+
+    @Test func aFaceThatArrivesLateIsPickedUpByInvalidatingJustIt() async {
+        let disk = FakeDisk()
+        let late = face("wren"), other = face("juno")
+        let loader = loader(disk)
+        loader.request(late); loader.request(other)
+        await settle { loader.gaveUp.count == 2 }
+        await disk.add(late)
+        loader.invalidate(late)
+        loader.request(late); loader.request(other)                 // `other` is still given up on
+        await settle { loader.image(for: late) != nil }
+        #expect(loader.image(for: late) == "wren.png")
+        #expect(loader.gaveUp.contains(other))
+    }
 }
 
 @Suite("Watch bots always have a portrait address") @MainActor struct WatchBotFaceAddressTests {

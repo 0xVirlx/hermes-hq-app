@@ -2,7 +2,7 @@ import Foundation
 
 /// A question the bot asks with a few answers to pick from (Hermes `clarify`). The question's words are the message's
 /// text; this holds the answers and, once one is picked, that one.
-nonisolated struct WatchQuestion: Hashable, Sendable {
+nonisolated struct WatchQuestion: Hashable, Sendable, Codable {
     var options: [String]
     /// The person may also answer in their own words (typed or dictated); Hermes `clarify` allows it unless it is
     /// told otherwise.

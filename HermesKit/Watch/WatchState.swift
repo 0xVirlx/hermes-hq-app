@@ -249,7 +249,7 @@ nonisolated enum WatchChatPresentation: String, Sendable {
 }
 
 /// A decision on a command approval. Titles match the iPhone's approval card.
-nonisolated enum WatchApprovalChoice: String, CaseIterable, Sendable {
+nonisolated enum WatchApprovalChoice: String, CaseIterable, Sendable, Codable {
     case runOnce, allowForChat, alwaysAllow, reject
 
     /// The wording on the iPhone (`PromptLayout` / `ApprovalDockCard`) for the button that picks this choice.

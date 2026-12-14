@@ -9,8 +9,8 @@ import WatchKit
 
     /// A handoff arrived (already in the Keychain).
     var onHandoff: ((WatchHandoff) -> Void)?
-    /// A bot's face arrived.
-    var onFace: (() -> Void)?
+    /// A bot's face arrived: the file it was stored in.
+    var onFace: ((URL) -> Void)?
     let vault = WatchVault()
     private var started = false
 
@@ -43,6 +43,9 @@ import WatchKit
         guard handoff != vault.load() else { return }
         vault.save(handoff)
         if handoff.accounts.isEmpty { WatchFaces.removeAll() } else { WatchFaces.prune(keeping: Set(handoff.accounts.map(\.id))) }
+        // The chats kept for reading go with their gateway, and with its session.
+        let signedIn = Set(handoff.accounts.filter(\.hasSession).map(\.id))
+        Task { if signedIn.isEmpty { await WatchChatCache.shared.removeAll() } else { await WatchChatCache.shared.prune(keeping: signedIn) } }
         onHandoff?(handoff)
         askForMissingFaces(handoff)
     }
@@ -96,8 +99,10 @@ extension WatchLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
         // `face` for the iPhone's current gateway (as before), `gatewayFace` for the others', `gateway` says whose.
         guard let profile = (file.metadata?["face"] ?? file.metadata?["gatewayFace"]) as? String, !profile.isEmpty else { return }
-        WatchFaces.store(file.fileURL, profile: profile, gateway: file.metadata?["gateway"] as? String)
-        Task { @MainActor in WatchLink.shared.onFace?() }
+        let gateway = file.metadata?["gateway"] as? String
+        WatchFaces.store(file.fileURL, profile: profile, gateway: gateway)
+        let stored = WatchFaces.url(profile: profile, gateway: gateway)
+        Task { @MainActor in WatchLink.shared.onFace?(stored) }
     }
 }
 

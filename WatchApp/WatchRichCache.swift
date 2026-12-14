@@ -3,10 +3,14 @@ import SwiftUI
 // A message's Markdown, parsed once (#1149 v5). Splitting a long answer into blocks and running each block's words
 // through `AttributedString(markdown:)` used to happen in the bubble's body, again on every redraw of the chat: a
 // chat of a few very long answers stalled the watch when it opened and while it scrolled. Now a message is parsed
-// once per text, off the main thread when it is long, and kept in a small cache that the chat empties when it closes.
+// once per text, off the main thread when it is long, and kept in a small cache with its own limits (the chat does
+// not empty it when it closes: opening the same chat again parses nothing).
 
-/// A message's blocks with their words already styled, and how many of them its bubble shows.
-nonisolated struct WatchRichDocument: Sendable {
+/// A message's blocks, and how many of them its bubble shows. Only those get their words styled
+/// (`AttributedString(markdown:)`) when the message is parsed; the rest stay as split Markdown and are styled the first
+/// time something reads them (the "Show more" sheet, which lists them lazily). A long answer in a chat costs one styled
+/// bubble, not the whole answer.
+nonisolated final class WatchRichDocument: @unchecked Sendable {
     struct Item: Sendable {
         var depth: Int
         var marker: String
@@ -28,15 +32,37 @@ nonisolated struct WatchRichDocument: Sendable {
         case unsupported(kind: String, detail: String)
     }
 
-    let blocks: [Block]
+    /// All the blocks by index; one not styled yet is styled on its first read and kept.
+    struct Blocks: RandomAccessCollection {
+        fileprivate let owner: WatchRichDocument
+        var startIndex: Int { 0 }
+        var endIndex: Int { owner.raw.count }
+        subscript(index: Int) -> Block { owner.block(at: index) }
+    }
+
+    private let raw: [WatchRichBlock]
+    private let lock = NSLock()
+    private var styled: [Block?]
+    var blocks: Blocks { Blocks(owner: self) }
     /// The first `shown` blocks are the bubble's; the rest are behind "Show more".
     let shown: Int
-    var hasMore: Bool { shown < blocks.count }
+    var hasMore: Bool { shown < raw.count }
+    /// Blocks styled so far (the bubble's, and any the sheet has read).
+    var styledCount: Int { lock.withLock { styled.reduce(0) { $0 + ($1 == nil ? 0 : 1) } } }
 
     init(markdown: String) {
         let parsed = Array(WatchRichText.blocks(markdown).prefix(WatchRichText.maxSheetBlocks))
-        shown = WatchRichPreview.shownCount(parsed)
-        blocks = parsed.map(Self.block)
+        let count = WatchRichPreview.shownCount(parsed)
+        raw = parsed
+        shown = count
+        styled = parsed.enumerated().map { index, block in index < count ? Self.block(block) : nil }
+    }
+
+    private func block(at index: Int) -> Block {
+        if let found = lock.withLock({ styled[index] }) { return found }
+        let made = Self.block(raw[index])
+        lock.withLock { styled[index] = made }
+        return made
     }
 
     private static func block(_ block: WatchRichBlock) -> Block {
@@ -62,7 +88,7 @@ nonisolated struct WatchRichDocument: Sendable {
 }
 
 /// Parsed messages by id and text: the same message is parsed once, an edited or growing one again. Bounded by count
-/// and by characters; the chat empties it when it closes (only the chat on screen keeps its messages).
+/// and by characters; it keeps messages after their chat closes, so opening it again parses nothing.
 @MainActor final class WatchRichCache {
     static let shared = WatchRichCache()
 

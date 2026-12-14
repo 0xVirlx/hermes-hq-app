@@ -7,17 +7,24 @@ import Observation
 // while loading, file still being copied) was never asked for again. Here a view asks for its portrait when it
 // appears, every view shares the one decoded image per address, a failed read is retried with a growing pause, and a
 // face that arrives (or changes) later starts the ask again.
+// [watch] #1149 perf: each face has its own observable slot, so a face that arrives wakes only the views that show it
+// (one read per face, not every face again for every arrival), and the image is decoded off the main thread.
 
-@MainActor @Observable final class WatchAvatarLoader<Value> {
+/// One face: its picture and a counter that moves when the file changed on disk (the views' `.task(id:)`).
+@MainActor @Observable final class WatchAvatarSlot<Value> {
+    fileprivate(set) var value: Value?
+    fileprivate(set) var version = 0
+}
+
+@MainActor @Observable final class WatchAvatarLoader<Value: Sendable> {
     typealias Read = @Sendable (URL) async throws -> Data
 
-    /// The loaded images by address (one per face, whatever size a view draws it at).
-    private(set) var images: [URL: Value] = [:]
-    /// Bumped when faces change on disk: views ask again (`.task(id:)`).
-    private(set) var generation = 0
+    /// Bumped by `invalidate()` (all faces); a single face's change is in its slot's `version`.
+    @ObservationIgnored private(set) var generation = 0
 
+    @ObservationIgnored private var slots: [URL: WatchAvatarSlot<Value>] = [:]
     @ObservationIgnored private let read: Read
-    @ObservationIgnored private let decode: (Data) -> Value?
+    @ObservationIgnored private let decode: @Sendable (Data) -> Value?
     @ObservationIgnored private let pause: @Sendable (Duration) async -> Void
     @ObservationIgnored private let backoff: [Duration]
     @ObservationIgnored private let limit: Int
@@ -35,7 +42,7 @@ import Observation
          backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)],
          pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
          read: @escaping Read = WatchAvatarLoader.readData,
-         decode: @escaping (Data) -> Value?) {
+         decode: @escaping @Sendable (Data) -> Value?) {
         self.limit = max(1, limit)
         self.backoff = backoff
         self.pause = pause
@@ -50,22 +57,47 @@ import Observation
         return data
     }
 
-    func image(for url: URL) -> Value? { images[url] }
+    private func slot(_ url: URL) -> WatchAvatarSlot<Value> {
+        if let slot = slots[url] { return slot }
+        let slot = WatchAvatarSlot<Value>()
+        slots[url] = slot
+        return slot
+    }
+
+    /// The loaded images by address (one per face, whatever size a view draws it at).
+    var images: [URL: Value] { slots.compactMapValues(\.value) }
+
+    /// A view reads only its own face's slot: another face arriving does not redraw it.
+    func image(for url: URL) -> Value? { slot(url).value }
+
+    /// Moves when this face's file changed (`invalidate(_:)`): a view's `.task(id:)` asks again then.
+    func version(for url: URL) -> Int { slot(url).version }
 
     /// A view that shows this portrait appeared: load it unless it is loaded, loading or given up on.
     func request(_ url: URL) {
-        guard images[url] == nil || stale.contains(url), active[url] == nil, !waiting.contains(url), !gaveUp.contains(url) else { return }
+        guard slot(url).value == nil || stale.contains(url), active[url] == nil, !waiting.contains(url), !gaveUp.contains(url) else { return }
         waiting.append(url)
         startWaiting()
     }
 
-    /// Faces changed on disk (one arrived): forget what failed, read every shown image again (the old one stays up until
-    /// the new one is there, no flicker to the initial); views ask again.
+    /// One face's file arrived or changed on disk: forget what failed for it, read it again (the old picture stays up
+    /// until the new one is there, no flicker to the initial); the views that show it ask again.
+    func invalidate(_ url: URL) {
+        let slot = slot(url)
+        if slot.value != nil { stale.insert(url) }
+        gaveUp.remove(url)
+        failures[url] = nil
+        generation += 1
+        slot.version += 1
+    }
+
+    /// Faces changed on disk, which ones unknown: every shown image is read again; views ask again.
     func invalidate() {
-        stale = Set(images.keys)
+        stale = Set(slots.compactMap { $0.value.value == nil ? nil : $0.key })
         gaveUp = []
         failures = [:]
         generation += 1
+        for slot in slots.values { slot.version += 1 }
     }
 
     /// Cancels loads in flight (the watch app going away, tests).
@@ -86,8 +118,8 @@ import Observation
 
     /// One try. A failed one frees its place at once; the retry waits its pause on the side, then queues again.
     private func load(_ url: URL) async {
-        if let data = try? await read(url), let value = decode(data) {
-            images[url] = value
+        if let data = try? await read(url), let value = await decodedOffMain(data) {
+            slot(url).value = value
             stale.remove(url)
             failures[url] = nil
             active[url] = nil
@@ -112,5 +144,10 @@ import Observation
             self.startWaiting()
         }
         startWaiting()
+    }
+
+    private func decodedOffMain(_ data: Data) async -> Value? {
+        let decode = decode
+        return await Task.detached(priority: .utility) { decode(data) }.value
     }
 }

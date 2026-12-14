@@ -8,17 +8,24 @@ import WatchKit
     /// One request: the body and the HTTP status. Tests put a stub here.
     typealias Fetch = @Sendable (URLRequest) async throws -> (Data, Int)
 
-    let account: WatchAccount
+    private(set) var account: WatchAccount
     var environmentName: String { account.label }
     private(set) var bots: [WatchBot] = []
 
-    private let fetch: Fetch
+    let fetch: Fetch   // internal: also used by WatchLiveEvents.swift
     private let relay: any WatchRelay
-    private var changed: @MainActor () -> Void = {}
+    var changed: @MainActor () -> Void = {}   // internal: WatchLiveEvents.swift
     private var failed: @MainActor (WatchFailure) -> Void = { _ in }
 
-    private var openConversation: String?
-    private var history = WatchHistory()
+    private(set) var openConversation: String?   // internal reads: WatchLiveEvents.swift
+    private(set) var history = WatchHistory()
+    /// The Watch API v1 (`WatchLiveEvents.swift`): a streamed reply's bubbles, the gateway's capabilities, the switches.
+    let stream = WatchLiveStreamState()
+    /// Where chats are kept between visits (disk), and the last few of them in memory (`remembered`, newest last): a chat
+    /// that was open before comes back at once, and the gateway's newest page is merged in quietly.
+    private let cache: WatchChatCache?
+    private var remembered: [(profile: String, snapshot: WatchChatSnapshot)] = []
+    static let rememberedChats = 4
     /// Sent from the watch and not read back yet, and the watch's own notes ("Not sent…"); dropped with the chat.
     private var echoes: [WatchMessage] = []
     private var loadingOlder = false
@@ -42,8 +49,27 @@ import WatchKit
     private var asksRead = false
     private var asksPoller: Task<Void, Never>?
 
+    /// The newest row of the open chat as the last quiet read had it, and its fingerprint (`WatchWire.signature`): a read
+    /// that finds the same needs no parse and no redraw.
+    /// The open chat came from what was kept (memory or disk): a failed refresh leaves it on screen.
+    private var restoredFromCache = false
+    var lastProbe: Data?   // internal: WatchLiveEvents.swift
+    var lastSignature: Int?
+    /// Which of the two "working" routes answered (0: `serve/working`, 1: `sessions/working`): the one that has no such
+    /// route is not asked again while the chat stays open.
+    private var workingRoute = 0
+    /// When the open chat's turn state was last read from `/watch/asks` (it carries `working`).
+    private var asksWorkingAt: ContinuousClock.Instant?
+
     var pollInterval: Duration = .milliseconds(1500)
-    var idleRefresh: Duration = .seconds(8)
+    /// How often an open chat with nothing going on is looked at (its newest row only; the whole page when that changed).
+    var idleRefresh: Duration = .seconds(15)
+    /// How often the open chat is asked for questions and approvals while no turn runs in it.
+    var asksIdle: Duration = .seconds(8)
+    /// Whether the app is on screen. Nothing is asked in the background (no timer-driven read while the wrist is down).
+    var isActive: @MainActor () -> Bool = { WKApplication.shared().applicationState == .active }
+    /// The page's parse (JSON, `VisibleText`, cards), run off the main thread. Tests put a recorder here.
+    var parsePage: @Sendable (Data) throws -> (page: WatchHistoryPage, signature: Int?) = { try WatchWire.read($0) }
     var replyTimeout: Duration = .seconds(600)
     /// How often a chat with a turn running is asked for its questions and approvals.
     var askInterval: Duration = .seconds(3)
@@ -54,16 +80,48 @@ import WatchKit
     /// The wrist taps for questions and approvals (tests put a recorder here).
     var haptic: @MainActor (WatchAskHaptic) -> Void = { $0.play() }
 
-    init(account: WatchAccount, relay: any WatchRelay, fetch: @escaping Fetch = LiveWatchConversationSource.network) {
+    init(account: WatchAccount, relay: any WatchRelay, fetch: @escaping Fetch = LiveWatchConversationSource.network,
+         cache: WatchChatCache? = nil) {
         self.account = account
         self.relay = relay
         self.fetch = fetch
+        self.cache = cache
         rebuildBots()
     }
 
-    /// No redirect is followed: cookies and tokens never reach another host (ShareSender's rule).
+    /// The iPhone handed over its gateways again and this one is still the same (same id and address): the roster and the
+    /// credentials are replaced where they stand. What is open, what is being answered and the questions read stay.
+    func update(account fresh: WatchAccount) {
+        let before = openConversation.flatMap { roster($0)?.session }
+        account = fresh
+        rebuildBots()
+        if fresh.bearerExpired() { failed(.signInExpired) }
+        // Another Bot Chat behind the open chat (a new chat on the iPhone): what is shown is the old one's.
+        if let open = openConversation, roster(open)?.session != before {
+            close(open, remember: false)
+            self.open(open)
+        }
+        changed()
+    }
+
+    /// The watch's own session: nothing cached or stored (the answers are read once and the credentials are set by hand),
+    /// short timeouts, and a read that starts while the radio wakes waits for the network a few seconds instead of
+    /// failing at once. No redirect is followed: cookies and tokens never reach another host (ShareSender's rule).
+    nonisolated static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 25
+        configuration.waitsForConnectivity = true
+        configuration.httpMaximumConnectionsPerHost = 3
+        return URLSession(configuration: configuration, delegate: NoRedirects.shared, delegateQueue: nil)
+    }()
+
     nonisolated static let network: Fetch = { request in
-        let (data, response) = try await URLSession.shared.data(for: request, delegate: NoRedirects.shared)
+        let (data, response) = try await session.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
@@ -85,8 +143,9 @@ import WatchKit
     func start(changed: @escaping @MainActor () -> Void, failed: @escaping @MainActor (WatchFailure) -> Void) {
         self.changed = changed
         self.failed = failed
-        if account.bearerExpired() { failed(.signInExpired); return }
-        Task { _ = await self.reconnect() }
+        // No request here: a gateway that refuses the saved session or is out of reach says so on the first read of a chat
+        // (and on Try Again), which is a request the watch makes anyway.
+        if account.bearerExpired() { failed(.signInExpired) }
     }
 
     func reconnect() async -> Bool {
@@ -112,7 +171,7 @@ import WatchKit
 
     func messages(in conversation: String) -> [WatchMessage] {
         guard conversation == openConversation else { return [] }
-        return history.messages + echoes + asks.map(\.message)
+        return history.messages + echoes + stream.messages + asks.map(\.message)
     }
 
     func history(in conversation: String) -> WatchHistoryStatus {
@@ -129,25 +188,37 @@ import WatchKit
         openConversation = conversation
         history = WatchHistory()
         echoes = []
+        stream.reset()
+        forgetProbe()
+        workingRoute = 0
         resetAsks()
-        Task { await self.loadLatest(conversation) }
+        // A chat seen lately is on screen at once (memory now, disk a moment later); the gateway's newest page follows
+        // and is merged in without a redraw of what did not change.
+        restoredFromCache = false
+        if let snapshot = rememberedSnapshot(conversation) { history = WatchHistory(restoring: snapshot); restoredFromCache = true }
+        Task { await self.loadLatest(conversation, restoringFromDisk: !history.loaded) }
         refresher = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: self?.idleRefresh ?? .seconds(8))
+                try? await Task.sleep(for: self?.idleRefresh ?? .seconds(15))
                 guard let self, !Task.isCancelled, self.openConversation == conversation else { return }
-                if !self.replying.contains(conversation) { await self.loadLatest(conversation, quiet: true) }
+                if !self.replying.contains(conversation), self.isActive() { await self.loadLatest(conversation, quiet: true) }
             }
         }
         startAsks(conversation)
     }
 
-    func close(_ conversation: String) {
+    func close(_ conversation: String) { close(conversation, remember: true) }
+
+    private func close(_ conversation: String, remember: Bool) {
         guard openConversation == conversation else { return }
+        if remember, let snapshot = snapshot(conversation) { keep(snapshot) }
         openConversation = nil
         history = WatchHistory()
         echoes = []
+        stream.reset()
         loadingOlder = false
         olderFailed = false
+        forgetProbe()
         refresher?.cancel()
         refresher = nil
         resetAsks()
@@ -156,42 +227,179 @@ import WatchKit
     /// Back on screen: the open chat's questions and approvals are read at once (and its newest page).
     func resumed() {
         guard let conversation = openConversation else { return }
+        stream.paused = false   // a streamed reply opens its events again from the cursor
         Task {
             await self.refreshAsks(conversation)
             if !self.replying.contains(conversation) { await self.loadLatest(conversation, quiet: true) }
         }
     }
 
-    private func latestPage(_ conversation: String) async throws -> WatchHistoryPage? {
-        guard let session = roster(conversation)?.session else { return nil }
-        let data = try await get("/api/sessions/\(Self.pathPart(session))/messages",
-                                 query: WatchWire.messagesQuery(profile: conversation, offset: 0))
-        return try WatchWire.page(data)
+    private func forgetProbe() {
+        lastProbe = nil
+        lastSignature = nil
     }
 
-    private func loadLatest(_ conversation: String, quiet: Bool = false) async {
+    private func messagesPath(_ conversation: String) -> String? {
+        roster(conversation)?.session.map { "/api/sessions/\(Self.pathPart($0))/messages" }
+    }
+
+    /// The page's parse, off the main thread (JSON, the chat's text rules, cards).
+    private func parsed(_ data: Data) async throws -> (page: WatchHistoryPage, signature: Int?) {
+        let parse = parsePage
+        return try await Task.detached(priority: .userInitiated) { try parse(data) }.value
+    }
+
+    /// The chat's newest page (30 rows), whole.
+    func fullPage(_ conversation: String) async throws -> (page: WatchHistoryPage, signature: Int?)? {
+        guard let path = messagesPath(conversation) else { return nil }
+        let data = try await get(path, query: WatchWire.messagesQuery(profile: conversation, offset: 0))
+        return try await parsed(data)
+    }
+
+    private func latestPage(_ conversation: String) async throws -> WatchHistoryPage? {
+        try await fullPage(conversation)?.page
+    }
+
+    private func loadLatest(_ conversation: String, quiet: Bool = false, restoringFromDisk: Bool = false) async {
+        if restoringFromDisk { await restoreFromDisk(conversation) }
         do {
-            let page = try await latestPage(conversation)
-            take(page, in: conversation)
+            if quiet, history.loaded {
+                try await refreshQuietly(conversation)
+            } else {
+                let read = try await fullPage(conversation)
+                guard openConversation == conversation else { return }
+                lastProbe = nil
+                lastSignature = read?.signature
+                take(read?.page, in: conversation)
+            }
         } catch {
             guard openConversation == conversation else { return }
             if !history.loaded { history.loaded = true; changed() }
-            if !quiet { failed(WatchWire.failure(error)) }
+            // A chat that is on screen from what was kept stays as it is when the gateway does not answer; only a
+            // refused session is said.
+            let failure = WatchWire.failure(error)
+            if !quiet, !(restoredFromCache && failure != .signInExpired) { failed(failure) }
         }
     }
 
-    private func take(_ page: WatchHistoryPage?, in conversation: String) {
+    /// A look at the open chat that costs one row while nothing changed: the newest row alone is read (`limit=1`); when it
+    /// is the one already known (the same bytes, or the same fingerprint) nothing is parsed and nothing is redrawn, and
+    /// only a different one brings the whole page.
+    private func refreshQuietly(_ conversation: String) async throws {
+        guard let path = messagesPath(conversation) else { return }
+        let probe = try await get(path, query: WatchWire.messagesQuery(profile: conversation, offset: 0, limit: 1))
+        guard openConversation == conversation, probe != lastProbe else { return }
+        let signature = await Task.detached(priority: .userInitiated) { WatchWire.signature(probe) }.value
         guard openConversation == conversation else { return }
+        if let signature, signature == lastSignature { lastProbe = probe; return }
+        guard let read = try await fullPage(conversation), openConversation == conversation else { return }
+        lastProbe = probe
+        lastSignature = read.signature
+        take(read.page, in: conversation)
+    }
+
+    func take(_ page: WatchHistoryPage?, in conversation: String) {
+        guard openConversation == conversation else { return }
+        var didChange: Bool
         if let page {
-            history.takeLatest(page)
+            didChange = history.takeLatest(page)
             let shown = Set(history.messages.suffix(12).filter(\.isUser).map { Self.key($0.text) })
+            let before = echoes.count
             echoes.removeAll { $0.isUser && shown.contains(Self.key($0.text)) }
+            if echoes.count != before { didChange = true }
         } else {
-            history.takeLatest(WatchHistoryPage(messages: [], rows: 0, session: nil))   // no Bot Chat yet: empty
+            didChange = history.takeLatest(WatchHistoryPage(messages: [], rows: 0, session: nil))   // no Bot Chat yet: empty
         }
+        if dropStreamedBubbles(whenStoredIn: history.messages) { didChange = true }
+        guard didChange else { return }
         changed()
+        keepSoon(conversation)
         // A newest page of tool steps and silent runs holds few bubbles: read further back until the screen has some.
         if history.wantsMore { loadOlder(in: conversation) }
+    }
+
+    // MARK: Kept chats (memory and disk)
+
+    /// The chat as it stands, as `WatchChatSnapshot` keeps it (the newest bubbles, nothing live).
+    private func snapshot(_ conversation: String) -> WatchChatSnapshot? {
+        WatchChatSnapshot(history, gateway: account.id, profile: conversation, botSession: roster(conversation)?.session)
+    }
+
+    /// Into memory (the last `rememberedChats`, newest last) and, after a moment, onto the disk.
+    private func keep(_ snapshot: WatchChatSnapshot) {
+        remembered.removeAll { $0.profile == snapshot.profile }
+        remembered.append((snapshot.profile, snapshot))
+        if remembered.count > Self.rememberedChats { remembered.removeFirst(remembered.count - Self.rememberedChats) }
+        if let cache { Task { await cache.save(snapshot) } }
+    }
+
+    /// While the chat is open and changes, what is kept follows (the cache writes at most once a second).
+    private func keepSoon(_ conversation: String) {
+        guard cache != nil, openConversation == conversation, let snapshot = snapshot(conversation) else { return }
+        keep(snapshot)
+    }
+
+    /// The memory's copy of the chat, if it is still the same Bot Chat.
+    private func rememberedSnapshot(_ conversation: String) -> WatchChatSnapshot? {
+        guard let kept = remembered.first(where: { $0.profile == conversation })?.snapshot,
+              kept.botSession == roster(conversation)?.session else { return nil }
+        return kept
+    }
+
+    /// The disk's copy, when the chat is still open and has nothing yet (the gateway may have answered first).
+    private func restoreFromDisk(_ conversation: String) async {
+        guard let cache, let kept = await cache.load(gateway: account.id, profile: conversation),
+              kept.botSession == roster(conversation)?.session, openConversation == conversation, !history.loaded else { return }
+        history = WatchHistory(restoring: kept)
+        restoredFromCache = true
+        changed()
+    }
+
+    // MARK: Prefetch (the carousel rests on a bot, the list shows one with something unread)
+
+    /// At least this long between two prefetches of one bot's chat.
+    var prefetchGap: Duration = .seconds(60)
+    /// Whether this is a good moment to spend the radio on a chat nobody asked for: not on a metered link, not in Low
+    /// Power Mode (`WatchNetworkCost`). Tests put their own here.
+    var allowsPrefetch: @MainActor () -> Bool = { WatchNetworkCost.shared.allowsPrefetch }
+    /// Requests made for prefetching (tests).
+    private(set) var prefetchRequests = 0
+    /// Prefetches that ended, with a page or without (tests).
+    private(set) var prefetchCompleted = 0
+    private var prefetchedAt: [String: ContinuousClock.Instant] = [:]
+    private var prefetchQueue: [String] = []
+    private var prefetcher: Task<Void, Never>?
+    static let prefetchQueueLimit = 3
+
+    /// The bot's newest page is read into the kept chats, so its first open shows messages at once. One read at a time (the
+    /// rest wait, at most three), a bot at most once per `prefetchGap`, only with the app on screen and a link that
+    /// is not metered. The chat that is open is left alone.
+    func prefetch(_ conversation: String) {
+        guard conversation != openConversation, messagesPath(conversation) != nil, isActive(), allowsPrefetch(),
+              !prefetchQueue.contains(conversation), prefetchQueue.count < Self.prefetchQueueLimit else { return }
+        if let at = prefetchedAt[conversation], ContinuousClock.now - at < prefetchGap { return }
+        prefetchQueue.append(conversation)
+        guard prefetcher == nil else { return }
+        prefetcher = Task { [weak self] in
+            while let self, !Task.isCancelled, !self.prefetchQueue.isEmpty {
+                await self.prefetchOne(self.prefetchQueue.removeFirst())
+            }
+            self?.prefetcher = nil
+        }
+    }
+
+    private func prefetchOne(_ conversation: String) async {
+        defer { prefetchCompleted += 1 }
+        guard conversation != openConversation, isActive(), allowsPrefetch() else { return }
+        if let at = prefetchedAt[conversation], ContinuousClock.now - at < prefetchGap { return }
+        prefetchedAt[conversation] = .now
+        prefetchRequests += 1
+        guard let read = try? await fullPage(conversation), conversation != openConversation else { return }
+        var kept = rememberedSnapshot(conversation).map(WatchHistory.init(restoring:)) ?? WatchHistory()
+        kept.takeLatest(read.page)
+        guard let snapshot = WatchChatSnapshot(kept, gateway: account.id, profile: conversation, botSession: roster(conversation)?.session)
+        else { return }
+        keep(snapshot)
     }
 
     func loadOlder(in conversation: String) {
@@ -210,7 +418,7 @@ import WatchKit
                   gained < WatchHistory.minVisible {
                 guard let data = try? await self.get("/api/sessions/\(Self.pathPart(session))/messages",
                                                      query: WatchWire.messagesQuery(profile: conversation, offset: self.history.rowsRead)),
-                      let page = try? WatchWire.page(data) else {
+                      let page = try? await self.parsed(data).page else {
                     // No answer or an unreadable one: say so at the top (Try Again asks once more).
                     if self.openConversation == conversation { self.olderFailed = true }
                     return
@@ -241,8 +449,20 @@ import WatchKit
                 var known = self.history.newestRow
                 if known == nil { known = (try? await self.latestPage(conversation))?.rowIDs.max() }
                 let baseline = known ?? 0
+                guard let session = bot.session else { continuation.finish(); return }
+                // The Watch API v1 (WatchLiveEvents.swift): a send over HTTP when the gateway takes it, and the answer
+                // from its events. Where it can't, `start.sent` is false and everything below is as it always was.
+                let start = await self.startOverWatchAPI(text: text, bot: bot, session: session)
+                if start.failed {
+                    if self.openConversation == conversation {
+                        self.echoes.append(WatchMessage(id: "note-" + UUID().uuidString, isUser: false, text: WatchSendError.words, note: true))
+                        self.changed()
+                    }
+                    continuation.finish(throwing: WatchSendError())
+                    return
+                }
                 do {
-                    try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id))
+                    if !start.sent { try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id)) }
                 } catch {
                     var words = (error as? WatchRelayError)?.message ?? WatchRelayError.phoneAway.message
                     // The iPhone sends only to its own current gateway: say which one to switch to, by its name.
@@ -254,15 +474,29 @@ import WatchKit
                     continuation.finish(throwing: error)
                     return
                 }
+                let sentAt = ContinuousClock.now
                 var watch = WatchReplyWatch(baseline: baseline)
                 let deadline = ContinuousClock.now + self.replyTimeout
+                if start.follows,
+                   await self.followReply(conversation: conversation, bot: bot, start: start, baseline: baseline, deadline: deadline,
+                                          continuation: continuation) == .finished { return }
                 var misses = 0
                 while ContinuousClock.now < deadline {
                     do {
                         try await Task.sleep(for: self.pollInterval)
-                        guard let page = try await self.latestPage(conversation) else { break }
-                        self.take(page, in: conversation)
-                        let working = await self.working(bot)
+                        guard self.isActive() else { continue }
+                        let page: WatchHistoryPage
+                        if self.openConversation == conversation, self.history.loaded {
+                            // The chat is on screen: the cheap look (one row), the whole page only when it changed; the
+                            // watch below reads the bubbles from what the chat holds.
+                            try await self.refreshQuietly(conversation)
+                            page = WatchHistoryPage(messages: self.history.messages, rows: 0, session: nil)
+                        } else {
+                            guard let read = try await self.fullPage(conversation) else { break }
+                            self.take(read.page, in: conversation)
+                            page = read.page
+                        }
+                        let working = await self.working(bot, since: sentAt)
                         misses = 0
                         switch watch.step(page, working: working) {
                         case .waiting: break
@@ -288,16 +522,24 @@ import WatchKit
         }
     }
 
-    /// A turn running in this bot's Bot Chat, from the Hermes HQ plugin's ledgers; nil when neither answers.
-    private func working(_ bot: WatchRosterBot) async -> Bool? {
+    /// A turn running in this bot's Bot Chat, from the Hermes HQ plugin's ledgers; nil when neither answers. The questions
+    /// and approvals read already say it (`working`): when that read is newer than the send and not stale, it is used and
+    /// nothing is asked. Otherwise one request: `serve/working`, and `sessions/working` only where the first has no route.
+    private func working(_ bot: WatchRosterBot, since sent: ContinuousClock.Instant) async -> Bool? {
+        if asksSupported, let at = asksWorkingAt, at >= sent, ContinuousClock.now - at < askInterval * 2 { return asksWorking }
         let ids = Set([bot.session].compactMap { $0 } + [history.session].compactMap { $0 })
-        var answers: [Bool] = []
-        for path in ["/api/plugins/hermes-hq-push/serve/working", "/api/plugins/hermes-hq-push/sessions/working"] {
-            if let data = try? await get(path), let working = WatchWire.working(data, profile: bot.profile, sessions: ids) {
-                answers.append(working)
+        let routes = ["/api/plugins/hermes-hq-push/serve/working", "/api/plugins/hermes-hq-push/sessions/working"]
+        while workingRoute < routes.count {
+            do {
+                let data = try await get(routes[workingRoute])
+                return WatchWire.working(data, profile: bot.profile, sessions: ids)
+            } catch WatchFailure.gateway(404) {
+                workingRoute += 1
+            } catch {
+                return nil
             }
         }
-        return answers.isEmpty ? nil : answers.contains(true)
+        return nil
     }
 
     // MARK: Speech to Text (Hermes dictation)
@@ -404,11 +646,13 @@ import WatchKit
         settledAsks = []
         asksSupported = true
         asksWorking = false
+        asksWorkingAt = nil
         asksRead = false
     }
 
     /// While the chat is open: its questions and approvals at once, then every `askInterval` while a turn runs in it
-    /// (the plugin says so in the same answer, or the watch is waiting for a reply), every `idleRefresh` otherwise.
+    /// (the plugin says so in the same answer, or the watch is waiting for a reply), every `asksIdle` otherwise; not at all
+    /// while the app is not on screen.
     /// An older plugin's 404 ends it.
     private func startAsks(_ conversation: String) {
         asksPoller?.cancel()
@@ -417,8 +661,10 @@ import WatchKit
             while !Task.isCancelled {
                 if wait > .zero { try? await Task.sleep(for: wait) }
                 guard let self, !Task.isCancelled, self.openConversation == conversation, self.asksSupported else { return }
-                await self.refreshAsks(conversation)
-                wait = self.asksWorking || self.replying.contains(conversation) ? self.askInterval : self.idleRefresh
+                // While a reply's events are followed, questions and approvals arrive in them (`ask`): no polling.
+                if self.isActive(), !self.stream.asksFollowEvents { await self.refreshAsks(conversation) }
+                wait = self.stream.asksFollowEvents ? self.asksIdle
+                    : self.asksWorking || self.replying.contains(conversation) ? self.askInterval : self.asksIdle
             }
         }
     }
@@ -447,6 +693,7 @@ import WatchKit
             if !asks.isEmpty { asks = []; changed() }
         case .asks(let fresh, let working):
             asksWorking = working
+            asksWorkingAt = .now
             take(fresh)
         }
     }

@@ -9,8 +9,8 @@ import Foundation
 // yet (an order, a task deck, a plugin's card) becomes a small "Open on iPhone" card. Ask cards (a question for you
 // to answer) are the watch's approval-and-question cards' job, not this file's.
 
-nonisolated struct WatchCard: Hashable, Sendable {
-    enum Kind: String, Hashable, Sendable {
+nonisolated struct WatchCard: Hashable, Sendable, Codable {
+    enum Kind: String, Hashable, Sendable, Codable {
         case alert, draft, product, flight, hotel
         /// Something the iPhone draws that the watch doesn't: tap leads to the iPhone.
         case unsupported

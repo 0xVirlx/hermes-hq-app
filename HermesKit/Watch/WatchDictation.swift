@@ -17,6 +17,9 @@ nonisolated enum WatchDictationEvent: Equatable, Sendable {
 @MainActor protocol WatchDictationEngine {
     /// Before the first event: the microphone permission, the recorder. Throws `WatchDictationFailure`.
     func prepare() async throws
+    /// Checked while the recording already runs (the gateway's Speech to Text setting): the take must not wait for
+    /// the answer, or the first words are lost. Throws `WatchDictationFailure`; the take is then stopped.
+    func verify() async throws
     func events() -> AsyncStream<WatchDictationEvent>
     /// The words, after the recording stopped. Throws `WatchDictationFailure`.
     func transcribe() async throws -> String
@@ -26,6 +29,7 @@ nonisolated enum WatchDictationEvent: Equatable, Sendable {
 
 extension WatchDictationEngine {
     func prepare() async throws {}
+    func verify() async throws {}
     func stop() {}
 }
 

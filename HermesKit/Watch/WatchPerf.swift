@@ -17,6 +17,8 @@ nonisolated enum WatchPerf {
         case richBody
         /// The chat view computed its body.
         case chatBody
+        /// The root view (carousel, list, notices) computed its body: it must not move while an open chat ticks.
+        case rootBody
     }
 
     #if DEBUG
