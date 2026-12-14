@@ -18,6 +18,8 @@ import Foundation
         var text: String
         var at: Date
         var after: Int? = nil
+        /// When the gateway wrote the newest stored row the chat showed (its own clock), when it knew one.
+        var afterAt: Date? = nil
     }
 
     nonisolated static let maxEntries = 20
@@ -52,7 +54,7 @@ import Foundation
         let key = Self.key(profile: profile, chatId: chatId)
         var list = accounts[accountId]?[key] ?? []
         list.removeAll { $0.id == entry.id }
-        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after))
+        list.append(Entry(id: entry.id, text: String(text.prefix(Self.maxCharacters)), at: entry.at, after: entry.after, afterAt: entry.afterAt))
         if list.count > Self.maxEntries { list.removeFirst(list.count - Self.maxEntries) }
         accounts[accountId, default: [:]][key] = list
         changed(accountId)
@@ -141,7 +143,7 @@ import Foundation
               let shape = try? JSONDecoder().decode(FileShape.self, from: data), shape.v == 1 else { return [:] }
         return shape.chats.compactMapValues { list in
             let kept = list.filter { !$0.text.isEmpty }.suffix(maxEntries)
-                .map { Entry(id: $0.id, text: String($0.text.prefix(maxCharacters)), at: $0.at, after: $0.after) }
+                .map { Entry(id: $0.id, text: String($0.text.prefix(maxCharacters)), at: $0.at, after: $0.after, afterAt: $0.afterAt) }
             return kept.isEmpty ? nil : Array(kept)
         }
     }
@@ -196,14 +198,32 @@ import Foundation
 nonisolated struct SendPoint: Sendable, Equatable {
     var row: Int?
     var at: Date
+    /// When the gateway wrote the newest stored row this chat showed from the gateway itself (its own clock, not the
+    /// phone's): the skew-free test for "written after the send was made".
+    var rowAt: Date? = nil
 
-    /// The one rule for a stored row to be this send's: past the newest row the chat showed when it was sent (when it
-    /// knew one), and written no earlier than the send's time less a minute of clock skew (compaction copies old rows
-    /// under higher ids). A row with no time never counts.
-    func admits(row stored: Int, timestamp: Date?) -> Bool {
-        guard let timestamp, timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) else { return false }
-        return row.map { stored > $0 } ?? true
+    /// How a stored row stands against this send.
+    enum Admission: Sendable, Equatable {
+        case yes        // it is this send's
+        case no         // it is older than the send, or already shown
+        case doubtful   // past the send's rows, but its time can't be trusted against the send (a gateway clock behind the phone)
     }
+
+    /// The one rule for a stored row to be this send's. Its id must be past the newest row the chat showed when the send was
+    /// made (when it knew one). Then its time: written after the newest row the gateway itself stamped (compaction copies
+    /// old rows under higher ids, but they keep their old times). Both times are the gateway's, so a clock that runs
+    /// behind the phone does not matter. With no gateway time kept, the phone's clock decides, less a minute of skew,
+    /// and a row that fails it is `doubtful`, not `no`: it may be this send's on a clock that runs behind.
+    func judge(row stored: Int, timestamp: Date?) -> Admission {
+        if let row, stored <= row { return .no }
+        guard let timestamp else { return row == nil ? .no : .doubtful }
+        if let rowAt { return timestamp > rowAt ? .yes : .no }
+        if timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) { return .yes }
+        return row == nil ? .no : .doubtful
+    }
+
+    /// Whether a stored row is surely this send's.
+    func admits(row stored: Int, timestamp: Date?) -> Bool { judge(row: stored, timestamp: timestamp) == .yes }
 }
 
 /// What a plain typed send put on the wire (Send Again on an authority gateway resubmits it as it was).
@@ -230,17 +250,20 @@ extension LiveChatSession {
         let known = point.row
         AppLog.trace("send", "lost send kept \(AppLog.tag(localId)) for \(AppLog.tag(chatId)): after row \(known.map(String.init) ?? "- (none numbered, by time)"), Sessions row says Not Delivered")
         lostSends.note(accountId: account.id, profile: profile, chatId: chatId,
-                       entry: LostSends.Entry(id: localId, text: text, at: point.at, after: known))
+                       entry: LostSends.Entry(id: localId, text: text, at: point.at, after: known, afterAt: point.rowAt))
     }
 
     /// Where a send was made: the newest stored row shown above it (`index`; nil: the end) and when.
     func sendPoint(before index: Int? = nil, at: Date = Date()) -> SendPoint {
         let end = min(index ?? messages.count, messages.count)
         let numbered = messages[..<end].compactMap(\.rowId).max()
+        // The gateway's own time of the newest stored row shown: from a row drawn from its record, never a bubble this
+        // phone made (its time is the phone's clock).
+        let stamped = messages[..<end].filter { !$0.isLocal && $0.rowId != nil && $0.timestamp != nil }.max { ($0.rowId ?? 0) < ($1.rowId ?? 0) }
         // Earlier messages with no stored row number yet: "after row 0" would let any older message with the same words
         // (a "yes") pass for this one, so the send's own time is the test instead (`storedCopy`). A new chat has
         // nothing earlier, so row 0 holds there.
-        return SendPoint(row: numbered ?? (end == 0 ? 0 : nil), at: at)
+        return SendPoint(row: numbered ?? (end == 0 ? 0 : nil), at: at, rowAt: stamped?.timestamp)
     }
 
     /// The mark cleared: Check found it, the gateway holds it, Send Again, Delete.
@@ -271,7 +294,7 @@ extension LiveChatSession {
     }
 
     private func lostSendArrived(_ entry: LostSends.Entry) -> Bool {
-        storedCopy(of: entry.text, after: entry.after, since: entry.at) != nil
+        storedCopy(of: entry.text, after: entry.after, since: entry.at, rowAt: entry.afterAt) != nil
     }
 
     /// A stored user row with `text`'s words past a send's point (`after`, else its time alone): Hermes holds that send.
@@ -279,9 +302,9 @@ extension LiveChatSession {
     /// device/gateway clock skew. The bubble of another of this chat's sends doesn't count (the same words sent twice are
     /// two messages); Hermes' own copies (a turn's prompt or steer drawn from its record) do. `skipping`: rows another
     /// send already took (two sends with the same words need two rows).
-    func storedCopy(of text: String, after: Int?, since at: Date, skipping: Set<Int> = []) -> ChatMessage? {
+    func storedCopy(of text: String, after: Int?, since at: Date, rowAt: Date? = nil, skipping: Set<Int> = []) -> ChatMessage? {
         let words = Hydration.userDisplayKey(text)
-        let point = SendPoint(row: after, at: at)
+        let point = SendPoint(row: after, at: at, rowAt: rowAt)
         return messages.first { message in
             guard message.role == .user, let row = message.rowId, !skipping.contains(row), !Self.isOwnSendBubble(message.id),
                   Hydration.userDisplayKey(message.plainText) == words else { return false }

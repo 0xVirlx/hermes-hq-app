@@ -252,6 +252,16 @@ final class LiveChatSession: ChatSessionModel {
     var sentRecords: [String: SentRecord] = [:]
     /// Send Again pressed while the link is away: look (or, on an authority gateway, resubmit) once it is back.
     var pendingSendAgain: [String] = []
+    /// Of those, the ones waiting for a running reply (of another message) to end rather than for the link.
+    var sendAgainHeldForIdle = Set<String>()
+    /// Each held press drops itself after `sendAgainHoldLimit`.
+    var sendAgainExpiry: [String: Task<Void, Never>] = [:]
+    var sendAgainHoldLimit: Duration = .seconds(LiveChatSession.sendAgainHoldSeconds)
+    /// Per marked send: the newest stored row an earlier read found its words not in. The next read stops at it.
+    var checkedThrough: [String: Int] = [:]
+    /// The one retry of a read that failed (a new look replaces it; leaving the chat cancels it).
+    var reconcileRetryTask: Task<Void, Never>?
+    var reconcileRetryCount = 0
     /// The screen's hooks for Send Again: a checking state on the bubble, and the confirm when no check could be made.
     var onSendAgainChecking: ((_ messageId: String, _ checking: Bool) -> Void)?
     var onSendAgainUncheckable: ((_ messageId: String) -> Void)?
@@ -465,7 +475,12 @@ final class LiveChatSession: ChatSessionModel {
     }
     var indexById: [String: Int] = [:]
     var changes = ChangeSet()
-    var turn = TurnState()
+    var turn = TurnState() {
+        didSet {
+            // A Send Again that waited for a running reply goes out when the chat is free (`releaseHeldForIdle`).
+            if !turn.busy, !sendAgainHeldForIdle.isEmpty { Task { @MainActor [weak self] in self?.releaseHeldForIdle() } }
+        }
+    }
     var aliases: [String: String] = [:]            // canonical stored id → displayed id
     var doubledReply = DoubledReplyWatch()          // [doubled-reply] diagnostic only
     var pendingDeltas: [(reasoning: Bool, text: String)] = []
@@ -911,6 +926,8 @@ final class LiveChatSession: ChatSessionModel {
         deliver()
         LeftChatProbe.chatLeft(self)     // [diagnostics] what the screen showed as it left
         changedPassTask?.cancel(); changedPassTask = nil
+        reconcileRetryTask?.cancel(); reconcileRetryTask = nil     // a retry of a look nobody is watching
+        dropHeldSendAgain()                                         // a press that waited is not carried out unseen
         targetedPassOwed = false
         gapRetry?.cancel(); gapRetry = nil
         tailRecheckStopped()             // [offline] §6.3
@@ -2015,6 +2032,15 @@ final class LiveChatSession: ChatSessionModel {
         if result["forwarded"]?.bool == true {                                                                   // [desktop-forward]
             turn.forwarded = true
             AppLog.note("send", "send \(AppLog.tag(localId)) went to the gateway's queue (admission \(AppLog.tag(result["admission_id"]?.string))): its turn runs there")
+        }
+        // Send Again resubmitted under the original submission id and the gateway replayed an admission that had already
+        // settled (`status: terminal`): its turn ran and ended while the answer was lost, and no stream will come.
+        if result["status"]?.string == "terminal", turn.userAnchorId == localId, !turn.turnLive, !turn.sawAssistantPayload, turn.streamId == nil {
+            AppLog.note("send", "send \(AppLog.tag(localId)) in \(logIds): the gateway replayed an admission that already settled; no stream will come, turn settled and the chat read")
+            settleFlags()
+            turn.idleConfirmed = true
+            changes.markState()
+            startRefresh(force: true)
         }
         scheduleFlush()
         // Stop was pressed while this prompt was on its way: the first interrupt may have reached the gateway before the

@@ -1063,27 +1063,46 @@ Native sources, wired in `AppModel` as the Bots row's draft already is (`NAT/App
     reconnect ends, when a turn ends, and after a tail read is applied while a mark stands. The answer can be lost after
     the reconnect's own read, and a tool-only turn streams nothing that would prove the send, so the mark is cleared
     when Hermes already holds the message. A mark that could not be settled (the read failed) is tried again twice.
-    - **One rule.** A stored row is a send's when it passes `SendPoint.admits`, the rule `storedCopy` uses (#1239): its
-      id is past the newest row the chat showed when the send was made (`sendPoint()`, captured at send time and kept
-      per local id; a restored bubble has its entry's point) and it was written no earlier than the send less a minute
-      of clock skew; a row with no time never counts. There is no "after row 0" fallback.
+    - **One rule.** A stored row is a send's when it passes `SendPoint.judge`, the rule `storedCopy` uses: its id is past
+      the newest row the chat showed when the send was made (`sendPoint()`, captured at send time and kept per local id; a
+      restored bubble has its entry's point) and it was written after the newest row the gateway itself stamped then
+      (`SendPoint.rowAt`, kept with the entry as `afterAt`). Both times are the gateway's, so a gateway clock behind the
+      phone's changes nothing; compaction's copies of old rows keep their old times and fail it. With no gateway time kept
+      (an entry from an older build) the phone's clock decides, less a minute of skew, and a row with the send's words past
+      the send's rows that fails that is "couldn't tell", never "not stored": Send Again asks instead of resending. A
+      bubble this phone made never gives a gateway time (its time is the phone's). There is no "after row 0" fallback.
     - **Each stored row answers one send.** Sends are settled oldest first; a row a visible bubble already shows, or
       an earlier send took, is skipped. Two lost "yes" with one stored "yes" clear the older mark only, and an earlier
       "yes" whose answer carried no row number takes the stored row that is its own. The matched row id is recorded on
       the bubble. A Hermes copy of the send already drawn on screen settles it too, and its marked twin goes.
     - **The read goes back to the send.** One read serves every marked send. It pages (`next_cursor`, else
       `next_offset`; the performance route pages by offset and a 64 KiB page can hold fewer than 24 rows, tool rows
-      count) until a row at or before the send's point (or older than its time) appears or the chat has no more. A read
-      that never reaches the point (failed page, 25 pages) is "couldn't tell" (nil), never "not stored".
+      count) until a row at or before the send's point appears (or one the gateway wrote no later than the newest row it
+      stamped then) or the chat has no more. A read that never reaches the point (failed page, 25 pages) is "couldn't
+      tell" (nil), never "not stored". Each mark remembers the newest row a read found its words not in, and the next
+      read stops there. Only a read that FAILED is tried again (twice, one retry at a time, cancelled when the chat leaves
+      the screen); a read that stopped at the page cap is not repeated. A mark restored from an earlier visit and older
+      than ten minutes is not read for unasked (every tail read would page far back for it): Check and Send Again do.
     - **A turn's end names its prompt.** `persisted_turn.user_row_id` on `message.complete` is the exact row of the
-      marked send whose turn it was; no words are compared. Other marks are read for.
+      marked send whose turn it was; no words are compared. It counts only while no send is held behind a Stop and only
+      for a row past the rows the send was made below (the end of an older or another turn names an older row). Other
+      marks are read for.
     - **Send Again** never sends a message twice. On an authority gateway it resubmits under the original submission id
-      (`hq-<local id>`; the gateway replays that admission, so no read is needed). On the plain sidecar (which refuses
-      the key) it reads first: stored → not sent ("<HostWord.sentence> already has this message."); not stored → sent
-      once; the read can't be made → a confirm, "Couldn’t check whether <HostWord.phrase> has it", with Send Anyway and
-      Cancel. The bubble shows "Checking Delivery…" while the read runs, as Check does. With the link away the press is
-      kept and carried out (a read then the send, or the resubmit) when the reconnect ends. A second tap while it
-      checks or waits is ignored. A chat with no stored id has nothing to look in and sends at once.
+      (`hq-<local id>`): `admit_session_input` answers an exact retry (same principal, chat, id and payload) from the stored
+      admission before the queue cap and the busy gate, so it never adds a second turn, and the receipt it returns carries
+      the admission's own status (`queued`, `started`, or `terminal` when the turn already ended: no stream follows, the
+      chat settles and reads the stored turn). The admission lives as long as its chat (a deleted chat's keeps a tombstone
+      for seven days); a send older than a week reads the stored chat like the plain sidecar. A reply of another message
+      running holds the press until it ends (a submit made then would take over that reply's bubble and Stop); only the
+      send's own running turn takes the direct resubmit. On the plain sidecar (which refuses the key) it reads first:
+      stored → not sent ("<HostWord.sentence> already has this message.", said only while the bubble is still there with
+      its mark gone); not stored → sent once; the read can't be made, or a row with its words can't be placed in time → a
+      confirm, "Couldn’t check whether <HostWord.phrase> has it", with Send Anyway and Cancel. The bubble shows
+      "Checking Delivery…" while the read runs, as Check does. With the link away the press is kept: the bubble says
+      "Waiting for connection" (also after the screen is rebuilt: it is read from the chat), a tap on it cancels, two
+      minutes or leaving the chat drop it, and the reconnect's end carries it out (a read then the send, or the
+      resubmit). A second press says so ("Still checking." / "Waiting for connection. Tap the message to cancel.").
+      A chat with no stored id has nothing to look in and sends at once.
   - **So the row never points at nothing:** when a chat opens and `LostSends` holds entries for it, each is put back
     as the user's bubble with the "Delivery unconfirmed" mark after the first history page lands, unless that page
     already holds a user row with the same text at or after `entry.at − 5 s` (then it was delivered: the entry is

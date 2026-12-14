@@ -178,7 +178,7 @@ extension LiveChatSession {
     /// stored row past the send's own point settles it; otherwise the bubble and its kept entry keep that point.
     private func unconfirmedQueueSubmission(_ item: QueuedMessage, sent: SendPoint) {
         queuedMessages.removeAll { $0.id == item.id }
-        if let stored = storedCopy(of: item.text, after: sent.row, since: sent.at) {
+        if let stored = storedCopy(of: item.text, after: sent.row, since: sent.at, rowAt: sent.rowAt) {
             AppLog.note("send", "queued \(AppLog.tag(item.id)) in \(logIds): answer lost, but stored row \(stored.rowId.map(String.init) ?? "-") (\(AppLog.tag(stored.id))) holds it; delivered, no mark")
             changes.markState()
             scheduleFlush()

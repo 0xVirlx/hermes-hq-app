@@ -335,8 +335,7 @@ extension ChatMenus {
         case .rewind: confirmRewind(messageId)
         case .retry:
             Haptics.play(.selection)
-            actions.onSendAgainChecking = { [weak self] id, checking in self?.screen?.setSendChecking(id, checking) }
-            actions.onSendAgainUncheckable = { [weak self] id in self?.confirmSendAnyway(id) }
+            installSendAgainHooks()
             actions.sendAgain(messageId)
         case .delete:
             Haptics.play(.warning)
@@ -395,6 +394,14 @@ extension ChatMenus {
             action.accessibilityIdentifier = "reply-more.\(row.id == .selectText ? "select" : row.id.rawValue)"
             return action
         })
+    }
+
+    /// The screen's side of Send Again: the bubble's checking state, and the confirm when no look could be made. Set when
+    /// the screen is built, so a press carried out later (after the link is back) still reaches a rebuilt screen.
+    func installSendAgainHooks() {
+        guard let actions = session as? ChatSessionMoreActions else { return }
+        actions.onSendAgainChecking = { [weak self] id, checking in self?.screen?.setSendChecking(id, checking) }
+        actions.onSendAgainUncheckable = { [weak self] id in self?.confirmSendAnyway(id) }
     }
 
     /// Send Again could not look in the stored chat (the read failed): sending now could run the message twice, so the

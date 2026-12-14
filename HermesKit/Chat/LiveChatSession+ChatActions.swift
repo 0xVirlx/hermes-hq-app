@@ -47,6 +47,10 @@ protocol ChatSessionMoreActions: AnyObject {
     func sendAnyway(_ messageId: String)
     /// The screen's hooks for Send Again: a checking state on the bubble, and the confirm when no look could be made.
     var onSendAgainChecking: ((_ messageId: String, _ checking: Bool) -> Void)? { get set }
+    /// The Send Again presses that wait (for the link, or for a running reply to end), by message id, with what the bubble
+    /// says; a tap on the bubble cancels the press (`cancelSendAgain`). Read again when the screen is rebuilt.
+    var heldSendAgain: [String: String] { get }
+    func cancelSendAgain(_ messageId: String)
     var onSendAgainUncheckable: ((_ messageId: String) -> Void)? { get set }
     func deleteUndelivered(_ messageId: String)
     /// Whether this message can be edited / rewound to: your stored text message (not a voice memo, nothing attached).
@@ -291,6 +295,7 @@ extension LiveChatSession: ChatSessionMoreActions {
                 updateMessage(m.id) { $0.rowId = mapped }
             }
             loadedRowIds = Set(loadedRowIds.compactMap { map[$0] ?? $0 })
+            checkedThrough = [:]                          // the rows were renumbered: nothing read before holds
         }
         menus.wholeReloadOwed = true
     }
@@ -335,6 +340,7 @@ extension LiveChatSession: ChatSessionMoreActions {
     func reloadWholeIfOwed() async -> Bool {
         guard menus.wholeReloadOwed, let stored = readSessionId else { return false }
         menus.wholeReloadOwed = false
+        checkedThrough = [:]                              // the rows are rewritten: nothing read before holds
         let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
         guard let (page, folded, _) = try? await HistoryAPI.fetchAndFold(client: client, request: request, features: perfFeatures, cut: true)
         else {
@@ -355,13 +361,19 @@ extension LiveChatSession: ChatSessionMoreActions {
     ///   (`hq-<local id>`): the gateway replays that admission whether or not the first copy arrived. No read.
     /// - Otherwise the stored chat is looked in first: when Hermes holds the message the mark goes and nothing is sent;
     ///   when no read can be made the person chooses (Send Anyway) rather than a second copy running on its own.
-    /// - Link away: the press is kept, and carried out when the reconnect ends.
+    /// - Link away: the press is kept (and says "Waiting for connection"; a tap on the bubble cancels it, two minutes or
+    ///   leaving the chat drop it), and carried out when the reconnect ends. A second press says so rather than doing nothing.
+    /// - A reply of another message running: the press waits for it to end (the same admission replays whenever it goes out).
     /// - A chat with no stored id yet has nothing to look in: the message goes out at once.
     func sendAgain(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
-        guard !sendAgainChecking.contains(messageId), !pendingSendAgain.contains(messageId) else { return }   // a second tap
+        guard !sendAgainChecking.contains(messageId) else { onNotice?("Still checking."); return }
+        if let waiting = heldSendAgain[messageId] {
+            onNotice?("\(waiting). Tap the message to cancel.")                                  // a second press is not lost silently
+            return
+        }
         if canResubmitSameAdmission(messageId) {
-            if linkIsAway { holdSendAgain(messageId) } else { resend(messageId) }
+            if linkIsAway { holdSendAgain(messageId, forIdle: false) } else { resend(messageId) }
             return
         }
         guard readSessionId != nil else {
@@ -369,7 +381,7 @@ extension LiveChatSession: ChatSessionMoreActions {
             resend(messageId)
             return
         }
-        if linkIsAway { holdSendAgain(messageId); return }
+        if linkIsAway { holdSendAgain(messageId, forIdle: false); return }
         sendAgainChecking.insert(messageId)
         onSendAgainChecking?(messageId, true)
         Task { [weak self] in
@@ -381,23 +393,22 @@ extension LiveChatSession: ChatSessionMoreActions {
         }
     }
 
-    private func holdSendAgain(_ messageId: String) {
-        AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): link away, kept until it is back")
-        pendingSendAgain.append(messageId)
-        onSendAgainChecking?(messageId, true)
-        onNotice?("Waiting for the connection")
-    }
-
     /// The person chose to send it although nothing could be checked.
     func sendAnyway(_ messageId: String) { resend(messageId) }
 
     func resend(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
-        if ModelMutation.isAuthority(client), let record = sentRecords[messageId] {
+        if canResubmitSameAdmission(messageId), let record = sentRecords[messageId] {
+            if turn.busy, turn.userAnchorId != messageId {
+                // Another message's reply is running: a submit made now would take over its bubble, its Stop and its anchor.
+                // The same admission replays whenever it goes out, so the press waits for the chat to be free.
+                holdSendAgain(messageId, forIdle: true)
+                return
+            }
             AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): resubmitted under its own submission id")
             clearLostSend(messageId)                    // [sessions-m9]
             if turn.busy {
-                // A turn is on screen (this message's own, often): its state stays, the call goes out again as it was.
+                // This message's own turn is on screen: its state stays, the call goes out again as it was.
                 updateMessage(messageId) { m in m.error = nil; m.isPending = true }
                 changes.markState()
                 scheduleFlush()
@@ -420,6 +431,7 @@ extension LiveChatSession: ChatSessionMoreActions {
         clearLostSend(messageId)                        // [sessions-m9]
         sendPoints[messageId] = nil
         sentRecords[messageId] = nil
+        checkedThrough[messageId] = nil
         changes.markState()
         send(text)
         scheduleFlush()
@@ -432,7 +444,8 @@ extension LiveChatSession: ChatSessionMoreActions {
         clearLostSend(messageId)                        // [sessions-m9]
         sendPoints[messageId] = nil
         sentRecords[messageId] = nil
-        pendingSendAgain.removeAll { $0 == messageId }
+        releaseSendAgainHold(messageId)
+        checkedThrough[messageId] = nil
         changes.markState()
         scheduleFlush()
     }

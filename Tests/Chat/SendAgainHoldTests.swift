@@ -1,0 +1,240 @@
+// Send Again after the second review: a resubmit under the original submission id is taken only for the send's own turn (a
+// foreign running reply holds it until the chat is free), a replay of a settled admission settles the chat without a
+// stream, and a press that waits for the link can be seen, cancelled and expires. Fixtures only.
+
+import Foundation
+import Synchronization
+import Testing
+@testable import HermesHQNative
+
+@Suite("Send Again: replay, busy chat, waiting press", .serialized)
+@MainActor
+struct SendAgainHoldTests {
+    nonisolated private static let authority: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1", "session_authority": true]
+    nonisolated private static let sidecar: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "e1"]
+    private let text = "check the build logs"
+    private let now = Date().timeIntervalSince1970
+
+    private func earlier() -> [JSONValue] {
+        [ChatRows.user(10, "hello", at: now - 600), ChatRows.assistant(11, "hi", at: now - 599)]
+    }
+
+    private func open(_ ready: JSONValue) async throws -> (ChatHarness, LiveChatSession, PagedChatStore) {
+        let h = try ChatHarness(ready: ready)
+        let store = PagedChatStore(stored: h.stored, rows: earlier(), cursors: true)
+        h.client.onRest { _, query in try store.data(query) }
+        let s = h.make()
+        s.reconcileRetryDelay = .milliseconds(50)
+        #expect(await h.open())
+        return (h, s, store)
+    }
+
+    /// `prompt.submit` loses its answer the first time, then streams.
+    private func losing(_ h: ChatHarness) {
+        let count = Mutex(0)
+        h.client.onCall { method, _ in
+            switch method {
+            case "prompt.submit":
+                let n = count.withLock { $0 += 1; return $0 }
+                if n == 1 { throw RPCError.timedOut("prompt.submit", after: .seconds(20)) }
+                return ["status": "streaming", "user_row_id": .number(Double(40 + n))]
+            case "session.active_list": return ["sessions": []]
+            default: return [:]
+            }
+        }
+    }
+
+    private func marked(_ s: LiveChatSession) -> Bool { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } }
+    private func copies(_ s: LiveChatSession) -> [ChatMessage] { s.messages.filter { $0.role == .user && $0.plainText == text } }
+    private func reads(_ h: ChatHarness) -> Int { h.client.restLog.filter { $0.path.hasSuffix("/messages") }.count }
+    private func submissionIds(_ h: ChatHarness) -> [String] { h.client.calls("prompt.submit").compactMap { $0.params["submission_id"]?.string } }
+
+    private func lose(_ h: ChatHarness, _ s: LiveChatSession) async -> String? {
+        losing(h)
+        s.send(text)
+        guard await waitUntil({ marked(s) }), await waitUntil({ s.reconcilingSends.isEmpty }) else { return nil }
+        return copies(s).first?.id
+    }
+
+    private func linkAway(_ h: ChatHarness, _ s: LiveChatSession) async {
+        h.client.setConnection(.reconnecting(attempt: 1))
+        _ = await waitUntil { s.linkIsAway }
+    }
+
+    // MARK: S2: the replay
+
+    /// The first copy ran to its end while the answer was lost. The replay comes back `terminal`: no stream will follow, so
+    /// the chat settles at once and reads the stored turn instead of showing Stop for ever.
+    @Test func aReplayOfACompletedTurnWithNoStreamSettlesTheChat() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let count = Mutex(0)
+        h.client.onCall { method, _ in
+            switch method {
+            case "prompt.submit":
+                let n = count.withLock { $0 += 1; return $0 }
+                if n == 1 { throw RPCError.timedOut("prompt.submit", after: .seconds(20)) }
+                return ["admission_id": "adm1", "status": "terminal", "outcome": "completed", "seq": 1]
+            case "session.active_list": return ["sessions": []]
+            default: return [:]
+            }
+        }
+        s.send(text)
+        #expect(await waitUntil { marked(s) })
+        #expect(await waitUntil { s.reconcilingSends.isEmpty })
+        let id = try #require(copies(s).first).id
+        let readsBefore = reads(h)
+        s.sendAgain(id)
+        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
+        #expect(await waitUntil { copies(s).first?.isPending == false })
+        #expect(await waitUntil { !s.isRunning }, "no stream will come: the chat is not left busy")
+        #expect(!marked(s))
+        let ids = submissionIds(h)
+        #expect(ids.count == 2 && ids[0] == ids[1])
+        #expect(await waitUntil { reads(h) > readsBefore }, "the stored turn is read")
+    }
+
+    /// Another message's reply is running: the press waits for it instead of taking over its bubble and Stop.
+    @Test func aSendAgainWhileAForeignReplyRunsWaitsForTheChatToBeFree() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        s.send("another question")
+        #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && s.isRunning })
+        let anchor = s.turn.userAnchorId
+        #expect(anchor != id)
+        s.sendAgain(id)
+        #expect(s.pendingSendAgain == [id], "kept until the reply ends")
+        #expect(s.heldSendAgain[id] == "Waiting for the reply to finish")
+        #expect(h.client.calls("prompt.submit").count == 2, "nothing is submitted over the running reply")
+        #expect(s.turn.userAnchorId == anchor, "its anchor stays")
+        #expect(s.isRunning)
+        await h.emit([h.event("message.complete", ["text": "Done.", "status": "complete"])])
+        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 3 })
+        let ids = submissionIds(h)
+        #expect(ids[2] == ids[0], "the original submission id, once the chat is free")
+        #expect(s.pendingSendAgain.isEmpty)
+    }
+
+    /// A send older than the gateway's retention for an admission is looked for in the stored chat like the sidecar's.
+    @Test func aSendOlderThanTheAdmissionRetentionReadsTheStoredChatFirst() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        s.sendPoints[id] = SendPoint(row: 11, at: Date().addingTimeInterval(-LiveChatSession.admissionRetention - 60))
+        #expect(!s.canResubmitSameAdmission(id))
+        let readsBefore = reads(h)
+        s.sendAgain(id)
+        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
+        #expect(reads(h) > readsBefore, "looked first")
+        let ids = submissionIds(h)
+        #expect(ids[0] != ids[1], "a new send, not a replay")
+    }
+
+    // MARK: S1: one retry at a time
+
+    @Test func aFailedLookIsRetriedByOneRetryThatTheNextLookReplaces() async throws {
+        let (h, s, _) = try await open(Self.sidecar)
+        h.client.onCall { method, _ in
+            switch method {
+            case "prompt.submit": throw RPCError.timedOut("prompt.submit", after: .seconds(20))
+            case "session.active_list": return ["sessions": []]
+            default: return [:]
+            }
+        }
+        h.client.onRest { path, _ in throw HTTPError(status: 503, body: "down \(path)") }
+        s.reconcileRetryDelay = .seconds(30)
+        let before = reads(h)
+        s.send(text)
+        #expect(await waitUntil { marked(s) })
+        #expect(await waitUntil { s.reconcilingSends.isEmpty && s.reconcileRetryTask != nil })
+        #expect(reads(h) - before == 1)
+        let first = try #require(s.reconcileRetryTask)
+        s.reconcileUnconfirmedSends()                           // another look: replaces the waiting retry
+        #expect(await waitUntil { reads(h) - before == 2 && s.reconcilingSends.isEmpty && s.reconcileRetryTask != nil })
+        #expect(first.isCancelled, "one retry waits at a time")
+        s.reconcileRetryDelay = .milliseconds(20)
+        s.reconcileUnconfirmedSends()
+        #expect(await waitUntil(timeout: .seconds(10)) { reads(h) - before == 5 && s.reconcileRetryTask == nil && s.reconcilingSends.isEmpty })
+        #expect(await waitUntil(timeout: .milliseconds(500)) { reads(h) - before > 5 } == false, "the chain ended after its retries")
+    }
+
+    /// Leaving the screen cancels the waiting retry.
+    @Test func leavingTheChatCancelsTheWaitingRetry() async throws {
+        let (h, s, _) = try await open(Self.sidecar)
+        h.client.onCall { method, _ in
+            switch method {
+            case "prompt.submit": throw RPCError.timedOut("prompt.submit", after: .seconds(20))
+            case "session.active_list": return ["sessions": []]
+            default: return [:]
+            }
+        }
+        h.client.onRest { path, _ in throw HTTPError(status: 503, body: "down \(path)") }
+        s.reconcileRetryDelay = .seconds(30)
+        s.send(text)
+        #expect(await waitUntil { marked(s) && s.reconcilingSends.isEmpty && s.reconcileRetryTask != nil })
+        let task = try #require(s.reconcileRetryTask)
+        s.stopObserving()
+        #expect(task.isCancelled)
+        #expect(s.reconcileRetryTask == nil)
+    }
+
+    // MARK: S4: a press that waits for the link
+
+    @Test func aHeldPressIsShownCancelledByATapAndNotCarriedOutLater() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        await linkAway(h, s)
+        s.sendAgain(id)
+        #expect(s.heldSendAgain == [id: "Waiting for connection"], "read from the chat, so a rebuilt screen shows it too")
+        let notices = h.notices.count
+        s.sendAgain(id)                                         // a second tap is not lost silently
+        #expect(h.notices.count == notices + 1)
+        #expect(h.notices.last == "Waiting for connection. Tap the message to cancel.")
+        #expect(s.pendingSendAgain == [id])
+        var states: [Bool] = []
+        s.onSendAgainChecking = { _, on in states.append(on) }
+        s.cancelSendAgain(id)                                   // a tap on the waiting bubble
+        #expect(s.heldSendAgain.isEmpty && s.pendingSendAgain.isEmpty)
+        #expect(states == [false])
+        #expect(marked(s))
+        h.client.setConnection(.ready)
+        h.client.setReady(Self.authority)
+        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > 1 } == false, "a cancelled press is not carried out")
+        #expect(marked(s))
+    }
+
+    @Test func aHeldPressExpiresAfterItsLimit() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        s.sendAgainHoldLimit = .milliseconds(150)
+        await linkAway(h, s)
+        s.sendAgain(id)
+        #expect(s.heldSendAgain[id] != nil)
+        #expect(await waitUntil { s.heldSendAgain.isEmpty })
+        #expect(h.notices.contains { $0.hasPrefix("Send Again didn’t go out") })
+        #expect(marked(s))
+        h.client.setConnection(.ready)
+        h.client.setReady(Self.authority)
+        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > 1 } == false)
+    }
+
+    @Test func leavingTheChatDropsAHeldPress() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        await linkAway(h, s)
+        s.sendAgain(id)
+        #expect(s.heldSendAgain[id] != nil)
+        s.stopObserving()
+        #expect(s.heldSendAgain.isEmpty && s.pendingSendAgain.isEmpty)
+        #expect(marked(s))
+    }
+
+    /// The bubble says what it waits for, and a tap on it is live.
+    @Test func theWaitingBubbleSaysWaitingForConnectionAndIsTappable() {
+        var message = ChatMessage(id: "local-user-1", role: .user, parts: [.text("lost ack")], timestamp: Date(), rowId: nil)
+        message.error = LiveChatSession.unconfirmedMark
+        var input = ChatRowBuilder.Input(messages: [message], isRunning: false, botName: "Hermes", expanded: [])
+        input.waitingSends = [message.id: "Waiting for connection"]
+        guard case .sendState(let state)? = ChatRowBuilder.build(input).last?.kind else { Issue.record("expected the caption"); return }
+        #expect(state.text == "Waiting for connection")
+        #expect(state.actionable)
+    }
+}

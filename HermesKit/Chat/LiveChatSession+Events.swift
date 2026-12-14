@@ -905,8 +905,10 @@ extension LiveChatSession {
         }
         // `persisted_turn.user_row_id` belongs to this turn's own prompt only.
         let ownPrompt = heldBehindStop ? turn.stoppedAnchorId : turn.userAnchorId
+        // A bubble still marked "Delivery unconfirmed" here was not cleared by `settleMarksAtTurnEnd`: the end names an
+        // older or another turn's row, which must not become this send's row (it would hide the mark from every later look).
         if let userRow, let anchor = ownPrompt, let index = indexById[anchor], messages[index].isLocal,
-           messages[index].role == .user {
+           messages[index].role == .user, messages[index].error != Self.unconfirmedMark {
             updateMessage(anchor) { m in if m.rowId == nil { m.rowId = userRow }; m.isPending = false }
         }
         if let warning = p["warning"]?.nonEmptyString { onNotice?(warning) }
