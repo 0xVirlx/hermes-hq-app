@@ -443,10 +443,13 @@ struct WatchChatView: View {
     private var chromeLocked: Bool { !dictation.phase.showsComposer || presentation != .none || dictation.failure != nil }
 
     private func scrolled(_ old: WatchScrollSample, _ new: WatchScrollSample) {
-        let atBottom = new.remaining < 4
-        if tracker.followEnd, atBottom, new.contentHeight > 0, !store.messages(in: route.conversation).isEmpty {
-            tracker.followEnd = false
-            settle()
+        let atBottom = WatchEndFollow.isAtEnd(new)
+        switch tracker.follow.step(old: old, new: new, hasMessages: !store.messages(in: route.conversation).isEmpty,
+                                   olderPageWaiting: olderPage.waiting, animating: tracker.programmatic) {
+        case .done: settle()
+        // The view was resized (the bars coming in) or its content changed before the end was reached.
+        case .scrollAgain: position.scrollTo(edge: .bottom)
+        case .wait: break
         }
         if atBottom != tracker.atBottom {
             tracker.atBottom = atBottom
@@ -901,8 +904,12 @@ final class ScrollTracker {
     var programmatic = false
     /// Where the transcript is scrolled to (`ScrollPosition.scrollTo(y:)`): a new transcript starts there.
     var offset: CGFloat?
-    /// The end was asked for and is not reached yet: layout changes scroll to it again.
-    var followEnd = false
+    /// The end was asked for and is not reached yet: layout changes scroll to it again (`WatchEndFollow`).
+    var follow = WatchEndFollow()
+    var followEnd: Bool {
+        get { follow.asked }
+        set { if newValue { follow.ask() } else { follow.drop() } }
+    }
 }
 
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
