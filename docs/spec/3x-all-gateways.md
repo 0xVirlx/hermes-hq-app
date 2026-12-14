@@ -147,6 +147,10 @@ Opening a chat on another gateway used to rebuild the whole sidebar (`MainTabCon
 - A focus hop (`MacSidebar.gatewayFocusChanged`) changes the bots' rows without the glide for two seconds.
 - `SidebarUsageEngine` keeps each gateway's settled plans for the launch: a hop back shows them at once, and the block
   doesn't animate when it changes with the gateway.
+- A gateway whose Kanban was never probed on the device starts from the previous gateway's answer on a hop
+  (`PagesTabs(unprobedKanban:)`), so the Kanban place doesn't leave the sidebar and come back when the probe lands (a
+  cold hop rebuilt the sidebar twice for that). A gateway that really has no Kanban still changes the places: the
+  pages follow the gateway in use until phase 2 (§6).
 - DEBUG counters `MacSidebar.debugRebuilds` / `debugGlides`; the `-HQDemoAllGateways` tour prints them around a
   cross-gateway open.
 

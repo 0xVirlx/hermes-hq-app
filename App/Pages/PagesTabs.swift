@@ -185,7 +185,11 @@ final class PagesTabs {
         }
     }
 
-    init(services: any AppServices, makeChat: @escaping (any ChatSessionModel) -> UIViewController, host: UITabBarController) {
+    /// `unprobedKanban`: [all-gateways] a focus hop's previous gateway's Kanban answer, used while this gateway's was
+    /// never probed on the device (`decision(_:unprobed:)`), so the hop doesn't drop the Kanban place to bring it back
+    /// when the probe lands. The probe still decides: a different answer swaps it once.
+    init(services: any AppServices, makeChat: @escaping (any ChatSessionModel) -> UIViewController, host: UITabBarController,
+         unprobedKanban: KanbanAvailability? = nil) {
         #if DEBUG
         // Launch timing (`-HQLaunchTime`, P-NAV-6): what building the page tabs costs inside MainTabController.init.
         let started = ProcessInfo.processInfo.arguments.contains("-HQLaunchTime") ? Date() : nil
@@ -225,7 +229,7 @@ final class PagesTabs {
         jobs.readOnlyGateway = pages.readOnlyGateway || Self.debugReadOnly
         jobsStore = jobs
         JobsStore.current = jobs   // [tiles] a tile's Updates
-        availability = account.isOpenClaw ? .absent : Self.decision(account)
+        availability = account.isOpenClaw ? .absent : Self.decision(account, unprobed: unprobedKanban)
 
         let jobsList = JobsViewController(store: jobs, scope: scope, services: pages, makeChat: makeChat)
         let more = MoreViewController(sections: { [weak self] in self?.visibleMoreSections() ?? [] })
@@ -326,7 +330,7 @@ final class PagesTabs {
 
     // MARK: Kanban rule (§4.2)
 
-    static func decision(_ account: GatewayAccount) -> KanbanAvailability {
+    static func decision(_ account: GatewayAccount, unprobed: KanbanAvailability? = nil) -> KanbanAvailability {
         let defaults = UserDefaults.standard
         let probed = defaults.string(forKey: availabilityKey(account)).flatMap(KanbanAvailability.init(rawValue:))
         switch defaults.string(forKey: overrideKey(account)) {
@@ -335,7 +339,7 @@ final class PagesTabs {
         // API answers.
         case "on": return probed == .absent ? .absent : .on
         case "off": return .absent
-        default: return probed ?? .absent
+        default: return probed ?? unprobed ?? .absent
         }
     }
 
