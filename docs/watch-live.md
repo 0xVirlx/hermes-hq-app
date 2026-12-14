@@ -155,9 +155,15 @@ send and follow a reply without the iPhone and without reading the chat over and
 - **Not on this road**: an `ssh`-only gateway, a bot whose gateway process has no session authority (503), a plugin older than
   0.9.104. Nothing is shown about it.
 
-Measured on the fake gateway (`/tmp/q-1149/perf/fakegw.py`, scenario `reply` of `run-baseline.sh`; see the #1149 report):
-the first delta is on screen within 300 ms of the fake gateway's sending it, and a 60 s turn costs at most 5
-requests a minute over SSE (10 over long-polls), against about 60 before.
+Measured on a fake gateway with the plugin's behaviour (scenario `reply` of the #1149 baseline script, a 60 s turn of
+words every 120 ms, Release with the debug seams, Apple Watch Ultra 49 mm simulator): over SSE the first words are on
+screen 7 ms after the gateway sent them (median of all words 5 ms) and the turn costs 3.8 requests a minute (the
+capabilities, the send, the stream, and the one page read at the end); over long-polls the first words come after
+0.26 s (the gateway holds a poll 0.25 s after its first event), the rest in batches about every 2 s (the pace), at 33
+requests a minute. A bot that writes without a pause can't go below that over long-polls without the words coming in
+bigger and bigger batches; a turn with long silent stretches costs about 2.5 requests a minute. The older road made
+about 60 (140 before the cheap reads). The simulator's numbers: each redraw of the growing bubble takes the main thread
+about 18 ms (7.6 redraws a second, 14 % busy over the turn), which on the real watch is to be seen.
 
 ### Trying it on a real gateway
 
