@@ -157,7 +157,8 @@ nonisolated enum GatewayRosterBuilder {
                       activity: BotActivityFilter = .all,
                       kind: BotKindFilter = .all,
                       showHiddenInSearch: Bool = false,
-                      sort: BotSortOrder? = nil) -> UnifiedGatewayRoster {
+                      sort: BotSortOrder? = nil,
+                      groupBy: BotGroupBy? = nil) -> UnifiedGatewayRoster {
         let byId = Dictionary(sources.map { ($0.accountId, $0) }, uniquingKeysWith: { first, _ in first })
         let orderedIds = GatewayDisambiguation.mergedOrder(saved: savedOrder, current: sources.map(\.accountId))
         let ordered = orderedIds.compactMap { byId[$0] }
@@ -238,10 +239,12 @@ nonisolated enum GatewayRosterBuilder {
                 }
             }
 
-            // [all-gateways] D10: the page's shared Sort By when given (Manual: each gateway's own manual order, as it
-            // arrives); otherwise each gateway's own Sort By. Group By has no say here yet: a gateway section has no
-            // user-section sub-headers, so Sections and None both list its bots by recency.
-            if !(sort.map { $0 == .manual } ?? source.manualOrder) { groupBots = recentFirst(groupBots) }
+            // [all-gateways] D10: the page's shared Sort By and Group By when given, otherwise each gateway's own Sort
+            // By. Manual keeps each gateway's own manual order as it arrives; Group By › None lists by activity even
+            // then, as the one-gateway list's None does (`BotListLayout.flat`). A gateway section has no user-section
+            // sub-headers yet, so Group By › Sections with Recent Activity lists by recency too (#1254).
+            let manual = (sort.map { $0 == .manual } ?? source.manualOrder) && groupBy != .some(BotGroupBy.none)
+            if !manual { groupBots = recentFirst(groupBots) }
 
             let meta = GatewaySectionMeta(
                 accountId: source.accountId,

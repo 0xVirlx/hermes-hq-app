@@ -110,7 +110,8 @@ extension AppModel {
             activity: activity,
             kind: kind,
             showHiddenInSearch: showHiddenInSearch,
-            sort: BotsView.sharedSort
+            sort: BotsView.sharedSort,
+            groupBy: BotsView.sharedGroupBy
         )
     }
 
