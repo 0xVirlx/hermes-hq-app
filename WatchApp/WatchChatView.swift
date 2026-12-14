@@ -268,7 +268,8 @@ struct WatchChatView: View {
         .onScrollGeometryChange(for: WatchScrollSpot.self) { (geometry: ScrollGeometry) -> WatchScrollSpot in
             // `scrollTo(y:)` counts from the content's top edge as it rests under the top inset (0 = at the top), while
             // `visibleRect.minY` is negative there: add the inset back.
-            WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top)
+            WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top,
+                            fits: geometry.containerSize.height > 0 && geometry.contentSize.height <= geometry.containerSize.height)
         } action: { (old: WatchScrollSpot, new: WatchScrollSpot) in
             holdOlderPage(old, new)
         }
@@ -276,9 +277,10 @@ struct WatchChatView: View {
         .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
             if !loading { position.scrollTo(edge: .bottom) }
         }
-        // The status turned `.more` with the top already on screen (the first page came in): ask by itself.
+        // The status turned `.more` with the top reached before it was (the first page came in): ask by itself. A page
+        // that has just arrived over a top still in view asks for nothing more (`WatchOlderPaging`).
         .onChange(of: store.history(in: route.conversation)) { _, status in
-            if status == .more, nearTop, settled { loadOlderNow() }
+            if olderPage.paging.statusChanged(more: status == .more, settled: settled, waiting: olderPage.waiting) { loadOlderNow() }
         }
         // Which way the person scrolls (hysteresis in the detector) and whether the very end is reached.
         .onScrollGeometryChange(for: WatchScrollSample.self) { (geometry: ScrollGeometry) -> WatchScrollSample in
@@ -344,6 +346,7 @@ struct WatchChatView: View {
                 position.scrollTo(edge: .bottom)
                 try? await Task.sleep(for: .milliseconds(300))
                 settled = true
+                askIfShort()
             }
         }
         .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
@@ -431,12 +434,20 @@ struct WatchChatView: View {
     /// Only the person's own scrolling reads older pages, never the first layout before the chat is at its end.
     private func nearTopChanged(_ nearTop: Bool) {
         self.nearTop = nearTop
-        guard nearTop, settled, store.history(in: route.conversation) == .more else { return }
-        loadOlderNow()
+        if olderPage.paging.topChanged(nearTop, settled: settled, more: store.history(in: route.conversation) == .more,
+                                       waiting: olderPage.waiting) { loadOlderNow() }
+    }
+
+    /// Content shorter than the screen can't be scrolled to its top: the next page is read by itself, until it fills it.
+    private func askIfShort() {
+        let paging = olderPage.paging
+        if olderPage.paging.layoutChanged(fits: paging.fits, settled: settled, more: store.history(in: route.conversation) == .more,
+                                          waiting: olderPage.waiting) { loadOlderNow() }
     }
 
     /// The next older page (by reaching the top, or the Load earlier / Try Again button): what is on screen stays put.
     private func loadOlderNow() {
+        olderPage.paging.requested()
         olderPage.waiting = true
         olderPage.firstID = store.messages(in: route.conversation).first?.id
         store.loadOlder(in: route.conversation)
@@ -478,13 +489,23 @@ struct WatchChatView: View {
 
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
         tracker.offset = new.offset
-        guard olderPage.waiting else { return }
+        guard olderPage.waiting else {
+            guard new.height != old.height || new.fits != old.fits else { return }
+            if olderPage.paging.layoutChanged(fits: new.fits, settled: settled, more: store.history(in: route.conversation) == .more,
+                                              waiting: false) { loadOlderNow() }
+            return
+        }
+        olderPage.paging.fits = new.fits
         // Only an older page arriving is held; the spinner or the error replacing one another at the top are meant to be seen.
         if new.height != old.height, store.messages(in: route.conversation).first?.id != olderPage.firstID {
             let target = old.offset + (new.height - old.height)
             if abs(new.offset - target) > 1 { position.scrollTo(y: target) }
         }
-        if store.history(in: route.conversation) != .loadingOlder { olderPage.waiting = false }
+        if store.history(in: route.conversation) != .loadingOlder {
+            olderPage.waiting = false
+            olderPage.paging.pageEnded()
+            askIfShort()
+        }
     }
 
     #if DEBUG
@@ -811,6 +832,8 @@ struct WatchChatView: View {
 struct WatchScrollSpot: Equatable {
     var height: CGFloat
     var offset: CGFloat
+    /// The content is shorter than the screen.
+    var fits = false
 }
 
 /// What the scroll view reports for the controls: where it is, how far from the end, how tall the content is.
@@ -835,6 +858,8 @@ final class OlderPageHold {
     var waiting = false
     /// The oldest message when the read began: while it is still the first, only the top row changed (spinner, error).
     var firstID: String?
+    /// When the next page is asked for (`WatchOlderPaging`).
+    var paging = WatchOlderPaging()
 }
 
 /// A corner button of a bottom bar, as big as the system's toolbar buttons (Back): 34 pt, 30 pt on the narrowest
