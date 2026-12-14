@@ -472,7 +472,7 @@ struct WatchRootView: View {
         return GeometryReader { proxy in
             let mid = proxy.size.height / 2
             ScrollView {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(bots) { bot in
                         WatchCarouselRow(
                             bot: bot, size: portraitSize, pitch: pitch, viewportMid: mid,
