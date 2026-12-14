@@ -703,13 +703,15 @@ final class MacSidebar: UIView {
         connectionToken = NotificationCenter.default.addObserver(forName: Self.connectionChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.showGateway()
-                SidebarUsageStore.shared.refresh(reason: .initial)   // signed in, or another gateway: its own plans
+                self?.syncUsageProfile()   // [usage-by-account] the same bot name on another gateway is another bot
+                SidebarUsageStore.shared.refresh(reason: .initial)
             }
         }
         allGatewaysToken = NotificationCenter.default.addObserver(forName: AllGatewaysMode.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.showGateway()
                 self?.botsChanged()
+                SidebarUsageStore.shared.gatewaysChanged()   // [usage-by-account] another set of gateways' accounts
             }
         }
         gatewayGroupsToken = NotificationCenter.default.addObserver(forName: GatewayGroupPrefs.didChange, object: nil, queue: .main) { [weak self] _ in
@@ -1379,8 +1381,8 @@ final class MacSidebar: UIView {
         selectionChanged()
     }
 
-    /// [all-gateways] Another gateway was focused (a chat on it opened): the bots' rows follow without gliding, the
-    /// usage block swaps without folding, and the Tools heading names the pages' gateway.
+    /// [all-gateways] Another gateway was focused (a chat on it opened): the bots' rows follow without gliding and the
+    /// Tools heading names the pages' gateway. The usage block holds every gateway's accounts (#1164): nothing to do.
     func gatewayFocusChanged() {
         quietBotsUntil = CACurrentMediaTime() + Self.focusQuiet
         toolsHeading?.setTitle(toolsTitle)
@@ -1393,8 +1395,6 @@ final class MacSidebar: UIView {
     private var quietBotsUntil: CFTimeInterval = 0
     /// The bots' rows change without a glide now: a gateway focus is settling.
     var glidesHeldForFocus: Bool { CACurrentMediaTime() < quietBotsUntil }
-    /// The gateway the usage block last showed: a block that changes because the gateway did doesn't animate.
-    private var usageAccount: String?
 
     private func watchBadges(of row: Row) {
         let item = row.item
@@ -1966,12 +1966,7 @@ final class MacSidebar: UIView {
         usageEmpty.isActive = usage.isEmpty
         // A section's break above the block open (it is not one of the rows); the rail's own step folded.
         usageGap.constant = usage.isEmpty ? 0 : -(folded ? 6 : Self.sectionBreak + 2)
-        // [all-gateways] The block follows the gateway in use: a change that comes with a focus change doesn't fold and
-        // unfold the foot.
-        let account = tabs?.services.account?.id
-        let sameGateway = account == usageAccount
-        usageAccount = account
-        guard animated, sameGateway, was != usage.isEmpty, window != nil, !HQMotion.reduced else { return }
+        guard animated, was != usage.isEmpty, window != nil, !HQMotion.reduced else { return }
         UIView.animate(withDuration: 0.2) { self.layoutIfNeeded() }
     }
 

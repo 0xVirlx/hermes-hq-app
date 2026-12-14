@@ -145,8 +145,9 @@ Opening a chat on another gateway used to rebuild the whole sidebar (`MainTabCon
 - `MacSidebar.placesChanged()` rebuilds only when the places look different (order, names, Tools, separators);
   otherwise each row is pointed at its new controller where it stands and the Tools heading's words change in place.
 - A focus hop (`MacSidebar.gatewayFocusChanged`) changes the bots' rows without the glide for two seconds.
-- `SidebarUsageEngine` keeps each gateway's settled plans for the launch: a hop back shows them at once, and the block
-  doesn't animate when it changes with the gateway.
+- The usage block holds every gateway's accounts, keyed per gateway and bot (#1164, `SidebarUsageEngine` scopes), so a
+  hop changes only which accounts are marked current: the block neither empties nor asks the gateways again. (Phase 1
+  first kept a settled cache per gateway and swapped it on a hop; #1164's per-scope model replaced that.)
 - A gateway whose Kanban was never probed on the device starts from the previous gateway's answer on a hop
   (`PagesTabs(unprobedKanban:)`), so the Kanban place doesn't leave the sidebar and come back when the probe lands (a
   cold hop rebuilt the sidebar twice for that). A gateway that really has no Kanban still changes the places: the
