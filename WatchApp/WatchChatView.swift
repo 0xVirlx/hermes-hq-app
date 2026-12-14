@@ -294,7 +294,7 @@ struct WatchChatView: View {
         }
         // The first page arrived (a live chat opens empty): start at its end.
         .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
-            if !loading { position.scrollTo(edge: .bottom) }
+            if !loading { followEnd() }
         }
         // The status turned `.more` with the top reached before it was (the first page came in): ask by itself. A page
         // that has just arrived over a top still in view asks for nothing more (`WatchOlderPaging`).
@@ -310,7 +310,10 @@ struct WatchChatView: View {
         } action: { (old: WatchScrollSample, new: WatchScrollSample) in
             scrolled(old, new)
         }
-        .onScrollPhaseChange { _, phase in tracker.programmatic = phase == .animating }
+        .onScrollPhaseChange { _, phase in
+            tracker.programmatic = phase == .animating
+            if phase == .interacting { tracker.followEnd = false }
+        }
         .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
             let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
             return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
@@ -347,11 +350,10 @@ struct WatchChatView: View {
     /// What the chat does as it appears, changes and goes away.
     private func lifecycle(_ content: some View) -> some View {
         content
-        // Asked for by the bots list's keyboard (the words) or microphone: once the chat has settled.
+        // Asked for by the bots list's keyboard (the words) or microphone. The list hands it over only once the chat's
+        // flight is over (`entry == .open`), so there is nothing left to wait for: the microphone starts at once.
         .task(id: stage.launch) {
             guard let launch = stage.launch else { return }
-            try? await Task.sleep(for: .milliseconds(450))
-            guard !Task.isCancelled else { return }
             stage.consumeLaunch()
             switch launch {
             case .send(let text): store.send(text, in: route.conversation); scrollRequest += 1
@@ -359,15 +361,7 @@ struct WatchChatView: View {
             }
         }
         .onChange(of: chromeLocked) { _, locked in chromeEvent { $0.setLocked(locked) } }
-        .onChange(of: scrollRequest) {
-            Task {
-                try? await Task.sleep(for: .milliseconds(150))
-                position.scrollTo(edge: .bottom)
-                try? await Task.sleep(for: .milliseconds(300))
-                settled = true
-                askIfShort()
-            }
-        }
+        .onChange(of: scrollRequest) { followEnd() }
         .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
         // The card becomes a taller receipt: keep it clear of the bottom bar.
         .onChange(of: store.pendingApproval(in: route.conversation) == nil) { scrollRequest += 1 }
@@ -436,6 +430,10 @@ struct WatchChatView: View {
 
     private func scrolled(_ old: WatchScrollSample, _ new: WatchScrollSample) {
         let atBottom = new.remaining < 4
+        if tracker.followEnd, atBottom, new.contentHeight > 0, !store.messages(in: route.conversation).isEmpty {
+            tracker.followEnd = false
+            settle()
+        }
         if atBottom != tracker.atBottom {
             tracker.atBottom = atBottom
             if atBottom { chromeEvent { $0.reachedBottom() } }
@@ -447,7 +445,7 @@ struct WatchChatView: View {
         // A rubber-band bounce past the end is not a scroll back.
         let y = new.y + min(0, new.remaining)
         switch tracker.detector.feed(y) {
-        case .up: chromeEvent { $0.scrolledUp() }
+        case .up: tracker.followEnd = false; chromeEvent { $0.scrolledUp() }
         case .down: if !atBottom { chromeEvent { $0.scrolledDown() } }
         case nil: break
         }
@@ -458,6 +456,20 @@ struct WatchChatView: View {
         self.nearTop = nearTop
         if olderPage.paging.topChanged(nearTop, settled: settled, more: store.history(in: route.conversation) == .more,
                                        waiting: olderPage.waiting) { loadOlderNow() }
+    }
+
+    /// The end is asked for: go there now, and again whenever the layout changes (the rows get their real heights, a
+    /// reply grows) until the view is at the end (`scrolled`). Replaces fixed waits of 150 and 300 ms.
+    private func followEnd() {
+        tracker.followEnd = true
+        position.scrollTo(edge: .bottom)
+    }
+
+    /// The chat is at its end with its messages in: reaching the top after this is the person's own scrolling.
+    private func settle() {
+        guard !settled else { return }
+        settled = true
+        askIfShort()
     }
 
     /// Content shorter than the screen can't be scrolled to its top: the next page is read by itself, until it fills it.
@@ -511,6 +523,8 @@ struct WatchChatView: View {
 
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
         tracker.offset = new.offset
+        // The end was asked for and the layout changed since (rows got their heights): the end again.
+        if tracker.followEnd, !olderPage.waiting, new.height != old.height { position.scrollTo(edge: .bottom) }
         guard olderPage.waiting else {
             guard new.height != old.height || new.fits != old.fits else { return }
             if olderPage.paging.layoutChanged(fits: new.fits, settled: settled, more: store.history(in: route.conversation) == .more,
@@ -864,6 +878,8 @@ final class ScrollTracker {
     var programmatic = false
     /// Where the transcript is scrolled to (`ScrollPosition.scrollTo(y:)`): a new transcript starts there.
     var offset: CGFloat?
+    /// The end was asked for and is not reached yet: layout changes scroll to it again.
+    var followEnd = false
 }
 
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
