@@ -771,6 +771,7 @@ extension LiveChatSession {
             return
         }
         terminalRevision += 1
+        settleMarksAtTurnEnd(userRow: userRow)          // a send whose answer was lost: this turn may be its own
         if turn.busy, !turn.submitHeld { invalidateIdleProbe() }
         if !turn.submitHeld { awaitingTurnComplete = false }
         if !replayedEnd, let finalRow, let stored = readSessionId { lastCompletedRow = (stored, finalRow) }

@@ -188,6 +188,7 @@ extension LiveChatSession {
         var bubble = ChatMessage(id: id, role: .user, parts: [.text(item.text)], timestamp: sent.at, rowId: nil)
         bubble.error = Self.unconfirmedMark
         appendMessage(bubble)
+        sendPoints[id] = sent
         noteLostSend(id, memo: false, sent: sent)
     }
 

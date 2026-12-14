@@ -335,6 +335,8 @@ extension ChatMenus {
         case .rewind: confirmRewind(messageId)
         case .retry:
             Haptics.play(.selection)
+            actions.onSendAgainChecking = { [weak self] id, checking in self?.screen?.setSendChecking(id, checking) }
+            actions.onSendAgainUncheckable = { [weak self] id in self?.confirmSendAnyway(id) }
             actions.sendAgain(messageId)
         case .delete:
             Haptics.play(.warning)
@@ -393,6 +395,21 @@ extension ChatMenus {
             action.accessibilityIdentifier = "reply-more.\(row.id == .selectText ? "select" : row.id.rawValue)"
             return action
         })
+    }
+
+    /// Send Again could not look in the stored chat (the read failed): sending now could run the message twice, so the
+    /// person decides.
+    private func confirmSendAnyway(_ messageId: String) {
+        guard let screen, session.messages.contains(where: { $0.id == messageId && $0.error != nil }) else { return }
+        Haptics.play(.warning)
+        let alert = UIAlertController(title: "Couldn’t check whether \(HostWord.phrase) has it",
+                                      message: "If it already arrived, sending it again runs it twice.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Send Anyway", style: .default) { [weak self] _ in
+            (self?.session as? ChatSessionMoreActions)?.sendAnyway(messageId)
+        })
+        MenusSheet.top(screen)?.present(alert, animated: true)
     }
 
     /// Rewind to Here: a confirm first (S:ui-chat/message-actions.ts `REWIND`).

@@ -43,6 +43,11 @@ protocol ChatSessionMoreActions: AnyObject {
     @discardableResult func rewind(to messageId: String, onFailed: @escaping (String) -> Void) -> Bool
     /// Your unconfirmed send, sent once more as a new message (its old bubble goes). Delete drops it from the screen.
     func sendAgain(_ messageId: String)
+    /// Send Again that could not look in the stored chat: the person chose to send it anyway.
+    func sendAnyway(_ messageId: String)
+    /// The screen's hooks for Send Again: a checking state on the bubble, and the confirm when no look could be made.
+    var onSendAgainChecking: ((_ messageId: String, _ checking: Bool) -> Void)? { get set }
+    var onSendAgainUncheckable: ((_ messageId: String) -> Void)? { get set }
     func deleteUndelivered(_ messageId: String)
     /// Whether this message can be edited / rewound to: your stored text message (not a voice memo, nothing attached).
     func canRewind(_ messageId: String) -> Bool
@@ -345,35 +350,76 @@ extension LiveChatSession: ChatSessionMoreActions {
 
     // MARK: Send Again / Delete (an unconfirmed send)
 
-    /// Looks in the stored chat first: when Hermes holds the message the mark goes and nothing is sent; when the read
-    /// can't be made it is not sent either (a second copy would run), and the person is told. A chat with no stored id
-    /// yet has nothing to look in: the message goes out at once.
+    /// Sends the message again without sending it twice.
+    /// - An authority gateway keeps one admission per submission id, so the same words go out under the original id
+    ///   (`hq-<local id>`): the gateway replays that admission whether or not the first copy arrived. No read.
+    /// - Otherwise the stored chat is looked in first: when Hermes holds the message the mark goes and nothing is sent;
+    ///   when no read can be made the person chooses (Send Anyway) rather than a second copy running on its own.
+    /// - Link away: the press is kept, and carried out when the reconnect ends.
+    /// - A chat with no stored id yet has nothing to look in: the message goes out at once.
     func sendAgain(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
-        guard readSessionId != nil else { resend(messageId); return }
-        guard sendAgainChecking.insert(messageId).inserted else { return }
+        guard !sendAgainChecking.contains(messageId), !pendingSendAgain.contains(messageId) else { return }   // a second tap
+        if canResubmitSameAdmission(messageId) {
+            if linkIsAway { holdSendAgain(messageId) } else { resend(messageId) }
+            return
+        }
+        guard readSessionId != nil else {
+            AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): no stored chat id to look in, sent at once")
+            resend(messageId)
+            return
+        }
+        if linkIsAway { holdSendAgain(messageId); return }
+        sendAgainChecking.insert(messageId)
+        onSendAgainChecking?(messageId, true)
         Task { [weak self] in
             guard let self else { return }
-            defer { self.sendAgainChecking.remove(messageId) }
-            switch await self.checkDelivery(messageId) {
-            case true?:
-                AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(self.logIds): the stored chat holds it, not sent again")
-                self.onNotice?("Hermes already has this message.")
-            case nil:
-                AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(self.logIds): couldn't check the stored chat, not sent")
-                self.onNotice?("Couldn’t check right now. Try again in a moment.")
-            case false?:
-                self.resend(messageId)
-            }
+            let verdict = await self.settleDeliveries([messageId])[messageId] ?? .unknown
+            self.sendAgainChecking.remove(messageId)
+            self.onSendAgainChecking?(messageId, false)
+            self.finishSendAgain(messageId, verdict)
         }
     }
 
-    private func resend(_ messageId: String) {
+    private func holdSendAgain(_ messageId: String) {
+        AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(logIds): link away, kept until it is back")
+        pendingSendAgain.append(messageId)
+        onSendAgainChecking?(messageId, true)
+        onNotice?("Waiting for the connection")
+    }
+
+    /// The person chose to send it although nothing could be checked.
+    func sendAnyway(_ messageId: String) { resend(messageId) }
+
+    func resend(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
+        if ModelMutation.isAuthority(client), let record = sentRecords[messageId] {
+            AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): resubmitted under its own submission id")
+            clearLostSend(messageId)                    // [sessions-m9]
+            if turn.busy {
+                // A turn is on screen (this message's own, often): its state stays, the call goes out again as it was.
+                updateMessage(messageId) { m in m.error = nil; m.isPending = true }
+                changes.markState()
+                scheduleFlush()
+                let epoch = stopEpoch
+                Task { [weak self] in
+                    await self?.submit(record.text, draft: record.display ?? record.text, localId: messageId, queued: record.queued,
+                                       holdForStop: false, epoch: epoch)
+                }
+            } else {
+                removeMessage(messageId)
+                changes.markState()
+                beginSend(record.text, display: record.display, queued: record.queued, resending: messageId)
+                scheduleFlush()
+            }
+            return
+        }
         let text = ChatTranscript.messageText(messages[index])
         AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): unconfirmed bubble replaced by a new send")
         removeMessage(messageId)
         clearLostSend(messageId)                        // [sessions-m9]
+        sendPoints[messageId] = nil
+        sentRecords[messageId] = nil
         changes.markState()
         send(text)
         scheduleFlush()
@@ -384,6 +430,9 @@ extension LiveChatSession: ChatSessionMoreActions {
         AppLog.trace("send", "unconfirmed send \(AppLog.tag(messageId)) deleted in \(logIds)")
         removeMessage(messageId)
         clearLostSend(messageId)                        // [sessions-m9]
+        sendPoints[messageId] = nil
+        sentRecords[messageId] = nil
+        pendingSendAgain.removeAll { $0 == messageId }
         changes.markState()
         scheduleFlush()
     }

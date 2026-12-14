@@ -196,6 +196,21 @@ import Foundation
 nonisolated struct SendPoint: Sendable, Equatable {
     var row: Int?
     var at: Date
+
+    /// The one rule for a stored row to be this send's: past the newest row the chat showed when it was sent (when it
+    /// knew one), and written no earlier than the send's time less a minute of clock skew (compaction copies old rows
+    /// under higher ids). A row with no time never counts.
+    func admits(row stored: Int, timestamp: Date?) -> Bool {
+        guard let timestamp, timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) else { return false }
+        return row.map { stored > $0 } ?? true
+    }
+}
+
+/// What a plain typed send put on the wire (Send Again on an authority gateway resubmits it as it was).
+nonisolated struct SentRecord: Sendable, Equatable {
+    var text: String
+    var display: String?
+    var queued: Bool
 }
 
 extension LiveChatSession {
@@ -262,16 +277,22 @@ extension LiveChatSession {
     /// A stored user row with `text`'s words past a send's point (`after`, else its time alone): Hermes holds that send.
     /// Copied rows from compaction also have higher ids, so the row must be recent enough too, allowing a minute of
     /// device/gateway clock skew. The bubble of another of this chat's sends doesn't count (the same words sent twice are
-    /// two messages); Hermes' own copies (a turn's prompt or steer drawn from its record) do.
-    func storedCopy(of text: String, after: Int?, since at: Date) -> ChatMessage? {
+    /// two messages); Hermes' own copies (a turn's prompt or steer drawn from its record) do. `skipping`: rows another
+    /// send already took (two sends with the same words need two rows).
+    func storedCopy(of text: String, after: Int?, since at: Date, skipping: Set<Int> = []) -> ChatMessage? {
         let words = Hydration.userDisplayKey(text)
+        let point = SendPoint(row: after, at: at)
         return messages.first { message in
-            guard message.role == .user, let row = message.rowId, !Self.isOwnSendBubble(message.id),
-                  Hydration.userDisplayKey(message.plainText) == words,
-                  let timestamp = message.timestamp,
-                  timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) else { return false }
-            return after.map { row > $0 } ?? true
+            guard message.role == .user, let row = message.rowId, !skipping.contains(row), !Self.isOwnSendBubble(message.id),
+                  Hydration.userDisplayKey(message.plainText) == words else { return false }
+            return point.admits(row: row, timestamp: message.timestamp)
         }
+    }
+
+    /// The entry kept for a marked bubble (its send point, when the bubble was put back from a past visit).
+    func lostSendEntry(_ localId: String) -> LostSends.Entry? {
+        guard let lostSends, let chatId = lostSendChatId else { return nil }
+        return lostSends.entries(accountId: account.id, profile: profile, chatId: chatId).first { $0.id == localId }
     }
 
     /// A bubble this phone drew for one of its own sends (not one drawn from Hermes' record of the turn).

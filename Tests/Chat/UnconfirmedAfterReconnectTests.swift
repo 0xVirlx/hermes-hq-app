@@ -82,12 +82,12 @@ struct UnconfirmedAfterReconnectTests {
         #expect(await waitUntil { h.client.calls("prompt.submit").count == 1 })
         func comeBack() async {
             h.client.setConnection(.reconnecting(attempt: 1))
-            try? await Task.sleep(for: .milliseconds(20))
+            _ = await waitUntil { s.linkIsAway }
             h.client.setConnection(.ready)
             h.client.setReady(Self.ready)
             let before = h.client.calls("session.activate").count
-            _ = await waitUntil { h.client.calls("session.activate").count > before }
-            try? await Task.sleep(for: .milliseconds(300))
+            _ = await waitUntil(timeout: .seconds(10)) { h.client.calls("session.activate").count > before }
+            _ = await waitUntil(timeout: .seconds(10)) { !ChatReconnectState.of(s).running }       // the reconnect has ended
         }
         if reconnectFirst {
             // The reconnect lands first; the answer's loss is only noticed after it (the call waited on the new socket).
@@ -97,12 +97,11 @@ struct UnconfirmedAfterReconnectTests {
         } else {
             hold.withLock { $0 = false }       // the close fails the call at once …
             #expect(await waitUntil { s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } })
-            try? await Task.sleep(for: .milliseconds(100))      // (the read at the mark finds nothing stored yet)
+            _ = await waitUntil { s.reconcilingSends.isEmpty }  // (the read at the mark finds nothing stored yet)
             setAll(h, stored(ended: server == .turnEnded))      // the gateway took it
             await comeBack()                   // … and the link comes back
         }
-        _ = await waitUntil(timeout: .seconds(2)) { !s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } }
-        try? await Task.sleep(for: .milliseconds(200))
+        _ = await waitUntil(timeout: .seconds(15)) { !s.messages.contains { $0.error == LiveChatSession.unconfirmedMark } && s.reconcilingSends.isEmpty }
         s.flushChanges()
         return (h, s)
     }
@@ -134,8 +133,7 @@ struct UnconfirmedAfterReconnectTests {
         setAll(h, stored(ended: false))       // Hermes took it, nothing told this screen
         let bubble = try #require(h.lastUser)
         s.sendAgain(bubble.id)
-        _ = await waitUntil(timeout: .seconds(2)) { copies(s).first?.error == nil }
-        try? await Task.sleep(for: .milliseconds(200))
+        _ = await waitUntil(timeout: .seconds(15)) { copies(s).first?.error == nil && s.sendAgainChecking.isEmpty }
         #expect(h.client.calls("prompt.submit").count == 1, "no second copy sent")
         #expect(copies(s).count == 1 && copies(s).first?.error == nil)
 

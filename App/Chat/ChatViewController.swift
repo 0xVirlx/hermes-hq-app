@@ -6889,6 +6889,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
+    /// Send Again looks in the stored chat first (or waits for the link to): the bubble says so as Check does.
+    func setSendChecking(_ messageId: String, _ checking: Bool) {
+        let key = ChatRowBuilder.checkingKey(messageId)
+        if checking { expanded.insert(key) } else { expanded.remove(key) }
+        rebuildMessage(messageId)
+    }
+
     /// The error card's ✕: the card goes from this screen (the transcript keeps the turn).
     func chatCellDismissError(rowId: String) {
         guard let row = rows.first(where: { $0.id == rowId }) else { return }

@@ -164,7 +164,8 @@ struct LostSendsChatTests {
         let account = h.client.account.id
         let id = try #require(h.lastUser?.id)
         // Check finds it in the stored chat: the mark and the entry go.
-        h.setPage("24", rows: rows + [["role": "user", "content": "one", "row_id": 12, "timestamp": 1_791_590_002]])
+        // (written just after it was sent: a stored row older than the send is not it, as in `storedCopy`)
+        h.setPage("24", rows: rows + [["role": "user", "content": "one", "row_id": 12, "timestamp": .number(Date().timeIntervalSince1970 + 1)]])
         #expect(await s.checkDelivery(id) == true)
         #expect(store.entries(accountId: account, profile: "default", chatId: h.stored).isEmpty)
         // Send Again replaces the entry with the new send's (which is lost again here).
