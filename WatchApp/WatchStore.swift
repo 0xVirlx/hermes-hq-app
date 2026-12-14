@@ -141,7 +141,7 @@ import WatchKit
         }
         #endif
         link.onHandoff = { [weak store] in store?.take($0) }
-        link.onFace = { [weak store] in store?.facesChanged() }
+        link.onFace = { [weak store] in store?.facesChanged($0) }
         store.take(link.vault.load())
         link.start()
         return store
@@ -313,10 +313,17 @@ import WatchKit
         })
     }
 
-    private func facesChanged() {
-        WatchAvatarImages.shared.invalidate()
-        (source as? LiveWatchConversationSource)?.rebuildBots()
-        revision += 1
+    /// One face's file arrived: only the views that show it read it again. A bot's address is already where the file
+    /// lands (`WatchFaces.expected`), so the list is rebuilt only for a bot that stood on another file of that name (an
+    /// older flat one) and now gets the gateway's own.
+    private func facesChanged(_ face: URL) {
+        WatchAvatarImages.shared.invalidate(face)
+        guard let live = source as? LiveWatchConversationSource else { return }
+        let moves = live.bots.contains { bot in
+            guard case .remote(let url)? = bot.avatar else { return false }
+            return url != face && url.lastPathComponent == face.lastPathComponent
+        }
+        if moves { live.rebuildBots(); revision += 1 }
     }
 
     /// The gateway can't be used: no answer (the unreachable screens) or the session is over (refresh on iPhone).
@@ -419,6 +426,10 @@ import WatchKit
     private func reconcileOrder() {
         if !carouselIsMoving && openChats.isEmpty { shownOrder = idealBots.map(\.id) } else { shownOrder = bots.map(\.id) }
     }
+
+    /// Fetch this bot's chat ahead of the tap: the carousel has stood on it for more than 0.6 s, or the list shows it with
+    /// something unread. A hook only for now: the cache behind it comes with the chat data package (#1149).
+    func prefetch(_ bot: WatchBot) {}
 
     /// The carousel's finger or fling started (`true`) or it came to rest (`false`: a pending change applies now).
     func carouselMoving(_ moving: Bool) {

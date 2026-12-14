@@ -19,19 +19,16 @@ struct WatchCarouselRow: View {
     let nameHeight: CGFloat
     /// The portrait is flying (or has flown) into the chat: this one stays invisible so it is not drawn twice.
     let portraitHidden: Bool
-    let onMidY: (CGFloat) -> Void
-    let onPortraitFrame: (CGRect) -> Void
 
     private var big: Bool { resting && isCentered }
     private var diameter: CGFloat { big ? settledDiameter : size }
 
     var body: some View {
-        // The row itself keeps its pitch and its place (what the scroll view and the centre detection look at); the
-        // portrait and the name move inside it.
+        // The row itself keeps its pitch and its place (what the scroll view looks at; the carousel finds the centred
+        // row from the scroll offset, `CarouselTracker`); the portrait and the name move inside it.
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: pitch)
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("carousel")).midY } action: { onMidY($0) }
             .overlay { portrait.offset(y: big ? settledOffset : -(4 + nameHeight) / 2) }
             // Farther from the middle: smaller and dimmer. While the list moves every portrait is a little smaller;
             // at rest the neighbours are gone and the middle one is big. Reduce Motion keeps the sizes and fades.
@@ -62,7 +59,6 @@ struct WatchCarouselRow: View {
                 .opacity(portraitHidden ? 0 : 1)
                 // Gone at once: the flying copy takes over from the first frame, a fading original would show twice.
                 .transaction(value: portraitHidden) { $0.animation = nil }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onPortraitFrame($0) }
                 .overlay {
                     // On the rim at the lower right (the gear and the gateway sit at the top right).
                     if bot.unread > 0 {
@@ -91,8 +87,7 @@ struct WatchCarouselRow: View {
     }
 }
 
-/// Where each carousel row is: changes every frame while scrolling, so not observed.
-/// `.viewAligned` that also tells the carousel which row it snaps to, as soon as the finger lifts, so the portrait can
+/// A scroll target behaviour: `.viewAligned` that also tells the carousel which row it snaps to, as soon as the finger lifts, so the portrait can
 /// grow together with the arrival instead of after the deceleration has ended. After the system's own alignment the
 /// target rect starts at `row * pitch` (the content margins lie outside it).
 struct WatchCarouselSnap: ScrollTargetBehavior {
@@ -107,16 +102,5 @@ struct WatchCarouselSnap: ScrollTargetBehavior {
         let row = min(max(0, Int((target.rect.origin.y / pitch).rounded())), rows - 1)
         let known = known
         DispatchQueue.main.async { MainActor.assumeIsolated { known(row) } }
-    }
-}
-
-final class CarouselTracker {
-    var midYs: [String: CGFloat] = [:]
-    var frames: [String: CGRect] = [:]
-    var order: [String] = []
-    var viewportMid: CGFloat = 0
-
-    func centeredID() -> String? {
-        WatchCarousel.centeredID(order.compactMap { id in midYs[id].map { (id: id, midY: Double($0)) } }, viewportMid: Double(viewportMid))
     }
 }
