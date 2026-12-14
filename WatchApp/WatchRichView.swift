@@ -147,7 +147,12 @@ struct WatchRichPending: View {
             guard WatchRichCache.shared.cached(id: message.id, text: message.text) == nil,
                   message.text.utf8.count > WatchRichCache.inlineLimit else { return }
             let document = await WatchRichCache.shared.parse(id: message.id, text: message.text)
-            if !Task.isCancelled { parsed = document }
+            // The rows' heights do not change under a finger: the swap waits until nothing touches the scroll view
+            // (`WatchScrollGate`), and the chat keeps what is on screen in place when it comes (`WatchSwapHold`).
+            await WatchScrollGate.shared.untilIdle()
+            guard !Task.isCancelled else { return }
+            WatchScrollGate.shared.noteSwap()
+            parsed = document
         }
     }
 }
