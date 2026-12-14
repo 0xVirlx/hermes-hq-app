@@ -76,6 +76,7 @@ nonisolated private final class V1Stub: @unchecked Sendable {
         source.stream.storedRetryDelay = .milliseconds(5)
         source.stream.retryDelay = .milliseconds(5)
         source.stream.activityCheck = .milliseconds(20)
+        source.stream.pollPace = .zero
         if let events { source.stream.transport = events.transport }
         if let caps { gateway.set(v1 + "/capabilities", caps) }
         gateway.set(v1 + "/sessions/\(sessionID)/messages", #"{"ok":true,"status":"queued","admission_id":"a1","cursor":"e1:0"}"#, 202)

@@ -337,7 +337,13 @@ private func follower(_ script: ScriptedTransport, caps: WatchCapabilities, dela
         if streaming { request.setValue("text/event-stream", forHTTPHeaderField: "Accept") }
         if streaming, let after { request.setValue(after, forHTTPHeaderField: "Last-Event-ID") }
         return request
-    }, retryDelay: delay)
+    }, retryDelay: delay, pollPace: .zero)
+}
+
+private func pacedFollower(_ script: ScriptedTransport, pace: Duration) -> WatchEventFollower {
+    var paced = follower(script, caps: caps(sse: false))
+    paced.pollPace = pace
+    return paced
 }
 
 private func collect(_ follow: WatchEventFollower.Follow, until stop: (WatchEventFrame) -> Bool) async -> (frames: [WatchEventFrame], error: Error?) {
@@ -416,6 +422,17 @@ private func collect(_ follow: WatchEventFollower.Follow, until stop: (WatchEven
         let result = await collect(follower(script, caps: caps(sse: false)).follow(after: "e1:4")) { if case .done = $0.event { true } else { false } }
         #expect(result.frames.map(\.id) == ["e1:5", "e1:6"])
         #expect(script.requests.prefix(3).map { $0.url?.query ?? "" }.map { $0.contains("after=e1:4") ? 4 : $0.contains("after=e1:5") ? 5 : 0 } == [4, 5, 5])
+    }
+
+    @Test func longPollsThatBringEventsAreSpacedByThePace() async {
+        let one = #"{"ok":true,"events":[{"seq":5,"type":"delta","text":"A"}],"cursor":"e1:5"}"#
+        let two = #"{"ok":true,"events":[{"seq":6,"type":"delta","text":"B"}],"cursor":"e1:6"}"#
+        let empty = #"{"ok":true,"events":[],"cursor":"e1:6"}"#
+        let script = ScriptedTransport([.poll(200, one), .poll(200, two), .poll(200, empty)])
+        let began = ContinuousClock.now
+        let result = await collect(pacedFollower(script, pace: .milliseconds(200)).follow(after: "e1:4")) { $0.event == .delta("B") }
+        #expect(result.frames.count == 2)
+        #expect(ContinuousClock.now - began >= .milliseconds(180))   // the second poll waited for the pace after the first one's events
     }
 
     @Test func aPollGapEndsTheFollow() async {

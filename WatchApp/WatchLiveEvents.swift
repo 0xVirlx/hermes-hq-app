@@ -97,6 +97,10 @@ nonisolated struct WatchEventFollower: Sendable {
     /// The pause before a reconnect (grows with each failure in a row), and how many failures in a row end a mode.
     var retryDelay: Duration = .seconds(1)
     var maxFailures = 3
+    /// Long-polls only: the gateway answers 0.25 s after the first event, so a bot that writes all the time would make 3 or
+    /// 4 requests a second. A poll that brought events is followed by the next no sooner than this after it began: the
+    /// words come in batches, but the radio is not asked for them every 300 ms.
+    var pollPace: Duration = .seconds(2)
 
     private final class Box: @unchecked Sendable {
         private let lock = NSLock()
@@ -168,6 +172,7 @@ nonisolated struct WatchEventFollower: Sendable {
                 if failures > 0 { try? await Task.sleep(for: delay * failures) }
             } else {
                 guard let request = makeRequest(cursor, false) else { out.finish(throwing: WatchFailure.signInExpired); return }
+                let began = ContinuousClock.now
                 do {
                     let (data, status) = try await transport.poll(request)
                     switch WatchEventsWire.poll(status: status, body: data) {
@@ -184,6 +189,8 @@ nonisolated struct WatchEventFollower: Sendable {
                         }
                         if let next { cursor = next }
                         failures = superseded && frames.isEmpty ? failures + 1 : 0
+                        let spent = ContinuousClock.now - began
+                        if !frames.isEmpty, spent < pollPace { try? await Task.sleep(for: pollPace - spent) }
                     }
                 } catch {
                     if Task.isCancelled || error is CancellationError { out.finish(); return }
@@ -256,6 +263,8 @@ nonisolated final class WatchCapabilityCache: @unchecked Sendable {
     var sendRetryDelay: Duration = .milliseconds(600)
     var storedRetryDelay: Duration = .milliseconds(400)
     var retryDelay: Duration = .seconds(1)
+    /// Long-polls bring events at most this often (`WatchEventFollower.pollPace`).
+    var pollPace: Duration = .seconds(2)
     /// Counters for tests and the report: requests of the Watch API this source made.
     var sendRequests = 0
 
@@ -396,7 +405,7 @@ extension LiveWatchConversationSource {
                 if let after { request.setValue(after, forHTTPHeaderField: "Last-Event-ID") }
             }
             return request
-        }, retryDelay: stream.retryDelay)
+        }, retryDelay: stream.retryDelay, pollPace: stream.pollPace)
         var cursor = start.cursor
         stream.asksFollowEvents = caps.asksInEvents
         stream.paused = false
@@ -541,8 +550,9 @@ extension LiveWatchConversationSource {
         guard bubbles != stream.messages else { return }
         stream.messages = bubbles
         changed()
-        // The store hears each new text (it marks the chat as streaming and keeps the preview).
-        if !current.isEmpty, current != pump.lastYield { pump.lastYield = current; continuation.yield(current) }
+        // The store hears the first text (it marks the chat as streaming) and the end of each segment; a yield per redraw
+        // would make it redraw the chat a second time each time.
+        if !current.isEmpty, current != pump.lastYield, final || pump.lastYield.isEmpty { pump.lastYield = current; continuation.yield(current) }
     }
 
     /// After `turn.done`: the stored chat, read once (again a little later if its answer is not in yet), and the drawn
