@@ -155,6 +155,12 @@ struct AllGatewaysViewSettingsTests {
         // Manual: each section keeps its own gateway's order (D10's one exception).
         let manual = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual)
         #expect(manual.gateways.map { $0.bots.map(\.bot.id) } == [incoming, incoming])
+        let manualSections = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual, groupBy: .sections)
+        #expect(manualSections.gateways.map { $0.bots.map(\.bot.id) } == [incoming, incoming])
+
+        // Group By › None lists by activity even under Manual, as the one-gateway list does.
+        let none = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual, groupBy: BotGroupBy.none)
+        #expect(none.gateways.map { $0.bots.map(\.bot.id) } == [recency, recency])
     }
 
     // MARK: D11: All in One List

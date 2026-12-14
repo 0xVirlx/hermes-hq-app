@@ -206,4 +206,6 @@ nonisolated struct BotsViewSettings: Codable, Equatable, Sendable {
 
     /// Sort By from the shared set; nil in one-gateway mode, where each gateway's own store decides.
     static var sharedSort: BotSortOrder? { sharing() ? shared.sort : nil }
+    /// Group By from the shared set; nil in one-gateway mode.
+    static var sharedGroupBy: BotGroupBy? { sharing() ? shared.groupBy : nil }
 }

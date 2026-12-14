@@ -84,10 +84,11 @@ foot's menu and in Settings. On the iPhone and iPad (no sidebar foot) the app's 
   goes through `BotsView`: the shared set while All Gateways is in effect, else today's places (Show and Activity for the
   session, Group By, Pinned Bots and Chats Under Bots on the device, Sort By on the gateway's `BotStore.rowsManual`).
   Before this the Filter menu's Sort By read and wrote the focused gateway's store, so a cross-gateway open changed it.
-- Sort By reaches `GatewayRosterBuilder.build(sort:)`: Recent Activity orders every section by recency; Manual keeps
-  each gateway's own order as it arrives (its saved row order, or its layout). Without a shared set (`sort: nil`) each
-  gateway's own Sort By applies, as #1254 built it. Group By has no say in a gateway section yet: it has no
-  user-section sub-headers, so Sections and None both list by recency (#1254).
+- Sort By and Group By reach `GatewayRosterBuilder.build(sort:groupBy:)`: Recent Activity orders every section by
+  recency; Manual keeps each gateway's own order as it arrives (its saved row order, or its layout); Group By › None
+  lists by activity even under Manual, as the one-gateway list's None does. A gateway section has no user-section
+  sub-headers yet, so Sections with Recent Activity lists by recency too (#1254). Without a shared set (`nil`) each
+  gateway's own Sort By applies, as #1254 built it.
 - A bot's own Chats Under choice from its hold menu still wins over the page's (it is per bot, not a view setting).
 - The section order: the saved accounts are most recently used first (`SavedAccounts.select` puts the gateway in use
   on top), so a gateway missing from `hqn.gatewayGroups.order` (all of them until someone reordered) jumped to the top
