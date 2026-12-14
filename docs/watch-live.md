@@ -110,6 +110,85 @@ newest row isn't seen until the chat is opened again. Nothing is asked by a time
 question) still go out. The watch has its own `URLSession` (`LiveWatchConversationSource.session`: ephemeral, no cache or
 cookies, 10 s request and 25 s total timeout, waits for the network up to that, no redirect followed).
 - **Questions and approvals**: see the next section.
+- **Where the gateway has the Hermes HQ plugin's Watch API (0.9.104+)**, a send and its reply take the road in the next
+  section instead of the iPhone relay and the 1.5 s reads; where it doesn't, everything above is as it was.
+
+## Streaming replies and sending over HTTP (Watch API v1, #1149 perf E)
+
+The plugin's Watch API (`docs/watch-api.md` in the plugin repo, `/api/plugins/hermes-hq-push/watch/v1`) lets the watch
+send and follow a reply without the iPhone and without reading the chat over and over. Code: `HermesKit/Watch/WatchEventsWire.swift`
+(pure: capabilities, send answers, the SSE parser, long-poll answers, `WatchReplyTurn`, `WatchStreamText`),
+`WatchApp/WatchLiveEvents.swift` (transport, `WatchEventFollower`, `WatchCapabilityCache`, and the hook in
+`LiveWatchConversationSource.reply`). Tests: `WatchEventsTests`, `WatchStreamReplyTests`.
+
+- **Capabilities** (`GET /capabilities?profile=`) are asked at the first reply of a bot and kept 10 minutes per gateway
+  and bot, a 404 or 501 too (`WatchCapabilityCache`). An answer that failed isn't kept. `canSend` is `authority && send`,
+  `canFollow` is `authority && (events_sse || events_poll)`. No answer, 404, 501, `authority: false`, an `ssh`-only gateway:
+  the older path, with no other request and no message.
+- **Send**: `POST /sessions/{sid}/messages` with `client_id` (`watch-` + 20 hex characters, one per message), `text`,
+  `mode: queue`, `origin: {kind: watch}`. 202 gives the chat's cursor from just before the send and the `admission_id`.
+  A try that gets 5xx, 429 or no answer is repeated (three tries, 0.6 s and 1.2 s apart) with the same `client_id`, so
+  a try that only looked lost is not a second message. 503 `authority_unavailable` (another bot of the same gateway), 404,
+  501 and any other refusal (nothing was admitted): remembered, and the iPhone relay sends as before. Three tries
+  without an answer: "Not sent. Couldn't reach the gateway. Try again." (it is *not* sent through the iPhone too,
+  the first might have been admitted). With a gateway that follows events but doesn't take sends, the watch reads
+  `GET /state` for the cursor, then relays through the iPhone as before, and still follows the events.
+- **Following**: SSE first (`GET /events` with `Accept: text/event-stream`, `URLSession.bytes`, its own session with
+  45 s idle and 330 s total timeouts), then long-polls (`wait=25`, answered whole), then the older reads of the chat. A
+  stream that ends (the gateway closes it after 300 s) or drops opens again from the last cursor (`Last-Event-ID` and
+  `after=`, 1 s, 2 s pauses), 3 failures in a row go on to long-polls, 3 more to the older reads. A page instead of an
+  event stream (a proxy) counts as a failure. 401/403 end it as signed out. A stream is closed at once when the
+  chat is left (`close`), and when the app isn't on screen (`isActive` is looked at every 2 s while following, and
+  `resumed()` lifts it); it opens again from the cursor when the app is back. One stream at a time.
+- **Drawing**: `delta` adds words to the bot's bubble; a `segment` (a tool line) ends a bubble and starts the next. The
+  bubble is redrawn at most every 100 ms (the first words at once). Its Markdown part is whole paragraphs only (up to
+  the last blank line outside a code fence) and advances at most every 0.5 s and at a segment's or the turn's end;
+  what comes after it (`WatchMessage.liveTail`) is drawn as plain text, so a word never makes the bubble parse Markdown.
+  The store hears each new text (it marks the chat as streaming). `turn.done` ends the turn at once (no waiting for two
+  equal reads): the chat's newest page is read once (again after 0.4 s, twice, if its answer isn't stored yet) and the
+  drawn bubbles go in the same step as the stored ones come, so the answer is never on screen twice and never missing. If
+  the stored chat has no answer yet, the bubble stays until a read of it has one (`settledBaseline`).
+- **`gap`** (frames missed, Hermes restarted): the chat's page and `GET /state` are read again; a turn no longer
+  running ends there, else the events go on from the state's cursor. The words after a gap aren't drawn, the stored
+  answer comes at the end. `ask` events (approvals and questions, when the gateway says `approvals` and `questions`)
+  read `/watch/asks` at once, and while the events are followed the asks aren't polled (3 s without the API, 8 s idle).
+- **Not on this road**: an `ssh`-only gateway, a bot whose gateway process has no session authority (503), a plugin older than
+  0.9.104. Nothing is shown about it.
+
+Measured on a fake gateway with the plugin's behaviour (scenario `reply` of the #1149 baseline script, a 60 s turn of
+words every 120 ms, Release with the debug seams, Apple Watch Ultra 49 mm simulator): over SSE the first words are on
+screen 7 ms after the gateway sent them (median of all words 5 ms) and the turn costs 3.8 requests a minute (the
+capabilities, the send, the stream, and the one page read at the end); over long-polls the first words come after
+0.26 s (the gateway holds a poll 0.25 s after its first event), the rest in batches about every 2 s (the pace), at 33
+requests a minute. A bot that writes without a pause can't go below that over long-polls without the words coming in
+bigger and bigger batches; a turn with long silent stretches costs about 2.5 requests a minute. The older road made
+about 60 (140 before the cheap reads). The simulator's numbers: each redraw of the growing bubble takes the main thread
+about 18 ms (7.6 redraws a second, 14 % busy over the turn), which on the real watch is to be seen.
+
+### Trying it on a real gateway
+
+SSE from a shell (placeholders; the plugin must be 0.9.104+ and the bot the gateway's launch profile):
+
+```sh
+H=https://hermes.example.com; B=$H/api/plugins/hermes-hq-push/watch/v1; AUTH='Authorization: Bearer <token>'
+curl -s -H "$AUTH" "$B/capabilities?profile=<bot>"                                   # authority, send, events_sse true
+curl -s -H "$AUTH" "$B/sessions/<session id>/state?profile=<bot>"                    # cursor
+curl -N -H "$AUTH" -H 'Accept: text/event-stream' "$B/sessions/<session id>/events?profile=<bot>&after=<cursor>"
+# in a second shell: send, then watch the first one print retry:, : cursor, turn.started, delta ..., turn.done
+curl -s -H "$AUTH" -H 'Content-Type: application/json' -X POST "$B/sessions/<session id>/messages?profile=<bot>" \
+  -d '{"client_id":"watch-test-0001","text":"Say hello in three sentences.","mode":"queue"}'   # run it twice: same admission_id
+```
+
+(`-H 'Cookie: <name>=<value>'` instead of the bearer for a cookie sign-in.) On the watch, with a real plugin:
+
+- 5 minutes of a streamed reply on LTE (Wi-Fi off, iPhone away), then through the iPhone as the link (Wi-Fi off on
+  the watch): words arrive while the wrist is up, the bubble doesn't jump when the Markdown part advances, and the
+  answer isn't there twice at the end.
+- Wrist down in the middle of a reply and up again: the stream closes, then opens from the cursor; no text lost or repeated.
+- Leave the chat in the middle of a reply: no request goes on (check the gateway's access log); open the chat again later: the answer is there.
+- A bot that isn't the gateway's launch profile: the send still works through the iPhone, with no message about it.
+- A plugin before 0.9.104 (or the plugin off): as before; a gateway restart in the middle of a reply (`gap`): the answer is whole at the end.
+- Airplane mode in the middle of a reply and back: the reply ends without a hang; the battery in a 5 minute turn.
 
 ## Questions and approvals
 
@@ -288,6 +367,19 @@ one read at a time (three may wait, the rest are dropped; the carousel asks agai
 of another gateway in All Gateways Together, and not on a link that is metered (`WatchNetworkCost`: `NWPathMonitor` `isExpensive`
 (cellular, hotspot) or `isConstrained` (Low Data Mode), or no path yet) or in Low Power Mode. Not checked on a real watch: whether the
 watch reports a link through the iPhone as `isExpensive`.
+
+**A streamed reply meets the kept chats.** The kept chat is built from the stored history only (`WatchChatSnapshot(history, …)`), never
+from the bubbles of a streamed reply (`stream.messages`), and `WatchMessage.liveTail` is left out of its `CodingKeys`: nothing that is
+still arriving reaches memory's copy or the disk. Leaving a chat mid-reply keeps the chat as stored and closes the stream. When the
+turn ends, the stored page is merged into the history first (`take`), the drawn bubbles go in the same step, and only then is the chat
+kept again, so the answer is on the disk once. A handoff of the same gateway (`update(account:)`) leaves the stream open and the
+bubble where it is; a new Bot Chat id behind the open chat, or another gateway (the source is replaced and its replies cancelled),
+closes it. A prefetch only reads the newest page of a chat: it never asks for capabilities and never opens a stream. Tests:
+`WatchStreamCacheTests`.
+
+**Long-poll pace (decision).** SSE is the main road (about 4 requests a minute while a bot writes). The long-poll road keeps its 2 s
+pause after a poll that brought words: about 33 requests a minute for a bot that writes without a pause, words in batches. That is
+accepted; it is not shortened to reach 10 a minute (that would need 6 s batches).
 
 ## Group By in the list (v8)
 

@@ -56,6 +56,15 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable, Codable {
     var askID: String? = nil
     /// The decisions a live approval takes (`WatchAsk`), in the iPhone's order; nil: all of them (the demo).
     var approvalChoices: [WatchApprovalChoice]? = nil
+    /// A bot's answer that is still arriving (`WatchEventsWire`): `text` is its Markdown so far, this the words after it,
+    /// drawn as plain text until the next paragraph is whole (no Markdown parse per word). nil: the message is as it is.
+    var liveTail: String? = nil
+
+    /// `liveTail` is a moment of a streamed reply and never leaves memory: the kept chats (`WatchChatCache`) write and read
+    /// the rest (a message that was still arriving is kept, if at all, as its settled text).
+    private enum CodingKeys: String, CodingKey {
+        case id, isUser, text, attachments, threadID, replies, approval, command, note, cards, question, askID, approvalChoices
+    }
 
     /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
     var commandSummary: String {
