@@ -65,6 +65,12 @@ struct WatchChatView: View {
         })
     }
     @State private var dictation = WatchDictation()
+    /// What the messages open over the chat, once for all of them (a bubble only reports the tap: `WatchRichHost`).
+    @State private var richHost = WatchRichHost()
+    @State private var richModels = WatchRichModels()
+    @State private var richSheet: WatchRichSheet?
+    @State private var phoneTarget: WatchOpenTarget?
+    @State private var webURL: URL?
     @State private var scrollState: WatchScrollState = .atEnd
     @State private var scrollRequest = 0
     /// A chat opens at its end, the newest message, as on the iPhone. Jumps go by edge, never to a marker.
@@ -182,6 +188,25 @@ struct WatchChatView: View {
         .sheet(isPresented: $botMenu) {
             WatchBotMenuView(store: store, bot: route.bot, name: route.title) { WatchAvatarView(bot: bot, name: route.title, size: 32) }
         }
+        // The messages' own sheets: a link, a table, some code, \"Show more\", \"Open on iPhone\" (and its Handoff activity).
+        .sheet(item: $richSheet) { presented in WatchRichSheetView(sheet: presented, host: richHost) }
+        .sheet(isPresented: Binding(get: { phoneTarget != nil }, set: { if !$0 { phoneTarget = nil } })) {
+            WatchOnPhoneSheet(web: false).crownSheet()
+        }
+        .sheet(isPresented: Binding(get: { webURL != nil }, set: { if !$0 { webURL = nil } })) {
+            WatchOnPhoneSheet(web: true).crownSheet()
+        }
+        .userActivity(WatchOpenTarget.activityType, isActive: phoneTarget != nil) { activity in
+            guard let target = phoneTarget else { return }
+            activity.title = WatchOpenTarget.title
+            activity.isEligibleForHandoff = true
+            activity.addUserInfoEntries(from: target.userInfo)
+            activity.requiredUserInfoKeys = Set(target.userInfo.keys)
+        }
+        .userActivity(NSUserActivityTypeBrowsingWeb, isActive: webURL != nil) { activity in
+            activity.isEligibleForHandoff = true
+            activity.webpageURL = webURL
+        }
     }
 
     /// The transcript: its scroll view and what reads its scrolling (the controls, older pages, the end).
@@ -190,25 +215,17 @@ struct WatchChatView: View {
             // Not lazy: at most 200 messages, and exact heights keep the end and an older page from jumping.
             VStack(alignment: .leading, spacing: 7) {
                 historyRow
-                ForEach(store.messages(in: route.conversation)) { message in
+                let messages = store.messages(in: route.conversation)
+                let _ = richModels.keep(messages.lazy.map(\.id))
+                ForEach(messages) { message in
                     messageView(message)
                         .id(message.id)
                 }
                 if dictation.phase.hasBubble {
                     HStack {
                         Spacer(minLength: 20)
-                        Group {
-                            if dictation.phase == .transcribing {
-                                Text("Transcribing…").font(.footnote)
-                            } else {
-                                // What the microphone heard, newest on the right; still while the countdown runs.
-                                WatchWaveform(levels: dictation.levels, reduceMotion: reduceMotion)
-                                .frame(height: 32)
-                                .accessibilityLabel(store.local.autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
-                            }
-                        }
-                        .padding(12)
-                        .glassEffect(.regular.tint(WatchPalette.strong), in: RoundedRectangle(cornerRadius: 16))
+                        // Reads the microphone's levels and the countdown itself (ten times a second): the chat does not.
+                        WatchDictationBubble(dictation: dictation, autoSend: store.local.autoSend, reduceMotion: reduceMotion)
                     }.accessibilityIdentifier("watch.dictation.bubble")
                 }
                 if store.working.contains(route.conversation) {
@@ -234,6 +251,8 @@ struct WatchChatView: View {
             }
         }
         .scrollPosition($position)
+        // A link in a message's words opens the link sheet (one action for the whole chat).
+        .environment(\.openURL, richHost.openLink)
         .id(crownKeeper.identity)
         .focused($transcriptFocused)
         .onChange(of: transcriptFocused) { _, focused in
@@ -268,17 +287,19 @@ struct WatchChatView: View {
         .onScrollGeometryChange(for: WatchScrollSpot.self) { (geometry: ScrollGeometry) -> WatchScrollSpot in
             // `scrollTo(y:)` counts from the content's top edge as it rests under the top inset (0 = at the top), while
             // `visibleRect.minY` is negative there: add the inset back.
-            WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top)
+            WatchScrollSpot(height: geometry.contentSize.height, offset: geometry.visibleRect.minY + geometry.contentInsets.top,
+                            fits: geometry.containerSize.height > 0 && geometry.contentSize.height <= geometry.containerSize.height)
         } action: { (old: WatchScrollSpot, new: WatchScrollSpot) in
             holdOlderPage(old, new)
         }
         // The first page arrived (a live chat opens empty): start at its end.
         .onChange(of: store.history(in: route.conversation) == .loading) { (_: Bool, loading: Bool) in
-            if !loading { position.scrollTo(edge: .bottom) }
+            if !loading { followEnd() }
         }
-        // The status turned `.more` with the top already on screen (the first page came in): ask by itself.
+        // The status turned `.more` with the top reached before it was (the first page came in): ask by itself. A page
+        // that has just arrived over a top still in view asks for nothing more (`WatchOlderPaging`).
         .onChange(of: store.history(in: route.conversation)) { _, status in
-            if status == .more, nearTop, settled { loadOlderNow() }
+            if olderPage.paging.statusChanged(more: status == .more, settled: settled, waiting: olderPage.waiting) { loadOlderNow() }
         }
         // Which way the person scrolls (hysteresis in the detector) and whether the very end is reached.
         .onScrollGeometryChange(for: WatchScrollSample.self) { (geometry: ScrollGeometry) -> WatchScrollSample in
@@ -289,7 +310,10 @@ struct WatchChatView: View {
         } action: { (old: WatchScrollSample, new: WatchScrollSample) in
             scrolled(old, new)
         }
-        .onScrollPhaseChange { _, phase in tracker.programmatic = phase == .animating }
+        .onScrollPhaseChange { _, phase in
+            tracker.programmatic = phase == .animating
+            if phase == .interacting { tracker.followEnd = false }
+        }
         .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
             let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
             return remaining > endSlack ? WatchScrollState.moreBelow : WatchScrollState.atEnd
@@ -326,11 +350,10 @@ struct WatchChatView: View {
     /// What the chat does as it appears, changes and goes away.
     private func lifecycle(_ content: some View) -> some View {
         content
-        // Asked for by the bots list's keyboard (the words) or microphone: once the chat has settled.
+        // Asked for by the bots list's keyboard (the words) or microphone. The list hands it over only once the chat's
+        // flight is over (`entry == .open`), so there is nothing left to wait for: the microphone starts at once.
         .task(id: stage.launch) {
             guard let launch = stage.launch else { return }
-            try? await Task.sleep(for: .milliseconds(450))
-            guard !Task.isCancelled else { return }
             stage.consumeLaunch()
             switch launch {
             case .send(let text): store.send(text, in: route.conversation); scrollRequest += 1
@@ -338,14 +361,7 @@ struct WatchChatView: View {
             }
         }
         .onChange(of: chromeLocked) { _, locked in chromeEvent { $0.setLocked(locked) } }
-        .onChange(of: scrollRequest) {
-            Task {
-                try? await Task.sleep(for: .milliseconds(150))
-                position.scrollTo(edge: .bottom)
-                try? await Task.sleep(for: .milliseconds(300))
-                settled = true
-            }
-        }
+        .onChange(of: scrollRequest) { followEnd() }
         .onChange(of: store.working.contains(route.conversation)) { scrollRequest += 1 }
         // The card becomes a taller receipt: keep it clear of the bottom bar.
         .onChange(of: store.pendingApproval(in: route.conversation) == nil) { scrollRequest += 1 }
@@ -355,6 +371,9 @@ struct WatchChatView: View {
             if store.working.contains(route.conversation) { scrollRequest += 1 }
         }
         .onChange(of: dictation.phase) { _, phase in
+            #if DEBUG
+            WatchPerfMonitor.mark("dictation \(phase.rawValue)")   // the counters at the take's start and end
+            #endif
             if phase.hasBubble { scrollRequest += 1 }
         }
         .onDisappear {
@@ -374,6 +393,9 @@ struct WatchChatView: View {
         }
         #endif
         .onAppear {
+            richHost.present = { richSheet = $0 }
+            richHost.onPhone = { phoneTarget = $0 }
+            richHost.web = { webURL = $0 }
             store.open(route.conversation)
             store.markRead(route.conversation)
             #if DEBUG
@@ -411,6 +433,10 @@ struct WatchChatView: View {
 
     private func scrolled(_ old: WatchScrollSample, _ new: WatchScrollSample) {
         let atBottom = new.remaining < 4
+        if tracker.followEnd, atBottom, new.contentHeight > 0, !store.messages(in: route.conversation).isEmpty {
+            tracker.followEnd = false
+            settle()
+        }
         if atBottom != tracker.atBottom {
             tracker.atBottom = atBottom
             if atBottom { chromeEvent { $0.reachedBottom() } }
@@ -422,7 +448,7 @@ struct WatchChatView: View {
         // A rubber-band bounce past the end is not a scroll back.
         let y = new.y + min(0, new.remaining)
         switch tracker.detector.feed(y) {
-        case .up: chromeEvent { $0.scrolledUp() }
+        case .up: tracker.followEnd = false; chromeEvent { $0.scrolledUp() }
         case .down: if !atBottom { chromeEvent { $0.scrolledDown() } }
         case nil: break
         }
@@ -431,12 +457,34 @@ struct WatchChatView: View {
     /// Only the person's own scrolling reads older pages, never the first layout before the chat is at its end.
     private func nearTopChanged(_ nearTop: Bool) {
         self.nearTop = nearTop
-        guard nearTop, settled, store.history(in: route.conversation) == .more else { return }
-        loadOlderNow()
+        if olderPage.paging.topChanged(nearTop, settled: settled, more: store.history(in: route.conversation) == .more,
+                                       waiting: olderPage.waiting) { loadOlderNow() }
+    }
+
+    /// The end is asked for: go there now, and again whenever the layout changes (the rows get their real heights, a
+    /// reply grows) until the view is at the end (`scrolled`). Replaces fixed waits of 150 and 300 ms.
+    private func followEnd() {
+        tracker.followEnd = true
+        position.scrollTo(edge: .bottom)
+    }
+
+    /// The chat is at its end with its messages in: reaching the top after this is the person's own scrolling.
+    private func settle() {
+        guard !settled else { return }
+        settled = true
+        askIfShort()
+    }
+
+    /// Content shorter than the screen can't be scrolled to its top: the next page is read by itself, until it fills it.
+    private func askIfShort() {
+        let paging = olderPage.paging
+        if olderPage.paging.layoutChanged(fits: paging.fits, settled: settled, more: store.history(in: route.conversation) == .more,
+                                          waiting: olderPage.waiting) { loadOlderNow() }
     }
 
     /// The next older page (by reaching the top, or the Load earlier / Try Again button): what is on screen stays put.
     private func loadOlderNow() {
+        olderPage.paging.requested()
         olderPage.waiting = true
         olderPage.firstID = store.messages(in: route.conversation).first?.id
         store.loadOlder(in: route.conversation)
@@ -478,13 +526,25 @@ struct WatchChatView: View {
 
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
         tracker.offset = new.offset
-        guard olderPage.waiting else { return }
+        // The end was asked for and the layout changed since (rows got their heights): the end again.
+        if tracker.followEnd, !olderPage.waiting, new.height != old.height { position.scrollTo(edge: .bottom) }
+        guard olderPage.waiting else {
+            guard new.height != old.height || new.fits != old.fits else { return }
+            if olderPage.paging.layoutChanged(fits: new.fits, settled: settled, more: store.history(in: route.conversation) == .more,
+                                              waiting: false) { loadOlderNow() }
+            return
+        }
+        olderPage.paging.fits = new.fits
         // Only an older page arriving is held; the spinner or the error replacing one another at the top are meant to be seen.
         if new.height != old.height, store.messages(in: route.conversation).first?.id != olderPage.firstID {
             let target = old.offset + (new.height - old.height)
             if abs(new.offset - target) > 1 { position.scrollTo(y: target) }
         }
-        if store.history(in: route.conversation) != .loadingOlder { olderPage.waiting = false }
+        if store.history(in: route.conversation) != .loadingOlder {
+            olderPage.waiting = false
+            olderPage.paging.pageEnded()
+            askIfShort()
+        }
     }
 
     #if DEBUG
@@ -669,8 +729,9 @@ struct WatchChatView: View {
         VStack(alignment: .leading, spacing: 5) {
             // No author line: the bubble's side and tint say who wrote it; VoiceOver hears the name.
             // Markdown, tables, code and cards as the watch draws them (WatchRichView); what it can't is "Open on iPhone".
-            WatchRichView(message: message, speaker: message.isUser ? "You" : route.title,
-                          chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread))
+            WatchRichView(model: richModels.model(for: message, speaker: message.isUser ? "You" : route.title,
+                                                  chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread)),
+                          host: richHost)
                 .equatable()
             ForEach(message.attachments, id: \.self) { attachment in
                 switch attachment {
@@ -761,19 +822,9 @@ struct WatchChatView: View {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
                 .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
-                .overlay {
-                    // Drawn from the clock, every frame: the ring fills evenly (not a step per microphone reading)
-                    // and runs back to empty when speech returns. Not at all with Auto-Send After Silence off.
-                    if store.local.autoSend {
-                        TimelineView(.animation(paused: !dictation.phase.isCapturing)) { timeline in
-                            Circle().trim(from: 0, to: dictation.countdown.progress(at: timeline.date))
-                                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                                .rotationEffect(.degrees(-90)).padding(-2)
-                        }
-                    }
-                }
+                .overlay { WatchSilenceRing(dictation: dictation, autoSend: store.local.autoSend) }
                 .accessibilityLabel("Send dictation")
-                .accessibilityValue(store.local.autoSend ? "Silence countdown \(Int(dictation.countdown.progress * 100)) percent" : "")
+                .modifier(WatchSilenceValue(dictation: dictation, autoSend: store.local.autoSend))
                 .accessibilityIdentifier("watch.dictation.send")
                 .disabled(dictation.phase == .transcribing)
         }
@@ -811,6 +862,8 @@ struct WatchChatView: View {
 struct WatchScrollSpot: Equatable {
     var height: CGFloat
     var offset: CGFloat
+    /// The content is shorter than the screen.
+    var fits = false
 }
 
 /// What the scroll view reports for the controls: where it is, how far from the end, how tall the content is.
@@ -828,6 +881,8 @@ final class ScrollTracker {
     var programmatic = false
     /// Where the transcript is scrolled to (`ScrollPosition.scrollTo(y:)`): a new transcript starts there.
     var offset: CGFloat?
+    /// The end was asked for and is not reached yet: layout changes scroll to it again.
+    var followEnd = false
 }
 
 /// Set while an older page is on its way. A plain class: changing it must not redraw the chat.
@@ -835,6 +890,8 @@ final class OlderPageHold {
     var waiting = false
     /// The oldest message when the read began: while it is still the first, only the top row changed (spinner, error).
     var firstID: String?
+    /// When the next page is asked for (`WatchOlderPaging`).
+    var paging = WatchOlderPaging()
 }
 
 /// A corner button of a bottom bar, as big as the system's toolbar buttons (Back): 34 pt, 30 pt on the narrowest
@@ -852,6 +909,57 @@ struct WatchCornerIcon: View {
             .frame(width: size, height: size)
             .glassEffect(prominent ? .regular.tint(WatchPalette.strong).interactive() : .regular.interactive(), in: Circle())
             .contentShape(Circle().inset(by: -6))
+    }
+}
+
+/// The bubble of a take in progress: the waveform (or "Transcribing…"). It reads the dictation's levels and countdown,
+/// which change ten times a second, in its own body, so the chat view is not drawn again for each reading.
+struct WatchDictationBubble: View {
+    let dictation: WatchDictation
+    let autoSend: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        Group {
+            if dictation.phase == .transcribing {
+                Text("Transcribing…").font(.footnote)
+            } else {
+                // What the microphone heard, newest on the right; still while the countdown runs.
+                WatchWaveform(levels: dictation.levels, reduceMotion: reduceMotion)
+                    .frame(height: 32)
+                    .accessibilityLabel(autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
+            }
+        }
+        .padding(12)
+        .glassEffect(.regular.tint(WatchPalette.strong), in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// The Send button's ring. Drawn from the clock, every frame: it fills evenly (not a step per microphone reading) and
+/// runs back to empty when speech returns. Not at all with Auto-Send After Silence off. Its own view, so the countdown
+/// (it changes with every reading) is read here and not in the chat.
+struct WatchSilenceRing: View {
+    let dictation: WatchDictation
+    let autoSend: Bool
+
+    var body: some View {
+        if autoSend {
+            TimelineView(.animation(paused: !dictation.phase.isCapturing)) { timeline in
+                Circle().trim(from: 0, to: dictation.countdown.progress(at: timeline.date))
+                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90)).padding(-2)
+            }
+        }
+    }
+}
+
+/// VoiceOver's value of the Send button (the countdown's percent), read in the modifier's own body for the same reason.
+struct WatchSilenceValue: ViewModifier {
+    let dictation: WatchDictation
+    let autoSend: Bool
+
+    func body(content: Content) -> some View {
+        content.accessibilityValue(autoSend ? "Silence countdown \(Int(dictation.countdown.progress * 100)) percent" : "")
     }
 }
 

@@ -10,43 +10,131 @@ import SwiftUI
 // Crown stays with the chat) that open in a sheet. The view is Equatable: the chat's own state (the bar sliding away,
 // the down arrow) doesn't redraw it.
 
-struct WatchRichView: View, Equatable {
+/// What the bubbles ask the chat to put on top of itself (#1149 perf C). The chat owns the sheets, the Handoff
+/// activities and the link action once for all its messages; a bubble only reports what was tapped. A plain object,
+/// not observed: the bubbles hold it by identity, so nothing about it can make one of them draw again.
+@MainActor final class WatchRichHost {
+    /// A sheet over the chat (nil: close it).
+    var present: (WatchRichSheet?) -> Void = { _ in }
+    /// "Open on iPhone" for this message: the sheet and the Handoff activity.
+    var onPhone: (WatchOpenTarget) -> Void = { _ in }
+    /// A web address for the iPhone's browser.
+    var web: (URL) -> Void = { _ in }
+    /// Links in the messages' words open the link sheet. One action for the chat, so its environment never changes.
+    private(set) lazy var openLink = OpenURLAction { [unowned self] url in
+        if WatchLinkTarget.openable(url) { present(.link(url)) }
+        return .handled
+    }
+}
+
+/// What a block's taps need: the message and the chat's host.
+struct WatchRichContext {
+    let speaker: String
+    let chat: WatchOpenTarget
+    let messageID: String
+    let host: WatchRichHost
+}
+
+/// What a bubble's rich content draws from: a message's id, words and cards with the speaker and chat, as one object that
+/// the chat keeps while they stay the same. The bubble compares it by identity (`WatchRichView.==`), so nothing that
+/// SwiftUI weighs about the bubble's input (a fresh copy of the message's strings on every pass of the chat, a
+/// comparison it makes bit by bit, not through `==`) can make the bubble draw again while the message is unchanged.
+final class WatchRichModel {
     let message: WatchMessage
     /// "You" or the bot's name: what VoiceOver says before the first words.
     let speaker: String
     /// The chat this message is in (its row is added per message).
     let chat: WatchOpenTarget
 
-    @State private var parsed: WatchRichDocument?
-    @State private var sheet: WatchRichSheet?
-    @State private var phoneTarget: WatchOpenTarget?
-    @State private var webURL: URL?
-    @Environment(\.openURL) private var openURL
+    init(message: WatchMessage, speaker: String, chat: WatchOpenTarget) {
+        self.message = message
+        self.speaker = speaker
+        self.chat = chat
+    }
+
+    /// The same words, cards, speaker and chat (the rest of the message is not the rich content's).
+    func matches(_ other: WatchMessage, speaker: String, chat: WatchOpenTarget) -> Bool {
+        message.id == other.id && message.text == other.text && message.cards == other.cards
+            && self.speaker == speaker && self.chat == chat
+    }
+}
+
+/// The chat's models by message id: a message that did not change keeps its model from one pass to the next.
+@MainActor final class WatchRichModels {
+    private var byID: [String: WatchRichModel] = [:]
+
+    func model(for message: WatchMessage, speaker: String, chat: WatchOpenTarget) -> WatchRichModel {
+        if let found = byID[message.id], found.matches(message, speaker: speaker, chat: chat) { return found }
+        let model = WatchRichModel(message: message, speaker: speaker, chat: chat)
+        byID[message.id] = model
+        return model
+    }
+
+    /// Drops the models of messages that are gone (the chat closed, the history was trimmed).
+    func keep(_ ids: some Sequence<String>) {
+        let wanted = Set(ids)
+        if byID.count > wanted.count { byID = byID.filter { wanted.contains($0.key) } }
+    }
+}
+
+struct WatchRichView: View, Equatable {
+    let model: WatchRichModel
+    /// The chat's sheets and links (the same object for every message).
+    let host: WatchRichHost
 
     nonisolated static func == (lhs: WatchRichView, rhs: WatchRichView) -> Bool {
-        lhs.message.id == rhs.message.id && lhs.message.text == rhs.message.text && lhs.message.cards == rhs.message.cards
-            && lhs.speaker == rhs.speaker && lhs.chat == rhs.chat
+        lhs.model === rhs.model && lhs.host === rhs.host
     }
 
     var body: some View {
         let _ = WatchPerf.count(.richBody)
-        // The cache's copy for this text; a long message not parsed yet shows its last parse (a reply still arriving)
-        // or plain words until the parse off the main thread is done.
-        let document = WatchRichCache.shared.document(id: message.id, text: message.text) ?? parsed
+        let message = model.message
+        let context = WatchRichContext(speaker: model.speaker, chat: model.chat, messageID: message.id, host: host)
+        // The cache's copy for this text; a long message not parsed yet is drawn by `WatchRichPending`.
         VStack(alignment: .leading, spacing: 5) {
-            if let document {
-                ForEach(0..<document.shown, id: \.self) { index in
-                    blockView(document.blocks[index], first: index == 0)
-                }
-                if document.hasMore {
-                    WatchShowMore { sheet = .message }
-                }
+            if let document = WatchRichCache.shared.document(id: message.id, text: message.text) {
+                WatchRichBlocks(document: document, context: context)
             } else {
-                Text(String(message.text.prefix(400))).font(.footnote).foregroundStyle(.secondary).lineLimit(8)
-                    .accessibilityLabel("\(speaker): \(message.text.prefix(400))")
+                WatchRichPending(model: model, host: host)
             }
             ForEach(Array(message.cards.enumerated()), id: \.offset) { _, card in
-                WatchCardView(card: card) { phoneTarget = chat.at(message: message.id) }
+                WatchCardView(card: card) { host.onPhone(model.chat.at(message: message.id)) }
+            }
+        }
+    }
+}
+
+/// A message's first blocks, and \"Show more\" under them when it has more.
+struct WatchRichBlocks: View {
+    let document: WatchRichDocument
+    let context: WatchRichContext
+
+    var body: some View {
+        ForEach(0..<document.shown, id: \.self) { index in
+            WatchRichBlockView(block: document.blocks[index], first: index == 0, context: context)
+        }
+        if document.hasMore {
+            WatchShowMore { context.host.present(.message(WatchRichMessage(document: document, context: context))) }
+        }
+    }
+}
+
+/// A long message that is not parsed yet: its first words as plain text (its last parse while a reply is still
+/// arriving) until the parse off the main thread is done. The one place the bubble keeps a state of its own, so the
+/// bubble itself has none (and nothing to make it draw again but a change of the message).
+struct WatchRichPending: View {
+    let model: WatchRichModel
+    let host: WatchRichHost
+    @State private var parsed: WatchRichDocument?
+
+    var body: some View {
+        let message = model.message
+        Group {
+            if let document = WatchRichCache.shared.cached(id: message.id, text: message.text) ?? parsed {
+                WatchRichBlocks(document: document, context: WatchRichContext(speaker: model.speaker, chat: model.chat, messageID: message.id, host: host))
+            } else {
+                Text(String(message.text.prefix(400))).font(.footnote).foregroundStyle(.secondary).lineLimit(8)
+                    .accessibilityLabel("\(model.speaker): \(message.text.prefix(400))")
             }
         }
         .task(id: message.text) {
@@ -55,72 +143,34 @@ struct WatchRichView: View, Equatable {
             let document = await WatchRichCache.shared.parse(id: message.id, text: message.text)
             if !Task.isCancelled { parsed = document }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            if WatchLinkTarget.openable(url) { sheet = .link(url) }
-            return .handled
-        })
-        .sheet(item: $sheet) { presented in
-            Group {
-                switch presented {
-                case .link(let url):
-                    WatchLinkSheet(url: url, open: { openURL(url) }, onPhone: { webURL = url; sheet = nil })
-                case .table(let table):
-                    WatchTableSheet(table: table)
-                case .code(let language, let text, let symbol):
-                    WatchCodeSheet(text: text, language: language, symbol: symbol)
-                case .message:
-                    if let document { wholeMessage(document) }
-                }
-            }
-            .crownSheet()
-        }
-        .sheet(isPresented: Binding(get: { phoneTarget != nil }, set: { if !$0 { phoneTarget = nil } })) {
-            WatchOnPhoneSheet(web: false).crownSheet()
-        }
-        .sheet(isPresented: Binding(get: { webURL != nil }, set: { if !$0 { webURL = nil } })) {
-            WatchOnPhoneSheet(web: true).crownSheet()
-        }
-        .userActivity(WatchOpenTarget.activityType, isActive: phoneTarget != nil) { activity in
-            guard let target = phoneTarget else { return }
-            activity.title = WatchOpenTarget.title
-            activity.isEligibleForHandoff = true
-            activity.addUserInfoEntries(from: target.userInfo)
-            activity.requiredUserInfoKeys = Set(target.userInfo.keys)
-        }
-        .userActivity(NSUserActivityTypeBrowsingWeb, isActive: webURL != nil) { activity in
-            activity.isEligibleForHandoff = true
-            activity.webpageURL = webURL
-        }
     }
+}
 
-    /// "Show more": the whole message, scrolled with the Digital Crown. Tables and code are drawn in full here.
-    private func wholeMessage(_ document: WatchRichDocument) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                ForEach(0..<document.blocks.count, id: \.self) { index in
-                    switch document.blocks[index] {
-                    case .table(let table, _): WatchTableView(table: table)
-                    case .code(let language, let text, let symbol): WatchCodeFull(text: text, language: language, symbol: symbol)
-                    case let other: blockView(other, first: index == 0)
-                    }
-                }
-            }
-            .padding(.horizontal, 4)
-        }
-        .accessibilityIdentifier("watch.rich.message.sheet")
-    }
+/// The whole message ("Show more"): its parsed blocks and where they came from.
+struct WatchRichMessage {
+    let document: WatchRichDocument
+    let context: WatchRichContext
+}
 
-    @ViewBuilder private func blockView(_ block: WatchRichDocument.Block, first: Bool) -> some View {
+/// One block of a message as the bubble (and the "Show more" sheet) draws it.
+struct WatchRichBlockView: View {
+    let block: WatchRichDocument.Block
+    let first: Bool
+    let context: WatchRichContext
+
+    private var host: WatchRichHost { context.host }
+
+    var body: some View {
         switch block {
         case .heading(let level, let text, let plain):
             Text(text)
                 .font(level <= 1 ? .footnote.weight(.bold) : level == 2 ? .footnote.weight(.semibold) : .caption.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityLabel(label(plain, first))
+                .accessibilityLabel(label(plain))
         case .paragraph(let text, let plain):
             Text(text).font(.footnote).fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(label(plain, first))
+                .accessibilityLabel(label(plain))
         case .list(let items):
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -131,7 +181,7 @@ struct WatchRichView: View, Equatable {
                 }
             }.accessibilityIdentifier("watch.rich.list")
         case .code(let language, let text, let symbol):
-            WatchCodePreview(text: text, language: language, symbol: symbol) { sheet = .code(language: language, text: text, symbol: symbol) }
+            WatchCodePreview(text: text, language: language, symbol: symbol) { host.present(.code(language: language, text: text, symbol: symbol)) }
         case .quote(let label, let text):
             HStack(alignment: .top, spacing: 5) {
                 RoundedRectangle(cornerRadius: 1).fill(Color.secondary.opacity(0.7)).frame(width: 2)
@@ -141,7 +191,7 @@ struct WatchRichView: View, Equatable {
                 }
             }.fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("watch.rich.quote")
         case .table(let table, let preview):
-            WatchTablePreview(table: table, cells: preview) { sheet = .table(table) }
+            WatchTablePreview(table: table, cells: preview) { host.present(.table(table)) }
         case .rule:
             Rectangle().fill(Color.secondary.opacity(0.35)).frame(height: 0.5).padding(.vertical, 2)
         case .image(let alt, let url):
@@ -149,25 +199,26 @@ struct WatchRichView: View, Equatable {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image): image.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 10))
-                    case .failure: WatchOnPhoneCard(kind: "Image", detail: alt) { phoneTarget = chat.at(message: message.id) }
+                    case .failure: WatchOnPhoneCard(kind: "Image", detail: alt) { onPhone() }
                     default: ProgressView().frame(maxWidth: .infinity, minHeight: 40)
                     }
                 }.accessibilityLabel(alt.isEmpty ? "Image" : alt)
             } else {
-                WatchOnPhoneCard(kind: "Image", detail: alt) { phoneTarget = chat.at(message: message.id) }
+                WatchOnPhoneCard(kind: "Image", detail: alt) { onPhone() }
             }
         case .link(let url):
-            Button { sheet = .link(url) } label: {
+            Button { host.present(.link(url)) } label: {
                 Label(WatchLinkTarget.label(url), systemImage: "link").font(.caption2).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 12)).controlSize(.small)
             .accessibilityIdentifier("watch.rich.link")
         case .unsupported(let kind, let detail):
-            WatchOnPhoneCard(kind: kind, detail: detail) { phoneTarget = chat.at(message: message.id) }
+            WatchOnPhoneCard(kind: kind, detail: detail) { onPhone() }
         }
     }
 
-    private func label(_ text: String, _ first: Bool) -> String { first ? "\(speaker): \(text)" : text }
+    private func onPhone() { host.onPhone(context.chat.at(message: context.messageID)) }
+    private func label(_ text: String) -> String { first ? "\(context.speaker): \(text)" : text }
 }
 
 /// What a bubble opens on top of the chat.
@@ -176,7 +227,7 @@ enum WatchRichSheet: Identifiable {
     case table(WatchRichTable)
     case code(language: String?, text: String, symbol: String)
     /// The whole message ("Show more").
-    case message
+    case message(WatchRichMessage)
 
     var id: String {
         switch self {
@@ -185,6 +236,47 @@ enum WatchRichSheet: Identifiable {
         case .code: "code"
         case .message: "message"
         }
+    }
+}
+
+/// The content of a sheet over the chat (one `.sheet` in the chat for all its messages).
+struct WatchRichSheetView: View {
+    let sheet: WatchRichSheet
+    let host: WatchRichHost
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Group {
+            switch sheet {
+            case .link(let url):
+                WatchLinkSheet(url: url, open: { openURL(url) }, onPhone: { host.web(url); host.present(nil) })
+            case .table(let table):
+                WatchTableSheet(table: table)
+            case .code(let language, let text, let symbol):
+                WatchCodeSheet(text: text, language: language, symbol: symbol)
+            case .message(let message):
+                wholeMessage(message)
+            }
+        }
+        .crownSheet()
+    }
+
+    /// "Show more": the whole message, scrolled with the Digital Crown. Tables and code are drawn in full here.
+    private func wholeMessage(_ message: WatchRichMessage) -> some View {
+        let document = message.document
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(0..<document.blocks.count, id: \.self) { index in
+                    switch document.blocks[index] {
+                    case .table(let table, _): WatchTableView(table: table)
+                    case .code(let language, let text, let symbol): WatchCodeFull(text: text, language: language, symbol: symbol)
+                    case let other: WatchRichBlockView(block: other, first: index == 0, context: message.context)
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .accessibilityIdentifier("watch.rich.message.sheet")
     }
 }
 

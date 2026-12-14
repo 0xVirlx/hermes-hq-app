@@ -18,6 +18,8 @@ import Observation
     private(set) var failure: WatchDictationFailure?
     private var engine: (any WatchDictationEngine)?
     private var task: Task<Void, Never>?
+    /// The engine's own check, alongside the recording (it never holds the first words back).
+    private var verifyTask: Task<Void, Never>?
     private var generation = 0
     private var send: ((String) -> Void)?
 
@@ -31,6 +33,12 @@ import Observation
         phase = .listening
         levels = Array(repeating: 0, count: Self.bars)
         let token = generation
+        verifyTask = Task { [weak self] in
+            do { try await engine.verify() } catch {
+                guard let self, self.phase.isCapturing || self.phase == .transcribing else { return }
+                self.fail(error, token: token)
+            }
+        }
         task = Task { [weak self] in
             do {
                 try await engine.prepare()
@@ -94,6 +102,8 @@ import Observation
         generation += 1
         task?.cancel()
         task = nil
+        verifyTask?.cancel()
+        verifyTask = nil
         send = nil
         phase = .cancelled
         countdown = WatchSilenceCountdown()
