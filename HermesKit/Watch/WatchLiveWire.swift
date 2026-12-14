@@ -165,6 +165,18 @@ nonisolated struct WatchHistory: Equatable, Sendable {
     private(set) var session: String?
     var loaded = false
 
+    init() {}
+
+    /// The chat as `WatchChatCache` kept it: loaded, ready for the newest page to be merged in (`takeLatest`).
+    init(restoring snapshot: WatchChatSnapshot) {
+        messages = snapshot.messages
+        rowsRead = snapshot.rowsRead
+        reachedStart = snapshot.reachedStart
+        newestRow = snapshot.newestRow
+        session = snapshot.session
+        loaded = true
+    }
+
     /// `WatchWire.message` ids are "row-" + the stored row's id.
     static func row(_ id: String) -> Int? { id.hasPrefix("row-") ? Int(id.dropFirst(4).prefix { $0.isNumber }) : nil }
 

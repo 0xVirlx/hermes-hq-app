@@ -36,7 +36,7 @@ nonisolated enum WatchAvatar: Hashable, Sendable {
     case remote(URL)
 }
 
-nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
+nonisolated struct WatchMessage: Identifiable, Hashable, Sendable, Codable {
     let id: String
     let isUser: Bool
     var text: String
@@ -64,7 +64,7 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     }
 }
 
-nonisolated enum WatchAttachment: Hashable, Sendable {
+nonisolated enum WatchAttachment: Hashable, Sendable, Codable {
     case image(String)
     case file(String)
 }
@@ -222,6 +222,8 @@ nonisolated enum WatchMessageFormatter {
     /// The app came back on screen: read again what may have changed while it was away (a live source's questions
     /// and approvals).
     func resumed()
+    /// The chat is likely to open next (the carousel rests on its bot): a live source reads its newest page ahead.
+    func prefetch(_ conversation: String)
 }
 
 extension WatchConversationSource {
@@ -241,6 +243,7 @@ extension WatchConversationSource {
         throw WatchSettingsFailure.phoneAway
     }
     func resumed() {}
+    func prefetch(_ conversation: String) {}
 }
 
 /// Stands in while there is no gateway from the iPhone: no bots, nothing to send to. The app shows its notice instead.
