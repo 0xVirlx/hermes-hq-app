@@ -5,9 +5,9 @@ import Foundation
 extension ChatQueueing {
     /// A paused message needs the card's Resume, Edit and Delete controls.
     var showsPausedQueue: Bool { isQueueParked || serverQueueHeld }
-    var queueCardMessages: [QueuedMessage] {
-        showsPausedQueue ? queuedMessages : queuedMessages.filter { !$0.isInlineFollowUp }
-    }
+    /// Every message HQ still owes Hermes stands in the queue card with Steer now, Edit and Delete,
+    /// whether it was typed as Steer, Auto or Queue (#1252). Nothing waiting is drawn in the transcript.
+    var queueCardMessages: [QueuedMessage] { queuedMessages }
 }
 
 private extension PendingAdmission {
@@ -23,14 +23,22 @@ extension LiveChatSession {
         // The foreground prompt can appear in pending briefly before message.start. Its optimistic
         // bubble is already in the transcript. Never show a second copy or offer to steer it.
         let foreground = turn.busy ? turn.userAnchorId.map { "hq-" + $0 } : nil
-        return serverAdmissions.filter { $0.inputId != foreground && $0.isComposerMessage && $0.status != "terminal" }
+        // A steering row was taken into the running turn: it is delivered, not waiting.
+        return serverAdmissions.filter {
+            $0.inputId != foreground && $0.isComposerMessage && $0.status != "terminal" && !$0.steering
+        }
     }
 
+    /// What the gateway holds for after this reply. The queue card draws it with its usual actions.
     var serverQueuedMessages: [QueuedMessage] {
-        PendingAdmissions.queuedMessages(from: waitingAdmissions.filter { showsPausedQueue || $0.inlineFollowUp == nil })
+        // A Check bubble that still stands for the same send must not show twice.
+        PendingAdmissions.queuedMessages(from: waitingAdmissions.filter {
+            $0.inlineFollowUp.map { indexById[$0.bubbleID] == nil } ?? true
+        })
     }
 
-    /// Keep unsent words out of history matching, turn anchors, and the persistent transcript.
+    /// Follow-ups sent while busy and not yet taken, by their stable IDs. Never drawn in the transcript
+    /// (the queue card shows them); the send path uses it to keep typing order.
     /// The same bubble ID moves from our outbox to pending, and finally to the live turn.
     var inlineFollowUps: [QueuedMessage] {
         guard !showsPausedQueue else { return [] }
@@ -282,7 +290,9 @@ extension LiveChatSession {
                     serverAdmissions.removeAll { $0.id == id }
                 } else if steer, result["status"]?.string == "started",
                           let i = serverAdmissions.firstIndex(where: { $0.id == id }) {
+                    // The turn took it: it stops waiting and becomes a normal sent bubble (#1252).
                     serverAdmissions[i].steering = true
+                    deliverSteeredAdmission(serverAdmissions[i])
                 }
             }
             return true
@@ -290,6 +300,18 @@ extension LiveChatSession {
             onNotice?(steer ? "Couldn’t confirm the change to this reply. Check the queue." : "Couldn’t confirm deletion. Check the queue.")
             return false
         }
+    }
+
+    /// Draws a queued message the running turn just took as a normal sent bubble under the reply, the way
+    /// a typed steer is drawn. Hermes reads it into the turn; history puts the stored row in its place later.
+    private func deliverSteeredAdmission(_ row: PendingAdmission) {
+        guard turn.busy, !row.text.isEmpty, !messages.contains(where: { $0.role == .user && $0.isPending && $0.plainText == row.text }) else {
+            changes.markState()
+            scheduleFlush()
+            return
+        }
+        let steer = beginSteer(shown: row.text)
+        updateMessage(steer.localId) { $0.isPending = false }
     }
 
     func resumeServerQueue() {
