@@ -54,7 +54,7 @@ final class WatchRichModel {
 
     /// The same words, cards, speaker and chat (the rest of the message is not the rich content's).
     func matches(_ other: WatchMessage, speaker: String, chat: WatchOpenTarget) -> Bool {
-        message.id == other.id && message.text == other.text && message.cards == other.cards
+        message.id == other.id && message.text == other.text && message.liveTail == other.liveTail && message.cards == other.cards
             && self.speaker == speaker && self.chat == chat
     }
 }
@@ -96,6 +96,12 @@ struct WatchRichView: View, Equatable {
                 WatchRichBlocks(document: document, context: context)
             } else {
                 WatchRichPending(model: model, host: host)
+            }
+            // A reply still arriving: the words after the last whole paragraph, plain (no Markdown parse per word).
+            if let tail = message.liveTail, !tail.isEmpty {
+                let _ = WatchStreamMark.shown(message)
+                Text(tail).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("\(model.speaker): \(tail)")
             }
             ForEach(Array(message.cards.enumerated()), id: \.offset) { _, card in
                 WatchCardView(card: card) { host.onPhone(model.chat.at(message: message.id)) }
@@ -629,5 +635,15 @@ struct WatchOnPhoneSheet: View {
                     .multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity)
         }.accessibilityIdentifier("watch.onphone.sheet")
+    }
+}
+
+/// DEBUG `-WatchPerfLog`: the moment a streamed reply's words were drawn (`stream.shown chars=N`, N the characters of
+/// the reply so far), to line up with the fake gateway's log of when it sent them.
+enum WatchStreamMark {
+    @MainActor static func shown(_ message: WatchMessage) {
+        #if DEBUG
+        WatchPerfMonitor.mark("stream.shown id=\(message.id) chars=\(message.text.count + (message.liveTail?.count ?? 0))")
+        #endif
     }
 }

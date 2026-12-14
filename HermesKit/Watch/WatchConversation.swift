@@ -56,6 +56,9 @@ nonisolated struct WatchMessage: Identifiable, Hashable, Sendable {
     var askID: String? = nil
     /// The decisions a live approval takes (`WatchAsk`), in the iPhone's order; nil: all of them (the demo).
     var approvalChoices: [WatchApprovalChoice]? = nil
+    /// A bot's answer that is still arriving (`WatchEventsWire`): `text` is its Markdown so far, this the words after it,
+    /// drawn as plain text until the next paragraph is whole (no Markdown parse per word). nil: the message is as it is.
+    var liveTail: String? = nil
 
     /// Compact summary for the chat card: the first line of the command, whitespace collapsed.
     var commandSummary: String {

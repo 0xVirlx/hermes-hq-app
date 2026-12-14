@@ -12,13 +12,15 @@ import WatchKit
     var environmentName: String { account.label }
     private(set) var bots: [WatchBot] = []
 
-    private let fetch: Fetch
+    let fetch: Fetch   // internal: also used by WatchLiveEvents.swift
     private let relay: any WatchRelay
-    private var changed: @MainActor () -> Void = {}
+    var changed: @MainActor () -> Void = {}   // internal: WatchLiveEvents.swift
     private var failed: @MainActor (WatchFailure) -> Void = { _ in }
 
-    private var openConversation: String?
-    private var history = WatchHistory()
+    private(set) var openConversation: String?   // internal reads: WatchLiveEvents.swift
+    private(set) var history = WatchHistory()
+    /// The Watch API v1 (`WatchLiveEvents.swift`): a streamed reply's bubbles, the gateway's capabilities, the switches.
+    let stream = WatchLiveStreamState()
     /// Sent from the watch and not read back yet, and the watch's own notes ("Not sent…"); dropped with the chat.
     private var echoes: [WatchMessage] = []
     private var loadingOlder = false
@@ -44,8 +46,8 @@ import WatchKit
 
     /// The newest row of the open chat as the last quiet read had it, and its fingerprint (`WatchWire.signature`): a read
     /// that finds the same needs no parse and no redraw.
-    private var lastProbe: Data?
-    private var lastSignature: Int?
+    var lastProbe: Data?   // internal: WatchLiveEvents.swift
+    var lastSignature: Int?
     /// Which of the two "working" routes answered (0: `serve/working`, 1: `sessions/working`): the one that has no such
     /// route is not asked again while the chat stays open.
     private var workingRoute = 0
@@ -145,7 +147,7 @@ import WatchKit
 
     func messages(in conversation: String) -> [WatchMessage] {
         guard conversation == openConversation else { return [] }
-        return history.messages + echoes + asks.map(\.message)
+        return history.messages + echoes + stream.messages + asks.map(\.message)
     }
 
     func history(in conversation: String) -> WatchHistoryStatus {
@@ -162,6 +164,7 @@ import WatchKit
         openConversation = conversation
         history = WatchHistory()
         echoes = []
+        stream.reset()
         forgetProbe()
         workingRoute = 0
         resetAsks()
@@ -181,6 +184,7 @@ import WatchKit
         openConversation = nil
         history = WatchHistory()
         echoes = []
+        stream.reset()
         loadingOlder = false
         olderFailed = false
         forgetProbe()
@@ -192,6 +196,7 @@ import WatchKit
     /// Back on screen: the open chat's questions and approvals are read at once (and its newest page).
     func resumed() {
         guard let conversation = openConversation else { return }
+        stream.paused = false   // a streamed reply opens its events again from the cursor
         Task {
             await self.refreshAsks(conversation)
             if !self.replying.contains(conversation) { await self.loadLatest(conversation, quiet: true) }
@@ -214,7 +219,7 @@ import WatchKit
     }
 
     /// The chat's newest page (30 rows), whole.
-    private func fullPage(_ conversation: String) async throws -> (page: WatchHistoryPage, signature: Int?)? {
+    func fullPage(_ conversation: String) async throws -> (page: WatchHistoryPage, signature: Int?)? {
         guard let path = messagesPath(conversation) else { return nil }
         let data = try await get(path, query: WatchWire.messagesQuery(profile: conversation, offset: 0))
         return try await parsed(data)
@@ -258,7 +263,7 @@ import WatchKit
         take(read.page, in: conversation)
     }
 
-    private func take(_ page: WatchHistoryPage?, in conversation: String) {
+    func take(_ page: WatchHistoryPage?, in conversation: String) {
         guard openConversation == conversation else { return }
         var didChange: Bool
         if let page {
@@ -270,6 +275,7 @@ import WatchKit
         } else {
             didChange = history.takeLatest(WatchHistoryPage(messages: [], rows: 0, session: nil))   // no Bot Chat yet: empty
         }
+        if dropStreamedBubbles(whenStoredIn: history.messages) { didChange = true }
         guard didChange else { return }
         changed()
         // A newest page of tool steps and silent runs holds few bubbles: read further back until the screen has some.
@@ -323,9 +329,20 @@ import WatchKit
                 var known = self.history.newestRow
                 if known == nil { known = (try? await self.latestPage(conversation))?.rowIDs.max() }
                 let baseline = known ?? 0
-                guard bot.session != nil else { continuation.finish(); return }
+                guard let session = bot.session else { continuation.finish(); return }
+                // The Watch API v1 (WatchLiveEvents.swift): a send over HTTP when the gateway takes it, and the answer
+                // from its events. Where it can't, `start.sent` is false and everything below is as it always was.
+                let start = await self.startOverWatchAPI(text: text, bot: bot, session: session)
+                if start.failed {
+                    if self.openConversation == conversation {
+                        self.echoes.append(WatchMessage(id: "note-" + UUID().uuidString, isUser: false, text: WatchSendError.words, note: true))
+                        self.changed()
+                    }
+                    continuation.finish(throwing: WatchSendError())
+                    return
+                }
                 do {
-                    try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id))
+                    if !start.sent { try await self.relay.send(WatchRelayMessage(profile: bot.profile, name: bot.name, text: text, gateway: self.account.id)) }
                 } catch {
                     var words = (error as? WatchRelayError)?.message ?? WatchRelayError.phoneAway.message
                     // The iPhone sends only to its own current gateway: say which one to switch to, by its name.
@@ -340,6 +357,9 @@ import WatchKit
                 let sentAt = ContinuousClock.now
                 var watch = WatchReplyWatch(baseline: baseline)
                 let deadline = ContinuousClock.now + self.replyTimeout
+                if start.follows,
+                   await self.followReply(conversation: conversation, bot: bot, start: start, baseline: baseline, deadline: deadline,
+                                          continuation: continuation) == .finished { return }
                 var misses = 0
                 while ContinuousClock.now < deadline {
                     do {
@@ -521,8 +541,10 @@ import WatchKit
             while !Task.isCancelled {
                 if wait > .zero { try? await Task.sleep(for: wait) }
                 guard let self, !Task.isCancelled, self.openConversation == conversation, self.asksSupported else { return }
-                if self.isActive() { await self.refreshAsks(conversation) }
-                wait = self.asksWorking || self.replying.contains(conversation) ? self.askInterval : self.asksIdle
+                // While a reply's events are followed, questions and approvals arrive in them (`ask`): no polling.
+                if self.isActive(), !self.stream.asksFollowEvents { await self.refreshAsks(conversation) }
+                wait = self.stream.asksFollowEvents ? self.asksIdle
+                    : self.asksWorking || self.replying.contains(conversation) ? self.askInterval : self.asksIdle
             }
         }
     }
