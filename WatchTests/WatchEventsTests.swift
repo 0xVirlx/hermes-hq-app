@@ -6,7 +6,7 @@ import Testing
 
 private func data(_ text: String) -> Data { Data(text.utf8) }
 
-private func sse(_ type: String, _ seq: Int, _ fields: [String: Any] = [:], epoch: String = "e1") -> String {
+func sse(_ type: String, _ seq: Int, _ fields: [String: Any] = [:], epoch: String = "e1") -> String {
     var object = fields
     object["seq"] = seq
     object["type"] = type
@@ -270,7 +270,7 @@ private func sse(_ type: String, _ seq: Int, _ fields: [String: Any] = [:], epoc
 // MARK: The follower, with a scripted transport
 
 /// What one `open` or `poll` of a stub transport does.
-nonisolated private enum Script {
+nonisolated enum Script {
     /// Answer 200 text/event-stream with these chunks, then end (`.end`), hold open (`.hold`) or fail (`.fail`).
     case stream([String], then: Ending)
     case status(Int, type: String = "application/json")
@@ -279,7 +279,7 @@ nonisolated private enum Script {
     enum Ending { case end, hold, fail }
 }
 
-nonisolated private final class ScriptedTransport: @unchecked Sendable {
+nonisolated final class ScriptedTransport: @unchecked Sendable {
     private let lock = NSLock()
     private var scripts: [Script]
     private(set) var requests: [URLRequest] = []
