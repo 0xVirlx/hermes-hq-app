@@ -572,10 +572,11 @@ struct ServerQueueTests {
     @Test func aSnapshotBeforeTheSteerQueuedReplyStillDrawsOneBubble() async throws {
         let (h, s) = try await busy()
         s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "q", "Use room E")]])
+        let taken: JSONValue = ["running": true, "pending": [heldRow("h", "q", "Use room E", steering: true)]]
         h.client.onCall { method, p in
             if method == "prompt.steer_queued" {
                 // The snapshot that drops the row lands before the reply.
-                s.applyServerQueue(from: ["running": true, "pending": [self.heldRow("h", "q", "Use room E", steering: true)]])
+                await MainActor.run { s.applyServerQueue(from: taken) }
                 return ["admission_id": p["admission_id"] ?? .null, "status": "started"]
             }
             return [:]
@@ -594,10 +595,15 @@ struct ServerQueueTests {
     }
 
     @Test func aBubbleTheForeignSteerLookDrewIsNotDrawnTwice() async throws {
-        let (_, s) = try await busy()
+        let (h, s) = try await busy()
         let snapshot: JSONValue = ["running": true, "inflight": ["user": "first", "assistant": "Working on it", "corrections": ["Use room F"]]]
         s.applyForeignSteers(snapshot)
         let before = bubbles(s, "Use room F").count
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "f", "Use room F")]])
+        h.client.onCall { method, p in
+            method == "prompt.steer_queued" ? ["admission_id": p["admission_id"] ?? .null, "status": "started"] : [:]
+        }
+        #expect(await s.steerQueued("h"))
         s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "f", "Use room F", steering: true)]])
         #expect(bubbles(s, "Use room F").count == before)
         #expect(before == 1)
