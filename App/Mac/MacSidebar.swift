@@ -891,6 +891,9 @@ final class MacSidebar: UIView {
 
     func rebuild() {
         guard let tabs else { return }
+        #if DEBUG
+        Self.debugRebuilds += 1
+        #endif
         badgeWatch = []
         rows.forEach { $0.cancelPendingTap(); $0.removeFromSuperview() }
         foot.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -998,16 +1001,7 @@ final class MacSidebar: UIView {
             let height = row.heightAnchor.constraint(equalToConstant: named ? Self.namedRowHeight : Self.rowHeight)
             height.priority = .required - 1   // [sidebar-feel] a hidden Tools row has no height in its stack (`foldTools`)
             height.isActive = true
-            badgeWatch.append(item.observe(\.badgeValue, options: [.new]) { [weak row] item, _ in
-                MainActor.assumeIsolated { row?.badge = item.badgeValue }
-            })
-            badgeWatch.append(item.observe(\.badgeColor, options: [.new]) { [weak row] item, _ in
-                MainActor.assumeIsolated { row?.badgeColor = item.badgeColor }
-            })
-            // The Jobs tab's icon turns while jobs run (`TabIcons.jobsRunning`).
-            badgeWatch.append(item.observe(\.image, options: [.new]) { [weak row] _, _ in
-                MainActor.assumeIsolated { row?.imageChanged() }
-            })
+            watchBadges(of: row)
             row.badgeColor = item.badgeColor
             return row
         }
@@ -1105,6 +1099,7 @@ final class MacSidebar: UIView {
         recolor()
         window?.windowScene?.sizeRestrictions?.minimumSize = MacWindow.minimumSize
         superview?.setNeedsLayout()   // the width follows UI Scale (RootSplitController places it)
+        placesSignature = currentPlacesSignature()
     }
 
     private func addPlaceRow(_ row: Row, folded: Bool, into nav: UIStackView) {
@@ -1225,14 +1220,7 @@ final class MacSidebar: UIView {
         // place above it and the Tool under it than every bots' heading sits to its rows (their names measured 46
         // and 32 apart where the bots' are 49 and 35). Half the difference over the heading and half under it, so
         // every heading's words keep one distance to the names round them; the rows under it stay on the grid.
-        let toolsTitle: String
-        if let appModel = tabs?.services as? AppModel, appModel.isAllGatewaysActive,
-           let activeTitle = tabs?.botsViewController.gatewaySwitcher?.gateways.accounts.first(where: \.isCurrent)?.title,
-           !activeTitle.isEmpty {
-            toolsTitle = "Tools · \(activeTitle)"
-        } else {
-            toolsTitle = "Tools"
-        }
+        let toolsTitle = self.toolsTitle
         let lift = ((MacBotsRail.sidebarRowHeight - Self.openRowHeight) / 2).rounded(.down)
         let even = max(0, Self.half(MacBotsRail.sidebarRowHeight - Self.openRowHeight) - lift)
         if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(Self.aboveHeading + lift, after: last) }   // as over the bots' headings
@@ -1330,6 +1318,86 @@ final class MacSidebar: UIView {
             UIView.performWithoutAnimation { settleLayout() }
         }
         selectionChanged()   // the open Tool, if one of them, scrolls into view
+    }
+
+    /// [all-gateways] "Tools · Gateway" while All Gateways is on: the gateway the pages show (D4, the pages gateway),
+    /// which opening a chat on another gateway does not move.
+    private var toolsTitle: String {
+        guard let tabs, let appModel = tabs.services as? AppModel, appModel.isAllGatewaysActive,
+              let account = tabs.pages?.account else { return "Tools" }
+        let title = appModel.settingsHub.accounts.first(where: { $0.id == account.id })?.title
+            ?? GatewayNaming.title(url: account.baseURL, label: account.label)
+        return title.isEmpty ? "Tools" : "Tools · \(title)"
+    }
+
+    #if DEBUG
+    /// [all-gateways] How many times the sidebar was made again, and how many bots' glides ran (tests and the
+    /// `-HQDemoAllGateways` tour read them: opening a chat on another gateway must leave both where they were).
+    static var debugRebuilds = 0
+    static var debugGlides = 0
+    #endif
+
+    /// What the places look like (order, names, Tools, separators): the tab controller's children can be new while the
+    /// sidebar's rows stay the same.
+    private var placesSignature: [String] = []
+
+    private func currentPlacesSignature() -> [String] {
+        guard let tabs else { return [] }
+        let places = tabs.placedTabs.map { controller -> String in
+            let item = controller.tabBarItem
+            return "\(item?.tag ?? -1)|\(item?.title ?? "")|\(isTool(controller) ? "t" : "p")"
+        }
+        let layout = SidebarLayout.entries(for: PlacesLayout.id(for: tabs.services), openClaw: tabs.services.account?.isOpenClaw == true)
+            .map(\.key)
+        return places + ["--"] + layout + ["open:\(tabs.services.account?.isOpenClaw == true)"]
+    }
+
+    /// [all-gateways] The tab controller set its places (`MainTabController.setViewControllers`). Made again only when
+    /// they look different; otherwise each row is pointed at its new controller where it stands, so a gateway focus
+    /// (opening a chat on another gateway) neither rebuilds nor moves the sidebar.
+    func placesChanged() {
+        guard let tabs else { return }
+        let signature = currentPlacesSignature()
+        guard signature == placesSignature, rows.count == tabs.placedTabs.count,
+              zip(rows, tabs.placedTabs).allSatisfy({ $0.item.tag == $1.tabBarItem.tag }) else { return rebuild() }
+        badgeWatch = []
+        for (row, controller) in zip(rows, tabs.placedTabs) {
+            row.repoint(controller)
+            watchBadges(of: row)
+        }
+        toolsHeading?.setTitle(toolsTitle)
+        selectionChanged()
+    }
+
+    /// [all-gateways] Another gateway was focused (a chat on it opened): the bots' rows follow without gliding, the
+    /// usage block swaps without folding, and the Tools heading names the pages' gateway.
+    func gatewayFocusChanged() {
+        quietBotsUntil = CACurrentMediaTime() + Self.focusQuiet
+        toolsHeading?.setTitle(toolsTitle)
+        botsChanged()
+    }
+
+    /// How long after a focus change the bots' rows change without a glide: the new gateway's chats under bots arrive
+    /// a moment after the focus itself.
+    static let focusQuiet: CFTimeInterval = 2
+    private var quietBotsUntil: CFTimeInterval = 0
+    /// The bots' rows change without a glide now: a gateway focus is settling.
+    var glidesHeldForFocus: Bool { CACurrentMediaTime() < quietBotsUntil }
+    /// The gateway the usage block last showed: a block that changes because the gateway did doesn't animate.
+    private var usageAccount: String?
+
+    private func watchBadges(of row: Row) {
+        let item = row.item
+        badgeWatch.append(item.observe(\.badgeValue, options: [.new]) { [weak row] item, _ in
+            MainActor.assumeIsolated { row?.badge = item.badgeValue }
+        })
+        badgeWatch.append(item.observe(\.badgeColor, options: [.new]) { [weak row] item, _ in
+            MainActor.assumeIsolated { row?.badgeColor = item.badgeColor }
+        })
+        // The Jobs tab's icon turns while jobs run (`TabIcons.jobsRunning`).
+        badgeWatch.append(item.observe(\.image, options: [.new]) { [weak row] _, _ in
+            MainActor.assumeIsolated { row?.imageChanged() }
+        })
     }
 
     /// [mac-layout] The bots are in the sidebar while Bots is one of the places (Settings › Tabs keeps Bots or Sessions).
@@ -1510,7 +1578,9 @@ final class MacSidebar: UIView {
             // [sidebar-feel] A group folded or opened, a chat listed under its bot, a bot added or moved: the rows that
             // stay glide to their new places, new ones fade in and the ones that go fade out. They all jumped.
             let was = botsStack.arrangedSubviews
-            let glides = window != nil && !was.isEmpty && !HQMotion.reduced
+            // [all-gateways] Not while a gateway focus settles (a chat opened on another gateway): nothing the user did
+            // here moved these rows.
+            let glides = window != nil && !was.isEmpty && !HQMotion.reduced && !glidesHeldForFocus
             var from: [ObjectIdentifier: CGFloat] = [:]
             var leaving: [UIView] = []
             let boxes = glides ? glideBoxes.map(\.frame) : []
@@ -1535,7 +1605,12 @@ final class MacSidebar: UIView {
                 botsStack.setCustomSpacing(below is MacSidebarChat ? 0 : below is MacSidebarHeading ? Self.aboveHeading : botsStack.spacing,
                                            after: view)
             }
-            if glides { glideRows(arranged, from: from, leaving: leaving, boxes: boxes) }
+            if glides {
+                #if DEBUG
+                Self.debugGlides += 1
+                #endif
+                glideRows(arranged, from: from, leaving: leaving, boxes: boxes)
+            }
         }
         headings = nextHeadings
         var removedAny = false
@@ -1881,7 +1956,12 @@ final class MacSidebar: UIView {
         usageEmpty.isActive = usage.isEmpty
         // A section's break above the block open (it is not one of the rows); the rail's own step folded.
         usageGap.constant = usage.isEmpty ? 0 : -(folded ? 6 : Self.sectionBreak + 2)
-        guard animated, was != usage.isEmpty, window != nil, !HQMotion.reduced else { return }
+        // [all-gateways] The block follows the gateway in use: a change that comes with a focus change doesn't fold and
+        // unfold the foot.
+        let account = tabs?.services.account?.id
+        let sameGateway = account == usageAccount
+        usageAccount = account
+        guard animated, sameGateway, was != usage.isEmpty, window != nil, !HQMotion.reduced else { return }
         UIView.animate(withDuration: 0.2) { self.layoutIfNeeded() }
     }
 
@@ -3263,7 +3343,7 @@ private final class Row: UIControl {
     /// mark down the rail.
     private let tile = UIView()
     private var tiled: Bool { folded && !named }
-    let item: UITabBarItem
+    private(set) var item: UITabBarItem
     private var hovered = false
     #if DEBUG
     /// [Mac AAA 2026-11-16] The frame tour: drawn as under the pointer.
@@ -3454,6 +3534,17 @@ private final class Row: UIControl {
     private static func image(_ item: UITabBarItem, folded: Bool) -> UIImage? { MacSidebar.rowIcon(item.image, folded: folded).image }
 
     func imageChanged() { icon.icon = Self.image(item, folded: folded); showBadge() }   // "N running" comes with it
+
+    /// [all-gateways] The same place made again by the tab controller (a gateway focus rebuilt the pages): the row
+    /// keeps its spot and its look and now opens `controller`, with the new item's badge and icon.
+    func repoint(_ controller: UIViewController) {
+        self.controller = controller
+        guard let next = controller.tabBarItem, next !== item else { return }
+        item = next
+        badge = next.badgeValue
+        badgeColor = next.badgeColor
+        imageChanged()
+    }
 
     /// [cmd-hold] Shows or hides the ⌘ number: at the row's end where the count is (the count steps aside), or on the
     /// folded rail at the icon's corner where its dot is.

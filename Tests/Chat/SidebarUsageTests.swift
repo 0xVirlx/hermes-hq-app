@@ -615,4 +615,37 @@ import Testing
         await engine.waitForIdle()
         #expect(engine.rows.rows.map(\.title) == ["Nous"])
     }
+
+    /// [all-gateways] A focus hop back to a gateway already read this launch shows its own numbers at once: the block
+    /// never goes empty in between (the Mac's foot folded and unfolded on every cross-gateway open).
+    @MainActor @Test func focusHopBackShowsTheGatewaysOwnNumbersWithoutAnEmptyBlock() async {
+        let clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var currentAcc: String? = "acc-1"
+        let engine = SidebarUsageEngine()
+        engine.now = { clock }
+        engine.currentAccount = { currentAcc }
+        engine.sleep = { _ in await Task.yield() }
+        var reads = 0
+        engine.fetchCatalog = { _ in
+            reads += 1
+            if currentAcc == "acc-1" { return catalogJSON(codexSessionUsed: 20, codexWeeklyUsed: 30, nousLeft: 0.90) }
+            return catalogJSON(includeCodex: false, nousLeft: 0.50)
+        }
+        engine.refresh(reason: .initial)
+        await engine.waitForIdle()
+        #expect(engine.rows.rows.map(\.title) == ["Codex", "Nous"])
+        currentAcc = "acc-2"
+        engine.refresh(reason: .initial)
+        await engine.waitForIdle()
+        #expect(engine.rows.rows.map(\.title) == ["Nous"])
+        let readsBefore = reads
+        var emptied = false
+        engine.onChange = { if engine.blocks.isEmpty { emptied = true } }
+        currentAcc = "acc-1"
+        engine.refresh(reason: .initial)
+        #expect(engine.rows.rows.map(\.title) == ["Codex", "Nous"], "acc-1's numbers come back in the same change")
+        #expect(!emptied, "no empty block between the two gateways")
+        await engine.waitForIdle()
+        #expect(reads == readsBefore, "a fresh snapshot needs no read")
+    }
 }

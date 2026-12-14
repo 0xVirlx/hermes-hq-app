@@ -376,17 +376,51 @@ final class SidebarUsageEngine {
         await reading?.value
     }
 
+    /// [all-gateways] Each gateway's settled snapshots, kept while another gateway is in use: a focus hop between
+    /// gateways (opening a chat on another one) shows that gateway's numbers at once instead of an empty block that
+    /// fills again a moment later.
+    private var cacheByAccount: [String: [String: ProfileSnapshot]] = [:]
+
     @discardableResult
     private func syncAccount() -> String? {
         let id = currentAccount()
         if id != account {
-            let hadPrevious = account != nil
+            let previous = account
+            if let previous, !cacheByProfile.isEmpty { cacheByAccount[previous] = cacheByProfile }
             account = id
-            if hadPrevious || id == nil {
-                forget()
+            if previous != nil || id == nil {
+                switchShown(to: id)
             }
         }
         return id
+    }
+
+    /// The gateway in use changed: its own settled numbers (from this launch) replace the old gateway's in one change,
+    /// or the block empties as before when it has none yet.
+    private func switchShown(to id: String?) {
+        generation += 1
+        reading?.cancel()
+        reading = nil
+        pendingTurnRefresh?.cancel()
+        pendingTurnRefresh = nil
+        resetTask?.cancel()
+        resetTask = nil
+        isRefreshing = false
+        cacheByProfile = id.flatMap { cacheByAccount[$0] } ?? [:]
+        if let snap = cacheByProfile[profileKey] {
+            options = snap.options
+            lastAsked = snap.askedAt
+            updatedAt = snap.updatedAt
+            show(snap.options)
+            scheduleNextReset()
+            return
+        }
+        options = nil
+        lastAsked = nil
+        updatedAt = nil
+        guard !blocks.isEmpty else { return }
+        blocks = []
+        onChange()
     }
 
     func setVisible(_ isVisible: Bool) {
@@ -645,6 +679,7 @@ final class SidebarUsageEngine {
         resetTask = nil
         options = nil
         cacheByProfile = [:]
+        cacheByAccount = [:]
         lastAsked = nil
         updatedAt = nil
         isRefreshing = false
