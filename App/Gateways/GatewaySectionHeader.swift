@@ -38,6 +38,10 @@ final class GatewaySectionHeaderView: UICollectionReusableView {
     private let title = UILabel()
     private let trailing = UILabel()
     private let menuButton = UIButton(type: .system)
+    #if DEBUG
+    /// The `-HQDemoAllGateways` tour opens this header's menu for its screenshot.
+    var debugMenuButton: UIButton { menuButton }
+    #endif
     private let actionButton = UIButton(type: .system)
     private let lineStack = UIStackView()
     private let stack = UIStackView()

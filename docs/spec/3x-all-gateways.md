@@ -151,8 +151,9 @@ Opening a chat on another gateway used to rebuild the whole sidebar (`MainTabCon
   (`PagesTabs(unprobedKanban:)`), so the Kanban place doesn't leave the sidebar and come back when the probe lands (a
   cold hop rebuilt the sidebar twice for that). A gateway that really has no Kanban still changes the places: the
   pages follow the gateway in use until phase 2 (§6).
-- DEBUG counters `MacSidebar.debugRebuilds` / `debugGlides`; the `-HQDemoAllGateways` tour prints them around a
-  cross-gateway open.
+- DEBUG counters `MacSidebar.debugRebuilds` / `debugGlides` and `debugRebuildNotes` (why each rebuild ran); the
+  `-HQDemoAllGateways` tour prints them around a cross-gateway open. On an unsigned Mac build the tour keeps its
+  stand-in accounts in memory (`AccountVault.memoryOnly`, DEBUG), as the build has no Keychain to save the hop in.
 
 ## 6. Phases
 
