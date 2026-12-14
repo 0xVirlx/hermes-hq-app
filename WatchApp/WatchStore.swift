@@ -138,6 +138,9 @@ import WatchKit
             Task { await WatchChatCache.shared.removeAll() }
         }
         WatchNetworkCost.shared.start()
+        if let index = arguments.firstIndex(of: "-WatchPrefetch"), arguments.indices.contains(index + 1), arguments[index + 1] == "off" {
+            WatchNetworkCost.shared.forcedOff = true
+        }
         // Tests and screenshots against a local fixture gateway: `-WatchHandoff <base64 WatchHandoff JSON>`.
         if let index = arguments.firstIndex(of: "-WatchHandoff"), arguments.indices.contains(index + 1),
            let data = Data(base64Encoded: arguments[index + 1]), let handoff = WatchHandoff.decode(data) {

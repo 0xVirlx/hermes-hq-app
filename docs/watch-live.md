@@ -246,6 +246,49 @@ doesn't know the message answers with an error or nothing, so nothing is lost; n
 away or its app not able to run): no ask, the watch keeps the last handoff. Not measured on a real pair: the reply carries the whole
 handoff (under the 100,000-byte budget); if the system refuses a reply that size, the context send still delivers it.
 
+## Kept chats, handoff in place, prefetch (v9)
+
+**Kept chats (stale while revalidate).** A chat that was open before is on screen in the first frame of the next visit, and the
+gateway's newest page is merged in quietly; nothing blinks and the transcript stays at its end.
+
+| Where | What |
+| --- | --- |
+| Memory (`LiveWatchConversationSource.remembered`) | the last 4 chats, as `WatchChatSnapshot`; read synchronously by `open`, so the first render already holds them |
+| Disk (`HermesKit/Watch/WatchChatCache.swift`, an actor) | `Caches/WatchChats/<8 bytes of SHA-256 of the gateway id>/<profile>.json`; read a moment after `open` when memory has nothing |
+
+- *What is kept*: the newest 60 bubbles after `VisibleText` (fewer when their words pass 400,000 bytes), the cards the tool calls
+  draw, the stored row ids that place the next older page (`rowsRead`, `newestRow`, `reachedStart`), the chat's id and the roster's
+  Bot Chat id. When bubbles are left out, `rowsRead` is lowered to the number of kept row ids, so the next older page overlaps what
+  is kept (`takeOlder` shows a row once) instead of skipping rows. A different Bot Chat id in the roster (a new chat on the iPhone)
+  means the kept chat is ignored.
+- *What is never kept*: tokens, cookies, the gateway's id as it is (its digest only), tool rows, raw answers, an approval's command,
+  the watch's own notes, **questions and approvals**: they are read from the plugin every time a chat opens (`/watch/asks`) and show
+  only when that read has answered.
+- *Merge*: `WatchHistory.takeLatest` as before: a kept chat is a loaded history, the newest page's rows replace their copies and new
+  rows go at the end; 30 or more new rows start the chat again from the newest page. A gateway that does not answer leaves the kept
+  chat on screen; only a refused session (`signInExpired`) is said.
+- *Writes*: one second after the last change (many changes, one write), atomic, `completeUntilFirstUserAuthentication`. At most 12 chats
+  and 3 MB in all (oldest first out); a chat that alone would not fit is not written. A file that is not this build's is deleted.
+- *Cleanup*: `WatchLink.take` prunes the cache with the faces: a gateway the iPhone no longer has, or one with no session, loses its
+  chats; no gateway at all removes everything (also at launch with no saved handoff). iOS may empty Caches at any time: the watch
+  then reads the gateway as before.
+- DEBUG `-WatchChatCache clear` starts a launch with nothing kept (measurements).
+
+**Handoff in place (`WatchStore.updateInPlace`).** The iPhone hands over again whenever a bot says something. When the gateway is the
+one being read (same id and address) and the bots list is on screen, `LiveWatchConversationSource.update(account:)` replaces the roster
+and the credentials where the source stands: the open chat, its messages, a reply on its way, the questions on screen and the pending
+answers stay. Only another gateway or address, or a notice on screen (sign-in over, no answer), starts a new source as before. An open
+chat whose Bot Chat id changed in the roster is closed and opened again. Before this, a handoff with the chat open emptied it and left
+it on "loading" (the source was replaced and the chat view asks for its messages only when it appears).
+
+**Prefetch (`WatchStore.prefetch`).** The carousel calls it after resting 0.6 s on a bot, the bots list for bots with something
+unread. The source reads the bot's newest page into its kept chats (memory and disk), so the first open also comes from them. Limits:
+one read at a time (three may wait, the rest are dropped; the carousel asks again when it rests), a bot at most once per
+`prefetchGap` (60 s, counted from the start of the read), only with the app on screen, never for the chat that is open, never for a bot
+of another gateway in All Gateways Together, and not on a link that is metered (`WatchNetworkCost`: `NWPathMonitor` `isExpensive`
+(cellular, hotspot) or `isConstrained` (Low Data Mode), or no path yet) or in Low Power Mode. Not checked on a real watch: whether the
+watch reports a link through the iPhone as `isExpensive`.
+
 ## Group By in the list (v8)
 
 Settings › Bots View › **List** adds a second row, **Group By**: **Sections** or **None**, as Filter › Group By on the iPhone

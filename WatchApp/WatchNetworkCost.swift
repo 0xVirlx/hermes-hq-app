@@ -26,8 +26,11 @@ import Network
         monitor.start(queue: DispatchQueue(label: "ai.hermes.hqnative.watch.network"))
     }
 
+    /// DEBUG `-WatchPrefetch off`: measurements of a chat that was not read ahead.
+    var forcedOff = false
+
     var allowsPrefetch: Bool {
         start()
-        return known && !metered && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        return !forcedOff && known && !metered && !ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 }

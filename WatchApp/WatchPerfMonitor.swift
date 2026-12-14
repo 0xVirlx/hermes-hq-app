@@ -24,8 +24,9 @@ nonisolated enum WatchTrace {
 /// - `counters`, when a counter moved in a half second that had no `window` line;
 /// - `stall`, each stretch above 50 ms as it ends;
 /// - `mark`, an event (a chat opened or closed) with the counters at that moment;
-/// - `mark chat.content ms=…`: the chat's first message came on screen, `ms` after `begin chat.open` (once per open;
-///   a chat whose messages come from the network later says so late);
+/// - `mark chat.content.appear ms=…`: the chat's first message view was added, `ms` after `begin chat.open` (once per
+///   open); `mark chat.content ms=…`: the frame that holds it was committed (the end of that main-thread stretch), so the
+///   time the layout of the messages took is in it. A chat whose messages come from the network says so late;
 /// - `done name=… first_ms=… settle_ms=…`: an interval begun with `begin` (`launch` from the process's start, `chat.open`,
 ///   `chat.back`, `carousel`): `first_ms` is when the first frame after it (after `firstFrame` for `launch`) was
 ///   committed, `settle_ms` when the last busy (>= 2 ms) stretch ended before the main thread stayed quiet for 0.5 s,
@@ -56,6 +57,9 @@ nonisolated enum WatchTrace {
     private let launched = CFAbsoluteTimeGetCurrent()
     /// When the last `chat.open` began and whether its first message is still awaited (`contentShown`).
     private var openBegan: CFAbsoluteTime?
+    /// The first message was added at this time (the frame holding it is not committed yet).
+    private var contentAdded: CFAbsoluteTime?
+    private var contentBegan: CFAbsoluteTime?
     private var lastCounts: [WatchPerf.Counter: Int] = [:]
 
     static func startIfAsked(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
@@ -82,7 +86,9 @@ nonisolated enum WatchTrace {
     static func contentShown() {
         guard shared.observer != nil, let began = shared.openBegan else { return }
         shared.openBegan = nil
-        shared.emit(String(format: "mark chat.content ms=%.1f", (CFAbsoluteTimeGetCurrent() - began) * 1000))
+        shared.contentBegan = began
+        shared.contentAdded = CFAbsoluteTimeGetCurrent()
+        shared.emit(String(format: "mark chat.content.appear ms=%.1f", (CFAbsoluteTimeGetCurrent() - began) * 1000))
     }
 
     /// `begin`, unless an interval of that name is still running (a scroll's many phase changes are one interval).
@@ -140,6 +146,11 @@ nonisolated enum WatchTrace {
         guard let start = spanStart else { return }
         spanStart = nil
         let ms = (now - start) * 1000
+        if let began = contentBegan, contentAdded != nil {
+            contentAdded = nil
+            contentBegan = nil
+            emit(String(format: "mark chat.content ms=%.1f", (now - began) * 1000))
+        }
         busy += ms
         spans += 1
         longest = max(longest, ms)
