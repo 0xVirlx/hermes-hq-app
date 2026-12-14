@@ -272,16 +272,16 @@ Activity place / "I'd like to see it all built". Mac only; the iPhone and iPad k
   as one added from More is; `MainTabController.setViewControllers` places them after the Settings › Tabs places.
   A tool's menu has Move to Sidebar. Folded, Tools is one button whose menu clicks the hidden rows.
 - **One list, with separators** (`[sidebar-separators]`). In Settings › Appearance › Sidebar, drag a place
-  or separator anywhere in the list. The same order appears in the open sidebar. To add a separator at the
+  or separator anywhere in the list. The open and the folded sidebar use the same order and separators. To add a separator at the
   bottom, choose Add to Sidebar › Layout › Separator from the sidebar’s context menu, or use the green + in
   Sidebar settings. Move a separator by dragging or using Move Up and Move Down. Use Remove Separator or
   the red − in Settings to delete it.
   Each gateway keeps its own `TabOrder`. The Mac stores the key of the place before each separator in
   `hqn.sidebarSeparators.<account.id>`. A gateway using the old global layout inherits its corresponding
   separators. Removing a place keeps the separator in the gap. The first launch carries each gateway’s old
-  divider and visible order forward (`SidebarLayout.migrateIfNeeded`). The folded slim rail keeps Chats and
-  Bots together at the top. ⌘1…⌘9 follow the saved order and skip separators. To check it, run the demo with
-  `-HQDebugMacShots <name> -HQDebugMacShotsDivider YES` against `scripts/fixtures/morepages-gateway.py`.
+  divider and visible order forward (`SidebarLayout.migrateIfNeeded`). Dragging and Move Up/Down work
+  folded too. ⌘1…⌘9 follow the saved order and skip separators. To check it, run the demo with
+  `-HQDebugMacShots <name> -HQDebugMacShotsDivider YES` against `scripts/fixtures/morepages-gateway.py`. `-HQDebugMacShotsRailParity YES` photographs one order and separator open and folded.
 - **Add to Sidebar offers the Tools again** (owner 2026-11-22, `[sidebar-add-tools]`, the menu showing only setup
   pages: "There is a lot that I cannot add to the sidebar"; Mac calls Q11 had left them out). After the other pages,
   under "From Tools", in the Tools' order; added, a Tool leaves Tools for the places (as its own Move to Sidebar

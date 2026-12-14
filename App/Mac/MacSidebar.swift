@@ -56,7 +56,7 @@ final class MacSidebar: UIView {
     /// shares one defaults file) folding its sidebar wrote the key under this one, and the next layout pass here (a
     /// sheet opening) gave the strip the rail's width while its rows were still the open sidebar's: names cut to "I"
     /// and "…" behind Bot Info. The strip's width and the rows it holds now always come from the same state.
-    /// [slim-rail] One-time default migration to the slim Places rail (Chats + Bots on rail, list column open inside macCanvas).
+    /// [slim-rail] One-time default migration to the slim Places rail (the places in the user's order, list column open inside macCanvas).
     private static let slimRailDefaultsKey = "HQMacSlimRailLayoutV2"
     private static let didMigrateSlimRailDefaults: Bool = {
         let defaults = UserDefaults.standard
@@ -1053,10 +1053,12 @@ final class MacSidebar: UIView {
         // [sidebar-separators] With the separators the user put between them.
         var unplaced = placeRows
         // [rail-user-order] Folded or open, the same SidebarLayout entries in the same order: no forced Chats/Bots pair
-        // and no hairline of its own. Every separator is the user's (PR #1221).
+        // and no hairline of its own. Every separator is the user's. Why: the owner asked for it (the folded rail put
+        // Chats and Bots first with a line of its own and could not be reordered). This reverses the folded Chats/Bots
+        // pair that #1221 (b07c1575) deliberately kept.
         separators = []
         let layout = SidebarLayout.entries(for: tabs.services.account?.id, openClaw: tabs.services.account?.isOpenClaw == true)
-        for entry in Self.railSequence(layout, placed: placeRows.compactMap { TabChoice(tag: $0.item.tag) }) {
+        for entry in Self.displayedSequence(layout, placed: placeRows.compactMap { TabChoice(tag: $0.item.tag) }) {
             if entry.isSeparator {
                 let separator = SeparatorRow(entry: entry, folded: folded)
                 separator.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -1107,6 +1109,18 @@ final class MacSidebar: UIView {
             out.append(entry)
         }
         return out + left.map(SidebarEntry.place)
+    }
+
+    /// [rail-user-order] What is drawn: `railSequence` without the lines that would stand alone (a leading one, a
+    /// trailing one, a second one in a row), which places without rows leave behind. They stay in the layout.
+    static func displayedSequence(_ layout: [SidebarEntry], placed: [TabChoice]) -> [SidebarEntry] {
+        var out: [SidebarEntry] = []
+        for entry in railSequence(layout, placed: placed) {
+            if entry.isSeparator, out.last?.isSeparator ?? true { continue }
+            out.append(entry)
+        }
+        while out.last?.isSeparator == true { out.removeLast() }
+        return out
     }
 
     private func addPlaceRow(_ row: Row, folded: Bool, into nav: UIStackView) {
@@ -2022,7 +2036,7 @@ final class MacSidebar: UIView {
         return nav.arrangedSubviews.filter { !$0.isHidden }.map { view in
             if let row = view as? Row { return row.title ?? "?" }
             if view is MacRailLine || view is SeparatorRow { return "|" }
-            if view is MacSidebarHeading { return "Tools▾" }
+            if view.subviews.contains(where: { $0 is MacSidebarHeading }) { return "Tools▾" }   // wrapped with its grid button
             return ""
         }.filter { !$0.isEmpty }.joined(separator: " ")
     }
@@ -2035,7 +2049,8 @@ final class MacSidebar: UIView {
             if let row = view as? Row {
                 if row === foldedTools { out.append("Tools") } else if !row.isTool { out.append(row.title ?? "?") }
             } else if view is SeparatorRow { out.append("|") }
-            else if view is MacSidebarHeading { out.append("Tools") }
+            else if view is MacRailLine { out.append("—") }   // a line of the rail's own: there must be none
+            else if view.subviews.contains(where: { $0 is MacSidebarHeading }) { out.append("Tools") }   // wrapped with its grid button
         }
         return out
     }
