@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// How a request in the chat is shown.
 nonisolated enum WatchEntryStyle: String, Sendable {
@@ -43,12 +44,32 @@ nonisolated struct WatchLocalSettings: Codable, Equatable, Sendable {
     var questionStyle: WatchEntryStyle { questions ? .inline : .card }
 
     static let defaultsKey = "watch.settings"
+    /// The Bots View choice again, alone under its own flat key. It does not depend on the rest of the JSON block decoding,
+    /// and it wins on reading: the watch's own choice stands, nothing else (the iPhone sends none) decides it.
+    static let botsViewKey = "watch.botsView"
 
+    private static let log = Logger(subsystem: "hermeshq.watch", category: "settings")
+
+    /// Where the Bots View came from at the last read: `flat` (its own key), `blob` (the JSON block) or `default`.
     static func load(_ defaults: UserDefaults) -> WatchLocalSettings {
-        defaults.data(forKey: defaultsKey).flatMap { try? JSONDecoder().decode(WatchLocalSettings.self, from: $0) } ?? WatchLocalSettings()
+        var local = defaults.data(forKey: defaultsKey).flatMap { try? JSONDecoder().decode(WatchLocalSettings.self, from: $0) }
+        var source = local == nil ? "default" : "blob"
+        if let raw = defaults.string(forKey: botsViewKey), let view = WatchBotsView(rawValue: raw) {
+            if local == nil { local = WatchLocalSettings() }
+            local?.botsView = view
+            source = "flat"
+        }
+        let result = local ?? WatchLocalSettings()
+        log.notice("load botsView=\(result.botsView.rawValue, privacy: .public) source=\(source, privacy: .public)")
+        return result
     }
 
+    /// Saved at once and pushed to the preferences daemon before the call returns: a person's choice is rare and a crash
+    /// can follow soon (v9: a Carousel picked just before a crash came back as the List).
     func save(_ defaults: UserDefaults) {
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.defaultsKey) }
+        defaults.set(botsView.rawValue, forKey: Self.botsViewKey)
+        if defaults === UserDefaults.standard { CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) }
+        Self.log.notice("save botsView=\(botsView.rawValue, privacy: .public)")
     }
 }
