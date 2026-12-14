@@ -69,11 +69,11 @@ cookies, plus the Cloudflare Access headers, go only to the gateway's own host a
 
 | Need | Request (hermes-agent v0.23.1) | Notes |
 | --- | --- | --- |
-| Session still good | `GET /api/auth/me` | On start and on Try Again |
+| Session still good | `GET /api/auth/me` | On Try Again only. Starting a source asks nothing: a refused or unreachable gateway shows on the first chat read, which the watch makes anyway |
 | Bots | none: the iPhone's roster | REST `GET /api/profiles` has no Bot Chat id and no `has_avatar` (`hermes_cli/web_routers/profiles.py`); the roster with `canonical_session` is RPC `profiles.list` only |
 | Faces | none: the iPhone's PNGs, files beside the handoff (`WatchSync.sendFaces`); the watch shows them through one shared loader with retries (`WatchAvatarLoader`) | Avatars are RPC `profiles.get_asset` only; no HTTP route |
 | A chat's messages | `GET /api/sessions/{id}/messages?profile=&order=latest&limit=30&offset=N&inline_images=false` | `hermes_cli/web_routers/sessions.py` `get_session_messages` (`limit`, `offset`, `order=latest` → `db.get_messages(latest=True, offset=…)`; there is no `before` cursor); offset counts stored rows from the newest, so the watch moves it by the rows that arrived since (`WatchHistory.takeLatest`); newest 30 first, 30 older per scroll to the top, at most 200 kept; resolves the compression tip. The watch asks the gateway itself (no relay through the iPhone); a read that fails shows "Couldn't load earlier messages" with Try Again at the top of the chat (`WatchHistoryStatus.olderFailed`). The Bot Chat is hidden, so `GET /api/sessions` never lists it |
-| Is a turn running | `GET /api/plugins/hermes-hq-push/serve/working`, `/sessions/working` | Optional (Hermes HQ plugin); without them a reply is done once it stays the same for two reads |
+| Is a turn running | `/watch/asks` carries `working`; else `GET /api/plugins/hermes-hq-push/serve/working`, and `/sessions/working` only where the first answers 404 | Optional (Hermes HQ plugin); without them a reply is done once it stays the same for two reads. The `working` of a `/watch/asks` read counts when it is newer than the send and under two ask intervals old; a route that answered 404 is not asked again while the chat stays open |
 | The bot's questions and approvals | `GET /api/plugins/hermes-hq-push/watch/asks?session=&bot=`, `POST …/watch/asks/{id}?session=&bot=` | Hermes HQ plugin 0.9.105 (`hermes-hq-push/docs/watch-api.md`); an older plugin's 404 means no cards, as before. See "Questions and approvals" below |
 
 The watch shows the same bubbles as the iPhone's chat for the same history: `VisibleText.lines` (HermesKit/Chat/VisibleText.swift) holds the rules the iPhone's `Hydration`, `TimelineNotes`, `CronDeliveries`, `AskCards`, `DraftCards` and `MessageAlertCards` use, so there is one copy. Tool rows, silent replies (`[SILENT]`, `NO_REPLY`, bracketed stand-ins), notes, cards, cron runs that ask nothing, bot deliveries, hidden rows and the scaffolding Hermes writes around a message are left out; answers to cards show their words. Hidden rows still count toward the offset (it counts stored rows); a newest page with fewer than 10 bubbles reads further back (up to 6 pages).
@@ -94,8 +94,21 @@ own port and key), not on the gateway the iPhone signs in to. So:
   `Hello\n\n[Sent from HQ on Apple Watch “Demo watch”]`. The name is cleaned like any device name, and a generic one
   ("Apple Watch") is dropped, leaving `[Sent from HQ on Apple Watch]`. The Ask Bot shortcut and Quick Actions send no
   origin, as before. The chat shows the typed text only; the note reaches the model alone.
-- **Reply**: the watch reads the chat every 1.5 s (`WatchReplyWatch`): "Working…" until the bot's answer after the
-  message is in and no turn runs; a haptic when it ends. The answer appears whole, not word by word.
+- **Reply**: the watch looks at the chat every 1.5 s (`WatchReplyWatch`): "Working…" until the bot's answer after the
+  message is in and no turn runs; a haptic when it ends. The answer appears whole, not word by word. A look is the
+  newest row alone (`limit=1`); the whole page of 30 only when that row is new or its words changed. About 60 requests
+  a minute in a turn (40 looks, 20 question reads that also say whether a turn runs), down from about 140.
+
+**Cheap reads while a chat is open (#1149 perf A).** Every read of the open chat after the first (the idle refresh every
+15 s, coming back on screen, each look of a reply) first asks for the newest row only. The same bytes, or the same
+fingerprint (`WatchWire.signature`: ids, roles and words of that row, not times or counts), mean nothing is parsed and
+`changed()` is not called, so the chat's body isn't recomputed. Otherwise the full page is read and parsed off the main
+thread (`LiveWatchConversationSource.parsePage`, a detached task: JSON, `VisibleText`, cards); `WatchHistory.takeLatest`
+says whether anything changed, and only then the chat is redrawn. An edit to an older row without a new or changed
+newest row isn't seen until the chat is opened again. Nothing is asked by a timer while the app isn't on screen
+(`isActive`: `WKApplication.applicationState == .active`); the person's own actions (opening, scrolling up, answering a
+question) still go out. The watch has its own `URLSession` (`LiveWatchConversationSource.session`: ephemeral, no cache or
+cookies, 10 s request and 25 s total timeout, waits for the network up to that, no redirect followed).
 - **Questions and approvals**: see the next section.
 
 ## Questions and approvals
@@ -108,7 +121,7 @@ goes from the iPhone too. The plugin's contract is `hermes-hq-push/docs/watch-ap
 `WatchAsksWire` (HermesKit/Watch/WatchAsksWire.swift) and `LiveWatchConversationSource`.
 
 - **When it reads**: `GET /watch/asks?session=<Bot Chat>&bot=<profile>` when the chat opens, every 3 s while a turn
-  runs (the answer's own `working`, or the watch waiting for a reply), every 8 s otherwise, at once when a reply ends
+  runs (the answer's own `working`, or the watch waiting for a reply), every 8 s otherwise (`asksIdle`), not while the app is off screen, at once when a reply ends
   and when the app comes back on screen (`WatchStore.resumed`). Only the chat on screen is read; closing it stops the
   reads. `bot`, not `profile`: Hermes sends a plugin request whose `?profile=` names another bot to that bot's own
   plugin host, where no chat runs.
@@ -433,7 +446,7 @@ simulators): the activity's content, the iPhone's parsing and the row lookup are
 
 **Long messages (v5).** A message's Markdown is parsed once per text (`WatchRichCache`, keyed by id and text): a short
 one (up to 2,000 characters) in the body's first pass, a longer one off the main thread while its first words show
-plainly. The cache holds at most 120 messages and 600,000 characters and is emptied when the chat closes. A bubble draws
+plainly. The cache holds at most 120 messages and 600,000 characters; closing a chat doesn't empty it, so opening the chat again parses nothing. Only the blocks a bubble shows get their words styled (`AttributedString(markdown:)`) when a message is parsed; the rest stay split Markdown and are styled when the sheet first reads them (`WatchRichDocument.blocks` styles an index on its first read). A bubble draws
 about 1,400 characters (at most 14 blocks) and then **Show more**, which opens the whole message in a sheet (up to 400
 blocks, drawn lazily). Tables and code in a bubble are still previews with a small expand mark: nothing in a bubble
 scrolls, so the Digital Crown always scrolls the chat; a tap opens the table (grid or cards) or the code (wrapped, a
