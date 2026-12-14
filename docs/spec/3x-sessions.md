@@ -1058,7 +1058,11 @@ Native sources, wired in `AppModel` as the Bots row's draft already is (`NAT/App
     already shows a stored user row with the same words past that point, Hermes ran it: no mark, no entry (a tester's
     phone showed the stored message above the reply and a marked twin under it that Check could never clear).
   - Cleared when the mark clears: Check finds it (`checkDelivery`), the gateway's inflight state proves it
-    (`NAT/HermesKit/Chat/LiveChatSession+Sync.swift:577`), Send Again, Delete.
+    (`NAT/HermesKit/Chat/LiveChatSession+Sync.swift:577`), Send Again, Delete. A read of the stored chat
+    (`reconcileUnconfirmedSends`) runs when the mark is drawn and when a reconnect ends: the answer can be lost after
+    the reconnect's own read, so the mark is cleared when Hermes already holds the message (a tool-only turn
+    streams nothing that would prove it). Send Again reads the stored chat first: stored → not sent, no read → not
+    sent and the person is told.
   - **So the row never points at nothing:** when a chat opens and `LostSends` holds entries for it, each is put back
     as the user's bubble with the "Delivery unconfirmed" mark after the first history page lands, unless that page
     already holds a user row with the same text at or after `entry.at − 5 s` (then it was delivered: the entry is

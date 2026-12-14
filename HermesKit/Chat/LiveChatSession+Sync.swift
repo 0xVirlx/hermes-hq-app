@@ -1214,6 +1214,7 @@ extension LiveChatSession {
                 reconnectEnded(caughtUp: caughtUp, snapshot: snapshot, activateTimedOut: activateTimedOut)   // [offline] §6.3, §6.5
                 parking = false
                 releaseParked()
+                reconcileUnconfirmedSends()        // a send whose answer was lost may be stored by now
                 if let snap = settleAfterParked {
                     flushDeltas()
                     if turn.busy && (!turn.awaitingResponse || turn.turnLive) {

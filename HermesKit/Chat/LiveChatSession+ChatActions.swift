@@ -345,7 +345,30 @@ extension LiveChatSession: ChatSessionMoreActions {
 
     // MARK: Send Again / Delete (an unconfirmed send)
 
+    /// Looks in the stored chat first: when Hermes holds the message the mark goes and nothing is sent; when the read
+    /// can't be made it is not sent either (a second copy would run), and the person is told. A chat with no stored id
+    /// yet has nothing to look in: the message goes out at once.
     func sendAgain(_ messageId: String) {
+        guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
+        guard readSessionId != nil else { resend(messageId); return }
+        guard sendAgainChecking.insert(messageId).inserted else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.sendAgainChecking.remove(messageId) }
+            switch await self.checkDelivery(messageId) {
+            case true?:
+                AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(self.logIds): the stored chat holds it, not sent again")
+                self.onNotice?("Hermes already has this message.")
+            case nil:
+                AppLog.note("send", "send again \(AppLog.tag(messageId)) in \(self.logIds): couldn't check the stored chat, not sent")
+                self.onNotice?("Couldn’t check right now. Try again in a moment.")
+            case false?:
+                self.resend(messageId)
+            }
+        }
+    }
+
+    private func resend(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
         let text = ChatTranscript.messageText(messages[index])
         AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): unconfirmed bubble replaced by a new send")

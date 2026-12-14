@@ -241,6 +241,9 @@ final class LiveChatSession: ChatSessionModel {
     /// [threads] Sends this chat has taken (`prompt.submit` accepted): a thread that took a busy chat's words takes the
     /// next ones too, until the chat takes a send itself.
     private(set) var acceptedSends = 0
+    /// Sends marked "Delivery unconfirmed" whose stored copy is being looked for, and those whose Send Again checks first.
+    var reconcilingSends = Set<String>()
+    var sendAgainChecking = Set<String>()
     /// `4064 Profile '<name>' does not exist.`: the roster is stale — refetch `/api/profiles`, never retry (04 §1.4).
     var onRosterStale: (() -> Void)?
     /// The open failed with nothing to show (03 §4.7): the screen shows an error state with Retry (`start()` again).
@@ -2327,6 +2330,25 @@ final class LiveChatSession: ChatSessionModel {
         if !turn.turnLive && !turn.sawAssistantPayload && !superseded { settleFlags() }
         changes.markState()
         scheduleFlush()
+        // The answer can be lost after the link came back and the reconnect's read already ran (the call waited on the
+        // new socket, then the close or the timeout hit it): nothing would read the chat again. Look now.
+        reconcileUnconfirmedSends()
+    }
+
+    /// Reads the stored chat for every send marked "Delivery unconfirmed" and clears the marks Hermes already holds
+    /// (read-only, never resends). Runs when a mark is drawn and when a reconnect ends: either can come after the
+    /// other, and a read that can't be made now is made at the next one.
+    func reconcileUnconfirmedSends() {
+        let marked = messages.filter { $0.role == .user && $0.isLocal && $0.error == Self.unconfirmedMark }.map(\.id)
+        let todo = marked.filter { reconcilingSends.insert($0).inserted }
+        guard !todo.isEmpty else { return }
+        Task { [weak self] in
+            for id in todo {
+                let found = await self?.checkDelivery(id)
+                self?.reconcilingSends.remove(id)
+                if found == true { AppLog.note("send", "send \(AppLog.tag(id)): the stored chat holds it after all; unconfirmed mark cleared") }
+            }
+        }
     }
 
     /// The read-only "Check" for a "Delivery unconfirmed" message (04 §2.5): looks for it in the stored transcript —
