@@ -371,6 +371,9 @@ struct WatchChatView: View {
             if store.working.contains(route.conversation) { scrollRequest += 1 }
         }
         .onChange(of: dictation.phase) { _, phase in
+            #if DEBUG
+            WatchPerfMonitor.mark("dictation \(phase.rawValue)")   // the counters at the take's start and end
+            #endif
             if phase.hasBubble { scrollRequest += 1 }
         }
         .onDisappear {
