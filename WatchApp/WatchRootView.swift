@@ -58,6 +58,8 @@ struct WatchRootView: View {
     /// The bar's face as the chat last measured it: the carousel's buttons wait at the bar's places before any chat opened this run.
     @State private var lastFace: CGRect?
     @State private var launch: WatchChatLaunch?
+    /// Set when the mounting chat has reported where the bar's face is (`place()` waits for it).
+    @State private var faceMeasured = WatchSignal()
     /// The carousel keeps the order it first showed (opening a bot moves it to the top of `store.bots`, which would
     /// shift the rows under the flying portrait); bots that appear later are added at the end.
     @State private var carouselOrder: [String] = []
@@ -247,6 +249,7 @@ struct WatchRootView: View {
         epoch += 1
         openRoute = WatchRoute(bot: bot.conversation, conversation: bot.conversation, title: bot.name)
         barFrames = [:]
+        faceMeasured.reset()
         if simpleTransition {
             withAnimation(.easeInOut(duration: 0.25)) { entry = .open }
         } else {
@@ -257,8 +260,10 @@ struct WatchRootView: View {
     /// Mounted outside the screen; once the bar has said where its face is, everything moves in together.
     private func place() async {
         guard entry == .mounting else { return }
-        for _ in 0..<20 where barFrames[.face] == nil { try? await Task.sleep(for: .milliseconds(15)) }
-        try? await Task.sleep(for: .milliseconds(30))
+        // Not a polling loop: the chat's landing report wakes this up (at most 0.3 s, as before), then one turn of the
+        // run loop lets the layout that measured the face commit before the flight starts.
+        await faceMeasured.wait(timeout: .milliseconds(300))
+        await Task.yield()
         guard entry == .mounting else { return }
         let mine = epoch
         withAnimation(Self.motion, completionCriteria: .logicallyComplete) {
@@ -592,7 +597,7 @@ struct WatchRootView: View {
                         covered: !path.isEmpty,
                         holdsFace: entry.isFlying,
                         // Not while a swipe moves the chat sideways: the frames would carry its offset.
-                        landing: { if !backDrag.revealsList { barFrames[$0] = $1; if $0 == .face { lastFace = $1 } } },
+                        landing: { if !backDrag.revealsList { barFrames[$0] = $1; if $0 == .face { lastFace = $1; faceMeasured.set() } } },
                         back: closeChat,
                         swipeMoved: swipeMoved,
                         swipeOffset: backDrag.offset,
