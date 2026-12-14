@@ -26,6 +26,9 @@ import UIKit
     /// keeps it as a plain line in one gateway mode. A page that had none (one built by `PagesTabs.pageTab`) shows
     /// nothing then.
     let labelsInOneGatewayMode: Bool
+    /// [all-gateways] D11: the page draws All in One List (every gateway's items in one list), so its selector offers
+    /// it. No page does yet (Bots, Sessions, Tasks and Tiles take it in phase 2).
+    let mergedList: Bool
     /// [all-gateways] The gateway the page shows (a one-gateway page): the pages' gateway; the one in use by default.
     var shownAccountId: () -> String?
     /// Called when the switcher turns off (one gateway left): the host shows its own subtitle again.
@@ -41,7 +44,7 @@ import UIKit
 
     init(host: UIViewController, services: any AppServices, settings: any SettingsServices, baseTitle: String,
          kind: GatewayPageSelector.Kind = .single, page: String? = nil, labelsInOneGatewayMode: Bool = true,
-         shownAccountId: (() -> String?)? = nil) {
+         mergedList: Bool = false, shownAccountId: (() -> String?)? = nil) {
         self.host = host
         self.services = services
         self.settings = settings
@@ -49,6 +52,7 @@ import UIKit
         self.kind = kind
         self.page = page
         self.labelsInOneGatewayMode = labelsInOneGatewayMode
+        self.mergedList = mergedList
         self.shownAccountId = shownAccountId ?? { [weak services] in services?.account?.id }
         token = settings.gateways.observe { [weak self] in self?.refresh() }
         inkWatch = NotificationCenter.default.addObserver(forName: BackdropBarInk.didChange, object: host.navigationItem, queue: .main) { [weak self] _ in
@@ -110,6 +114,9 @@ import UIKit
         return AllGatewaysMode.effective(accounts: accounts, activeAccount: current)
     }
 
+    /// [all-gateways] D11's choice in a page's selector and on its line.
+    static let mergedListLabel = "All in One List"
+
     private func allGatewaysLabel(in rows: [GatewayAccountRow]) -> String {
         rows.contains(where: { $0.account.isOpenClaw }) ? "All Hermes Gateways" : "All Gateways"
     }
@@ -128,7 +135,7 @@ import UIKit
 
     /// [all-gateways] A sections page's filter (D3).
     private var pageFilter: GatewayPageFilter {
-        page.map { GatewayPageState(page: $0).filter.resolved(among: orderedHermes.map(\.id)) } ?? .all
+        page.map { GatewayPageState(page: $0).filter.resolved(among: orderedHermes.map(\.id), mergedList: mergedList) } ?? .all
     }
 
     /// [all-gateways] What the line names: the page's choice while All Gateways is on (All Gateways or a gateway for a
@@ -140,8 +147,11 @@ import UIKit
         guard isPageSelectorShown else { return current }
         switch kind {
         case .sections:
-            guard let id = pageFilter.accountId else { return allGatewaysLabel(in: rows) }
-            return rows.first { $0.id == id }?.title ?? current
+            switch pageFilter {
+            case .all: return allGatewaysLabel(in: rows)
+            case .merged: return Self.mergedListLabel
+            case .gateway(let id): return rows.first { $0.id == id }?.title ?? current
+            }
         case .single:
             guard let id = shownAccountId() else { return current }
             return rows.first { $0.id == id }?.title ?? current
@@ -383,9 +393,9 @@ import UIKit
         let ordered = orderedHermes
         let ids = ordered.map(\.id)
         let shown = shownAccountId()
-        let checked = GatewayPageSelector.checked(kind, filter: pageFilter, shown: shown, gateways: ids)
+        let checked = GatewayPageSelector.checked(kind, filter: pageFilter, shown: shown, gateways: ids, mergedList: mergedList)
         let enabled: UIMenuElement.Attributes = gateways.switchingTo == nil ? [] : .disabled
-        let items = GatewayPageSelector.items(kind, gateways: ids).compactMap { item -> UIAction? in
+        let items = GatewayPageSelector.items(kind, gateways: ids, mergedList: mergedList).compactMap { item -> UIAction? in
             switch item {
             case .all:
                 let action = UIAction(title: allGatewaysLabel(in: rows), image: UIImage(systemName: "square.stack.3d.up"),
@@ -393,6 +403,13 @@ import UIKit
                     self?.pickPage(.all)
                 }
                 action.accessibilityIdentifier = "gateway-all"
+                return action
+            case .merged:
+                let action = UIAction(title: Self.mergedListLabel, image: UIImage(systemName: "list.bullet"),
+                                      attributes: enabled, state: checked == .merged ? .on : .off) { [weak self] _ in
+                    self?.pickPage(.merged)
+                }
+                action.accessibilityIdentifier = "gateway-one-list"
                 return action
             case .gateway(let id):
                 guard let row = ordered.first(where: { $0.id == id }) else { return nil }
@@ -422,6 +439,7 @@ import UIKit
             guard let page else { return }
             switch item {
             case .all: GatewayPageState(page: page).setFilter(.all)
+            case .merged: GatewayPageState(page: page).setFilter(.merged)
             case .gateway(let id): GatewayPageState(page: page).setFilter(.gateway(id))
             }
         case .single:

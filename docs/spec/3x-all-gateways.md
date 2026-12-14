@@ -19,13 +19,15 @@ of it.
 | D4 | Pages that can't take sections share one "pages gateway": the gateway their one-gateway selector picks, the one the Mac's "Tools · *Gateway*" heading names. Opening a chat on another gateway does not move it (see §6 for what phase 1 does). |
 | D5 | While All Gateways is on, the places (Settings › Tabs order, the sidebar's separators, the iPhone bar) follow one layout for every Hermes gateway (`SidebarLayout.unifiedId`, `hqn.tabOrder.all-gateways`, as the workspace tabs' `WorkspaceTabList.unifiedStorageKey`). It starts once as the gateway in use's layout. With All Gateways off each gateway's own layout comes back. |
 | D9 | A gateway that is offline, sleeping, signed out or not set up always keeps its section header with its status dot, and one row under it with what to do (Reconnect, Wake Gateway, Sign In Again…; "Connecting…" while it connects). |
+| D10 | While All Gateways is on, a page with gateway sections has **one set of view settings for the whole page** (Bots: Show, Activity, Sort By, Group By, Pinned Bots, Chats Under Bots). It is saved on the device under the page's own key (`hqn.allGateways.view.<page>`), never the focused gateway's settings, and a focus change never alters it. The page's Filter menu reads and writes it. It is seeded once from the settings in use (the focused gateway's) when it doesn't exist yet. No per-gateway exceptions, except Sort By › Manual: each section keeps its own gateway's manual order. One gateway mode is unchanged (each gateway its own settings). The section order (D1) stays put across focus changes too. Sessions, Tasks, Tiles and later section pages take the same rule as they get sections. |
+| D11 | A sections page's selector can offer a third choice, **All in One List**: every gateway's items merged into one list with no gateway sections, each row labelled with its gateway. It is the page's own choice like D3's filter, beside its D10 settings. Only pages that draw it offer it; one-gateway pages never do. |
 
 ## 2. The selectors (owner, 2026-12-14)
 
 | Where | One gateway mode | All Gateways mode |
 |---|---|---|
 | Sidebar foot (Mac) and Settings › Gateways | The app's mode: All Gateways, or one gateway (= the whole app on it, as before). Add Gateway…, Manage Gateways… | Same: the app's mode. |
-| Page top, a page that takes sections (Bots; Sessions, New Chat, Tasks, Tiles in phase 2) | **No selector.** At most the gateway's name as a plain line where the page had one (Bots, Sessions), no menu. | **All Gateways** (sections) plus each Hermes gateway (that page shows only that one). The page's own filter (D3). |
+| Page top, a page that takes sections (Bots; Sessions, New Chat, Tasks, Tiles in phase 2) | **No selector.** At most the gateway's name as a plain line where the page had one (Bots, Sessions), no menu. | **All Gateways** (sections) plus each Hermes gateway (that page shows only that one). The page's own filter (D3). **All in One List** too on a page that draws it (D11, phase 2). |
 | Page top, a page that shows one gateway (Terminal, Files, Changes, Kanban, Star Map, Spawn Tree, Settings and the Gateway page, Messaging, Marketplace / Capabilities / Connectors, plugin pages, Import Sessions; Jobs and More) | **No selector.** Jobs, More and Kanban keep the gateway's name as a plain line; a page tab shows nothing. | Each Hermes gateway only, **no All Gateways item**. The pick is the shared pages gateway (D4). |
 
 Rules:
@@ -35,7 +37,10 @@ Rules:
    use). `GatewayPageSelector.isShown`.
 3. A sections page offers All Gateways plus each gateway. `GatewayPageSelector.items(.sections, …)`.
 4. A one-gateway page offers each gateway only. `GatewayPageSelector.items(.single, …)`.
-5. Bots follows the same rule. Before this change its title menu was the global switcher: it offered "All Gateways"
+5. A sections page that draws All in One List (D11) offers it between All Gateways and the gateways:
+   `GatewayPageSelector.items(.sections, …, mergedList: true)`, `GatewayTitleSwitcher(mergedList:)`. No page draws it
+   in phase 1, so no menu shows it yet; a saved One List on a page that doesn't draw it shows the sections.
+6. Bots follows the same rule. Before this change its title menu was the global switcher: it offered "All Gateways"
    whenever two Hermes gateways were saved, also in one gateway mode (`GatewayTitleSwitcher.allGatewaysItem` was gated
    by `AllGatewaysMode.canEnable`, not by the mode), and picking a gateway turned All Gateways off. Now, in one gateway
    mode, it is a plain line; in All Gateways mode it filters the Bots page only.
@@ -68,11 +73,50 @@ foot's menu and in Settings. On the iPhone and iPad (no sidebar foot) the app's 
   gateway's section (the Bots list, `BotsOrganizer`'s gateway drag, and the sidebar's headings,
   `MacSidebar.gatewayLanding`).
 
+## 3a. One set of view settings per page (D10)
+
+- `AllGatewaysViewSettings<Settings>` (`HermesKit/Gateways/GatewaySections.swift`): a page's set, JSON under
+  `hqn.allGateways.view.<page>`. `current(seed:)` reads it, seeding it the first time from the settings in use;
+  `update(seed:_:)` is the Filter menu's write (`AllGatewaysView.didChange`, the page as object). A page brings its own
+  `Settings` type; one that a newer build saved and this one can't fully read keeps what it knows.
+- Bots: `BotsViewSettings` and `BotsView` (`App/Bots/BotsBarModel.swift`). Every read and write of Show, Activity,
+  Sort By, Group By, Pinned Bots and Chats Under Bots (the list, its Filter menu, `BotsOrganizer`, the unified roster)
+  goes through `BotsView`: the shared set while All Gateways is in effect, else today's places (Show and Activity for the
+  session, Group By, Pinned Bots and Chats Under Bots on the device, Sort By on the gateway's `BotStore.rowsManual`).
+  Before this the Filter menu's Sort By read and wrote the focused gateway's store, so a cross-gateway open changed it.
+- Sort By reaches `GatewayRosterBuilder.build(sort:)`: Recent Activity orders every section by recency; Manual keeps
+  each gateway's own order as it arrives (its saved row order, or its layout). Without a shared set (`sort: nil`) each
+  gateway's own Sort By applies, as #1254 built it. Group By has no say in a gateway section yet: it has no
+  user-section sub-headers, so Sections and None both list by recency (#1254).
+- A bot's own Chats Under choice from its hold menu still wins over the page's (it is per bot, not a view setting).
+- The section order: the saved accounts are most recently used first (`SavedAccounts.select` puts the gateway in use
+  on top), so a gateway missing from `hqn.gatewayGroups.order` (all of them until someone reordered) jumped to the top
+  on every focus. `GatewayGroupPrefs.settle` now saves every listed gateway into the order the first time the unified
+  roster is built (new ones last), quietly, so a focus never reorders the sections.
+- Tests: `Tests/Gateways/AllGatewaysViewSettingsTests.swift` (seeded once, unchanged by a focus switch, the menu's
+  writes land in the shared set and not the gateway's, the shared Sort By in the builder, the order across a focus,
+  D11's selector items).
+
+## 3b. All in One List (D11)
+
+Modelled in phase 1 (`GatewayPageFilter.merged`, stored as `merged` in the page's filter key; `GatewayPageSelector`
+items and checks; the switcher's item), drawn by no page yet. Rules for a page that draws it:
+
+- The page's D10 settings apply to the one list.
+- Sort By › Recent Activity: every gateway's items by recency. Sort By › Manual: the gateways in the shared order (D1),
+  each gateway's items in its own manual order.
+- Each row names its gateway, as the Pinned block already does ("Otto · Mac Studio").
+- Group By › Sections in a merged list (user sections across gateways) is out of scope; the merged list is one block.
+- One-gateway pages never offer it.
+
+Bots (a flat roster sorted by the shared Sort By, rows labelled with their gateway), Sessions, Tasks and Tiles draw it
+in phase 2.
+
 ## 4. Page inventory
 
 | Page | Kind | Phase 1 | Target |
 |---|---|---|---|
-| Bots | sections | sections; selector All Gateways + each (filter) | — |
+| Bots | sections | sections; selector All Gateways + each (filter); one set of view settings (D10) | All in One List (D11, phase 2) |
 | Sessions | sections | one gateway (the one in use); selector each gateway | sections (phase 2) |
 | New Chat | sections | one gateway | sections (phase 2) |
 | Tasks | sections | one gateway (pages gateway); selector each gateway | sections (phase 2) |
@@ -103,7 +147,15 @@ Opening a chat on another gateway used to rebuild the whole sidebar (`MainTabCon
 ## 6. Phases
 
 **Phase 1** (this branch): §5; the building block (§3); the selectors (§2) on Bots, Sessions, Jobs, More, Kanban and
-every page tab; Sessions' line fixed; D5; this spec.
+every page tab; Sessions' line fixed; D5; D10 on Bots and the stable section order (§3a); D11 modelled (§3b); this spec.
+
+Also left for phase 2 (D10): **chats under bots are listed only under the bots of the gateway in use.** The page's
+Chats Under Bots setting is shared and stays put, but the chats come from the one `SessionStore` the app has, so on a
+focus change they move to the newly focused gateway's bots. Listing them under every gateway's bots needs each
+gateway's session list (the pool keeps bots and group chats, not sessions; a secondary's sessions are only on disk),
+chat rows keyed by gateway as well as bot (today `bot + session id`, so two gateways' bots with one name would share
+"N more"), and a chat open that focuses the chat's gateway first (`focusGatewayForUnifiedOpen`). That is the same
+per-gateway session work as Sessions' sections.
 
 Left from phase 1 for phase 2: **the pages gateway does not yet stay put when a chat on another gateway opens.** The
 pages are still rebuilt for the focused gateway on a focus hop (now without the sidebar rebuilding or moving), so D4

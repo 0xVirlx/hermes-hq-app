@@ -110,12 +110,22 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         return [.hidden]
     }()
     private var query = ""
-    /// Filter › Activity (`S/ui-bots/filter-token.ts`), for this session.
-    private(set) var activity: BotActivityFilter = BotsFilterMemory.activity { didSet { BotsFilterMemory.activity = activity } }
+    /// Filter › Activity (`S/ui-bots/filter-token.ts`), for this session. [all-gateways] D10: the page's shared set
+    /// while All Gateways is on (`BotsView`), so focusing another gateway's bot never changes it.
+    private(set) var activity: BotActivityFilter {
+        get { BotsView.activity }
+        set { BotsView.activity = newValue }
+    }
     /// [groups] Filter › Show (All, Bots, Group Chats), the rooms by key, and the Group Chats header's count.
-    private(set) var kind: BotKindFilter = BotsFilterMemory.kind { didSet { BotsFilterMemory.kind = kind } }
+    private(set) var kind: BotKindFilter {
+        get { BotsView.kind }
+        set { BotsView.kind = newValue }
+    }
     /// [bots-groupby] Filter › Group By: Sections, or None (one list by activity).
-    private(set) var groupBy: BotGroupBy = BotGroupBy.saved { didSet { BotGroupBy.saved = groupBy } }
+    private(set) var groupBy: BotGroupBy {
+        get { BotsView.groupBy }
+        set { BotsView.groupBy = newValue }
+    }
     private var roomsByID: [String: GroupRowModel] = [:]
     /// [chats-under] A chat and its appearance in this bot's list, by item key.
     private var chatRows: [String: (session: SessionSummary, first: Bool, last: Bool, showsPin: Bool)] = [:]
@@ -162,7 +172,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         var shortcuts: [String: [SessionSummary]] = [:]
 
         func pick(_ id: String) -> (shown: [SessionSummary], more: Int) {
-            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.choice(for: id), shortcuts: shortcuts[id] ?? [])
+            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotsView.chatsChoice(for: id), shortcuts: shortcuts[id] ?? [])
         }
     }
     private var chatLists = ChatLists()
@@ -170,7 +180,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     private func currentChatLists() -> ChatLists {
         let shortcuts = (services as? SessionsServices)?.sessionStore?.botShortcutRows ?? []
         let rows: [SessionSummary]
-        if let app = Self.drawerApp(services), BotChatsPrefs.inUse {
+        if let app = Self.drawerApp(services), BotsView.chatsInUse {
             // The count on “N more” should agree with what opens, even with background runs enabled.
             rows = Self.drawerChats(app)
         } else {
@@ -256,6 +266,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         self.makeChat = makeChat
         self.inMore = inMore
         super.init(nibName: nil, bundle: nil)
+        if let app = services as? AppModel { BotsView.model = app }   // [all-gateways] D10: whose mode decides
         title = "Bots"
         if !inMore {
             services.onBotsChange = { [weak self] in
@@ -1307,7 +1318,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     /// count. [bots-rail] The Mac's folded rail draws the same blocks (`railSections`).
     private func composeSections(bots: [Bot], rooms: [GroupRowModel], kind: BotKindFilter) -> (sections: [BotListSection], groupCount: Int) {
         var groupCount = 0
-        let pinsAsRows = BotPinnedLook.saved == .rows   // [pinned-rows]
+        let pinsAsRows = BotsView.pinnedLook == .rows   // [pinned-rows]
         var sections = organizer?.sections() ?? BotList.compose(bots)       // settings stream: by id, empty sections kept
         if pinsAsRows, let tiles = sections.firstIndex(where: { $0.id == .tiles }) {
             // [pinned-rows] The old composer (no store yet) still makes tiles: they lead the pins' rows.
@@ -1464,7 +1475,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     }
 
     var listsChatsUnderBots: Bool {
-        BotChatsPrefs.inUse || (services as? SessionsServices)?.sessionStore?.hasBotShortcuts == true
+        BotsView.chatsInUse || (services as? SessionsServices)?.sessionStore?.hasBotShortcuts == true
     }
 
     /// [chats-under] [mac] A chat under a bot in the sidebar: it opens beside the sidebar, as its row in the list opens it.
@@ -1599,7 +1610,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         }
 
         sections = []
-        let pinsAsRows = BotPinnedLook.saved == .rows || large
+        let pinsAsRows = BotsView.pinnedLook == .rows || large
         let primaryId = services.account?.id
         let entries: (ScopedBotItem) -> [BotChatsUnder.Entry] = { [self] in
             BotChatsUnder.entries(for: $0, primaryId: primaryId, opensMore: canOpenChats, pick: chatLists.pick)
@@ -2211,7 +2222,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         items.append(groupMenu)
         // [pinned-rows] Pinned Bots › Faces, Rows (owner 2026-11-08).
         let looks = BotPinnedLook.allCases.map { choice in
-            let action = UIAction(title: choice.title, state: choice == BotPinnedLook.saved ? .on : .off) { [weak self] _ in
+            let action = UIAction(title: choice.title, state: choice == BotsView.pinnedLook ? .on : .off) { [weak self] _ in
                 self?.setPinnedLook(choice)
                 changed()
             }
@@ -2221,16 +2232,16 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         }
         let pinnedMenu = UIMenu(title: "Pinned Bots", image: UIImage(systemName: "pin"),
                                 options: .singleSelection, children: looks)
-        pinnedMenu.accessibilityValue = BotPinnedLook.saved.title
+        pinnedMenu.accessibilityValue = BotsView.pinnedLook.title
         items.append(pinnedMenu)
         return items
     }
 
     /// [pinned-rows] Filter › Pinned Bots: the pins drawn again as faces or as rows, kept on this device.
     func setPinnedLook(_ next: BotPinnedLook) {
-        guard next != BotPinnedLook.saved else { return }
+        guard next != BotsView.pinnedLook else { return }
         Haptics.play(.selection)
-        BotPinnedLook.saved = next
+        BotsView.pinnedLook = next
         AppLog.note("bots", "pinned bots as \(next.rawValue)")
         reload(animated: true)
     }
@@ -2238,7 +2249,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     /// [chats-under] Filter › Chats Under Bots: Off, Pinned Only, Pinned + Recent, and how many recent chats. [mac] The
     /// Mac's sidebar offers it on its right click too (the Filter button is never on show there).
     func chatsUnderMenu() -> UIMenu {
-        let all = BotChatsPrefs.all
+        let all = BotsView.chatsUnder
         let nodes = BotChatsChoice.menuNodes(current: all, own: nil, all: all) { [weak self] picked in
             self?.setChatsUnder(picked ?? .standard)
         }
@@ -2249,9 +2260,9 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     }
 
     func setChatsUnder(_ next: BotChatsChoice) {
-        guard next != BotChatsPrefs.all else { return }
+        guard next != BotsView.chatsUnder else { return }
         Haptics.play(.selection)
-        BotChatsPrefs.all = next
+        BotsView.chatsUnder = next
         AppLog.trace("bots", "chats under bots: \(next.stored)")
         reload(animated: true)
     }
@@ -2332,11 +2343,23 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     }
 
     /// [manualorder] Filter › Sort By, kept on this device for the gateway account (`BotStore.rowsManual`).
-    var sortOrder: BotSortOrder { organizer?.editing?.rowsManual == true ? .manual : .recent }
+    /// [all-gateways] D10: the page's shared Sort By while All Gateways is on, never the focused gateway's.
+    var sortOrder: BotSortOrder {
+        BotsView.sharedSort ?? (organizer?.editing?.rowsManual == true ? .manual : .recent)
+    }
 
-    /// Sort By › Manual keeps every row where it is now; Recent Activity drops the saved order.
+    /// Sort By › Manual keeps every row where it is now; Recent Activity drops the saved order. [all-gateways] With
+    /// All Gateways on, the shared set changes and no gateway's saved order is touched: under Manual each section keeps
+    /// its own gateway's manual order.
     func setSort(_ next: BotSortOrder) {
-        guard next != sortOrder, let editing = organizer?.editing else { return }
+        guard next != sortOrder else { return }
+        if BotsView.sharedSort != nil {
+            Haptics.play(.selection)
+            BotsView.updateShared { $0.sort = next }
+            reload(animated: true)
+            return
+        }
+        guard let editing = organizer?.editing else { return }
         Haptics.play(.selection)
         editing.setRowsManual(next == .manual)
         reload(animated: true)

@@ -82,8 +82,11 @@ nonisolated struct BotChatsChoice: Hashable, Sendable {
     }
 
     /// Any bot lists chats: all bots' choice, or one bot's own.
-    static var inUse: Bool {
-        all.mode != .off || (UserDefaults.standard.dictionary(forKey: botsKey)?.values.contains { ($0 as? String) != BotChatsMode.off.rawValue } ?? false)
+    static var inUse: Bool { all.mode != .off || ownInUse }
+
+    /// [all-gateways] Some bot has its own choice that lists chats.
+    static var ownInUse: Bool {
+        UserDefaults.standard.dictionary(forKey: botsKey)?.values.contains { ($0 as? String) != BotChatsMode.off.rawValue } ?? false
     }
 
     /// A bot's own choice; nil follows `all`.

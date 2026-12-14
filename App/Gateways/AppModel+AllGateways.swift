@@ -100,13 +100,17 @@ extension AppModel {
             }
         }
 
+        // D1 + D10: every gateway gets a place in the shared order the first time it is listed, so a focus (which puts
+        // the gateway in use first among the saved accounts) never reorders the sections.
+        GatewayGroupPrefs.settle(sources.map(\.accountId))
         return GatewayRosterBuilder.build(
             sources: sources,
             savedOrder: GatewayGroupPrefs.order,
             query: query,
             activity: activity,
             kind: kind,
-            showHiddenInSearch: showHiddenInSearch
+            showHiddenInSearch: showHiddenInSearch,
+            sort: BotsView.sharedSort
         )
     }
 

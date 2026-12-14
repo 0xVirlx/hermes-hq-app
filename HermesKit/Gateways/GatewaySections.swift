@@ -6,22 +6,27 @@
 
 import Foundation
 
-/// What a page shows while All Gateways is on (D3): every gateway in sections, or one of them. The page's own choice:
-/// picking it never switches the app's gateway nor turns All Gateways off (the sidebar's foot and Settings do that).
+/// What a page shows while All Gateways is on (D3): every gateway in sections, every gateway's items in one list with
+/// no sections (D11, only on a page that draws it), or one gateway. The page's own choice: picking it never switches
+/// the app's gateway nor turns All Gateways off (the sidebar's foot and Settings do that).
 nonisolated enum GatewayPageFilter: Hashable, Sendable {
     case all
+    /// D11 "All in One List": one list, each row labelled with its gateway, the page's shared settings applied.
+    case merged
     case gateway(String)
 
     static let allStored = "all"
+    static let mergedStored = "merged"
 
     init(stored: String?) {
         guard let stored, !stored.isEmpty, stored != Self.allStored else { self = .all; return }
-        self = .gateway(stored)
+        self = stored == Self.mergedStored ? .merged : .gateway(stored)
     }
 
     var stored: String {
         switch self {
         case .all: Self.allStored
+        case .merged: Self.mergedStored
         case .gateway(let id): id
         }
     }
@@ -31,10 +36,14 @@ nonisolated enum GatewayPageFilter: Hashable, Sendable {
         return nil
     }
 
-    /// The filter as the page applies it: a gateway no longer saved (or no longer in All Gateways) shows them all.
-    func resolved(among ids: [String]) -> GatewayPageFilter {
-        guard let id = accountId else { return .all }
-        return ids.contains(id) ? self : .all
+    /// The filter as the page applies it: a gateway no longer saved (or no longer in All Gateways) shows them all, and
+    /// so does One List on a page that doesn't draw it.
+    func resolved(among ids: [String], mergedList: Bool = false) -> GatewayPageFilter {
+        switch self {
+        case .all: return .all
+        case .merged: return mergedList ? .merged : .all
+        case .gateway(let id): return ids.contains(id) ? self : .all
+        }
     }
 }
 
@@ -121,6 +130,15 @@ nonisolated enum GatewaySections {
         GatewayDisambiguation.mergedOrder(saved: saved, current: current)
     }
 
+    /// The order to save when `current` has a gateway the saved order lacks (nil: nothing to save). The saved accounts
+    /// are most-recently-used first (`SavedAccounts.select` moves the one in use to the top), so a gateway missing
+    /// from the saved order would jump to the top on every focus; once each gateway is saved, a focus moves nothing.
+    static func settledOrder(saved: [String], current: [String]) -> [String]? {
+        let known = Set(saved)
+        guard current.contains(where: { !known.contains($0) }) else { return nil }
+        return order(current, saved: saved)
+    }
+
     /// The saved order after a header's Move Up (-1) / Move Down (+1).
     static func moving(_ id: String, by delta: Int, saved: [String], visible: [String]) -> [String] {
         GatewayDisambiguation.reordered(saved: saved, visible: visible, moving: id, by: delta)
@@ -190,6 +208,8 @@ nonisolated enum GatewayPageSelector {
 
     enum Item: Hashable, Sendable {
         case all
+        /// D11: All in One List, offered only by a page that draws it (`mergedList`).
+        case merged
         case gateway(String)
     }
 
@@ -197,17 +217,24 @@ nonisolated enum GatewayPageSelector {
     /// mode: no selector on any page, at most the gateway's name as a plain line.
     static func isShown(allGatewaysInEffect: Bool) -> Bool { allGatewaysInEffect }
 
-    /// Rules 3 and 4: a sections page offers All Gateways and each gateway; a one-gateway page each gateway only.
-    static func items(_ kind: Kind, gateways: [String]) -> [Item] {
+    /// Rules 3 and 4: a sections page offers All Gateways (and All in One List when it draws one, D11) and each
+    /// gateway; a one-gateway page each gateway only.
+    static func items(_ kind: Kind, gateways: [String], mergedList: Bool = false) -> [Item] {
         let each = gateways.map(Item.gateway)
-        return kind == .sections ? [.all] + each : each
+        guard kind == .sections else { return each }
+        return (mergedList ? [.all, .merged] : [.all]) + each
     }
 
     /// The checked item: a sections page's filter; a one-gateway page's gateway (the pages' gateway, D4).
-    static func checked(_ kind: Kind, filter: GatewayPageFilter, shown: String?, gateways: [String]) -> Item? {
+    static func checked(_ kind: Kind, filter: GatewayPageFilter, shown: String?, gateways: [String],
+                        mergedList: Bool = false) -> Item? {
         switch kind {
         case .sections:
-            return filter.resolved(among: gateways).accountId.map(Item.gateway) ?? .all
+            switch filter.resolved(among: gateways, mergedList: mergedList) {
+            case .all: return .all
+            case .merged: return .merged
+            case .gateway(let id): return .gateway(id)
+            }
         case .single:
             return shown.flatMap { gateways.contains($0) ? Item.gateway($0) : nil }
         }
@@ -228,5 +255,54 @@ extension UnifiedGatewayRoster {
         next.searchBots = searchBots.filter { $0.accountId == id }
         next.searchRooms = searchRooms.filter { $0.accountId == id }
         return next
+    }
+}
+
+/// [all-gateways] D10: what a sections page's view settings are while All Gateways is on. ONE set for the whole page,
+/// saved on this device under the page's own key, never the gateway in use's: focusing another gateway's bot changes
+/// nothing on the page. The first read seeds it once from the settings in use then (the focused gateway's); after that
+/// the seed is never read again. One-gateway mode keeps each gateway's own settings and never touches this set.
+/// Bots uses it now (`BotsViewSettings`); Sessions, Tasks and Tiles take their own `Settings` as they get sections.
+nonisolated enum AllGatewaysView {
+    static let didChange = Notification.Name("hqn.allGateways.view.didChange")
+    static func key(_ page: String) -> String { "hqn.allGateways.view.\(page)" }
+}
+
+nonisolated struct AllGatewaysViewSettings<Settings: Codable & Equatable & Sendable> {
+    let page: String
+    private let defaults: UserDefaults
+
+    init(page: String, defaults: UserDefaults = .standard) {
+        self.page = page
+        self.defaults = defaults
+    }
+
+    var key: String { AllGatewaysView.key(page) }
+
+    /// The saved set; nil before the first read (or if it can no longer be read, so it is seeded again).
+    var stored: Settings? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
+    }
+
+    /// The page's set, seeding it from `seed` (read only when there is no set yet).
+    func current(seed: () -> Settings) -> Settings {
+        if let stored { return stored }
+        let first = seed()
+        write(first)
+        return first
+    }
+
+    /// A change from the page's menu: saved for every gateway's section on the page.
+    func update(seed: () -> Settings, _ change: (inout Settings) -> Void) {
+        var next = current(seed: seed)
+        change(&next)
+        guard next != stored else { return }
+        write(next)
+        NotificationCenter.default.post(name: AllGatewaysView.didChange, object: page)
+    }
+
+    private func write(_ settings: Settings) {
+        guard let data = try? JSONEncoder().encode(settings) else { return }
+        defaults.set(data, forKey: key)
     }
 }
