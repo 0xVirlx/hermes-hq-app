@@ -703,7 +703,8 @@ final class MacSidebar: UIView {
         connectionToken = NotificationCenter.default.addObserver(forName: Self.connectionChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.showGateway()
-                SidebarUsageStore.shared.refresh(reason: .initial)   // signed in, or another gateway: its own plans
+                self?.syncUsageProfile()   // [usage-by-account] the same bot name on another gateway is another bot
+                SidebarUsageStore.shared.refresh(reason: .initial)
             }
         }
         allGatewaysToken = NotificationCenter.default.addObserver(forName: AllGatewaysMode.didChange, object: nil, queue: .main) { [weak self] _ in

@@ -421,7 +421,8 @@ import Testing
     }
 
     /// Switching to a bot that is NOT signed in to Codex honestly drops Codex immediately without waiting.
-    @MainActor @Test func switchingToBotWithoutCodexDropsCodexHonestly() async {
+    /// [usage-by-account] Codex is the account's, not the bot's: a bot that has no Codex leaves it on show.
+    @MainActor @Test func switchingToBotWithoutCodexKeepsTheAccountsCodex() async {
         let clock = Date(timeIntervalSince1970: 1_800_000_000)
         let engine = SidebarUsageEngine()
         engine.now = { clock }
@@ -445,12 +446,12 @@ import Testing
         engine.setProfile("wren")
         await engine.waitForIdle()
         #expect(wrenReads == 1) // no unnecessary follow-up
-        #expect(engine.rows.rows.map(\.title) == ["Nous"])
+        #expect(engine.rows.rows.map(\.title) == ["Codex", "Nous"])
     }
 
     /// If a brand-new bot's Codex still returns no usage even after the 4s follow-up, provisional cross-profile Codex
     /// settles away cleanly so we never permanently show another bot's quota.
-    @MainActor @Test func provisionalCrossProfileCodexSettlesWhenFollowUpStillHasNone() async {
+    @MainActor @Test func aNewBotsColdCodexNeverRemovesTheAccountsCodex() async {
         let clock = Date(timeIntervalSince1970: 1_800_000_000)
         let engine = SidebarUsageEngine()
         engine.now = { clock }
@@ -471,7 +472,7 @@ import Testing
 
         engine.setProfile("herald")
         await engine.waitForIdle()
-        #expect(engine.rows.rows.map(\.title) == ["Nous"])
+        #expect(engine.rows.rows.map(\.title) == ["Codex", "Nous"])
     }
 
     /// Pooled Codex accounts returning `state: "unknown"` with empty windows on a cold switch stay visible until the
@@ -576,9 +577,9 @@ import Testing
         #expect(engine.rows.rows.first?.gauges.map(SidebarUsage.figure) == ["75%", "65%"])
     }
 
-    /// Switching gateways still clears cached profiles from the previous gateway, and a live account-wide rate limit
-    /// is never masked by stale percentage windows.
-    @MainActor @Test func gatewaySwitchClearsCacheAndLiveAccountLimitIsNotMasked() async {
+    /// [usage-by-account] Switching gateways keeps every gateway's accounts (the block is the union, nothing is dropped
+    /// with the focus), and a live account-wide rate limit is never masked by stale percentage windows.
+    @MainActor @Test func gatewaySwitchKeepsEveryGatewaysAccountsAndLiveAccountLimitIsNotMasked() async {
         let reset = "2030-01-01T00:00:00+00:00"
         let clock = Date(timeIntervalSince1970: 1_800_000_000)
         var currentAcc: String? = "acc-1"
@@ -609,11 +610,12 @@ import Testing
         #expect(merged.providers.first?.usage == nil)
         #expect(merged.providers.first?.limit?.account == true)
 
-        // Switching gateways clears old gateway's cache and blocks.
+        // Focus moves to another gateway: its Nous joins, the first gateway's Codex stays.
         currentAcc = "acc-2"
-        engine.refresh(reason: .initial)
+        engine.setProfile(nil)
         await engine.waitForIdle()
-        #expect(engine.rows.rows.map(\.title) == ["Nous"])
+        #expect(engine.rows.rows.map(\.title) == ["Codex", "Nous"])
+        #expect(engine.rows.rows.first { $0.title == "Nous" }?.accountCount == 2)
     }
 
     // MARK: [provider-off] switched-off providers (#1164)
