@@ -1277,29 +1277,30 @@ struct FavoriteLimitsCard: View {
 
             if let glance {
                 if wide {
-                    HStack(alignment: .top, spacing: dp(14)) {
-                        lead(glance, now: now)
+                    // Primary on the left with its own bar; further allowances stacked on the right, each with a bar.
+                    HStack(alignment: .top, spacing: dp(18)) {
+                        VStack(alignment: .leading, spacing: dp(6)) {
+                            lead(glance, now: now)
+                            UsageBar(left: glance.left, height: dp(6)).accessibilityHidden(true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                         if glances.count > 1 {
-                            VStack(alignment: .leading, spacing: dp(4)) {
-                                ForEach(Array(glances.dropFirst().enumerated()), id: \.offset) { _, other in compact(other) }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            secondaries(Array(glances.dropFirst()), spacing: dp(10))
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                     }
                     Spacer(minLength: 0)
+                } else if tall {
+                    // Top-aligned: primary figures, its bar right under them, then each further allowance as a row with its bar.
+                    lead(glance, now: now)
                     UsageBar(left: glance.left, height: dp(6)).accessibilityHidden(true)
+                    if glances.count > 1 {
+                        secondaries(Array(glances.dropFirst()), spacing: dp(10))
+                            .padding(.top, dp(6))
+                    }
+                    Spacer(minLength: 0)
                 } else {
                     lead(glance, now: now)
-                    if tall, glances.count > 1 {
-                        VStack(alignment: .leading, spacing: dp(6)) {
-                            ForEach(Array(glances.dropFirst().enumerated()), id: \.offset) { _, other in
-                                VStack(alignment: .leading, spacing: dp(2)) {
-                                    compact(other)
-                                    UsageBar(left: other.left, height: dp(4)).accessibilityHidden(true)
-                                }
-                            }
-                        }
-                    }
                     Spacer(minLength: 0)
                     UsageBar(left: glance.left, height: dp(6)).accessibilityHidden(true)
                 }
@@ -1355,6 +1356,17 @@ struct FavoriteLimitsCard: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+            }
+        }
+    }
+
+    private func secondaries(_ others: [UsageGlance], spacing: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(Array(others.enumerated()), id: \.offset) { _, other in
+                VStack(alignment: .leading, spacing: dp(3)) {
+                    compact(other)
+                    UsageBar(left: other.left, height: dp(4)).accessibilityHidden(true)
+                }
             }
         }
     }
