@@ -605,11 +605,36 @@ Check a build: the disassembly of `WatchLink`, `PhoneRelay` and `WatchLinkTransp
 `swift_task_isCurrentExecutor` from a `([String: Any]) -> ()` or `(Error) -> ()` closure.
 
 Also in `WatchLinkTransport`:
-- **One answer.** `WatchReplyOnce` takes the first outcome (reply, failure, a 20 s limit, cancellation); a second resume of
-  the continuation would trap, and none left the chat on "sending" for good.
+- **One answer.** `WatchReplyOnce` takes the first outcome (reply, failure, the time limit, cancellation); a second resume of
+  the continuation would trap, and none left the chat on "sending" for good. A task cancelled before it starts sends
+  nothing (`arm` returns false and `start` does not run), so a cancelled screen never sends a message.
+- **The watch waits longer than the iPhone works.** The iPhone's slowest send is `session.resume` (60 s) plus
+  `prompt.submit` (60 s) in `ShareSender`; `WatchLinkTransport.sendLimit` is 175 s, above the iPhone's own limit
+  (`WatchSync.relayLimit`, 160 s), so the watch normally hears the iPhone's words. A model or level change
+  (`ShareSender.chatSettings`, 45 to 60 s a step) has `settingsLimit`, 75 s.
+- **"Not confirmed" is not "Not sent".** When the limit runs out, or WatchConnectivity says the answer was lost
+  (`WCError` 7011, 7012), the message may have gone: `WatchRelayError.unconfirmed` ("Not confirmed. Check the chat.") and
+  `WatchSettingsFailure.unconfirmed`, never `phoneAway`. After an unconfirmed settings change the chat's model and level
+  are read again, so the menu shows what the chat has.
 - **Face requests** go with a reply handler: a message without one reaches only a delegate that has the variant without a
   reply, and the iPhone's has the one with (it now has both), so the request was lost and the user-info fallback never ran.
-- **A message is sent once per id.** The watch gives each relayed message an id; the iPhone (`WatchRelayLedger`,
-  `WatchSync.relay`) sends an id once and answers a repeat, or one that arrives while the first is being sent, with the
-  same outcome. A failure is forgotten, so trying again sends. Chosen over "answer at once, outcome later": it needs no
-  second message type and no state on the watch, and an older watch (no id) or iPhone (ignores it) works as before.
+- **A message is sent once per id.** The id is made once per message (`WatchRelayIDs`, held by
+  `LiveWatchConversationSource`), never in `PhoneRelay.send`. The same words sent again in the same chat after an
+  unanswered try (iPhone away, unconfirmed) reuse the id, so the iPhone answers with the first send's outcome instead of
+  sending a second time; an answer from the iPhone (sent, or its refusal) ends the message and the next one gets a new
+  id. The iPhone (`WatchRelayLedger`, `WatchSync.relay`) sends an id once and answers a repeat, or one that arrives while
+  the first is being sent, with the same outcome. Chosen over "answer at once, outcome later": it needs no second
+  message type, and an older watch (no id) or iPhone (ignores it) works as before. The Watch API v1 does the same with its
+  `client_id` (`WatchEventsWire.clientID`, one per message).
+- **What the ledger forgets.** Only an error that means nothing went out (`signedOut`, `noRoster`, another gateway, a
+  failure before `prompt.submit`) is forgotten, so trying again sends. `ShareFailure.unconfirmed` (`prompt.submit` went
+  out and its answer never came), and an error nobody told apart, are kept as the outcome with "HQ couldn't confirm it
+  arrived. Check the chat." (`AskBotError.share` keeps the failure for this). The ledger holds at most 64 ids and drops
+  the oldest *finished* one, never a send in progress. A send still going after `relayLimit` is answered "unconfirmed"
+  to everyone who waits for it (a watchdog), and an id whose send outlived the ledger's 300 s is reported lapsed to its
+  waiters, so `relayWaiters` does not grow. `WatchSync.clock` is the one clock `begin` and `finish` read.
+- **A cancelled send says nothing.** `CancellationError` shows no note and no failure in the chat or the bot menu.
+- **Checked by tests.** `WatchLinkTransportTests` (a `FakeSession` that can answer without waiting, or only when told,
+  and concurrent outcomes), `WatchIsolationRulesTests` (a `sendMessage(` outside `WatchLinkTransport` fails the tests),
+  and on the iPhone `WatchSyncDelegateTests` (every branch of `didReceiveMessage` answers once), `WatchRelayLedgerTests`
+  and `WatchSyncRelayTests`.

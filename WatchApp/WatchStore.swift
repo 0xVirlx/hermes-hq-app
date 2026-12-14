@@ -594,6 +594,8 @@ import WatchKit
         } catch let failure as WatchSettingsFailure {
             revision += 1
             throw failure
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             revision += 1
             throw WatchSettingsFailure.phoneAway

@@ -265,8 +265,11 @@ nonisolated private final class StubGateway: @unchecked Sendable {
 
 @MainActor private final class StubRelay: WatchRelay {
     var sent: [WatchRelayMessage] = []
-    var failure: WatchRelayError?
+    /// Every message handed to the relay, whether or not it was sent.
+    var attempts: [WatchRelayMessage] = []
+    var failure: Error?
     func send(_ message: WatchRelayMessage) async throws {
+        attempts.append(message)
         if let failure { throw failure }
         sent.append(message)
     }
@@ -359,7 +362,9 @@ nonisolated private final class StubGateway: @unchecked Sendable {
             for try await text in source.reply(to: "What's next?", in: "otto") { yielded.append(text) }
         }
         await eventually { !relay.sent.isEmpty }
-        #expect(relay.sent == [WatchRelayMessage(profile: "otto", name: "Otto", text: "What's next?", gateway: "acct-1")])
+        // The message carries the id the source made for it (the iPhone sends an id once).
+        #expect(relay.sent.count == 1 && relay.sent[0].id?.isEmpty == false)
+        #expect(relay.sent == [WatchRelayMessage(profile: "otto", name: "Otto", text: "What's next?", gateway: "acct-1", id: relay.sent[0].id)])
         gateway.set(messagesPath, pageData([row(1, "assistant", "Earlier."), row(2, "user", "What's next?"), row(4, "assistant", "Lunch.")]))
         await eventually { yielded == ["Lunch."] }
         gateway.set("/api/plugins/hermes-hq-push/serve/working", Data(#"{"sessions":[]}"#.utf8))
@@ -373,7 +378,7 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         let gateway = StubGateway()
         gateway.set(messagesPath, pageData([]))
         let relay = StubRelay()
-        relay.failure = .phoneAway
+        relay.failure = WatchRelayError.phoneAway
         let source = LiveWatchConversationSource(account: account(), relay: relay, fetch: gateway.fetch)
         source.open("otto")
         await eventually { source.history(in: "otto") != .loading }
@@ -384,6 +389,65 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         let note = source.messages(in: "otto").last
         #expect(note?.note == true)
         #expect(note?.text == "Not sent. Keep your iPhone nearby and try again.")
+    }
+
+    private func relayedSource(_ relay: StubRelay) async -> LiveWatchConversationSource {
+        let gateway = StubGateway()
+        gateway.set(messagesPath, pageData([]))
+        let source = LiveWatchConversationSource(account: account(), relay: relay, fetch: gateway.fetch)
+        source.open("otto")
+        await eventually { source.history(in: "otto") != .loading }
+        return source
+    }
+
+    private func attempt(_ text: String, _ source: LiveWatchConversationSource) async {
+        source.send(text, in: "otto")
+        do { for try await _ in source.reply(to: text, in: "otto") {} } catch {}
+    }
+
+    @Test func aMessageCarriesAnIdAndTheSameWordsSentAgainAfterNoAnswerCarryTheSameOne() async {
+        let relay = StubRelay()
+        let source = await relayedSource(relay)
+        relay.failure = WatchRelayError.phoneAway
+        await attempt("Hello", source)
+        relay.failure = WatchRelayError.unconfirmed
+        await attempt("Hello", source)                       // Try again: the iPhone may have it already
+        #expect(relay.attempts.count == 2 && relay.attempts.allSatisfy { $0.id != nil })
+        #expect(relay.attempts[0].id == relay.attempts[1].id)
+        relay.failure = WatchRelayError.phoneAway
+        await attempt("Another", source)                     // other words: another message
+        #expect(relay.attempts[2].id != nil && relay.attempts[2].id != relay.attempts[0].id)
+    }
+
+    @Test func aMessageTheIPhoneAnsweredIsDoneWithSoTheNextOneGetsANewId() async {
+        let relay = StubRelay()
+        let source = await relayedSource(relay)
+        relay.failure = WatchRelayError.refused("Not sent. Switch to this gateway on your iPhone first.")
+        await attempt("Hello", source)
+        await attempt("Hello", source)
+        #expect(relay.attempts.count == 2 && relay.attempts[0].id != relay.attempts[1].id)
+    }
+
+    @Test func aCancelledSendLeavesNoNote() async {
+        let relay = StubRelay()
+        let source = await relayedSource(relay)
+        relay.failure = CancellationError()
+        let before = source.messages(in: "otto").count
+        source.send("Hello", in: "otto")
+        var thrown: Error?
+        do { for try await _ in source.reply(to: "Hello", in: "otto") {} } catch { thrown = error }
+        #expect(thrown is CancellationError)
+        #expect(source.messages(in: "otto").count == before + 1)           // the echo only
+        #expect(source.messages(in: "otto").allSatisfy { !$0.note })
+    }
+
+    @Test func aMessageTheIPhoneCouldNotConfirmShowsTheWatchsNote() async {
+        let relay = StubRelay()
+        let source = await relayedSource(relay)
+        relay.failure = WatchRelayError.unconfirmed
+        await attempt("Hello", source)
+        let note = source.messages(in: "otto").last
+        #expect(note?.note == true && note?.text == "Not confirmed. Check the chat.")
     }
 
     @Test func scrollingUpReadsTheNextOlderPage() async {
