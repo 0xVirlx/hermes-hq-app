@@ -96,4 +96,31 @@ import Testing
         let ask24 = paging.topChanged(true, settled: true, more: true, waiting: false)
         #expect(ask24)
     }
+    /// One reach of the top over content longer than the screen, every signal the chat view sends on the way: the
+    /// page is asked for exactly once.
+    @Test func aReachOfTheTopOverLongContentReadsExactlyOnePage() {
+        var paging = WatchOlderPaging()
+        var asked = 0
+        // The chat opens: empty (a short spinner), then the first page, then the end is reached and the chat settles.
+        asked += paging.layoutChanged(fits: true, settled: false, more: false, waiting: false) ? 1 : 0
+        asked += paging.statusChanged(more: true, settled: false, waiting: false) ? 1 : 0
+        asked += paging.layoutChanged(fits: false, settled: false, more: true, waiting: false) ? 1 : 0
+        asked += paging.layoutChanged(fits: false, settled: true, more: true, waiting: false) ? 1 : 0   // `settle()`
+        #expect(asked == 0)
+        // The person scrolls away from the top and back to it: the page is read.
+        asked += paging.topChanged(false, settled: true, more: true, waiting: false) ? 1 : 0
+        asked += paging.topChanged(true, settled: true, more: true, waiting: false) ? 1 : 0
+        #expect(asked == 1)
+        paging.requested()
+        // The page is under way (the spinner row and the status change), arrives, is held in place, and the read ends.
+        asked += paging.layoutChanged(fits: false, settled: true, more: false, waiting: true) ? 1 : 0
+        asked += paging.topChanged(true, settled: true, more: false, waiting: true) ? 1 : 0       // the scroll view repeats it
+        asked += paging.statusChanged(more: true, settled: true, waiting: true) ? 1 : 0
+        paging.pageEnded()
+        asked += paging.statusChanged(more: true, settled: true, waiting: false) ? 1 : 0
+        asked += paging.layoutChanged(fits: false, settled: true, more: true, waiting: false) ? 1 : 0   // the parsed text grows the rows
+        asked += paging.layoutChanged(fits: false, settled: true, more: true, waiting: false) ? 1 : 0
+        asked += paging.topChanged(true, settled: true, more: true, waiting: false) ? 1 : 0           // the top is still in view
+        #expect(asked == 1)
+    }
 }

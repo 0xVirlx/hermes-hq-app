@@ -306,7 +306,8 @@ struct WatchChatView: View {
             WatchScrollSample(
                 y: geometry.visibleRect.minY,
                 remaining: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY,
-                contentHeight: geometry.contentSize.height)
+                contentHeight: geometry.contentSize.height,
+                viewport: geometry.visibleRect.height)
         } action: { (old: WatchScrollSample, new: WatchScrollSample) in
             scrolled(old, new)
         }
@@ -444,7 +445,7 @@ struct WatchChatView: View {
         // Only the person's movement counts: not the chat being placed, an older page arriving, our own scrollTo,
         // nor the content growing under a reply.
         guard stage.placed, settled, !tracker.programmatic, !olderPage.waiting,
-              new.contentHeight == old.contentHeight else { tracker.detector.reset(); return }
+              new.isPersonScroll(since: old) else { tracker.detector.reset(); return }
         // A rubber-band bounce past the end is not a scroll back.
         let y = new.y + min(0, new.remaining)
         switch tracker.detector.feed(y) {
@@ -871,6 +872,15 @@ struct WatchScrollSample: Equatable {
     var y: CGFloat
     var remaining: CGFloat
     var contentHeight: CGFloat
+    /// The height of what is in view. The bars sliding in as the chat lands resize it for about half a second, and
+    /// `y` moves with it (the end stays where it was).
+    var viewport: CGFloat = 0
+
+    /// Whether `y` moved because the person scrolled, not because the content grew or the view was resized: the
+    /// latter read as scrolling back and slid the controls out (and in again) right after the chat opened.
+    func isPersonScroll(since old: WatchScrollSample) -> Bool {
+        contentHeight == old.contentHeight && viewport == old.viewport
+    }
 }
 
 /// Direction detection and its flags. A plain class: it changes every frame and must not redraw the chat.
