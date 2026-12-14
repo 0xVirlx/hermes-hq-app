@@ -182,6 +182,42 @@ struct AllGatewaysFoundationTests {
         #expect(!faces.hasStore(for: Self.accountB.id))
     }
 
+    /// Focusing another gateway (opening a chat on it in All Gateways) demotes the old primary into the pool and promotes
+    /// the new one, in the order `AppModel.activatePromoted` does it: the old primary is registered as a secondary first,
+    /// then the new primary is set. The old primary's bots must keep their own pictures, both ways.
+    @Test func botFacesKeepsDemotedPrimaryPicturesWhenAnotherGatewayIsFocused() async {
+        let storeA = await loadedPhotoStore(["otto": PhotoTest.photoA], account: Self.accountA)
+        let storeB = await loadedPhotoStore(["ivy": PhotoTest.photoB], account: Self.accountB)
+        defer { storeA.stop(); storeB.stop() }
+
+        let faces = BotFaces()
+        faces.use(storeA)
+        faces.registerSecondary(storeB)
+        let before = faces.photo(for: "otto", accountId: Self.accountA.id)
+        #expect(before != nil)
+
+        // Focus B: A is demoted into the pool, B becomes primary.
+        faces.registerSecondary(storeA)
+        faces.use(storeB)
+        #expect(faces.primaryAccountId == Self.accountB.id)
+        #expect(faces.hasStore(for: Self.accountA.id))
+        #expect(faces.showsPhoto("otto", accountId: Self.accountA.id))
+        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) === before)
+        #expect(faces.photo(for: "ivy", accountId: Self.accountB.id) != nil)
+
+        // Focus A again: B is demoted, A is promoted back; neither loses its pictures.
+        faces.registerSecondary(storeB)
+        faces.use(storeA)
+        #expect(faces.primaryAccountId == Self.accountA.id)
+        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) === before)
+        #expect(faces.photo(for: "ivy", accountId: Self.accountB.id) != nil)
+
+        // Dropping the pool still leaves the primary alone.
+        faces.clearSecondaryStores()
+        #expect(faces.photo(for: "otto", accountId: Self.accountA.id) != nil)
+        #expect(!faces.hasStore(for: Self.accountB.id))
+    }
+
     @Test func botFacesUnregisterSecondaryLeavesPrimaryUntouched() async {
         let storeA = await loadedPhotoStore(["otto": PhotoTest.photoA], account: Self.accountA)
         let storeB = await loadedPhotoStore(["otto": PhotoTest.photoB], account: Self.accountB)
