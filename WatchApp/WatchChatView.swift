@@ -224,18 +224,8 @@ struct WatchChatView: View {
                 if dictation.phase.hasBubble {
                     HStack {
                         Spacer(minLength: 20)
-                        Group {
-                            if dictation.phase == .transcribing {
-                                Text("Transcribing…").font(.footnote)
-                            } else {
-                                // What the microphone heard, newest on the right; still while the countdown runs.
-                                WatchWaveform(levels: dictation.levels, reduceMotion: reduceMotion)
-                                .frame(height: 32)
-                                .accessibilityLabel(store.local.autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
-                            }
-                        }
-                        .padding(12)
-                        .glassEffect(.regular.tint(WatchPalette.strong), in: RoundedRectangle(cornerRadius: 16))
+                        // Reads the microphone's levels and the countdown itself (ten times a second): the chat does not.
+                        WatchDictationBubble(dictation: dictation, autoSend: store.local.autoSend, reduceMotion: reduceMotion)
                     }.accessibilityIdentifier("watch.dictation.bubble")
                 }
                 if store.working.contains(route.conversation) {
@@ -815,19 +805,9 @@ struct WatchChatView: View {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
                 .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
-                .overlay {
-                    // Drawn from the clock, every frame: the ring fills evenly (not a step per microphone reading)
-                    // and runs back to empty when speech returns. Not at all with Auto-Send After Silence off.
-                    if store.local.autoSend {
-                        TimelineView(.animation(paused: !dictation.phase.isCapturing)) { timeline in
-                            Circle().trim(from: 0, to: dictation.countdown.progress(at: timeline.date))
-                                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                                .rotationEffect(.degrees(-90)).padding(-2)
-                        }
-                    }
-                }
+                .overlay { WatchSilenceRing(dictation: dictation, autoSend: store.local.autoSend) }
                 .accessibilityLabel("Send dictation")
-                .accessibilityValue(store.local.autoSend ? "Silence countdown \(Int(dictation.countdown.progress * 100)) percent" : "")
+                .modifier(WatchSilenceValue(dictation: dictation, autoSend: store.local.autoSend))
                 .accessibilityIdentifier("watch.dictation.send")
                 .disabled(dictation.phase == .transcribing)
         }
@@ -910,6 +890,57 @@ struct WatchCornerIcon: View {
             .frame(width: size, height: size)
             .glassEffect(prominent ? .regular.tint(WatchPalette.strong).interactive() : .regular.interactive(), in: Circle())
             .contentShape(Circle().inset(by: -6))
+    }
+}
+
+/// The bubble of a take in progress: the waveform (or "Transcribing…"). It reads the dictation's levels and countdown,
+/// which change ten times a second, in its own body, so the chat view is not drawn again for each reading.
+struct WatchDictationBubble: View {
+    let dictation: WatchDictation
+    let autoSend: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        Group {
+            if dictation.phase == .transcribing {
+                Text("Transcribing…").font(.footnote)
+            } else {
+                // What the microphone heard, newest on the right; still while the countdown runs.
+                WatchWaveform(levels: dictation.levels, reduceMotion: reduceMotion)
+                    .frame(height: 32)
+                    .accessibilityLabel(autoSend && dictation.countdown.progress > 0 ? "Sending after silence" : "Listening")
+            }
+        }
+        .padding(12)
+        .glassEffect(.regular.tint(WatchPalette.strong), in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// The Send button's ring. Drawn from the clock, every frame: it fills evenly (not a step per microphone reading) and
+/// runs back to empty when speech returns. Not at all with Auto-Send After Silence off. Its own view, so the countdown
+/// (it changes with every reading) is read here and not in the chat.
+struct WatchSilenceRing: View {
+    let dictation: WatchDictation
+    let autoSend: Bool
+
+    var body: some View {
+        if autoSend {
+            TimelineView(.animation(paused: !dictation.phase.isCapturing)) { timeline in
+                Circle().trim(from: 0, to: dictation.countdown.progress(at: timeline.date))
+                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90)).padding(-2)
+            }
+        }
+    }
+}
+
+/// VoiceOver's value of the Send button (the countdown's percent), read in the modifier's own body for the same reason.
+struct WatchSilenceValue: ViewModifier {
+    let dictation: WatchDictation
+    let autoSend: Bool
+
+    func body(content: Content) -> some View {
+        content.accessibilityValue(autoSend ? "Silence countdown \(Int(dictation.countdown.progress * 100)) percent" : "")
     }
 }
 
