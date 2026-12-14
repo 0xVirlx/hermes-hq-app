@@ -217,6 +217,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     private var ringObserver: NSObjectProtocol?    // [working-ring]
     private var allGatewaysObserver: NSObjectProtocol?   // [all-gateways]
     private var gatewayGroupsObserver: NSObjectProtocol? // [all-gateways]
+    private var pageFilterObserver: NSObjectProtocol?    // [all-gateways] D3: the title's All Gateways / one gateway
     private var gatewayFocusObserver: NSObjectProtocol?  // [all-gateways]
     private var gatewayPoolObserver: UUID?               // [all-gateways]
     private var muteObserver: UUID?
@@ -352,7 +353,8 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
             collectionView.dragInteractionEnabled = true
             #endif
             if !inMore {   // [more-bots] the gateway switcher is on the tabs' titles; a page under More has Back
-                let switcher = GatewayTitleSwitcher(host: self, services: services, settings: settings, baseTitle: "Bots")
+                let switcher = GatewayTitleSwitcher(host: self, services: services, settings: settings, baseTitle: "Bots",
+                                                    kind: .sections, page: GatewayPageState.botsPage)
                 switcher.onDeactivate = { [weak self] in self?.updateSubtitle() }
                 titleSwitcher = switcher
             }
@@ -400,6 +402,11 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
                 self?.reload(animated: true)
             }
         }
+        // [all-gateways] D3: the title's selector filtered this page to one gateway or back to all of them.
+        pageFilterObserver = NotificationCenter.default.addObserver(forName: GatewayPageState.didChange, object: GatewayPageState.botsPage,
+                                                                    queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reload(animated: true) }
+        }
         gatewayFocusObserver = NotificationCenter.default.addObserver(forName: .hqGatewayDidFocus, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.onDataChange?()
@@ -441,6 +448,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
         if let allGatewaysObserver { NotificationCenter.default.removeObserver(allGatewaysObserver) }
         if let gatewayGroupsObserver { NotificationCenter.default.removeObserver(gatewayGroupsObserver) }
+        if let pageFilterObserver { NotificationCenter.default.removeObserver(pageFilterObserver) }
         if let gatewayFocusObserver { NotificationCenter.default.removeObserver(gatewayFocusObserver) }
         if let gatewayPoolObserver { appModel?.gatewayPool.stopObserving(gatewayPoolObserver) }
         if let muteObserver { BotMuteCenter.shared.stopObserving(muteObserver) }
@@ -797,6 +805,8 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
                     }
                     return list
                 }()
+                // [all-gateways] D1: another gateway's header dragged over this section (the Mac) lights it.
+                let highlighted = self.organizer?.dropTarget == id
                 cell.contentConfiguration = UIHostingConfiguration {
                     BotSectionHeaderView(
                         title: meta.title,
@@ -808,6 +818,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
                         gatewayStatus: meta.statusLabel,
                         gatewaySymbol: meta.kind.symbolName
                     )
+                    .background(highlighted ? Color.hqTint.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
                 }.hqMargins()
                 .margins(.all, 0)
                 .minSize(height: BackdropCards.live ? 0 : nil)
@@ -1158,7 +1169,10 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
             snapshot.appendItems([.token(token)])
         }
         if let appModel, appModel.isAllGatewaysActive {
+            // [all-gateways] D3: the title's selector shows every gateway or one (`GatewayPageState`, this page only).
+            let filter = inMore ? .all : GatewayPageState(page: GatewayPageState.botsPage).filter
             let roster = appModel.unifiedRoster(query: query, activity: activity, kind: kind, showHiddenInSearch: !collapsed.contains(.hidden))
+                .filtered(to: filter)
             unifiedRoster = roster
             populateUnifiedSnapshot(&snapshot, roster: roster, large: large)
         } else {
@@ -2605,6 +2619,15 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
         if case .row(let id) = dataSource.itemIdentifier(for: indexPath) { return botsByID[id] }
         return nil
     }
+
+    /// [all-gateways] D1: the gateway whose section header is at `indexPath` (what a header's drag lifts on the Mac).
+    func gatewayHeader(at indexPath: IndexPath) -> String? {
+        guard unifiedRoster != nil, case .header(.gateway(let accountId)) = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        return accountId
+    }
+
+    /// [all-gateways] Every gateway in the order all pages share (D1), as this list shows it.
+    var gatewayOrder: [String] { unifiedRoster?.orderedAccountIds ?? [] }
 
     /// The bot of a pinned tile (what a tile drag lifts).
     func tileBot(at indexPath: IndexPath) -> Bot? {

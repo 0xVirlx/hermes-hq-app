@@ -886,7 +886,7 @@ final class MacSidebar: UIView {
     /// `PagesTabs.isTool` the sidebar still drew it in Tools, now first under the heading, with Move to Sidebar again.
     func isTool(_ controller: UIViewController) -> Bool {
         guard tabs?.pages?.isTool(controller) == true else { return false }
-        return TabChoice(tag: controller.tabBarItem.tag).map { !TabOrder.tabs(for: tabs?.services.account?.id).contains($0) } ?? true
+        return TabChoice(tag: controller.tabBarItem.tag).map { !TabOrder.tabs(for: PlacesLayout.id(for: tabs?.services)).contains($0) } ?? true
     }
 
     func rebuild() {
@@ -1067,7 +1067,7 @@ final class MacSidebar: UIView {
             }
         }
         separators = []
-        for entry in SidebarLayout.entries(for: tabs.services.account?.id, openClaw: tabs.services.account?.isOpenClaw == true) {
+        for entry in SidebarLayout.entries(for: PlacesLayout.id(for: tabs.services), openClaw: tabs.services.account?.isOpenClaw == true) {
             if entry.isSeparator {
                 let separator = SeparatorRow(entry: entry, folded: folded)
                 separator.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -1433,10 +1433,15 @@ final class MacSidebar: UIView {
                         // [all-gateways] Gateway heading: live 3-tone status dot, collapsed count, and right-click gateway menu.
                         heading.gatewayAccountId = accountId
                         heading.addInteraction(UIContextMenuInteraction(delegate: self))
+                        // [all-gateways] D1: dragged onto another gateway's place, in the order every page shares.
+                        let drag = UIDragInteraction(delegate: self)
+                        drag.isEnabled = true
+                        heading.addInteraction(drag)
                     }
                 }
                 if case .gateway(let accountId) = group.block, let meta = unifiedRoster?.metaByAccountId[accountId] {
                     heading.setGatewayIndicator(tone: meta.tone, status: meta.statusLabel, count: meta.itemCount)
+                    heading.accessibilityCustomActions = gatewayMoveActions(accountId)
                 } else {
                     heading.setGatewayIndicator(tone: nil, status: nil, count: nil)
                 }
@@ -2868,6 +2873,13 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
 
     // A row's drag carries its place (`TabChoice`); only within this app, only onto this sidebar.
     func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+        // [all-gateways] D1: a gateway's heading, moved to another gateway's place in the order every page shares.
+        if let heading = interaction.view as? MacSidebarHeading, let accountId = heading.gatewayAccountId {
+            guard (unifiedRoster?.orderedAccountIds.count ?? 0) > 1 else { return [] }
+            let item = UIDragItem(itemProvider: NSItemProvider())
+            item.localObject = GatewayDragBox(accountId: accountId)
+            return [item]
+        }
         // [rail-more] A bot's head: moved among the heads (`railDrop`), as its row is in the list. Mac polish #31: a group
         // chat's: filed into a section (`roomDrop`), as its row is.
         if let head = interaction.view as? MacRailHead {
@@ -2891,12 +2903,21 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         let box = session.localDragSession?.items.first?.localObject
-        return box is SidebarEditing.DragBox || box is MacBotsRail.DragBox || SessionFileDrop.carriesFiles(session)   // [spring-drop]
+        return box is SidebarEditing.DragBox || box is MacBotsRail.DragBox || box is GatewayDragBox
+            || SessionFileDrop.carriesFiles(session)   // [spring-drop]
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
         if session.localDragSession == nil {   // [spring-drop] files from the Finder: a chat's row held under them opens
             return UIDropProposal(operation: interaction.view === foot ? .cancel : fileDrop.update(session))
+        }
+        if let moving = gatewayDrag(session) {   // [all-gateways] D1
+            guard interaction.view !== foot, let landing = gatewayLanding(moving, at: session.location(in: stack).y) else {
+                dropLine.isHidden = true
+                return UIDropProposal(operation: .forbidden)
+            }
+            drawRailDropLine(at: landing.lineY)
+            return UIDropProposal(operation: .move)
         }
         if let bot = railDragBot(session) {   // [rail-more]
             guard interaction.view !== foot, let landing = railLanding(bot, at: session.location(in: stack).y) else {
@@ -2939,6 +2960,12 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
             if interaction.view !== foot { fileDrop.perform(session) }
             return
         }
+        if let moving = gatewayDrag(session) {   // [all-gateways] D1
+            guard interaction.view !== foot, let landing = gatewayLanding(moving, at: session.location(in: stack).y) else { return }
+            Haptics.play(.selection)
+            GatewayGroupPrefs.move(moving, to: landing.target, among: unifiedRoster?.orderedAccountIds ?? [])
+            return
+        }
         if let bot = railDragBot(session) {   // [rail-more]
             if interaction.view !== foot, let landing = railLanding(bot, at: session.location(in: stack).y) { railDrop(bot, landing) }
             return
@@ -2960,7 +2987,7 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
     /// orders, and the separators. Bots' row is built but never shown here and the Tools keep their own order, so
     /// neither counts (with Bots first in the list, its missing superview cancelled every drop).
     private var dropRows: [(view: UIView, entry: SidebarEntry)] {
-        let order = TabOrder.displayed(TabOrder.tabs(for: tabs?.services.account?.id), openClaw: tabs?.services.account?.isOpenClaw == true)
+        let order = TabOrder.displayed(TabOrder.tabs(for: PlacesLayout.id(for: tabs?.services)), openClaw: tabs?.services.account?.isOpenClaw == true)
         let places: [(view: UIView, entry: SidebarEntry)] = rows.compactMap { row in
             guard row.superview != nil, !row.isTool, let choice = row.controller.flatMap({ TabChoice(tag: $0.tabBarItem.tag) }),
                   order.contains(choice) else { return nil }
@@ -2992,6 +3019,55 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
         dropLine.backgroundColor = tintColor
         dropLine.isHidden = false
         canvas.bringSubviewToFront(dropLine)
+    }
+
+    // MARK: Moving a gateway's heading ([all-gateways] D1)
+
+    /// What a gateway heading's drag carries.
+    final class GatewayDragBox {
+        let accountId: String
+        init(accountId: String) { self.accountId = accountId }
+    }
+
+    /// The gateway a heading's drag carries.
+    private func gatewayDrag(_ session: UIDropSession) -> String? {
+        (session.localDragSession?.items.first?.localObject as? GatewayDragBox)?.accountId
+    }
+
+    /// Where a dragged gateway heading lands: the gateway whose block (its heading down to the next heading) is under
+    /// the pointer, and the drop line above that block (moving up) or under it (moving down). nil: its own block.
+    func gatewayLanding(_ moving: String, at y: CGFloat) -> (target: String, lineY: CGFloat)? {
+        let order = unifiedRoster?.orderedAccountIds ?? []
+        let arranged = botsStack.arrangedSubviews.filter { !$0.isHidden }
+        var blocks: [(id: String, top: CGFloat, bottom: CGFloat)] = []
+        for (index, view) in arranged.enumerated() {
+            guard let heading = view as? MacSidebarHeading, let id = heading.gatewayAccountId else { continue }
+            let top = frameOf(heading).minY
+            let next = arranged[(index + 1)...].first { $0 is MacSidebarHeading }
+            let bottom = next.map { frameOf($0).minY } ?? arranged.last.map { frameOf($0).maxY } ?? top
+            blocks.append((id, top, bottom))
+        }
+        guard let from = order.firstIndex(of: moving), let under = blocks.first(where: { y < $0.bottom }) ?? blocks.last,
+              under.id != moving, let to = order.firstIndex(of: under.id) else { return nil }
+        return (under.id, to < from ? under.top - stack.spacing / 2 : under.bottom - stack.spacing / 2)
+    }
+
+    /// VoiceOver's Move Up / Move Down on a gateway's heading (the header menu has the same two).
+    private func gatewayMoveActions(_ accountId: String) -> [UIAccessibilityCustomAction] {
+        let order = unifiedRoster?.orderedAccountIds ?? []
+        guard order.count > 1, let index = order.firstIndex(of: accountId) else { return [] }
+        var actions: [UIAccessibilityCustomAction] = []
+        if index > 0 {
+            actions.append(UIAccessibilityCustomAction(name: "Move Up") { _ in
+                GatewayGroupPrefs.move(accountId, by: -1, among: order); return true
+            })
+        }
+        if index < order.count - 1 {
+            actions.append(UIAccessibilityCustomAction(name: "Move Down") { _ in
+                GatewayGroupPrefs.move(accountId, by: 1, among: order); return true
+            })
+        }
+        return actions
     }
 
     // MARK: Moving a head ([rail-more])
