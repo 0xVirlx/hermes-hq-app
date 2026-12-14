@@ -134,6 +134,31 @@ nonisolated enum WatchBackSwipe {
         width > minimumWidth && abs(width) > 2 * abs(height)
     }
 
+    /// Whether one touch is a back swipe, decided once, by its first movement (#1149 scroll). The `DragGesture` of the
+    /// chat is simultaneous with the scroll view's, so it may see vertical drags too. A touch is a swipe only when it
+    /// starts out clearly horizontal to the right (more than twice as wide as tall once it has moved the gesture's
+    /// minimum) and the scroll view has not taken it for scrolling; any other touch is not one for the rest of it, so
+    /// a scroll that drifts sideways never turns into Back, and a swipe never holds up the scrolling.
+    struct Intent: Equatable, Sendable {
+        enum Verdict: String, Sendable { case undecided, back, other }
+        /// What the gesture has moved when the first sample comes (`DragGesture(minimumDistance: 24)`).
+        static let decidedAt = 24.0
+        private(set) var verdict = Verdict.undecided
+
+        /// This sample of the touch: true while the touch is a back swipe.
+        mutating func feed(width: Double, height: Double, scrolling: Bool) -> Bool {
+            if verdict == .undecided {
+                if scrolling { verdict = .other }
+                else if max(abs(width), abs(height)) >= Self.decidedAt {
+                    verdict = width > 0 && abs(width) > 2 * abs(height) ? .back : .other
+                }
+            }
+            return verdict == .back
+        }
+
+        mutating func reset() { verdict = .undecided }
+    }
+
     /// The chat following the finger to the right (v8; before, the swipe ran the Back button's flight and the chat
     /// left upward). Once the drag is clearly horizontal the chat moves with it, never left of its place, and the
     /// bots list shows behind it; when the finger lifts past a third of the screen (or flicks toward two thirds) the
