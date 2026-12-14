@@ -7,9 +7,41 @@ import UIKit
 /// Chats/Bots pair and no line of its own (PR #1221: every separator is the user's).
 @MainActor
 struct MacSidebarRailOrderTests {
-    /// `debugDivider` as tokens, the open-only heading and Sessions' disclosure rows left out.
-    private func order(_ sidebar: MacSidebar) -> [String] {
-        sidebar.debugDivider.split(separator: " ").map(String.init).filter { $0 != "Tools▾" }
+    private func order(_ sidebar: MacSidebar) -> [String] { sidebar.debugSequence }
+
+    private let bots = SidebarEntry.place(.main(.bots))
+    private let tasks = SidebarEntry.place(.page("tasks"))
+    private let chats = SidebarEntry.place(.main(.sessions))
+
+    @Test func sequenceKeepsTheUsersOrderAndLines() {
+        let placed: [TabChoice] = [.main(.sessions), .page("tasks"), .main(.bots)]
+        #expect(MacSidebar.railSequence([bots, tasks, chats], placed: placed) == [bots, tasks, chats])
+        #expect(MacSidebar.railSequence([bots, .separator(0), tasks, chats], placed: placed) == [bots, .separator(0), tasks, chats])
+        // A place with no row (Bots while its bots are in the sidebar) is skipped; an unordered row goes last.
+        #expect(MacSidebar.railSequence([bots, tasks, chats], placed: [.main(.sessions), .page("tasks")]) == [tasks, chats])
+        #expect(MacSidebar.railSequence([tasks], placed: [.page("tasks"), .main(.sessions)]) == [tasks, chats])
+    }
+
+    @Test func openClawSequenceIsTheSameLayoutEitherWay() {
+        // The layout is projected for OpenClaw once (`SidebarLayout.displayed`); the sequence adds nothing of its own.
+        let layout = SidebarLayout.displayed([bots, .separator(0), tasks, chats], openClaw: true)
+        let placed = layout.compactMap(\.place)
+        #expect(MacSidebar.railSequence(layout, placed: placed) == layout)
+        #expect(MacSidebar.railSequence(layout, placed: placed.reversed()) == layout)
+    }
+
+    @Test func dragAndMenuAreOnTheFoldedRowsToo() {
+        let tabs = MainTabController(services: FakeAppServices()) { _ in UIViewController() }
+        let sidebar = MacSidebar(tabs: tabs)
+        let wasFolded = MacSidebar.isCollapsed
+        defer { if MacSidebar.isCollapsed != wasFolded { sidebar.toggleCollapsed() } }
+        func interactions(folded: Bool) -> [String] {
+            if MacSidebar.isCollapsed != folded { sidebar.toggleCollapsed() }
+            sidebar.rebuild()
+            return sidebar.debugPlaceInteractions
+        }
+        let open = interactions(folded: false)
+        #expect(interactions(folded: true) == open)
     }
 
     @Test func foldedRailFollowsTheSameOrderAndSeparatorsAsTheOpenSidebar() {
@@ -39,6 +71,7 @@ struct MacSidebarRailOrderTests {
         sidebar.rebuild()
         let open = order(sidebar)
         #expect(!open.contains("|"))
+        #expect(!open.isEmpty)
         sidebar.toggleCollapsed()
         sidebar.rebuild()
         #expect(MacSidebar.isCollapsed)
@@ -54,6 +87,7 @@ struct MacSidebarRailOrderTests {
         sidebar.rebuild()
         #expect(order(sidebar) == folded)
         #expect(folded.filter { $0 == "|" }.count == 1)
+        #expect(folded.firstIndex(of: "|") == (open.isEmpty ? nil : 1))
     }
 }
 #endif

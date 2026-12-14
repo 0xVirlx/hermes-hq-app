@@ -984,7 +984,9 @@ final class MacSidebar: UIView {
             // new one.
             row.addInteraction(UIContextMenuInteraction(delegate: self))
             let tool = row.isTool
-            if TabChoice(tag: item.tag) != nil, !folded, !tool {
+            // [rail-user-order] Folded or open, the same drag: the rows are one vertical stack either way, and the drop
+            // reads the stack's frames (`dropRows`).
+            if TabChoice(tag: item.tag) != nil, !tool {
                 let drag = UIDragInteraction(delegate: self)
                 drag.isEnabled = true
                 row.addInteraction(drag)
@@ -1053,15 +1055,14 @@ final class MacSidebar: UIView {
         // [rail-user-order] Folded or open, the same SidebarLayout entries in the same order: no forced Chats/Bots pair
         // and no hairline of its own. Every separator is the user's (PR #1221).
         separators = []
-        for entry in SidebarLayout.entries(for: tabs.services.account?.id, openClaw: tabs.services.account?.isOpenClaw == true) {
+        let layout = SidebarLayout.entries(for: tabs.services.account?.id, openClaw: tabs.services.account?.isOpenClaw == true)
+        for entry in Self.railSequence(layout, placed: placeRows.compactMap { TabChoice(tag: $0.item.tag) }) {
             if entry.isSeparator {
                 let separator = SeparatorRow(entry: entry, folded: folded)
                 separator.addInteraction(UIContextMenuInteraction(delegate: self))
-                if !folded {
-                    let drag = UIDragInteraction(delegate: self)
-                    drag.isEnabled = true
-                    separator.addInteraction(drag)
-                }
+                let drag = UIDragInteraction(delegate: self)
+                drag.isEnabled = true
+                separator.addInteraction(drag)
                 separators.append(separator)
                 nav.addArrangedSubview(separator)
                 continue
@@ -1091,6 +1092,21 @@ final class MacSidebar: UIView {
         recolor()
         window?.windowScene?.sizeRestrictions?.minimumSize = MacWindow.minimumSize
         superview?.setNeedsLayout()   // the width follows UI Scale (RootSplitController places it)
+    }
+
+    /// [rail-user-order] What the places' list shows, top to bottom, folded or open alike: the layout's entries that
+    /// have a row (a place with none, such as Bots while the bots are in the sidebar, is skipped), then the rows
+    /// Settings › Tabs doesn't order. The folded rail has no order of its own.
+    static func railSequence(_ layout: [SidebarEntry], placed: [TabChoice]) -> [SidebarEntry] {
+        var left = placed
+        var out: [SidebarEntry] = []
+        for entry in layout {
+            if entry.isSeparator { out.append(entry); continue }
+            guard let place = entry.place, let index = left.firstIndex(of: place) else { continue }
+            left.remove(at: index)
+            out.append(entry)
+        }
+        return out + left.map(SidebarEntry.place)
     }
 
     private func addPlaceRow(_ row: Row, folded: Bool, into nav: UIStackView) {
@@ -2009,6 +2025,26 @@ final class MacSidebar: UIView {
             if view is MacSidebarHeading { return "Tools▾" }
             return ""
         }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+    /// [rail-user-order] The places and the user's lines as drawn, top to bottom, and where Tools sits (`Tools` when
+    /// it has a heading open or a row folded). Folded and open must read the same.
+    var debugSequence: [String] {
+        let nav = showsBots ? foot : stack
+        var out: [String] = []
+        for view in nav.arrangedSubviews where !view.isHidden {
+            if let row = view as? Row {
+                if row === foldedTools { out.append("Tools") } else if !row.isTool { out.append(row.title ?? "?") }
+            } else if view is SeparatorRow { out.append("|") }
+            else if view is MacSidebarHeading { out.append("Tools") }
+        }
+        return out
+    }
+    /// [rail-user-order] Per place row and line, top to bottom: whether it has a drag and a context menu.
+    var debugPlaceInteractions: [String] {
+        let nav = showsBots ? foot : stack
+        return nav.arrangedSubviews.filter { !$0.isHidden && ($0 is SeparatorRow || (($0 as? Row).map { !$0.isTool && $0 !== foldedTools } ?? false)) }.map { view in
+            "\(view is SeparatorRow ? "|" : (view as? Row)?.title ?? "?") drag \(view.interactions.contains { $0 is UIDragInteraction }) menu \(view.interactions.contains { $0 is UIContextMenuInteraction })"
+        }
     }
     /// [Mac AAA 2026-11-16] The frame tour: place row `index` and the second bot's row drawn as under the pointer.
     func debugHover(place index: Int) {
