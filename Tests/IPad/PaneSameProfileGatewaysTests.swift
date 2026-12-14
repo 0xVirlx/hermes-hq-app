@@ -66,4 +66,17 @@ import UIKit
         #expect(shown !== first)
         #expect(rig.tabs.chatOnShow !== first)
     }
+
+    /// Deleting gateway B's `default` bot (or archiving its chat) must not close the pane that shows gateway A's.
+    @Test func leavingGatewayBsChatKeepsGatewayAsOnShow() throws {
+        let rig = try PaneRouterTests.rig()
+        defer { rig.close() }
+        let a = ChatViewController(session: Self.live(Self.accountA))
+        a.loadViewIfNeeded()
+        rig.split.show([a], from: rig.bots, animated: false)
+        rig.tabs.leaveDetailChat(profile: "default", sessionId: nil, account: Self.accountB.id)
+        #expect(rig.split.detail.viewControllers.first === a, "another gateway's bot of the same name was removed")
+        rig.tabs.leaveDetailChat(profile: "default", sessionId: nil, account: Self.accountA.id)
+        #expect(rig.split.detail.viewControllers.first !== a)
+    }
 }
