@@ -711,6 +711,7 @@ final class MacSidebar: UIView {
             MainActor.assumeIsolated {
                 self?.showGateway()
                 self?.botsChanged()
+                SidebarUsageStore.shared.gatewaysChanged()   // [usage-by-account] another set of gateways' accounts
             }
         }
         gatewayGroupsToken = NotificationCenter.default.addObserver(forName: GatewayGroupPrefs.didChange, object: nil, queue: .main) { [weak self] _ in

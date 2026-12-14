@@ -138,6 +138,41 @@ struct SidebarUsageByAccountTests {
         #expect(reads.count == 4)   // switching asked the gateways for nothing more
     }
 
+    @Test func twoBotsWithDifferentPlansOfOneProviderStayTwoLogins() {
+        let max = block("anthropic.plan", provider: "anthropic", account: "Max")
+        let pro = block("anthropic.plan", provider: "anthropic", account: "Pro")
+        #expect(SidebarUsage.union([scope("A", "", [max]), scope("A", "otto", [pro])], selected: nil).count == 2)
+        #expect(SidebarUsage.union([scope("A", "", [max]), scope("A", "otto", [max])], selected: nil).count == 1)   // one login, two bots
+    }
+
+    @Test func aGatewayThatFailsIsNotAskedAgainAtEveryRefresh() async {
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let engine = SidebarUsageEngine()
+        engine.now = { clock }
+        engine.currentAccount = { "A" }
+        engine.sleep = { _ in await Task.yield() }
+        engine.scopes = { [("A", ""), ("B", "")] }
+        var reads: [String] = []
+        engine.fetcherFor = { account in
+            { _ in
+                reads.append(account)
+                if account == "B" { throw URLError(.cannotConnectToHost) }
+                return self.catalog(self.provider("anthropic", accounts: [("c", "C", 10)]))
+            }
+        }
+        engine.setProfile("default")
+        await engine.waitForIdle()
+        for _ in 0..<5 { engine.refresh(reason: .foreground); await engine.waitForIdle() }
+        #expect(reads.filter { $0 == "B" }.count == 1)   // focus changes make no traffic to a gateway that just failed
+        clock.addTimeInterval(SidebarUsage.sweepRetryAfter + 1)
+        engine.refresh(reason: .foreground)
+        await engine.waitForIdle()
+        #expect(reads.filter { $0 == "B" }.count == 2)   // later, once
+        engine.refresh(reason: .manual)
+        await engine.waitForIdle()
+        #expect(reads.filter { $0 == "B" }.count == 3)   // a click on Refresh always asks
+    }
+
     @Test func eachGatewayKeepsItsOwnSwitchedOffProviders() async {
         let engine = SidebarUsageEngine()
         engine.now = { Date(timeIntervalSince1970: 1_800_000_000) }

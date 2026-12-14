@@ -128,6 +128,9 @@ nonisolated enum SidebarUsage {
         var rest = block.id
         if rest.lowercased().hasPrefix(prefix.lowercased() + ".") { rest = String(rest.dropFirst(prefix.count + 1)) }
         else if rest.lowercased() == prefix.lowercased() { rest = "" }
+        // A gateway's plan (`anthropic.plan`) or bare-provider block names no login: two bots whose profiles hold
+        // different logins both say so, so the plan's name keeps two plans apart (the same login says the same).
+        if rest.isEmpty || rest.lowercased() == "plan" { rest += "\u{1E}" + (block.account ?? "").trimmingCharacters(in: .whitespaces) }
         return main + "|" + rest.lowercased()
     }
 
@@ -297,6 +300,9 @@ nonisolated enum SidebarUsage {
     static let afterTurnMinimum: TimeInterval = 120
     static let afterTurnDelay: TimeInterval = 3
     static let clickMinimum: TimeInterval = 60
+    /// [usage-by-account] A bot's catalog the sweep tried is not tried again for this long (a failed or still-warming
+    /// read must not repeat at every focus change); a manual refresh or a finished turn there lifts it.
+    static let sweepRetryAfter: TimeInterval = 90
 
     static func due(last: Date?, now: Date, every: TimeInterval) -> Bool {
         guard let last else { return true }
@@ -439,6 +445,8 @@ final class SidebarUsageEngine {
 
     /// Draws again: Settings › Providers switched a provider on or off.
     func prefsChanged() { rebuild() }
+    /// Draws again: the set of gateways the block covers changed (All Gateways on or off).
+    func scopesChanged() { rebuild() }
     /// Dynamic gateway fetcher provider (returns `nil` while signed out). Defaults to `fetchCatalog`.
     var fetcher: (() -> ((_ profile: String?) async throws -> ModelOptions)?)?
     var fetchCatalog: ((_ profile: String?) async throws -> ModelOptions)?
@@ -458,6 +466,9 @@ final class SidebarUsageEngine {
     private var cacheByProfile: [String: ProfileSnapshot] = [:]   // keyed by `scope(account, profile)`
     private var scopeOrder: [String] = []
     private var sweeping: Task<Void, Never>?
+    private var sweepToken = 0
+    private var triedAt: [String: Date] = [:]
+    private var otherTurnSweep: Task<Void, Never>?
     private var visible = true
     private var reading: Task<Void, Never>?
     private var pendingTurnRefresh: Task<Void, Never>?
@@ -601,7 +612,9 @@ final class SidebarUsageEngine {
         let turnScope = acc == nil && prof == nil ? selectedScope : Self.scope(acc ?? selectedAccount ?? account, prof ?? profileKey)
         if turnScope != selectedScope {
             cacheByProfile[turnScope]?.askedAt = .distantPast
-            Task { [weak self] in
+            triedAt[turnScope] = nil
+            otherTurnSweep?.cancel()   // a burst of turns elsewhere is one sweep
+            otherTurnSweep = Task { [weak self] in
                 guard let self else { return }
                 await self.sleep(self.afterTurnDelay)
                 guard !Task.isCancelled else { return }
@@ -716,14 +729,18 @@ final class SidebarUsageEngine {
             let key = Self.scope(item.account, item.profile)
             guard key != selectedScope else { return nil }
             if !force, let snap = cacheByProfile[key], !SidebarUsage.due(last: snap.askedAt, now: ts, every: SidebarUsage.foregroundStaleAfter) { return nil }
+            if !force, let tried = triedAt[key], ts.timeIntervalSince(tried) < SidebarUsage.sweepRetryAfter { return nil }
             return (key, item.account, SidebarUsage.normalizeProfile(item.profile))
         }
         guard !due.isEmpty else { return }
+        sweepToken += 1
+        let token = sweepToken
         sweeping = Task { [weak self] in
             guard let self else { return }
             for item in due {
                 guard !Task.isCancelled else { break }
                 guard let fetch = fetcherFor(item.account) else { continue }
+                self.triedAt[item.key] = self.now()
                 let profile: String? = item.profile.isEmpty ? nil : item.profile
                 let first: ModelOptions
                 do { first = try await fetch(profile) } catch {
@@ -738,7 +755,7 @@ final class SidebarUsageEngine {
                 guard !Task.isCancelled, item.key != self.selectedScope, let again = try? await fetch(profile) else { continue }
                 self.settle(again, scope: item.key, settled: true)
             }
-            self.sweeping = nil
+            if self.sweepToken == token { self.sweeping = nil }   // not a newer sweep's slot (after forget())
         }
     }
 
@@ -827,6 +844,9 @@ final class SidebarUsageEngine {
         resetTask = nil
         sweeping?.cancel()
         sweeping = nil
+        otherTurnSweep?.cancel()
+        otherTurnSweep = nil
+        triedAt = [:]
         options = nil
         cacheByProfile = [:]
         scopeOrder = []

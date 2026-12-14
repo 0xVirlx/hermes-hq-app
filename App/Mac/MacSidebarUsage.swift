@@ -145,6 +145,13 @@ final class SidebarUsageStore {
         refresh(reason: .initial)
     }
 
+    /// All Gateways switched on or off: the block covers another set of gateways, so draw and read what is missing.
+    func gatewaysChanged() {
+        engine.scopesChanged()
+        announce()
+        refresh(reason: .initial)
+    }
+
     /// Called by `MacSidebar` when window height hides or reveals the usage block.
     func setVisible(_ isVisible: Bool) {
         engine.setVisible(isVisible)
@@ -237,10 +244,11 @@ extension AppModel {
     /// The gateway in use, plus (All Gateways in effect) every other connected Hermes gateway: saved order, so the
     /// block never reorders when focus moves.
     private func usageGatewayIds() -> [String] {
-        guard let current = account?.id else { return [] }
+        guard let current = account?.id, account?.isOpenClaw != true else { return [] }   // OpenClaw has its own source
         guard isAllGatewaysActive else { return [current] }
         return signIn.store.accounts.compactMap { saved in
             if saved.id == current { return saved.id }
+            if saved.isOpenClaw { return nil }   // no Hermes catalog to read
             return gatewayPool.contexts[saved.id]?.hasLiveClient == true ? saved.id : nil
         }
     }
