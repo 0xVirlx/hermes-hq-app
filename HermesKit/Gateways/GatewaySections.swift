@@ -217,6 +217,12 @@ nonisolated enum GatewayPageSelector {
     /// mode: no selector on any page, at most the gateway's name as a plain line.
     static func isShown(allGatewaysInEffect: Bool) -> Bool { allGatewaysInEffect }
 
+    /// Phase 1: only a sections page has a selector. A one-gateway page's selector would switch the whole app
+    /// (D3 says it moves that page's gateway only), so it waits for phase 2; the title stays the gateway switcher.
+    static func isShown(_ kind: Kind, allGatewaysInEffect: Bool) -> Bool {
+        kind == .sections && isShown(allGatewaysInEffect: allGatewaysInEffect)
+    }
+
     /// Rules 3 and 4: a sections page offers All Gateways (and All in One List when it draws one, D11) and each
     /// gateway; a one-gateway page each gateway only.
     static func items(_ kind: Kind, gateways: [String], mergedList: Bool = false) -> [Item] {

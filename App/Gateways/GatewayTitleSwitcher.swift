@@ -7,9 +7,10 @@
 // moved to the centre, "two down arrows… confusing"); without them the title scrolls away as it does with one gateway.
 //
 // [all-gateways] The owner's selector table (spec 3x-all-gateways §2): the app's mode (All Gateways or one gateway)
-// lives in the sidebar's foot and Settings (`menu(_:)`, the foot's menu). A page's own selector shows only while All
-// Gateways is on: a sections page (Bots) offers All Gateways and each gateway and filters itself (D3); a one-gateway
-// page offers each gateway, the pages' gateway (D4). One gateway mode: the gateway's name as a plain line, no menu.
+// lives in the sidebar's foot and Settings (`menu(_:)`, the foot's menu). A sections page (Bots) shows its own
+// selector while All Gateways is on: All Gateways and each gateway, and it filters itself (D3). Everywhere else (one
+// gateway mode, and in phase 1 the one-gateway pages too) the title is the switcher it always was: a button opening
+// the gateway menu (`menuContent()`, id `gateway-switcher`). A one-gateway page's own selector comes with phase 2.
 
 import UIKit
 
@@ -124,9 +125,10 @@ import UIKit
         rows.contains(where: { $0.account.isOpenClaw }) ? "All Hermes Gateways" : "All Gateways"
     }
 
-    /// [all-gateways] Rule 2: the page's own selector (a menu) only while All Gateways is in effect.
+    /// [all-gateways] Rule 2: the page's own selector (a menu) only while All Gateways is in effect, and only a sections
+    /// page's (a one-gateway page's selector would switch the whole app: phase 2).
     var isPageSelectorShown: Bool {
-        GatewayPageSelector.isShown(allGatewaysInEffect: isAllGatewaysActive(in: gateways.accounts))
+        GatewayPageSelector.isShown(kind, allGatewaysInEffect: isAllGatewaysActive(in: gateways.accounts))
     }
 
     /// [all-gateways] The Hermes gateways in the order every page shares (D1): the page selector's items.
@@ -147,7 +149,15 @@ import UIKit
     private var shownTitle: String {
         let rows = gateways.accounts
         let current = rows.first(where: \.isCurrent)?.title ?? ""
-        guard isPageSelectorShown else { return current }
+        guard isPageSelectorShown else {
+            // The switcher as it was: All Gateways while it is on, the gateway in use otherwise. A page that lists one
+            // gateway in All Gateways mode names that one (Sessions said All Gateways while it listed one).
+            if isAllGatewaysActive(in: rows) {
+                if kind == .single, let id = shownAccountId(), let title = rows.first(where: { $0.id == id })?.title { return title }
+                return allGatewaysLabel(in: rows)
+            }
+            return current
+        }
         switch kind {
         case .sections:
             switch pageFilter {
@@ -193,7 +203,7 @@ import UIKit
         let switching = gateways.switchingTo.flatMap { id in gateways.accounts.first { $0.id == id }?.title }
         let spoken = GatewayNews.switcherLabel(page: nil, gateway: rowsCurrentTitle, switchingTo: switching, link: linkWords,
                                                otherNews: gateways.otherNews)
-        // [all-gateways] Rule 2: one gateway mode shows the name as a plain line (no chevron, no menu).
+        // [all-gateways] The page's own selector (a sections page, All Gateways on) or the switcher as it was.
         let selector = isPageSelectorShown
         // The inline large title draws `largeSubtitleView` (the only one: see the header).
         if subtitleButtons.isEmpty { subtitleButtons = [makeSubtitleButton()] }
@@ -201,14 +211,14 @@ import UIKit
             var config = button.configuration ?? .plain()
             config.attributedTitle = title
             config.baseForegroundColor = ink   // the chevron
-            config.image = selector ? Self.chevron : nil
+            config.image = Self.chevron
             button.configuration = config
             button.accessibilityLabel = spoken
-            button.accessibilityHint = selector ? "Shows your gateways." : nil
+            button.accessibilityHint = "Shows your gateways."
             // While a switch runs the menu is not offered (`gateway-title.tsx:73-75`).
-            button.isUserInteractionEnabled = selector && switching == nil
-            button.accessibilityTraits = !selector ? [.staticText] : switching == nil ? [.button] : [.button, .notEnabled]
-            button.accessibilityIdentifier = selector ? "gateway-switcher" : "gateway-name"
+            button.isUserInteractionEnabled = switching == nil
+            button.accessibilityTraits = switching == nil ? [.button] : [.button, .notEnabled]
+            button.accessibilityIdentifier = "gateway-switcher"
             button.sizeToFit()
         }
         // The switch landed: say where we are now (once, from the page on screen).
@@ -227,15 +237,18 @@ import UIKit
         #else
         let onMacPlace = false
         #endif
-        if onMacPlace {
+        if onMacPlace && selector {
             #if targetEnvironment(macCatalyst)
             item.subtitleView = nil
             if let host { MacPlaceTitle.setSelector(subtitleButtons[0], for: host) }
             #endif
-        } else if !DeviceWord.isMac && item.largeTitleDisplayMode == .never {
+        } else if selector && !DeviceWord.isMac && item.largeTitleDisplayMode == .never {
             item.largeSubtitleView = nil
             if item.subtitleView !== subtitleButtons[0] { item.subtitleView = subtitleButtons[0] }
         } else {
+            #if targetEnvironment(macCatalyst)
+            if onMacPlace, let host { MacPlaceTitle.setSelector(nil, for: host) }
+            #endif
             if item.largeSubtitleView !== subtitleButtons[0] { item.largeSubtitleView = subtitleButtons[0] }
             item.subtitleView = nil
         }
@@ -269,9 +282,10 @@ import UIKit
         button.showsMenuAsPrimaryAction = true
         // [all-gateways] The page's own selector (rules 3 and 4); the app's mode is the foot's menu (`menu(_:)`).
         button.menu = UIMenu(title: "Gateways", children: [UIDeferredMenuElement.uncached { [weak self] completion in
+            guard let self else { return completion([]) }
             Haptics.play(.selection)
-            self?.gateways.checkSoon()
-            completion(self.map { $0.pageMenuContent().children } ?? [])
+            self.gateways.checkSoon()
+            completion(self.openMenu().children)
         }])
         button.accessibilityIdentifier = "gateway-switcher"
         button.contentHorizontalAlignment = .leading
@@ -292,11 +306,14 @@ import UIKit
     }
 
     /// Counts that land while the menu is open update it in place (`S/gateway-title.tsx:61` patches subtitles live).
+    /// The menu a tap opens: the page's own selector, or the gateway menu as it was.
+    private func openMenu() -> UIMenu { isPageSelectorShown ? pageMenuContent() : menuContent() }
+
     private func updateOpenMenus() {
         for button in subtitleButtons {
             button.contextMenuInteraction?.updateVisibleMenu { [weak self] current in
                 guard let self else { return current }
-                return current.replacingChildren(self.pageMenuContent().children)
+                return current.replacingChildren(self.openMenu().children)
             }
         }
     }
@@ -452,8 +469,8 @@ import UIKit
         return UIMenu(title: "Gateways", children: [UIMenu(options: .displayInline, children: items)])
     }
 
-    /// A pick in the page's selector: a sections page filters itself; a one-gateway page moves the pages' gateway (in
-    /// this phase by focusing it, All Gateways staying on). Neither turns All Gateways off or switches the whole app.
+    /// A pick in a sections page's selector: the page filters itself. It neither turns All Gateways off nor switches
+    /// the whole app.
     private func pickPage(_ item: GatewayPageSelector.Item) {
         Haptics.play(.selection)
         switch kind {
@@ -465,12 +482,7 @@ import UIKit
             case .gateway(let id): GatewayPageState(page: page).setFilter(.gateway(id))
             }
         case .single:
-            guard case .gateway(let id) = item, id != shownAccountId() else { return }
-            if let model = services as? AppModel {
-                model.focusGatewayForUnifiedOpen(accountId: id, from: host) {}
-            } else if let row = gateways.accounts.first(where: { $0.id == id }) {
-                switchTo(row)
-            }
+            break   // phase 2: a one-gateway page's selector (it shows no menu until then)
         }
     }
 

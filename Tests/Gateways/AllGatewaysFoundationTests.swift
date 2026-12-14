@@ -500,4 +500,13 @@ struct AllGatewaysFoundationTests {
         #expect(!AllGatewaysMode.effective(isOn: true, accounts: fleet, activeAccount: openClaw))
         #expect(!AllGatewaysMode.effective(isOn: false, accounts: fleet, activeAccount: hermesA))
     }
+
+    // MARK: A focus hop that did not land opens nothing
+
+    @Test func aFocusHopOpensTheTargetOnlyOnTheGatewayItAskedFor() {
+        let a = Self.accountA.id, b = Self.accountB.id
+        #expect(AppModel.focusLanded(on: b, current: b))
+        #expect(!AppModel.focusLanded(on: b, current: a), "another hop was running: the switch returned without moving")
+        #expect(!AppModel.focusLanded(on: b, current: nil), "signed out under the hop")
+    }
 }

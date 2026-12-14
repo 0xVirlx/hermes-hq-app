@@ -141,6 +141,13 @@ enum MacPlaceTitle {
         placeSelector(in: item)
     }
 
+    /// The page's own leading items: the bar's list without the gateway selector this file keeps after them. A page
+    /// that compares its items with what it wants (Tasks) or counts them (the list toggle) uses this, or the selector
+    /// makes every comparison differ and the page sets its items again each pass.
+    static func ownLeadingItems(of item: UINavigationItem) -> [UIBarButtonItem] {
+        (item.leftBarButtonItems ?? []).filter { !($0 is SelectorItem) }
+    }
+
     /// The selector `setSelector` gave `page`, if any.
     static func selector(for page: UIViewController) -> UIView? {
         (objc_getAssociatedObject(page.navigationItem, &selectorKey) as? SelectorItem)?.customView

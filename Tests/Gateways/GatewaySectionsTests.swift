@@ -120,6 +120,12 @@ struct GatewaySectionsTests {
         #expect(GatewayPageSelector.isShown(allGatewaysInEffect: true))
     }
 
+    @Test func onlyASectionsPageHasASelectorInPhaseOne() {
+        #expect(GatewayPageSelector.isShown(.sections, allGatewaysInEffect: true))
+        #expect(!GatewayPageSelector.isShown(.single, allGatewaysInEffect: true), "a one-gateway page keeps the switcher")
+        #expect(!GatewayPageSelector.isShown(.sections, allGatewaysInEffect: false))
+    }
+
     @Test func aSectionsPageOffersAllGatewaysThenEachGateway() {
         let items = GatewayPageSelector.items(.sections, gateways: ["gw-studio", "gw-home"])
         #expect(items == [.all, .gateway("gw-studio"), .gateway("gw-home")])
