@@ -85,9 +85,9 @@ Auto and Steer both try `session.redirect` during a reply. If the authority expl
 it with `delivered: false` while the same execution is starting, `session.steer` can deliver it
 to that execution. Uncertain delivery shows **Check**. A definite refusal leaves the message held for
 after the reply. On Apple it stands in the queue card above the composer like any queued message,
-with **Steer now**, **Edit** (messages HQ still holds) and **Delete**. There is no separate grey
+with **Send Now**, **Edit** (messages HQ still holds) and **Delete**. There is no separate grey
 **Waiting…** row. The `hq-local-user-queued-inline-` submission ID still distinguishes repeated
-text across reconnects and keeps typing order. A message the turn takes (Steer now, or a snapshot
+text across reconnects and keeps typing order. A message the turn takes (Send Now, or a snapshot
 that marks it `steering`) leaves the queue and is a normal sent bubble. Background events still
 reach Hermes without becoming editable messages.
 

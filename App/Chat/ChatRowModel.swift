@@ -224,7 +224,7 @@ struct ChatRowModel {
         var ids = Set(messages[boundary...hi].map(\.id))
         if hi == messages.count - 1 {
             ids.insert("waiting")
-                ids.insert(PromptRows.tailMessageId)
+            ids.insert(PromptRows.tailMessageId)
         }
         var suffix = 0
         while suffix < allRows.count && ids.contains(allRows[allRows.count - 1 - suffix].messageId) { suffix += 1 }

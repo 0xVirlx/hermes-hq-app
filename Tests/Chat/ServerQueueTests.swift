@@ -240,6 +240,7 @@ struct ServerQueueTests {
         #expect(s.queueCardMessages.map(\.id) == ["manual"])
         #expect(s.serverQueuedMessages.map(\.id) == ["a", "b", "d"])
         s.applyServerQueue(from: ["pending": rows, "queue_held": true])
+        #expect(s.inlineFollowUps.isEmpty)
         #expect(s.serverQueuedMessages.map(\.id) == ["a", "b", "d"])
         #expect(s.canDiscardQueued("a") && s.canDiscardQueued("b"))
     }
@@ -546,6 +547,67 @@ struct ServerQueueTests {
         #expect(s.serverQueuedMessages.isEmpty && s.inlineFollowUps.isEmpty)
         s.applyServerQueue(from: ["running": true, "pending": []])
         #expect(s.serverQueuedMessages.isEmpty && s.serverAdmissions.isEmpty)
+    }
+
+    private func heldRow(_ id: String, _ key: String, _ text: String, steering: Bool = false) -> JSONValue {
+        var row: [String: JSONValue] = ["admission_id": .string(id), "input_id": .string("hq-local-user-queued-inline-" + key),
+                                        "status": .string(steering ? "started" : "queued"), "text": .string(text)]
+        if steering { row["steering"] = true } else { row["controls"] = ["steer"] }
+        return .object(row)
+    }
+
+    private func bubbles(_ s: LiveChatSession, _ text: String) -> [ChatMessage] {
+        s.messages.filter { $0.role == .user && $0.plainText == text }
+    }
+
+    @Test func aSnapshotAloneThatMarksARowSteeringDrawsOneBubble() async throws {
+        let (_, s) = try await busy()
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "p", "Use room D")]])
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "p", "Use room D", steering: true)]])
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "p", "Use room D", steering: true)]])
+        #expect(bubbles(s, "Use room D").count == 1)
+        #expect(s.serverQueuedMessages.isEmpty)
+    }
+
+    @Test func aSnapshotBeforeTheSteerQueuedReplyStillDrawsOneBubble() async throws {
+        let (h, s) = try await busy()
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "q", "Use room E")]])
+        h.client.onCall { method, p in
+            if method == "prompt.steer_queued" {
+                // The snapshot that drops the row lands before the reply.
+                s.applyServerQueue(from: ["running": true, "pending": [self.heldRow("h", "q", "Use room E", steering: true)]])
+                return ["admission_id": p["admission_id"] ?? .null, "status": "started"]
+            }
+            return [:]
+        }
+        #expect(await s.steerQueued("h"))
+        #expect(bubbles(s, "Use room E").count == 1)
+        #expect(s.serverQueuedMessages.isEmpty)
+    }
+
+    @Test func repeatedWordsTakenTogetherDrawTwoBubbles() async throws {
+        let (_, s) = try await busy()
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("a", "r1", "Yes"), heldRow("b", "r2", "Yes")]])
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("a", "r1", "Yes", steering: true),
+                                                                heldRow("b", "r2", "Yes", steering: true)]])
+        #expect(bubbles(s, "Yes").count == 2)
+    }
+
+    @Test func aBubbleTheForeignSteerLookDrewIsNotDrawnTwice() async throws {
+        let (_, s) = try await busy()
+        let snapshot: JSONValue = ["running": true, "inflight": ["user": "first", "assistant": "Working on it", "corrections": ["Use room F"]]]
+        s.applyForeignSteers(snapshot)
+        let before = bubbles(s, "Use room F").count
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "f", "Use room F", steering: true)]])
+        #expect(bubbles(s, "Use room F").count == before)
+        #expect(before == 1)
+    }
+
+    @Test func gatewayHeldRowsOfferNoEdit() async throws {
+        let (_, s) = try await busy()
+        s.applyServerQueue(from: ["running": true, "pending": [heldRow("h", "e", "Use room G")]])
+        #expect(s.canSteer("h") && s.canDiscardQueued("h"))
+        #expect(!s.canEditQueued("h"))
     }
 
     @Test func serverHoldIsVisibleAndSurvivesFailedResume() async throws {

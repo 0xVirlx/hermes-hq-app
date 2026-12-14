@@ -130,7 +130,7 @@ A follow-up sent while busy is in one of three states, and the screen shows each
 
 | State | Where | Actions |
 | --- | --- | --- |
-| Held (HQ's local queue, or an admission Hermes holds with status `queued`), whatever the Send While Replying choice | The queue card above the composer, **Received by Hermes** for server rows | **Steer now**, **Edit** (local rows only: Hermes has no edit call), **Delete** (`prompt.cancel` for server rows) |
+| Held (HQ's local queue, or an admission Hermes holds with status `queued`), whatever the Send While Replying choice | The queue card above the composer, **Received by Hermes** for server rows | **Send Now**, **Edit** (local rows only: Hermes has no edit call), **Delete** (`prompt.cancel` for server rows) |
 | Taken by the turn (`prompt.steer_queued` returned `started`, or a snapshot row has `steering: true`) | A normal sent bubble under the reply; the row leaves the card | None |
 | Terminal or gone from a snapshot (for example delivered while the app was in the background) | Nothing extra | None |
 
