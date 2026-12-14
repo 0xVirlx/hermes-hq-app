@@ -144,6 +144,27 @@ nonisolated enum BotChatsUnder {
         return (manual + shown, own.count - shown.count)
     }
 
+    /// One chat row under a bot, as the list draws it.
+    struct ChatRow: Equatable, Sendable {
+        var session: SessionSummary
+        var first: Bool
+        var last: Bool
+        var showsPin: Bool
+    }
+
+    /// What the Bots list draws under one bot: the chat rows, then a "N more" row. The one place that decides it, for
+    /// the single-gateway list and for All Gateways alike. A bot with nothing to show gets no connector and no
+    /// "N more" (its chats are all for Sessions); "N more" is left out where it has nowhere to open (`opensMore`).
+    static func rows(for picked: (shown: [SessionSummary], more: Int), opensMore: Bool) -> (chats: [ChatRow], more: Int) {
+        guard !picked.shown.isEmpty else { return ([], 0) }
+        let more = opensMore ? picked.more : 0
+        let chats = picked.shown.enumerated().map { index, session in
+            ChatRow(session: session, first: index == 0, last: index == picked.shown.count - 1 && more == 0,
+                    showsPin: showsPin(for: session, among: picked.shown))
+        }
+        return (chats, more)
+    }
+
     /// One menu action shared by Sessions (including a project's page), the Bots list and the open Mac sidebar.
     @MainActor static func shortcutNode(_ session: SessionSummary, services: any AppServices) -> BotMenuNode? {
         guard let store = (services as? SessionsServices)?.sessionStore else { return nil }

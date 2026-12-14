@@ -1381,18 +1381,25 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
             out.append(item)
             guard case .row(let id) = item, let bot = botsByID[id], !bot.hidden else { continue }
             let picked: (shown: [SessionSummary], more: Int) = shortcutsOnly ? (chatLists.shortcuts[id] ?? [], 0) : chatLists.pick(id)
-            guard !picked.shown.isEmpty else { continue }
-            for (index, session) in picked.shown.enumerated() {
-                let key = id + "\u{1F}" + session.id
-                guard chatRows[key] == nil else { continue }
-                let last = index == picked.shown.count - 1 && (picked.more == 0 || !canOpenChats)
-                chatRows[key] = (session, index == 0, last, BotChatsUnder.showsPin(for: session, among: picked.shown))
-                out.append(.chat(key))
-            }
-            if picked.more > 0, canOpenChats {
-                moreCounts[id] = picked.more
-                out.append(.more(id))
-            }
+            out.append(contentsOf: chatItems(for: id, picked: picked))
+        }
+        return out
+    }
+
+    /// [chats-under] A bot's chat rows and "N more" as list items, and what draws them. The single-gateway list and All
+    /// Gateways both come here (`BotChatsUnder.rows`), so they cannot list different things under the same bot.
+    private func chatItems(for id: String, picked: (shown: [SessionSummary], more: Int)) -> [Item] {
+        let laid = BotChatsUnder.rows(for: picked, opensMore: canOpenChats)
+        var out: [Item] = []
+        for row in laid.chats {
+            let key = id + "\u{1F}" + row.session.id
+            guard chatRows[key] == nil else { continue }
+            chatRows[key] = (row.session, row.first, row.last, row.showsPin)
+            out.append(.chat(key))
+        }
+        if laid.more > 0 {
+            moreCounts[id] = laid.more
+            out.append(.more(id))
         }
         return out
     }
@@ -1619,18 +1626,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
                     case .bot(let wireKey):
                         items.append(.scopedRow(wireKey))
                         if group.meta.accountId == primaryId, let scoped = roster.botsByWireKey[wireKey], !scoped.bot.hidden {
-                            let picked = chatLists.pick(scoped.bot.id)
-                            for (index, session) in picked.shown.enumerated() {
-                                let key = scoped.bot.id + "\u{1F}" + session.id
-                                guard chatRows[key] == nil else { continue }
-                                let last = index == picked.shown.count - 1 && (picked.more == 0 || !canOpenChats)
-                                chatRows[key] = (session, index == 0, last, BotChatsUnder.showsPin(for: session, among: picked.shown))
-                                items.append(.chat(key))
-                            }
-                            if picked.more > 0, canOpenChats {
-                                moreCounts[scoped.bot.id] = picked.more
-                                items.append(.more(scoped.bot.id))
-                            }
+                            items.append(contentsOf: chatItems(for: scoped.bot.id, picked: chatLists.pick(scoped.bot.id)))
                         }
                     case .room(let wireKey):
                         items.append(.scopedRoom(wireKey))

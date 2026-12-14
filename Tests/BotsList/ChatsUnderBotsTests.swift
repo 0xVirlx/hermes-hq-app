@@ -305,4 +305,50 @@ struct ChatsUnderBotsTests {
         #expect(fill?.frame == midBox)
         #endif
     }
+
+    // MARK: - Same rows in the single-gateway list and All Gateways (issue 1248)
+
+    /// Bot 1 has a pinned and an unpinned chat, bot 2 only unpinned ones, bot 3 only an archived one, bot 4 none.
+    private var gatewayA: [SessionSummary] {
+        [chat("pin", "bot1", hoursAgo: 40, pinned: true), chat("b1new", "bot1", hoursAgo: 1),
+         chat("b2a", "bot2", hoursAgo: 2), chat("b2b", "bot2", hoursAgo: 4), chat("b2c", "bot2", hoursAgo: 6),
+         chat("gone", "bot3", hoursAgo: 3, archived: true)]
+    }
+
+    /// The rows the list draws under each bot, in list order, the way both lists ask for them.
+    private func drawn(_ choice: BotChatsChoice, opensMore: Bool) -> [(bot: String, chats: [String], more: Int, last: [Bool])] {
+        ["bot1", "bot2", "bot3", "bot4"].map { bot in
+            let picked = BotChatsUnder.pick(gatewayA, bot: bot, choice: choice)
+            let laid = BotChatsUnder.rows(for: picked, opensMore: opensMore)
+            return (bot, laid.chats.map(\.session.id), laid.more, laid.chats.map(\.last))
+        }
+    }
+
+    enum ListKind: CaseIterable { case single, allGateways }
+
+    /// Every mode, in both lists, with the one fixture: a bot with nothing to show has no sub-row and no "N more".
+    @Test(arguments: BotChatsMode.allCases, ListKind.allCases)
+    func botsWithNothingToShowHaveNoMoreRow(mode: BotChatsMode, list kind: ListKind) {
+        let rows = drawn(BotChatsChoice(mode: mode, count: 2), opensMore: true)
+        for row in rows where row.chats.isEmpty {
+            #expect(row.more == 0, "\(row.bot) lists nothing, so it has no \"\(row.more) more\" in \(kind) in \(mode)")
+        }
+        let expected: [String: ([String], Int)]
+        switch mode {
+        case .off, .active: expected = [:]
+        case .pinned: expected = ["bot1": (["pin"], 1)]
+        case .recent: expected = ["bot1": (["pin", "b1new"], 0), "bot2": (["b2a", "b2b"], 1)]
+        }
+        for row in rows {
+            let want = expected[row.bot] ?? ([], 0)
+            #expect(row.chats == want.0 && row.more == want.1, "\(row.bot) in \(mode)")
+        }
+    }
+
+    @Test func lastChatEndsTheLineOnlyWithoutMoreRow() {
+        let pinnedOnly = BotChatsChoice(mode: .pinned, count: 2)
+        #expect(drawn(pinnedOnly, opensMore: true)[0].last == [false], "\"1 more\" follows, so the chat is not last")
+        let noSessions = drawn(pinnedOnly, opensMore: false)
+        #expect(noSessions[0].more == 0 && noSessions[0].last == [true], "no Sessions: no \"N more\", the chat ends the line")
+    }
 }
