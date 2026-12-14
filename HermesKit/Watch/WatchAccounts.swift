@@ -183,16 +183,21 @@ nonisolated struct WatchRelayMessage: Equatable, Sendable {
     /// The gateway the bot is on (`WatchAccount.id`). The iPhone sends only to its own current gateway and says so
     /// when the watch is on another one. nil from a watch that didn't say.
     var gateway: String? = nil
+    /// One send's identity, made when the watch sends. The iPhone sends a message with an id it already has only once
+    /// (`WatchRelayLedger`), so a message that arrives twice (the watch asked again after a slow answer) is not sent twice.
+    /// nil from a watch that didn't say: such a message is always sent.
+    var id: String? = nil
 
     var dictionary: [String: Any] {
         var value: [String: Any] = [Self.kindKey: Self.sendKind, "profile": profile, "name": name, "text": text]
         if let deviceName { value["deviceName"] = deviceName }
         if let gateway { value["gateway"] = gateway }
+        if let id { value["id"] = id }
         return value
     }
 
-    init(profile: String, name: String, text: String, deviceName: String? = nil, gateway: String? = nil) {
-        self.profile = profile; self.name = name; self.text = text; self.gateway = gateway
+    init(profile: String, name: String, text: String, deviceName: String? = nil, gateway: String? = nil, id: String? = nil) {
+        self.profile = profile; self.name = name; self.text = text; self.gateway = gateway; self.id = id
         let trimmed = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.deviceName = trimmed.isEmpty ? nil : String(trimmed.prefix(80))
     }
@@ -202,7 +207,8 @@ nonisolated struct WatchRelayMessage: Equatable, Sendable {
               let text = dictionary["text"] as? String, !profile.isEmpty,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self.init(profile: profile, name: dictionary["name"] as? String ?? profile, text: text,
-                  deviceName: dictionary["deviceName"] as? String, gateway: dictionary["gateway"] as? String)
+                  deviceName: dictionary["deviceName"] as? String, gateway: dictionary["gateway"] as? String,
+                  id: (dictionary["id"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(80)) })
     }
 
     /// The iPhone's answer: nothing on success, else `error` in words the watch shows as they are.

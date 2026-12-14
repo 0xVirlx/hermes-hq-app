@@ -587,3 +587,29 @@ blocks, drawn lazily). Tables and code in a bubble are still previews with a sma
 scrolls, so the Digital Crown always scrolls the chat; a tap opens the table (grid or cards) or the code (wrapped, a
 Wrap switch) in a sheet the Crown scrolls, closed with the system X. `WatchRichView` is Equatable, so the chat's own
 state (the bar sliding away, the down arrow) doesn't redraw the messages.
+
+## Closures for WatchConnectivity and other APIs with their own queue (#1149)
+
+The watch target's default isolation is `@MainActor`, so a closure written there is `@MainActor`. `WCSession.sendMessage`'s
+`replyHandler` and `errorHandler` are called on WatchConnectivity's own queue and its header does not mark them `Sendable`;
+Swift 6 then checks the isolation when the closure runs, and off the main queue that is a trap (`EXC_BREAKPOINT` in
+`dispatch_assert_queue`). On a real watch that killed the app at launch (the handoff ask), on the bots list, after a
+dictated message and after a thinking-level change. The simulator never showed it: an unpaired `WCSession` never answers.
+
+**Rule.** A closure given to WCSession, or to any API that calls it on a queue of its own (a C or Objective-C callback
+without `Sendable` in its signature), is written `{ @Sendable … }` in a `nonisolated` scope, touches no main-actor state and
+hops with `Task { @MainActor in … }`. Parameters that carry such a closure are `@escaping @Sendable`. All of the watch's
+`sendMessage` calls are in `WatchLinkTransport` (`WatchApp/WatchLink.swift`), tested in `WatchLinkTransportTests` with a
+`WCSession` that answers from an `OperationQueue` (before the fix those tests die with SIGTRAP in `dispatch_assert_queue`).
+Check a build: the disassembly of `WatchLink`, `PhoneRelay` and `WatchLinkTransport` must not call
+`swift_task_isCurrentExecutor` from a `([String: Any]) -> ()` or `(Error) -> ()` closure.
+
+Also in `WatchLinkTransport`:
+- **One answer.** `WatchReplyOnce` takes the first outcome (reply, failure, a 20 s limit, cancellation); a second resume of
+  the continuation would trap, and none left the chat on "sending" for good.
+- **Face requests** go with a reply handler: a message without one reaches only a delegate that has the variant without a
+  reply, and the iPhone's has the one with (it now has both), so the request was lost and the user-info fallback never ran.
+- **A message is sent once per id.** The watch gives each relayed message an id; the iPhone (`WatchRelayLedger`,
+  `WatchSync.relay`) sends an id once and answers a repeat, or one that arrives while the first is being sent, with the
+  same outcome. A failure is forgotten, so trying again sends. Chosen over "answer at once, outcome later": it needs no
+  second message type and no state on the watch, and an older watch (no id) or iPhone (ignores it) works as before.

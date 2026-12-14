@@ -30,10 +30,7 @@ import WatchKit
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated, refresh.shouldAsk(now: now, reachable: session.isReachable) else { return }
-        session.sendMessage(WatchHandoffRequest.message, replyHandler: { reply in
-            guard let data = WatchHandoffRequest.handoff(in: reply) else { return }
-            Task { @MainActor in WatchLink.shared.take(data) }
-        }, errorHandler: { _ in })
+        WatchLinkTransport.askForHandoff(session: session) { data in Task { @MainActor in WatchLink.shared.take(data) } }
     }
 
     fileprivate func take(_ data: Data) {
@@ -73,7 +70,7 @@ import WatchKit
         guard WCSession.isSupported(), session.activationState == .activated, faceAsk.allows(now: now),
               let message = WatchFaceRequest.message(missing) else { return }
         if session.isReachable {
-            session.sendMessage(message, replyHandler: nil, errorHandler: { _ in WCSession.default.transferUserInfo(message) })
+            WatchLinkTransport.sendFaceRequest(session: session, message: message) { WCSession.default.transferUserInfo($0) }
         } else {
             session.transferUserInfo(message)
         }
@@ -103,6 +100,107 @@ extension WatchLink: WCSessionDelegate {
         WatchFaces.store(file.fileURL, profile: profile, gateway: gateway)
         let stored = WatchFaces.url(profile: profile, gateway: gateway)
         Task { @MainActor in WatchLink.shared.onFace?(stored) }
+    }
+}
+
+/// Answers a request once. WatchConnectivity calls `replyHandler` or `errorHandler` (not both, but a second call is not
+/// something to bet a crash on: a `CheckedContinuation` resumed twice traps), and may call neither (the iPhone away, the
+/// answer lost), which would leave the screen on "sending" forever. The first outcome wins: the iPhone's answer, a failure,
+/// the time limit or the caller's cancellation. Safe to call from any queue.
+nonisolated final class WatchReplyOnce<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Error>?
+    private var early: Result<Value, Error>?
+    private var finished = false
+
+    fileprivate func arm(_ continuation: CheckedContinuation<Value, Error>) {
+        lock.lock()
+        if let early { lock.unlock(); continuation.resume(with: early); return }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    /// Takes the outcome if it is the first one; the others are dropped.
+    func finish(_ result: Result<Value, Error>) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        guard let continuation else { early = result; lock.unlock(); return }
+        self.continuation = nil
+        lock.unlock()
+        continuation.resume(with: result)
+    }
+
+    /// How long the iPhone has to answer (`sendMessage` has no limit of its own that a person would wait for).
+    static var limit: Duration { .seconds(20) }
+
+    /// Runs `start` (which gives the handlers to WatchConnectivity) and waits for the first outcome; `onTimeout` after `limit`.
+    static func request(limit: Duration = WatchReplyOnce.limit, onTimeout: Error, start: (WatchReplyOnce<Value>) -> Void) async throws -> Value {
+        let once = WatchReplyOnce<Value>()
+        let timer = Task { try await Task.sleep(for: limit); once.finish(.failure(onTimeout)) }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, Error>) in
+                once.arm(continuation)
+                start(once)
+            }
+        } onCancel: { once.finish(.failure(CancellationError())) }
+    }
+}
+
+/// Every `WCSession.sendMessage` of the watch. WatchConnectivity calls the reply and error handlers on its own queue
+/// (`NSOperationQueue`, voucher `wcd`) and its header does not mark them `Sendable`. A closure written in a `@MainActor`
+/// context (the default isolation of this target) is `@MainActor`, and Swift 6 checks that when the closure runs: called
+/// from that queue it traps (`dispatch_assert_queue`, EXC_BREAKPOINT), which killed the app on a real watch. So the
+/// handlers are written here, in a `nonisolated` scope and marked `@Sendable`; they touch no main-actor state and hop with
+/// `Task { @MainActor in }` where they need to. A new closure for WCSession (or another API that calls back on its own
+/// queue) goes here too, with a test in `WatchLinkTransportTests`. Check a build with `swift_task_isCurrentExecutor` in the
+/// disassembly of these functions (none may take a `([String: Any]) -> ()` or `(Error) -> ()` closure).
+nonisolated enum WatchLinkTransport {
+    /// Asks the iPhone for a fresh handoff (`WatchHandoffRequest`); the one in its answer goes to `take`, which hops to the
+    /// main actor itself. A failure changes nothing: the next ask or push does the work.
+    static func askForHandoff(session: WCSession, take: @escaping @Sendable (Data) -> Void) {
+        session.sendMessage(WatchHandoffRequest.message, replyHandler: { @Sendable reply in
+            guard let data = WatchHandoffRequest.handoff(in: reply) else { return }
+            take(data)
+        }, errorHandler: { @Sendable _ in })
+    }
+
+    /// Asks for the faces the disk lacks. A message without a reply handler reaches the iPhone's delegate only if it
+    /// implements the variant without one, so there is a (empty) reply handler; when the send fails, `fallback` sends the
+    /// same message as user info (queued by the system).
+    static func sendFaceRequest(session: WCSession, message: [String: Any], fallback: @escaping @Sendable ([String: Any]) -> Void) {
+        nonisolated(unsafe) let message = message   // a property list, only read
+        session.sendMessage(message, replyHandler: { @Sendable _ in }, errorHandler: { @Sendable _ in fallback(message) })
+    }
+
+    /// The bot menu's request: the iPhone answers with the chat's model and level, or with its refusal.
+    static func settings(session: WCSession, payload: [String: Any], limit: Duration = WatchReplyOnce<WatchRelaySettingsState>.limit) async throws -> WatchRelaySettingsState {
+        try await WatchReplyOnce<WatchRelaySettingsState>.request(limit: limit, onTimeout: WatchSettingsFailure.phoneAway) { once in
+            session.sendMessage(payload, replyHandler: { @Sendable reply in
+                if let words = WatchRelayMessage.error(in: reply) {
+                    once.finish(.failure(WatchRelaySettings.failure(words: words)))
+                } else if let state = WatchRelaySettings.state(in: reply) {
+                    once.finish(.success(state))
+                } else {
+                    // An iPhone build without the bot menu answers a plain "ok" (or nothing it knows).
+                    once.finish(.failure(WatchSettingsFailure.oldPhone))
+                }
+            }, errorHandler: { @Sendable _ in once.finish(.failure(WatchSettingsFailure.phoneAway)) })
+        }
+    }
+
+    /// A message the iPhone sends for the watch (`WatchRelayMessage`).
+    static func send(session: WCSession, payload: [String: Any], limit: Duration = WatchReplyOnce<Void>.limit) async throws {
+        try await WatchReplyOnce<Void>.request(limit: limit, onTimeout: WatchRelayError.phoneAway) { once in
+            session.sendMessage(payload, replyHandler: { @Sendable reply in
+                if let words = WatchRelayMessage.error(in: reply) {
+                    once.finish(.failure(WatchRelayError.refused(words)))
+                } else {
+                    once.finish(.success(()))
+                }
+            }, errorHandler: { @Sendable _ in once.finish(.failure(WatchRelayError.phoneAway)) })
+        }
     }
 }
 
@@ -140,18 +238,7 @@ extension WatchRelay {
             throw WatchSettingsFailure.phoneAway
         }
         let payload = message.dictionary
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<WatchRelaySettingsState, Error>) in
-            session.sendMessage(payload, replyHandler: { reply in
-                if let words = WatchRelayMessage.error(in: reply) {
-                    continuation.resume(throwing: WatchRelaySettings.failure(words: words))
-                } else if let state = WatchRelaySettings.state(in: reply) {
-                    continuation.resume(returning: state)
-                } else {
-                    // An iPhone build without the bot menu answers a plain "ok" (or nothing it knows).
-                    continuation.resume(throwing: WatchSettingsFailure.oldPhone)
-                }
-            }, errorHandler: { _ in continuation.resume(throwing: WatchSettingsFailure.phoneAway) })
-        }
+        return try await WatchLinkTransport.settings(session: session, payload: payload)
     }
 
     func send(_ message: WatchRelayMessage) async throws {
@@ -160,16 +247,9 @@ extension WatchRelay {
             throw WatchRelayError.phoneAway
         }
         var stamped = message
+        if stamped.id == nil { stamped.id = UUID().uuidString }   // the iPhone sends a message with this id once (WatchRelayLedger)
         if stamped.deviceName == nil { stamped.deviceName = WKInterfaceDevice.current().name }   // [1158] the origin note's name
         let payload = stamped.dictionary
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            session.sendMessage(payload, replyHandler: { reply in
-                if let words = WatchRelayMessage.error(in: reply) {
-                    continuation.resume(throwing: WatchRelayError.refused(words))
-                } else {
-                    continuation.resume()
-                }
-            }, errorHandler: { _ in continuation.resume(throwing: WatchRelayError.phoneAway) })
-        }
+        try await WatchLinkTransport.send(session: session, payload: payload)
     }
 }
