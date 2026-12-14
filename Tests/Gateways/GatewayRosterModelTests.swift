@@ -210,4 +210,60 @@ struct GatewayRosterModelTests {
         #expect(groupsOnly.searchBots.isEmpty)
         #expect(groupsOnly.searchRooms.map(\.room.id) == ["r1"])
     }
+
+    // MARK: Recent Activity inside a gateway section (#1254)
+
+    /// The roster rows of a gateway, built the way the app builds them: `RosterBuilder` lays the bots out (user
+    /// sections first, then Unassigned) and `layout.flat` is what `AppModel.bots` and a pool context hand over.
+    private func flatBots(rowOrder: [String]? = nil) -> (bots: [Bot], singleList: [String]) {
+        let work: [String: JSONValue] = ["sectionId": "sec-work", "sectionName": "Work"]
+        let rows: [JSONValue] = [
+            // Bot A: filed in a section, last message days ago.
+            BotsTest.row("bot-a", canonical: BotsTest.session("s1", lastActive: 1_000), meta: work),
+            // Bot B: unassigned, chatted with minutes ago.
+            BotsTest.row("bot-b", canonical: BotsTest.session("s2", lastActive: 9_000)),
+            BotsTest.row("bot-c", canonical: BotsTest.session("s3", lastActive: 8_000)),
+            BotsTest.row("bot-d", canonical: BotsTest.session("s4", lastActive: 5_000), meta: work),
+        ]
+        var input = RosterBuilder.Input(profiles: rows.compactMap { RosterProfile(json: $0) },
+                                        sections: [RosterSectionRecord(id: "sec-work", name: "Work")])
+        input.rowOrder = rowOrder
+        let layout = RosterBuilder.build(input).layout
+        // The single-gateway list with Sort By › Recent Activity and Group By › None: newest first.
+        let single = layout.rows.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }.map(\.id)
+        return (layout.flat, single)
+    }
+
+    private func source(_ id: String, bots: [Bot], manual: Bool = false, primary: Bool = false) -> GatewayRosterBuilder.Source {
+        .init(accountId: id, title: id, hostAndPort: "\(id).example.com", kind: .standard, tone: .online,
+              statusLabel: nil, isPrimary: primary, isHydrating: false, bots: bots, rooms: [], manualOrder: manual)
+    }
+
+    @Test func allGatewaysRecentActivityOrdersBotsByLastChatLikeTheSingleList() {
+        let (bots, single) = flatBots()
+        #expect(single == ["bot-b", "bot-c", "bot-d", "bot-a"])
+        // What the app hands over starts with the section's bots: the cause of the wrong order.
+        #expect(bots.map(\.id) != single)
+        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, primary: true),
+                                                         source("gw-two", bots: bots)], savedOrder: [])
+        #expect(roster.gateways[0].bots.map(\.bot.id) == single)
+        #expect(roster.gateways[1].bots.map(\.bot.id) == single)
+    }
+
+    @Test func allGatewaysRecentActivityKeepsRoomsMergedByTime() {
+        let (bots, single) = flatBots()
+        var src = source("gw-one", bots: bots, primary: true)
+        src.rooms = [makeRoom("room-1", name: "Ops", lastAtMs: 6_000_000)]
+        let rows = GatewayRosterBuilder.build(sources: [src], savedOrder: []).gateways[0].mergedRows()
+        let key = { (id: String) in ScopedListRow.bot(ScopedBotKey(accountId: "gw-one", profile: id).wireKey) }
+        #expect(rows == [key(single[0]), key(single[1]), .room(ScopedRoomKey(accountId: "gw-one", roomId: "room-1").wireKey),
+                         key(single[2]), key(single[3])])
+    }
+
+    @Test func allGatewaysManualOrderIsLeftAlone() {
+        let saved = ["bot-a", "bot-d", "bot-c", "bot-b"]
+        let (bots, _) = flatBots(rowOrder: saved)
+        let roster = GatewayRosterBuilder.build(sources: [source("gw-one", bots: bots, manual: true, primary: true)], savedOrder: [])
+        #expect(roster.gateways[0].bots.map(\.bot.id) == bots.map(\.id))
+    }
 }

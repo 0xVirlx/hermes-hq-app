@@ -57,7 +57,8 @@ extension AppModel {
                     isPrimary: true,
                     isHydrating: !botsLoaded && bots.isEmpty,
                     bots: bots,
-                    rooms: groupStore?.rows() ?? []
+                    rooms: groupStore?.rows() ?? [],
+                    manualOrder: botStore?.rowsManual ?? false
                 ))
             } else if let ctx = gatewayPool.context(for: acc.id) {
                 sources.append(GatewayRosterBuilder.Source(
@@ -70,7 +71,8 @@ extension AppModel {
                     isPrimary: false,
                     isHydrating: ctx.isHydrating && ctx.bots.isEmpty,
                     bots: ctx.bots,
-                    rooms: ctx.rooms
+                    rooms: ctx.rooms,
+                    manualOrder: ctx.botStore?.rowsManual ?? false
                 ))
             } else {
                 let hasSession = settingsHub.switcher.hasUsableSession(acc)

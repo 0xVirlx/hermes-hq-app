@@ -134,6 +134,20 @@ nonisolated enum GatewayRosterBuilder {
         var isHydrating: Bool
         var bots: [Bot]
         var rooms: [GroupRowModel]
+        /// Sort By › Manual is on for this gateway: its bots arrive in the owner's saved order and stay there.
+        var manualOrder: Bool = false
+    }
+
+    /// A gateway section is one block with no user-section headers, so under Recent Activity its bots go newest
+    /// first by their last chat message. `Source.bots` comes in `RosterLayout.flat` order (user sections, then
+    /// Unassigned), which would otherwise leave a bot filed in a section above a busier bot with no section.
+    /// Equal or missing times keep their incoming order.
+    static func recentFirst(_ bots: [ScopedBotItem]) -> [ScopedBotItem] {
+        bots.enumerated().sorted { a, b in
+            let ta = a.element.bot.lastActive?.timeIntervalSince1970 ?? 0
+            let tb = b.element.bot.lastActive?.timeIntervalSince1970 ?? 0
+            return ta != tb ? ta > tb : a.offset < b.offset
+        }.map(\.element)
     }
 
     static func build(sources: [Source],
@@ -220,6 +234,8 @@ nonisolated enum GatewayRosterBuilder {
                     }
                 }
             }
+
+            if !source.manualOrder { groupBots = recentFirst(groupBots) }
 
             let meta = GatewaySectionMeta(
                 accountId: source.accountId,
