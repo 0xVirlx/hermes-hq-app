@@ -477,6 +477,27 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
         return id
     }
 
+    /// What a tap on a carousel row does.
+    enum RowTap: Equatable, Sendable { case open, scrollTo, ignore }
+
+    /// How close to the middle (in rows) the centred row must be for a tap to open it before the scroll has reported its
+    /// rest: the deceleration's last stretch and the short wait for the scroll view's idle both fall in this window.
+    static let tapReach: Double = 0.4
+
+    /// The decision for a tap on a row: the centred row opens whether the list rests or is still coming to rest within
+    /// `tapReach` of the middle (v9: it used to open only at `.settled`, so the first tap after a Digital Crown stop was taken
+    /// for "scroll there" and did nothing); any other row scrolls to the middle; nothing while a chat is opening.
+    /// `offset` is the row's distance from the middle in points, nil when unknown.
+    func rowTap(isCentered: Bool, offset: Double?, pitch: Double) -> RowTap {
+        switch phase {
+        case .opening: return .ignore
+        case .settled: return isCentered ? .open : .scrollTo
+        case .scrolling:
+            guard isCentered, pitch > 0, let offset, abs(offset) <= pitch * Self.tapReach else { return .scrollTo }
+            return .open
+        }
+    }
+
     /// The bot at the centre changed while the list moves. True when it really did (one haptic click each).
     @discardableResult mutating func center(on id: String?) -> Bool {
         guard id != nearest else { return false }
@@ -553,5 +574,49 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
         let diameter = max(0, min(limit, screenWidth - 16, available - settledGap - nameHeight)).rounded(.down)
         let block = diameter + settledGap + nameHeight
         return (diameter, top + (available - block) / 2 + diameter / 2)
+    }
+}
+
+/// A touch on a carousel row that may have been only the "stop" of a deceleration. The scroll view takes a touch that lands
+/// while the list still moves to halt it and sends no tap (on the 49 mm simulator 8 of 10 first taps right after a Digital
+/// Crown stop never reached the row's tap gesture), so the row also watches its own touch: one that began while the list
+/// moved, or within `grace` of its stopping, and stayed put, is the tap. Taps are counted once (`acceptsTap`).
+nonisolated struct WatchRowTouch: Equatable, Sendable {
+    /// How long after the list stopped a touch still counts as having landed on the moving list.
+    static let grace: TimeInterval = 0.35
+    /// A touch that moved more than this (points) is a drag, not a tap.
+    static let slop: Double = 10
+    /// Two taps closer than this are one (the tap gesture and this one both fire for an ordinary tap).
+    static let debounce: TimeInterval = 0.4
+
+    private(set) var moving = false
+    private(set) var stoppedAt: Date?
+    private(set) var touching = false
+    private(set) var beganInMotion = false
+    private(set) var lastTap: Date?
+
+    mutating func scrollPhaseChanged(moving now: Bool, at date: Date) {
+        if moving && !now { stoppedAt = date }
+        moving = now
+    }
+
+    /// The finger went down (called for every change of the touch; only the first counts).
+    mutating func began(at date: Date) {
+        guard !touching else { return }
+        touching = true
+        beganInMotion = moving || stoppedAt.map { date.timeIntervalSince($0) <= Self.grace } ?? false
+    }
+
+    /// The finger lifted: true when this touch should count as a tap (it began in the motion and barely moved).
+    mutating func endedAsStoppingTap(distance: Double) -> Bool {
+        defer { touching = false; beganInMotion = false }
+        return touching && beganInMotion && distance <= Self.slop
+    }
+
+    /// Whether a tap at `date` is new (not the twin of one a moment ago); counts it.
+    mutating func acceptsTap(at date: Date) -> Bool {
+        if let lastTap, date.timeIntervalSince(lastTap) < Self.debounce { return false }
+        lastTap = date
+        return true
     }
 }
