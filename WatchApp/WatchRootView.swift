@@ -117,19 +117,18 @@ struct WatchRootView: View {
         let p = settledPortrait, screen = WatchScreen.bounds
         return CGRect(x: screen.midX - p.diameter / 2, y: p.centerY - p.diameter / 2, width: p.diameter, height: p.diameter)
     }
-    private var carouselBots: [WatchBot] {
-        // The store keeps the order still while the carousel moves or a chat is open (`WatchStore.bots`).
-        store.bots
-    }
-    private var centeredBot: WatchBot? { carousel.centered.flatMap { id in carouselBots.first { $0.id == id } } }
+    private func centeredBot(in bots: [WatchBot]) -> WatchBot? { carousel.centered.flatMap { id in bots.first { $0.id == id } } }
 
     var body: some View {
         Group {
             if let notice = store.appState.notice {
                 WatchNoticeView(notice: notice, retryPhase: store.retryPhase, store: store) { store.tryAgain() }
             } else {
-                botsList
-                    .overlay { flyingLayer }
+                // The store keeps the order still while the carousel moves or a chat is open (`WatchStore.bots`); it is
+                // read once here and handed down (it sorts on every read).
+                let bots = store.bots
+                botsList(bots)
+                    .overlay { flyingLayer(bots) }
             }
         }
         .onOpenURL { url in
@@ -171,7 +170,7 @@ struct WatchRootView: View {
 
     /// The tapped portrait and the two side buttons: each one view, moved and resized in one motion, in screen
     /// coordinates, above everything else.
-    @ViewBuilder private var flyingLayer: some View {
+    @ViewBuilder private func flyingLayer(_ bots: [WatchBot]) -> some View {
         GeometryReader { proxy in
             let origin = proxy.frame(in: .global).origin
             ZStack {
@@ -184,7 +183,7 @@ struct WatchRootView: View {
                 }
                 // Bots view List has no buttons; at the Settings item they stay out (waiting at the first bot's place).
                 if entry != .open || backDrag.revealsList, store.local.botsView == .carousel,
-                   let bot = centeredBot ?? openRoute.flatMap({ store.bot($0.bot) }) ?? carouselBots.first {
+                   let bot = centeredBot(in: bots) ?? openRoute.flatMap({ store.bot($0.bot) }) ?? bots.first {
                     ForEach([WatchBarPart.keyboard, .microphone], id: \.self) { part in
                         let rect = entry.isPlaced && !backDrag.revealsList ? barFrame(part) : carouselFrame(part)
                         // Settings is pushed over the list: the carousel's buttons are not drawn above it.
@@ -369,7 +368,7 @@ struct WatchRootView: View {
             // the row still off the middle, so it waits a moment for the next phase before it counts.
             guard carousel.phase != .opening else { return }
             let nearest = tracker.centeredID()
-            let off = nearest.flatMap { tracker.midYs[$0] }.map { abs($0 - tracker.viewportMid) } ?? 0
+            let off = nearest.flatMap { tracker.offset(of: $0) }.map { abs($0) } ?? 0
             if off <= 3 || carousel.phase == .settled {
                 withAnimation(restAnimation) { carousel.finishScroll(nearest: nearest) }
             } else {
@@ -393,7 +392,7 @@ struct WatchRootView: View {
 
     /// The scroll view says which row the snap will end on (called when the finger lifts or the crown stops).
     private func snapTargetKnown(row: Int) {
-        let ids = carouselBots.map(\.id) + [WatchCarousel.settingsID]
+        let ids = tracker.order
         guard ids.indices.contains(row) else { return }
         // Only a moving list takes it, and only a new row is a change (an unchanged @State write would re-run the
         // scroll behaviour, which calls back here).
@@ -404,12 +403,19 @@ struct WatchRootView: View {
 
     /// Starts the growth on the target once it is near the middle.
     private func approachTarget() {
-        guard let id = carousel.target, let midY = tracker.midYs[id],
-              carousel.canApproach(targetOffset: Double(midY - tracker.viewportMid), pitch: Double(pitch)) else { return }
-        withAnimation(restAnimation) { _ = carousel.approach(targetOffset: Double(midY - tracker.viewportMid), pitch: Double(pitch)) }
+        guard let id = carousel.target, let offset = tracker.offset(of: id),
+              carousel.canApproach(targetOffset: offset, pitch: Double(pitch)) else { return }
+        withAnimation(restAnimation) { _ = carousel.approach(targetOffset: offset, pitch: Double(pitch)) }
     }
 
-    /// A row moved: the bot nearest the middle changed, one haptic click for each bot passed.
+    /// The content scrolled (once per frame, from the scroll view): the bot nearest the middle changed, one haptic
+    /// click for each bot passed.
+    private func scrolled(to offset: Double, pitch: Double) {
+        tracker.scrolled = offset
+        tracker.pitch = pitch
+        rowMoved()
+    }
+
     private func rowMoved() {
         if let id = tracker.centeredID(), carousel.center(on: id) { WKInterfaceDevice.current().play(.click) }
         approachTarget()
@@ -458,12 +464,16 @@ struct WatchRootView: View {
 
     private static let settingsItem = WatchBot(id: WatchCarousel.settingsID, name: "Settings", unread: 0, activity: 0)
 
-    private var carouselList: some View {
-        GeometryReader { proxy in
+    private func carouselList(_ bots: [WatchBot]) -> some View {
+        let ids = bots.map(\.id)
+        let pitch = self.pitch
+        // The bot the carousel rests on (a pause of more than 0.6 s there is the cue to fetch its chat ahead).
+        let resting: String? = entry == .list && carousel.phase == .settled ? carousel.centered : nil
+        return GeometryReader { proxy in
             let mid = proxy.size.height / 2
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(carouselBots) { bot in
+                    ForEach(bots) { bot in
                         WatchCarouselRow(
                             bot: bot, size: portraitSize, pitch: pitch, viewportMid: mid,
                             resting: carousel.phase == .settled,
@@ -472,11 +482,7 @@ struct WatchRootView: View {
                             settledDiameter: settledPortrait.diameter,
                             settledOffset: settledPortrait.centerY - mid,
                             nameHeight: nameHeight,
-                            portraitHidden: entry.showsChat && !backDrag.revealsList && (openCarouselID ?? openRoute?.bot) == bot.id,
-                            onMidY: { tracker.midYs[bot.id] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
-                            onPortraitFrame: { frame in
-                                tracker.frames[bot.id] = frame
-                            }
+                            portraitHidden: entry.showsChat && !backDrag.revealsList && (openCarouselID ?? openRoute?.bot) == bot.id
                         )
                         .id(bot.id)
                         .onTapGesture {
@@ -499,9 +505,7 @@ struct WatchRootView: View {
                         settledDiameter: settledSettings.diameter,
                         settledOffset: settledSettings.centerY - mid,
                         nameHeight: nameHeight,
-                        portraitHidden: false,
-                        onMidY: { tracker.midYs[WatchCarousel.settingsID] = $0; tracker.viewportMid = mid; tracker.order = carouselBots.map(\.id) + [WatchCarousel.settingsID]; rowMoved() },
-                        onPortraitFrame: { _ in }
+                        portraitHidden: false
                     )
                     .id(WatchCarousel.settingsID)
                     .onTapGesture {
@@ -523,11 +527,28 @@ struct WatchRootView: View {
             // The big portrait reaches under the clock's row: no fade where the list meets it.
             .scrollEdgeEffectHidden(true, for: .top)
             .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
-            .scrollTargetBehavior(WatchCarouselSnap(pitch: pitch, rows: carouselBots.count + 1) { row in
+            .scrollTargetBehavior(WatchCarouselSnap(pitch: pitch, rows: bots.count + 1) { row in
                 snapTargetKnown(row: row)
             })
             .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
             .onScrollPhaseChange { _, phase in scrollPhaseChanged(phase) }
+            // The one place the carousel looks at its rows: how far the content has scrolled (0: the first row is in
+            // the middle). The rows are `pitch` apart, so the row in the middle and each row's distance from it follow.
+            .onScrollGeometryChange(for: Double.self) { Double($0.contentOffset.y + $0.contentInsets.top) } action: { _, offset in
+                scrolled(to: offset, pitch: Double(pitch))
+            }
+            .onChange(of: ids, initial: true) { _, ids in
+                tracker.setOrder(ids + [WatchCarousel.settingsID])
+                tracker.pitch = Double(pitch)
+                rowMoved()
+            }
+            .task(id: resting) {
+                // The carousel has stood on this bot for 0.6 s: its chat is likely next.
+                guard let id = resting, let bot = bots.first(where: { $0.id == id }) else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled else { return }
+                store.prefetch(bot)
+            }
             #if DEBUG
             .onChange(of: carousel.phase) { _, phase in WatchPerfMonitor.mark("carousel.phase \(phase.rawValue)") }
             #endif
@@ -536,9 +557,9 @@ struct WatchRootView: View {
                 #if DEBUG
                 WatchPerfMonitor.firstFrame("launch")
                 #endif
-                if carouselOrder.isEmpty { carouselOrder = store.bots.map(\.id) }
+                if carouselOrder.isEmpty { carouselOrder = ids }
                 takeCrown()
-                if carousel.centered == nil { carousel.settle(on: carouselBots.first?.id ?? WatchCarousel.settingsID) }
+                if carousel.centered == nil { carousel.settle(on: bots.first?.id ?? WatchCarousel.settingsID) }
                 #if DEBUG
                 // -WatchCarouselAt settings: the carousel rests on its last element.
                 if ProcessInfo.processInfo.arguments.contains("-WatchCarouselAt"), ProcessInfo.processInfo.arguments.contains("settings") {
@@ -551,7 +572,7 @@ struct WatchRootView: View {
                 }
                 #endif
             }
-            .onChange(of: store.bots.map(\.id)) { old, ids in
+            .onChange(of: ids) { old, ids in
                 // The first bots came in while the carousel rested on Settings alone.
                 if old.isEmpty, carousel.centeredIsSettings, let first = ids.first {
                     carousel.settle(on: first); carouselPosition.scrollTo(id: first, anchor: .center); return
@@ -572,12 +593,14 @@ struct WatchRootView: View {
         .accessibilityHidden(entry != .list)
     }
 
-    private var botsList: some View {
-        NavigationStack(path: $path) {
+    private func botsList(_ bots: [WatchBot]) -> some View {
+        // Bots with something unread: their chats are fetched ahead while the bots are on screen.
+        let unread = entry == .list ? bots.filter { $0.unread > 0 } : []
+        return NavigationStack(path: $path) {
             ZStack {
                 if store.local.botsView == .list {
                     WatchBotsListView(
-                        bots: carouselBots, groupBy: store.groupBy, hiddenID: entry.showsChat && !backDrag.revealsList ? (openCarouselID ?? openRoute?.bot) : nil,
+                        bots: bots, groupBy: store.groupBy, hiddenID: entry.showsChat && !backDrag.revealsList ? (openCarouselID ?? openRoute?.bot) : nil,
                         focus: $carouselFocused, identity: crownKeeper.identity, position: $listPosition,
                         open: { bot in if entry == .list { openChat(bot) } },
                         settings: { if entry == .list { path.append(.settings) } },
@@ -589,7 +612,7 @@ struct WatchRootView: View {
                     .onChange(of: ownsCrown) { _, owns in if owns { takeCrown() } }
                     .onAppear { takeCrown() }
                 } else {
-                    carouselList
+                    carouselList(bots)
                 }
                 if let route = openRoute, entry.showsChat {
                     WatchChatView(store: store, route: route, open: { path.append($0) }, stage: WatchChatStage(
@@ -612,6 +635,7 @@ struct WatchRootView: View {
                 }
             }
             .task(id: entry) { await place() }
+            .task(id: unread.map(\.id)) { for bot in unread { store.prefetch(bot) } }
             // The carousel's or the list's focus (one of them is shown): the keeper follows it.
             .onChange(of: carouselFocused) { _, focused in
                 crownKeeper.focusChanged(focused)
@@ -624,8 +648,8 @@ struct WatchRootView: View {
                 // -WatchBackDemo: open the centred bot's chat, go Back, and say who holds the crown a second later.
                 guard ProcessInfo.processInfo.arguments.contains("-WatchBackDemo") else { return }
                 try? await Task.sleep(for: .seconds(2))
-                WatchFocusLog.note("demo: open \(centeredBot?.id ?? "-")")
-                if let bot = centeredBot { openChat(bot) }
+                WatchFocusLog.note("demo: open \(centeredBot(in: store.bots)?.id ?? "-")")
+                if let bot = centeredBot(in: store.bots) { openChat(bot) }
                 try? await Task.sleep(for: .seconds(2))
                 WatchFocusLog.note("demo: back")
                 closeChat()
