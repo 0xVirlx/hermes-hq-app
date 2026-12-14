@@ -9,6 +9,10 @@ private let v1 = "/api/plugins/hermes-hq-push/watch/v1"
 private let capsJSON = #"{"ok":true,"api":1,"plugin":"0.9.105","authority":true,"features":{"send":true,"steer":true,"events_poll":true,"events_sse":true,"approvals":true,"questions":true},"limits":{"wait_max":25.0}}"#
 private let partial = "Words that are still arriving"
 
+nonisolated private let started = "id: e1:1\nevent: turn.started\ndata: {\"seq\":1,\"type\":\"turn.started\",\"admission_id\":\"a1\"}\n\n"
+nonisolated private let words = "id: e1:2\nevent: delta\ndata: {\"seq\":2,\"type\":\"delta\",\"text\":\"Words that are still arriving\"}\n\n"
+nonisolated private let finished = "id: e1:3\nevent: turn.done\ndata: {\"seq\":3,\"type\":\"turn.done\",\"admission_id\":\"a1\",\"status\":\"complete\",\"text\":\"\"}\n\n"
+
 /// An event stream that says a few words and stays open; counts the streams opened and the ones closed.
 nonisolated private final class OpenStream: @unchecked Sendable {
     private let lock = NSLock()
@@ -25,11 +29,11 @@ nonisolated private final class OpenStream: @unchecked Sendable {
             self.lock.withLock { self.opened += 1 }
             let body = AsyncThrowingStream<Data, Error> { continuation in
                 let task = Task {
-                    for chunk in [": cursor e1:0\n\n", sse("turn.started", 1, ["admission_id": "a1"]), sse("delta", 2, ["text": partial])] {
+                    for chunk in [": cursor e1:0\n\n", started, words] {
                         continuation.yield(Data(chunk.utf8))
                     }
                     while !Task.isCancelled, !self.lock.withLock({ self.done }) { try? await Task.sleep(for: .milliseconds(5)) }
-                    if !Task.isCancelled { continuation.yield(Data(sse("turn.done", 3, ["admission_id": "a1", "status": "complete", "text": ""]).utf8)) }
+                    if !Task.isCancelled { continuation.yield(Data(finished.utf8)) }
                     try? await Task.sleep(for: .seconds(30))
                     continuation.finish()
                 }
@@ -132,7 +136,9 @@ nonisolated private final class OpenStream: @unchecked Sendable {
         #expect(Set(ids).count == ids.count)
         #expect(kept?.messages.map(\.text) == (1...6).map { "Message \($0)" })
         #expect(kept?.messages.allSatisfy { $0.liveTail == nil } == true)
-        #expect(source.messages(in: "otto").map(\.text) == (1...6).map { "Message \($0)" })
+        // On screen, the answer is there once as well (the watch's own echo of the sent words is a different row).
+        #expect(source.messages(in: "otto").filter { $0.text == "Message 6" }.count == 1)
+        #expect(source.stream.messages.isEmpty)
     }
 
     @Test func aHandoffOfTheSameGatewayLeavesTheStreamOpen() async {
