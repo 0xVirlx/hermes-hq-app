@@ -143,6 +143,9 @@ struct WatchChatView: View {
         // In screen coordinates: the chat itself moves with the finger, so its own space would chase it.
         .simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
             .onChanged { drag in
+                #if DEBUG
+                WatchPerfMonitor.scroll("drag dx=\(Int(drag.translation.width)) dy=\(Int(drag.translation.height))")
+                #endif
                 guard stage.back != nil, presentation == .none, !reduceMotion else { return }
                 stage.swipeMoved?(drag.translation)
             }
@@ -315,6 +318,9 @@ struct WatchChatView: View {
             scrolled(old, new)
         }
         .onScrollPhaseChange { _, phase in
+            #if DEBUG
+            WatchPerfMonitor.scroll("phase \(phase) follow=\(tracker.followEnd)")
+            #endif
             tracker.programmatic = phase == .animating
             if phase == .interacting { tracker.followEnd = false }
         }
@@ -443,12 +449,19 @@ struct WatchChatView: View {
     private var chromeLocked: Bool { !dictation.phase.showsComposer || presentation != .none || dictation.failure != nil }
 
     private func scrolled(_ old: WatchScrollSample, _ new: WatchScrollSample) {
+        #if DEBUG
+        WatchPerfMonitor.scroll("sample y=\(String(format: "%.1f", new.y)) content=\(String(format: "%.1f", new.contentHeight)) viewport=\(String(format: "%.1f", new.viewport)) remaining=\(String(format: "%.1f", new.remaining)) follow=\(tracker.followEnd) prog=\(tracker.programmatic) person=\(new.isPersonScroll(since: old))")
+        #endif
         let atBottom = WatchEndFollow.isAtEnd(new)
         switch tracker.follow.step(old: old, new: new, hasMessages: !store.messages(in: route.conversation).isEmpty,
                                    olderPageWaiting: olderPage.waiting, animating: tracker.programmatic) {
         case .done: settle()
         // The view was resized (the bars coming in) or its content changed before the end was reached.
-        case .scrollAgain: position.scrollTo(edge: .bottom)
+        case .scrollAgain:
+            #if DEBUG
+            WatchPerfMonitor.scroll("scrollTo end (follow again)")
+            #endif
+            position.scrollTo(edge: .bottom)
         case .wait: break
         }
         if atBottom != tracker.atBottom {
@@ -541,7 +554,12 @@ struct WatchChatView: View {
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
         tracker.offset = new.offset
         // The end was asked for and the layout changed since (rows got their heights): the end again.
-        if tracker.followEnd, !olderPage.waiting, new.height != old.height { position.scrollTo(edge: .bottom) }
+        if tracker.followEnd, !olderPage.waiting, new.height != old.height {
+            #if DEBUG
+            WatchPerfMonitor.scroll("scrollTo end (height \(Int(old.height))→\(Int(new.height)))")
+            #endif
+            position.scrollTo(edge: .bottom)
+        }
         guard olderPage.waiting else {
             guard new.height != old.height || new.fits != old.fits else { return }
             if olderPage.paging.layoutChanged(fits: new.fits, settled: settled, more: store.history(in: route.conversation) == .more,

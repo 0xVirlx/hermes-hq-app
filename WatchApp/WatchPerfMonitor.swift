@@ -74,6 +74,15 @@ nonisolated enum WatchTrace {
         shared.emit("mark \(name)")
     }
 
+    /// `-WatchScrollLog` (with `-WatchPerfLog`): one `mark scroll …` line per scroll sample, finger event and scroll
+    /// request of the chat, each with the counters (so body passes per frame can be read off), for lining the content's
+    /// movement up with the finger's (#1149 scroll).
+    static let scrollLogOn = ProcessInfo.processInfo.arguments.contains("-WatchScrollLog")
+    static func scroll(_ text: @autoclosure () -> String) {
+        guard scrollLogOn, shared.observer != nil else { return }
+        shared.emit("mark scroll " + text())
+    }
+
     /// Begins an interval (see the type's note). `since` can be in the past (the launch).
     static func begin(_ name: String, since: CFAbsoluteTime? = nil) {
         guard shared.observer != nil else { return }
