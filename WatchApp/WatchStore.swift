@@ -46,7 +46,7 @@ import WatchKit
 
     init(source: any WatchConversationSource = DemoWatchConversationSource(), appState: WatchAppState = .bots,
          defaults: UserDefaults = .standard, handoff: WatchHandoff? = nil, now: @escaping () -> Date = Date.init,
-         live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay()) },
+         live: @escaping (WatchAccount) -> any WatchConversationSource = { LiveWatchConversationSource(account: $0, relay: PhoneRelay(), cache: .shared) },
          faces: @escaping (WatchAccount, WatchRosterBot) -> WatchAvatar? = {
              WatchAvatar.remote(WatchFaces.expected(profile: $1.profile, gateway: $0.id))
          }) {
@@ -133,6 +133,11 @@ import WatchKit
         let link = WatchLink.shared
         let store = WatchStore(source: NoGatewayWatchConversationSource(), appState: .launch(gateways: []))
         #if DEBUG
+        // `-WatchChatCache clear`: start with no chat kept (measurements).
+        if let index = arguments.firstIndex(of: "-WatchChatCache"), arguments.indices.contains(index + 1), arguments[index + 1] == "clear" {
+            Task { await WatchChatCache.shared.removeAll() }
+        }
+        WatchNetworkCost.shared.start()
         // Tests and screenshots against a local fixture gateway: `-WatchHandoff <base64 WatchHandoff JSON>`.
         if let index = arguments.firstIndex(of: "-WatchHandoff"), arguments.indices.contains(index + 1),
            let data = Data(base64Encoded: arguments[index + 1]), let handoff = WatchHandoff.decode(data) {
@@ -142,7 +147,11 @@ import WatchKit
         #endif
         link.onHandoff = { [weak store] in store?.take($0) }
         link.onFace = { [weak store] in store?.facesChanged($0) }
-        store.take(link.vault.load())
+        let saved = link.vault.load()
+        // No gateway handed over (or none with a session): no chat is kept.
+        if saved == nil { Task { await WatchChatCache.shared.removeAll() } }
+        WatchNetworkCost.shared.start()
+        store.take(saved)
         link.start()
         return store
     }
@@ -263,7 +272,7 @@ import WatchKit
         // In the combined list the bots show whichever gateway is being read: one the watch can't read from doesn't
         // blank the carousel while another has bots.
         if isAllGateways, let handoff, let account = allReadable(handoff) {
-            replace(live(account), state: .bots)
+            if !updateInPlace(account) { replace(live(account), state: .bots) }
             return
         }
         guard let handoff, let account = selectedGateway else {
@@ -282,7 +291,19 @@ import WatchKit
             replace(NoGatewayWatchConversationSource(), state: .rosterMissing)
             return
         }
-        replace(live(account), state: .bots)
+        if !updateInPlace(account) { replace(live(account), state: .bots) }
+    }
+
+    /// The same gateway as the one being read (its id and address), the bots list on screen: the handoff's roster and
+    /// credentials go into the source where it stands. Chats open, replies on their way and questions on screen stay as
+    /// they are (the iPhone hands over again whenever a bot says something). False: another gateway or a notice on
+    /// screen, which `replace` starts afresh.
+    private func updateInPlace(_ account: WatchAccount) -> Bool {
+        guard appState == .bots, let live = source as? LiveWatchConversationSource,
+              live.account.id == account.id, live.account.url == account.url else { return false }
+        live.update(account: account)
+        revision += 1
+        return true
     }
 
     /// The gateway read in the mode: the one picked or the iPhone's current one if the watch can use it, else the
@@ -428,8 +449,13 @@ import WatchKit
     }
 
     /// Fetch this bot's chat ahead of the tap: the carousel has stood on it for more than 0.6 s, or the list shows it with
-    /// something unread. A hook only for now: the cache behind it comes with the chat data package (#1149).
-    func prefetch(_ bot: WatchBot) {}
+    /// something unread. The newest page goes into the source's kept chats; what the source allows (one read at a time,
+    /// once a minute per bot, app on screen, not on a metered link) is its own business. A bot of another gateway in
+    /// All Gateways Together is not read from here.
+    func prefetch(_ bot: WatchBot) {
+        guard WatchAllGateways.gatewayToOpen(bot, current: selectedGateway?.id) == nil else { return }
+        source.prefetch(bot.conversation)
+    }
 
     /// The carousel's finger or fling started (`true`) or it came to rest (`false`: a pending change applies now).
     func carouselMoving(_ moving: Bool) {

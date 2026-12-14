@@ -21,6 +21,7 @@ nonisolated enum WatchTrace {
 /// - `window`, every half second with activity: `busy` ms the main thread worked, `max` its longest stretch without
 ///   sleeping (above about 17 ms a frame was missed), `over17` / `slow` stretches above 16.7 / 33 ms, `hitch` the
 ///   milliseconds by which those stretches overshot 16.7, then the counters since launch (`WatchPerf`) and `extra`;
+/// - `counters`, when a counter moved in a half second that had no `window` line;
 /// - `stall`, each stretch above 50 ms as it ends;
 /// - `mark`, an event (a chat opened or closed) with the counters at that moment;
 /// - `mark chat.content ms=…`: the chat's first message came on screen, `ms` after `begin chat.open` (once per open;
@@ -55,6 +56,7 @@ nonisolated enum WatchTrace {
     private let launched = CFAbsoluteTimeGetCurrent()
     /// When the last `chat.open` began and whether its first message is still awaited (`contentShown`).
     private var openBegan: CFAbsoluteTime?
+    private var lastCounts: [WatchPerf.Counter: Int] = [:]
 
     static func startIfAsked(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         guard arguments.contains("-WatchPerfLog"), shared.observer == nil else { return }
@@ -165,8 +167,17 @@ nonisolated enum WatchTrace {
     }
 
     private func report() {
+        // A counter that moved while no stretch was long enough for a `window` line (a view body that cost under 2 ms):
+        // said on its own, so a script can tell that nothing was recomputed during a quiet time.
+        let counts = WatchPerf.snapshot()
+        let moved = counts != lastCounts
+        lastCounts = counts
         // The timer's own wake-up is a tiny stretch: only real work is worth a line.
-        guard busy > 2 else { busy = 0; longest = 0; slow = 0; spans = 0; over17 = 0; hitch = 0; return }
+        guard busy > 2 else {
+            busy = 0; longest = 0; slow = 0; spans = 0; over17 = 0; hitch = 0
+            if moved { emit("counters") }
+            return
+        }
         emit(String(format: "window busy=%.1f max=%.1f over17=%d hitch=%.1f slow=%d spans=%d", busy, longest, over17, hitch, slow, spans))
         busy = 0; longest = 0; slow = 0; spans = 0; over17 = 0; hitch = 0
     }

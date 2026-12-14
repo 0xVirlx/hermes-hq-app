@@ -43,6 +43,9 @@ import WatchKit
         guard handoff != vault.load() else { return }
         vault.save(handoff)
         if handoff.accounts.isEmpty { WatchFaces.removeAll() } else { WatchFaces.prune(keeping: Set(handoff.accounts.map(\.id))) }
+        // The chats kept for reading go with their gateway, and with its session.
+        let signedIn = Set(handoff.accounts.filter(\.hasSession).map(\.id))
+        Task { if signedIn.isEmpty { await WatchChatCache.shared.removeAll() } else { await WatchChatCache.shared.prune(keeping: signedIn) } }
         onHandoff?(handoff)
         askForMissingFaces(handoff)
     }

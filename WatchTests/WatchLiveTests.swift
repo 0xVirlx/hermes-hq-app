@@ -438,7 +438,9 @@ nonisolated private final class StubGateway: @unchecked Sendable {
         gateway.set(messagesPath, pageData([row(1, "assistant", "From Otto."), row(3, "assistant", "Newer.")]))
         source.close("ivy")
         source.open("otto")
-        await eventually { source.history(in: "otto") != .loading }
+        // Seen a moment ago: on screen at once from memory; the newest page is merged in when the gateway answers.
+        #expect(source.messages(in: "otto").map(\.text) == ["From Otto."])
+        await eventually { source.messages(in: "otto").count == 2 }
         #expect(source.messages(in: "otto").map(\.text) == ["From Otto.", "Newer."])
         #expect(gateway.paths.filter { $0.hasPrefix(messagesPath) }.count == reads + 1)
         // The chat's last page read is its newest (the questions-and-approvals read may come after it).
