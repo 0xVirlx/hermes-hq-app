@@ -86,6 +86,10 @@ struct WatchChatView: View {
     @State private var chromeTask: Task<Void, Never>?
     /// Scroll direction bookkeeping: changes every frame, so not observed.
     @State private var tracker = ScrollTracker()
+    /// Where the bar's parts rest, told to the root once their slides have stopped (`WatchLandingReports`).
+    @State private var landing = WatchLandingReports()
+    /// Whether the touch in progress is a swipe to the right (decided by its first movement: `WatchBackSwipe.Intent`).
+    @State private var swipeIntent = SwipeIntentBox()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The bot menu, opened by a tap on the bot's face in the bar (`WatchBotMenuView`).
     @State private var botMenu = false
@@ -143,11 +147,19 @@ struct WatchChatView: View {
         // In screen coordinates: the chat itself moves with the finger, so its own space would chase it.
         .simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
             .onChanged { drag in
+                #if DEBUG
+                WatchPerfMonitor.scroll("drag dx=\(Int(drag.translation.width)) dy=\(Int(drag.translation.height))")
+                #endif
                 guard stage.back != nil, presentation == .none, !reduceMotion else { return }
+                // Only a touch that began clearly horizontal is a swipe; the scroll view's own drag is never one.
+                guard swipeIntent.value.feed(width: Double(drag.translation.width), height: Double(drag.translation.height),
+                                             scrolling: tracker.interacting) else { return }
                 stage.swipeMoved?(drag.translation)
             }
             .onEnded { drag in
-                guard stage.back != nil, presentation == .none else { return }
+                let isSwipe = swipeIntent.value.verdict == .back
+                swipeIntent.value.reset()
+                guard isSwipe, stage.back != nil, presentation == .none else { return }
                 if reduceMotion {
                     // Reduce Motion: the Back button's fade, no following.
                     if WatchBackSwipe.isBack(width: drag.translation.width, height: drag.translation.height) { goBack() }
@@ -315,8 +327,17 @@ struct WatchChatView: View {
             scrolled(old, new)
         }
         .onScrollPhaseChange { _, phase in
+            #if DEBUG
+            WatchPerfMonitor.scroll("phase \(phase) follow=\(tracker.followEnd)")
+            #endif
             tracker.programmatic = phase == .animating
-            if phase == .interacting { tracker.followEnd = false }
+            // A finger on the scroll view (down, dragging, or the coasting after it) ends the ask for the end at once and
+            // holds up what changes the rows' heights; nothing here scrolls against it.
+            let touching = phase == .tracking || phase == .interacting || phase == .decelerating
+            tracker.interacting = phase == .interacting
+            tracker.touching = touching
+            tracker.follow.touch(touching)
+            WatchScrollGate.shared.setBusy(touching)
         }
         .onScrollGeometryChange(for: WatchScrollState.self) { geometry -> WatchScrollState in
             let remaining = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
@@ -360,7 +381,7 @@ struct WatchChatView: View {
             guard let launch = stage.launch else { return }
             stage.consumeLaunch()
             switch launch {
-            case .send(let text): store.send(text, in: route.conversation); scrollRequest += 1
+            case .send(let text): store.send(text, in: route.conversation); requestEnd(explicit: true)
             case .dictate: startDictation()
             }
         }
@@ -378,10 +399,11 @@ struct WatchChatView: View {
             #if DEBUG
             WatchPerfMonitor.mark("dictation \(phase.rawValue)")   // the counters at the take's start and end
             #endif
-            if phase.hasBubble { scrollRequest += 1 }
+            if phase.hasBubble { requestEnd(explicit: true) }
         }
         .onDisappear {
             dictation.cancel(); store.close(route.conversation)
+            WatchScrollGate.shared.setBusy(false)
             #if DEBUG
             focusSet(false); focusNote("left the tree")
             #endif
@@ -443,17 +465,24 @@ struct WatchChatView: View {
     private var chromeLocked: Bool { !dictation.phase.showsComposer || presentation != .none || dictation.failure != nil }
 
     private func scrolled(_ old: WatchScrollSample, _ new: WatchScrollSample) {
+        #if DEBUG
+        WatchPerfMonitor.scroll("sample y=\(String(format: "%.1f", new.y)) content=\(String(format: "%.1f", new.contentHeight)) viewport=\(String(format: "%.1f", new.viewport)) remaining=\(String(format: "%.1f", new.remaining)) follow=\(tracker.followEnd) prog=\(tracker.programmatic) person=\(new.isPersonScroll(since: old))")
+        #endif
         let atBottom = WatchEndFollow.isAtEnd(new)
         switch tracker.follow.step(old: old, new: new, hasMessages: !store.messages(in: route.conversation).isEmpty,
                                    olderPageWaiting: olderPage.waiting, animating: tracker.programmatic) {
         case .done: settle()
         // The view was resized (the bars coming in) or its content changed before the end was reached.
-        case .scrollAgain: position.scrollTo(edge: .bottom)
+        case .scrollAgain:
+            #if DEBUG
+            WatchPerfMonitor.scroll("scrollTo end (follow again)")
+            #endif
+            position.scrollTo(edge: .bottom)
         case .wait: break
         }
         if atBottom != tracker.atBottom {
             tracker.atBottom = atBottom
-            if atBottom { chromeEvent { $0.reachedBottom() } }
+            if atBottom { tracker.away = false; chromeEvent { $0.reachedBottom() } }
         }
         // Only the person's movement counts: not the chat being placed, an older page arriving, our own scrollTo,
         // nor the content growing under a reply.
@@ -462,7 +491,7 @@ struct WatchChatView: View {
         // A rubber-band bounce past the end is not a scroll back.
         let y = new.y + min(0, new.remaining)
         switch tracker.detector.feed(y) {
-        case .up: tracker.followEnd = false; chromeEvent { $0.scrolledUp() }
+        case .up: tracker.followEnd = false; tracker.away = true; chromeEvent { $0.scrolledUp() }
         case .down: if !atBottom { chromeEvent { $0.scrolledDown() } }
         case nil: break
         }
@@ -477,9 +506,23 @@ struct WatchChatView: View {
 
     /// The end is asked for: go there now, and again whenever the layout changes (the rows get their real heights, a
     /// reply grows) until the view is at the end (`scrolled`). Replaces fixed waits of 150 and 300 ms.
+    /// The finger wins: not while a finger is on the scroll view, and not for what the chat does by itself (a reply
+    /// growing, a card turning into a receipt) once the person has scrolled away from the end to read.
     private func followEnd() {
         tracker.followEnd = true
+        guard tracker.followEnd, !tracker.away else {
+            #if DEBUG
+            WatchPerfMonitor.scroll("followEnd refused touching=\(tracker.touching) away=\(tracker.away)")
+            #endif
+            return
+        }
         position.scrollTo(edge: .bottom)
+    }
+
+    /// Asks for the end. `explicit`: the person did it (a message sent, a dictation started), which brings them back.
+    private func requestEnd(explicit: Bool = false) {
+        if explicit { tracker.away = false }
+        scrollRequest += 1
     }
 
     /// The chat is at its end with its messages in: reaching the top after this is the person's own scrolling.
@@ -505,6 +548,17 @@ struct WatchChatView: View {
     }
 
     /// Back to the bots list: the Back button and a swipe to the right (same flight, same click).
+    /// The stage the bar's parts report to: while the chat is in its place their frames are told once their slides stop.
+    private var reporting: WatchChatStage {
+        var staged = stage
+        let direct = stage.placed && !stage.holdsFace ? false : true
+        staged.landing = { part, rect in
+            if direct { landing.direct(part, rect, send: stage.landing) }
+            else { landing.later(part, rect, send: stage.landing) }
+        }
+        return staged
+    }
+
     private func goBack() {
         guard let back = stage.back else { return }
         WKInterfaceDevice.current().play(.click)
@@ -541,8 +595,25 @@ struct WatchChatView: View {
     private func holdOlderPage(_ old: WatchScrollSpot, _ new: WatchScrollSpot) {
         tracker.offset = new.offset
         // The end was asked for and the layout changed since (rows got their heights): the end again.
-        if tracker.followEnd, !olderPage.waiting, new.height != old.height { position.scrollTo(edge: .bottom) }
+        if tracker.followEnd, !olderPage.waiting, new.height != old.height {
+            #if DEBUG
+            WatchPerfMonitor.scroll("scrollTo end (height \(Int(old.height))→\(Int(new.height)))")
+            #endif
+            position.scrollTo(edge: .bottom)
+        }
         guard olderPage.waiting else {
+            // A long message's parsed text replaced its placeholder while the person is away from the end: what is on
+            // screen stays where it is (`WatchSwapHold`).
+            if new.height != old.height,
+               let target = WatchSwapHold.target(oldOffset: old.offset, newOffset: new.offset, oldHeight: old.height, newHeight: new.height,
+                                                 sinceSwap: WatchScrollGate.shared.takeSwap(),
+                                                 atEnd: tracker.atBottom, following: tracker.followEnd, touching: tracker.touching,
+                                                 olderPageWaiting: false) {
+                #if DEBUG
+                WatchPerfMonitor.scroll("hold swap \(Int(old.offset))→\(Int(target)) (height \(Int(old.height))→\(Int(new.height)))")
+                #endif
+                position.scrollTo(y: target)
+            }
             guard new.height != old.height || new.fits != old.fits else { return }
             if olderPage.paging.layoutChanged(fits: new.fits, settled: settled, more: store.history(in: route.conversation) == .more,
                                               waiting: false) { loadOlderNow() }
@@ -782,15 +853,15 @@ struct WatchChatView: View {
                 corner("keyboard")
             } onSubmit: { text in
                 store.send(text, in: route.conversation)
-                scrollRequest += 1
+                requestEnd(explicit: true)
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .barPart(.keyboard, stage).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+            .barPart(.keyboard, reporting).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
             .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
         } else {
             Button { dictation.cancel() } label: { corner("xmark") }
                 .buttonStyle(.plain)
-                .barPart(.keyboard, stage).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+                .barPart(.keyboard, reporting).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
         Button { botMenu = true } label: {
@@ -803,7 +874,7 @@ struct WatchChatView: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: stage.holdsFace)
                     .accessibilityHidden(true)
                 WatchAvatarView(bot: bot, name: route.title, size: face - 2 * Self.facePadding)
-                    .barPart(.face, stage, lift: barLift)
+                    .barPart(.face, reporting, lift: barLift)
                     .opacity(stage.holdsFace ? 0 : 1)
                     .transaction(value: stage.holdsFace) { $0.animation = nil }
             }
@@ -821,21 +892,21 @@ struct WatchChatView: View {
                 corner("mic.fill")
             } onSubmit: { text in
                 store.send(text, in: route.conversation)
-                scrollRequest += 1
+                requestEnd(explicit: true)
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+            .barPart(.microphone, reporting).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
             .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else if dictation.phase.showsComposer {
             // Hermes dictation: the watch records, Hermes transcribes, the words go as a message.
             Button { startDictation() } label: { corner("mic.fill") }
                 .buttonStyle(.plain).disabled(inputDisabled)
-                .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+                .barPart(.microphone, reporting).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
-                .barPart(.microphone, stage).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+                .barPart(.microphone, reporting).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
                 .overlay { WatchSilenceRing(dictation: dictation, autoSend: store.local.autoSend) }
                 .accessibilityLabel("Send dictation")
                 .modifier(WatchSilenceValue(dictation: dictation, autoSend: store.local.autoSend))
@@ -862,7 +933,7 @@ struct WatchChatView: View {
         dictation.start(engine: store.dictationEngine(for: route.conversation, autoSend: store.local.autoSend),
                         autoSend: store.local.autoSend) { text in
             store.send(text, in: route.conversation)
-            scrollRequest += 1
+            requestEnd(explicit: true)
         }
     }
 
@@ -902,6 +973,11 @@ final class ScrollTracker {
     var atBottom = true
     /// A scroll we started (the arrow, the end after a send): not the person's.
     var programmatic = false
+    /// A finger is down, dragging, or the content is coasting after it (`ScrollPhase`); `interacting`: dragging.
+    var touching = false
+    var interacting = false
+    /// The person scrolled up to read: what the chat does by itself does not take them back to the end.
+    var away = false
     /// Where the transcript is scrolled to (`ScrollPosition.scrollTo(y:)`): a new transcript starts there.
     var offset: CGFloat?
     /// The end was asked for and is not reached yet: layout changes scroll to it again (`WatchEndFollow`).
@@ -1016,4 +1092,9 @@ struct WatchWaveform: View {
         }
         .accessibilityIdentifier("watch.dictation.wave")
     }
+}
+
+/// The back swipe's verdict for the touch in progress. A plain class: it changes with every sample of the drag.
+final class SwipeIntentBox {
+    var value = WatchBackSwipe.Intent()
 }

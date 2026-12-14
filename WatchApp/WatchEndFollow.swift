@@ -24,6 +24,9 @@ struct WatchEndFollow: Equatable {
     /// The end was asked for and is not in yet. Dropped by the person's first touch.
     private(set) var asked = false
     private var trimmed = 0
+    /// A finger is on the scroll view, or it is coasting after one. The finger wins: the ask is dropped when this
+    /// begins, none is taken while it lasts, and no sample calls for another scroll (#1149 scroll).
+    private(set) var touching = false
 
     enum Step: Equatable {
         /// Nothing to do (not asked, or an animation or the next layout will bring the end).
@@ -36,8 +39,10 @@ struct WatchEndFollow: Equatable {
 
     static func isAtEnd(_ sample: WatchScrollSample) -> Bool { sample.remaining < reachedWithin }
 
-    mutating func ask() { asked = true; trimmed = 0 }
+    mutating func ask() { guard !touching else { return }; asked = true; trimmed = 0 }
     mutating func drop() { asked = false }
+    /// The scroll view's phase says a finger is down (tracking, dragging) or the content is coasting.
+    mutating func touch(_ on: Bool) { touching = on; if on { asked = false } }
 
     /// What the next sample of the scroll view calls for. `old` is the sample before it.
     /// - the layout or the view's size changed and the end is not reached: ask again (the end moved under the ask);
@@ -46,7 +51,7 @@ struct WatchEndFollow: Equatable {
     /// - an older page waiting or a scroll animation running: wait (a person's scroll never gets here, it dropped the ask).
     mutating func step(old: WatchScrollSample, new: WatchScrollSample, hasMessages: Bool,
                        olderPageWaiting: Bool, animating: Bool) -> Step {
-        guard asked, new.contentHeight > 0 else { return .wait }
+        guard asked, !touching, new.contentHeight > 0 else { return .wait }
         if new.remaining < Self.doneWithin { return hasMessages ? finish() : .wait }
         guard !olderPageWaiting else { return .wait }
         if new.contentHeight != old.contentHeight || new.viewport != old.viewport { trimmed = 0; return .scrollAgain }

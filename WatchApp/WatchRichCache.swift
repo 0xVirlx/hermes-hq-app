@@ -129,10 +129,27 @@ nonisolated final class WatchRichDocument: @unchecked Sendable {
         return document
     }
 
+    #if DEBUG
+    private static let debugDelay: Int = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-WatchParseDelay"), arguments.indices.contains(flag + 1) else { return 0 }
+        return Int(arguments[flag + 1]) ?? 0
+    }()
+    #endif
+
     /// Parses a long message off the main thread and keeps it.
     func parse(id: String, text: String) async -> WatchRichDocument {
         if let found = cached(id: id, text: text) { return found }
-        let document = await Task.detached(priority: .userInitiated) { WatchRichDocument(markdown: text) }.value
+        #if DEBUG
+        // `-WatchParseDelay <ms>`: a parse that takes this much longer (a slow watch), to see the rows' heights change under a finger.
+        let delay = Self.debugDelay
+        #endif
+        let document = await Task.detached(priority: .userInitiated) {
+            #if DEBUG
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            #endif
+            return WatchRichDocument(markdown: text)
+        }.value
         parses += 1
         insert(document, id: id, text: text)
         return document
