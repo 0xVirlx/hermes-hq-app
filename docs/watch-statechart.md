@@ -214,7 +214,7 @@ The presentation enum prevents independent booleans from showing competing sheet
 
 | State → event → state | Code | Effect / guard |
 | --- | --- | --- |
-| `shown` → the person scrolls up ≥ 8 pt → `hiding` | `scrolledUp()` | Bottom bar slides down, Back slides up. Only the person's movement counts: not `.animating` scrolls, an older page arriving, content growth, the chat being placed, a rubber-band bounce past the end |
+| `shown` → the person scrolls up ≥ 8 pt → `hiding` | `scrolledUp()` | Bottom bar slides down, Back slides up. Only the person's movement counts: not `.animating` scrolls, an older page arriving, content growth or a resized view (`WatchScrollSample.isPersonScroll`: the bars sliding in as the chat lands move `y` while the end stays put), the chat being placed, a rubber-band bounce past the end |
 | `hiding` → 0.32 s → `hidden`, or `shown` if the end is under it | `settled(atBottom:)` | The arrow may not come before this: bar and arrow are never visible together |
 | `hidden` → scroll down ≥ 8 pt (not at the end) → `arrow` | `scrolledDown()` | A small glass arrow rises from the bottom edge, alone |
 | `hidden` → tap on text or empty space → `shown` | `tapped()` | Back (top left) and the bottom bar return together (`scrolled-tap-49.png`); both follow the one flag `backVisible == barsVisible`. A tap on a button, card or thread link goes to that control, not here |
