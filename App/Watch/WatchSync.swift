@@ -37,6 +37,13 @@ import WatchConnectivity
     private var lastDictation: WatchDictationSource?
     private var lastGroupBy: BotGroupBy?
     private var started = false
+    /// The ids of the messages the watch relayed, and who waits for the one being sent.
+    private var relayLedger = WatchRelayLedger()
+    private var relayWaiters: [String: [UncheckedReply]] = [:]
+    /// What sends a relayed message (the Ask Bot shortcut's way); tests put their own.
+    var sendRelayed: @MainActor (WatchRelayMessage) async throws -> Void = { relay in
+        _ = try await AskBotIntent.send(profile: relay.profile, name: relay.name, message: relay.text, wait: false, origin: relay.origin)
+    }
 
     func start() {
         guard !started, WCSession.isSupported() else { return }
@@ -384,29 +391,53 @@ extension WatchSync: WCSessionDelegate {
         if let settings = WatchRelaySettings(message) { return Self.relaySettings(settings, reply: UncheckedReply(replyHandler)) }
         guard let relay = WatchRelayMessage(message) else { replyHandler(WatchRelayMessage.reply(error: "Not sent.")); return }
         let reply = UncheckedReply(replyHandler)
-        Task { @MainActor in
-            // The iPhone sends on its own current gateway only; the watch may be looking at another one.
-            if let gateway = relay.gateway, let current = (try? AccountVault.app.load())?.current, gateway != current {
-                reply.call(WatchRelayMessage.reply(error: WatchRelayMessage.otherGateway))
-                return
-            }
-            do {
-                _ = try await AskBotIntent.send(profile: relay.profile, name: relay.name, message: relay.text, wait: false,
-                                                 origin: relay.origin)
-                reply.call(WatchRelayMessage.reply(error: nil))
-            } catch {
-                AppLog.note("watch", "relay not sent")
-                reply.call(WatchRelayMessage.reply(error: "Not sent. Open Hermes HQ on your iPhone and try again."))
-            }
-        }
+        Task { @MainActor in await WatchSync.shared.relay(relay, reply: reply) }
+    }
+
+    /// A face request sent without a reply handler (a watch that has none): the same work, nothing to answer.
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        guard let items = WatchFaceRequest.items(in: message) else { return }
+        Task { @MainActor in WatchSync.shared.watchLacks(items) }
     }
 }
 
 /// WatchConnectivity's reply handler isn't marked Sendable; it is called once, from the main actor.
-nonisolated private struct UncheckedReply: @unchecked Sendable {
+nonisolated struct UncheckedReply: @unchecked Sendable {
     let handler: ([String: Any]) -> Void
     init(_ handler: @escaping ([String: Any]) -> Void) { self.handler = handler }
     func call(_ value: [String: Any]) { handler(value) }
+}
+
+extension WatchSync {
+    /// Sends what the watch relays, once per id (`WatchRelayLedger`): an id that is being sent waits for that send's
+    /// outcome, one that was sent gets its outcome again. The answer goes to `reply` (and to the ones that waited).
+    func relay(_ relay: WatchRelayMessage, reply: UncheckedReply, now: Date = Date()) async {
+        switch relayLedger.begin(id: relay.id, now: now) {
+        case .answered(let error):
+            reply.call(WatchRelayMessage.reply(error: error))
+            return
+        case .wait:
+            if let id = relay.id { relayWaiters[id, default: []].append(reply) }
+            return
+        case .send:
+            break
+        }
+        var failure: String?
+        // The iPhone sends on its own current gateway only; the watch may be looking at another one.
+        if let gateway = relay.gateway, let current = (try? AccountVault.app.load())?.current, gateway != current {
+            failure = WatchRelayMessage.otherGateway
+        } else {
+            do {
+                try await sendRelayed(relay)
+            } catch {
+                AppLog.note("watch", "relay not sent")
+                failure = "Not sent. Open Hermes HQ on your iPhone and try again."
+            }
+        }
+        relayLedger.finish(id: relay.id, error: failure, now: Date())
+        let waiting = relay.id.flatMap { relayWaiters.removeValue(forKey: $0) } ?? []
+        for answer in [reply] + waiting { answer.call(WatchRelayMessage.reply(error: failure)) }
+    }
 }
 
 extension WatchRelayMessage {
