@@ -15,23 +15,26 @@ struct WatchGatewayButton: View {
     var style: Style = .clockRow
     /// The gateway list was closed (the bots list below takes the Digital Crown back).
     var onDismiss: () -> Void = {}
-    @State private var showing = false
+    /// Set when the screen owns the sheet's state (the bots screen's own tap strip opens it too: `WatchGatewayStrip`).
+    var presented: Binding<Bool>?
+    @State private var ownShowing = false
+    private var showing: Binding<Bool> { presented ?? $ownShowing }
 
     var body: some View {
         label
-            .sheet(isPresented: $showing, onDismiss: onDismiss) {
-                WatchGatewayList(store: store) { showing = false }.crownSheet()
+            .sheet(isPresented: showing, onDismiss: onDismiss) {
+                WatchGatewayList(store: store) { showing.wrappedValue = false }.crownSheet()
             }
             #if DEBUG
             .onAppear {
-                if WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) == .gateways { showing = true }
+                if WatchDemoScreen(arguments: ProcessInfo.processInfo.arguments) == .gateways { showing.wrappedValue = true }
             }
             #endif
     }
 
     @ViewBuilder private var label: some View {
         if store.showsGatewaySwitcher {
-            Button { showing = true } label: { name(arrow: true) }
+            Button { showing.wrappedValue = true } label: { name(arrow: true) }
                 .buttonStyle(.plain)
                 // The whole item takes the tap, not only the letters: a near miss beside a short name (or under the
                 // raised line) fell through to the system's tap-the-top, which scrolled the carousel to its first bot.
@@ -76,6 +79,28 @@ struct WatchGatewayButton: View {
         // item's width and a few points above and below the line.
         .background { if header && arrow { Color.white.opacity(0.001).padding(.vertical, -8) } }
         .offset(y: header ? -Self.headerRaise : -10)
+    }
+}
+
+/// The tap strip over the bots screen's header (v9). The toolbar takes an item's tap only inside the item's own frame, which
+/// lies about 11 pt below the line the header draws (`WatchGatewayButton.headerRaise`), and a tap elsewhere in the bar is the
+/// system's tap-the-top (it scrolls the carousel up). This strip is the screen's own view, above the bar: the whole left of
+/// the clock's row, `height` tall, opens the same list. It draws nothing.
+struct WatchGatewayStrip: View {
+    @Binding var presented: Bool
+
+    /// Tall enough for a finger (the line is 17 pt); the carousel's portrait starts below it.
+    static let height: CGFloat = 46
+    /// The left share of the screen, up to where the system clock starts (about 70 % of the width).
+    static var width: CGFloat { (WKInterfaceDevice.current().screenBounds.width * 0.55).rounded(.down) }
+
+    var body: some View {
+        Button { presented = true } label: {
+            Color.clear.frame(width: Self.width, height: Self.height).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHidden(true)
+        .accessibilityIdentifier("watch.environment.strip")
     }
 }
 

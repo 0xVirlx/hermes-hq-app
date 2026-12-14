@@ -65,6 +65,8 @@ struct WatchRootView: View {
     @State private var carouselOrder: [String] = []
     @State private var epoch = 0
     @State private var settleTask: Task<Void, Never>?
+    /// The carousel's touch bookkeeping (`WatchRowTouch`): a tap that only stopped the deceleration is still a tap.
+    @State private var rowTouch = WatchRowTouch()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A plain fade instead of the portrait's flight: Reduce Motion, and the list (its tiles scroll, so a flight has no fixed start).
     private var simpleTransition: Bool { reduceMotion || store.local.botsView == .list }
@@ -96,6 +98,8 @@ struct WatchRootView: View {
     /// bar from the simulator): the bottom of the gateway's line where the toolbar put it, less the raise the line is
     /// drawn with (an offset is not part of the frame that is measured).
     @State private var headerMaxY: CGFloat = 0
+    /// The gateways' sheet is the header's, but the tap strip over the header opens it too (`WatchGatewayStrip`).
+    @State private var gatewaysShown = false
     private var headerBottom: CGFloat { headerMaxY > 0 ? headerMaxY - WatchGatewayButton.headerRaise : 0 }
     /// The resting portrait: big, above the bar's button row, the same on every screen size.
     private var settledPortrait: (diameter: CGFloat, centerY: CGFloat) {
@@ -130,6 +134,12 @@ struct WatchRootView: View {
                 let bots = store.bots
                 botsList(bots)
                     .overlay { flyingLayer(bots) }
+                    .overlay(alignment: .topLeading) {
+                        // Above the system bar: the whole left of the clock's row opens the gateways.
+                        if entry == .list, path.isEmpty, store.showsGatewaySwitcher {
+                            WatchGatewayStrip(presented: $gatewaysShown).ignoresSafeArea()
+                        }
+                    }
             }
         }
         .onOpenURL { url in
@@ -357,6 +367,7 @@ struct WatchRootView: View {
     // MARK: the carousel
 
     private func scrollPhaseChanged(_ phase: ScrollPhase) {
+        rowTouch.scrollPhaseChanged(moving: phase != .idle, at: Date())
         #if DEBUG
         if phase != .idle { WatchPerfMonitor.beginIfNone("carousel") }
         #endif
@@ -455,7 +466,7 @@ struct WatchRootView: View {
     /// item the system keeps its clock at the top right (its default place). Settings is the carousel's last element and
     /// the list's last tile, not a button up here.
     private var headerContent: some View {
-        WatchGatewayButton(store: store, style: .header) { takeCrown() }
+        WatchGatewayButton(store: store, style: .header, onDismiss: { takeCrown() }, presented: $gatewaysShown)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerMaxY = $0 }
     }
 
@@ -464,6 +475,33 @@ struct WatchRootView: View {
     }
 
     private static let settingsItem = WatchBot(id: WatchCarousel.settingsID, name: "Settings", unread: 0, activity: 0)
+
+    /// The touch that lands while the list still decelerates: the scroll view takes it to stop the list and sends no tap, so
+    /// the row's own touch is watched too; if it was a short touch that began in (or just after) the motion, it counts as the
+    /// tap it was meant to be (`WatchRowTouch`; the tap gesture, when it does fire, and this one are counted once).
+    private func stoppingTap(_ id: String, open: @escaping () -> Void) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { _ in rowTouch.began(at: Date()) }
+            .onEnded { value in
+                guard rowTouch.endedAsStoppingTap(distance: Double(hypot(value.translation.width, value.translation.height))) else { return }
+                rowTapped(id, isCentered: carousel.centered == id, open: open)
+            }
+    }
+
+    /// A tap on a carousel row (`WatchCarousel.rowTap`): the row in the middle opens at once, also in the last moments of
+    /// the snap; any other row scrolls to the middle.
+    private func rowTapped(_ id: String, isCentered: Bool, open: () -> Void) {
+        guard entry == .list, path.isEmpty, rowTouch.acceptsTap(at: Date()) else { return }
+        switch carousel.rowTap(isCentered: isCentered, offset: tracker.offset(of: id), pitch: Double(pitch)) {
+        case .open:
+            settleTask?.cancel()
+            // Still coming to rest: rest on this row now (opening a chat does the same).
+            if carousel.phase == .scrolling { carousel.settle(on: id) }
+            open()
+        case .scrollTo: withAnimation { carouselPosition.scrollTo(id: id, anchor: .center) }
+        case .ignore: break
+        }
+    }
 
     private func carouselList(_ bots: [WatchBot]) -> some View {
         let ids = bots.map(\.id)
@@ -487,13 +525,9 @@ struct WatchRootView: View {
                         )
                         .id(bot.id)
                         .onTapGesture {
-                            guard entry == .list else { return }
-                            if carousel.centered == bot.id && carousel.phase == .settled {
-                                openChat(bot)
-                            } else {
-                                withAnimation { carouselPosition.scrollTo(id: bot.id, anchor: .center) }
-                            }
+                            rowTapped(bot.id, isCentered: carousel.centered == bot.id) { openChat(bot) }
                         }
+                        .simultaneousGesture(stoppingTap(bot.id) { openChat(bot) })
                         .accessibilityAction { if entry == .list { openChat(bot) } }
                         .accessibilityIdentifier("watch.bot.\(bot.id)")
                     }
@@ -510,13 +544,9 @@ struct WatchRootView: View {
                     )
                     .id(WatchCarousel.settingsID)
                     .onTapGesture {
-                        guard entry == .list else { return }
-                        if carousel.centeredIsSettings && carousel.phase == .settled {
-                            path.append(.settings)
-                        } else {
-                            withAnimation { carouselPosition.scrollTo(id: WatchCarousel.settingsID, anchor: .center) }
-                        }
+                        rowTapped(WatchCarousel.settingsID, isCentered: carousel.centeredIsSettings) { path.append(.settings) }
                     }
+                    .simultaneousGesture(stoppingTap(WatchCarousel.settingsID) { path.append(.settings) })
                     .accessibilityAction { if entry == .list { path.append(.settings) } }
                     .accessibilityIdentifier("watch.carousel.settings")
                 }
