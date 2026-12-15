@@ -70,6 +70,7 @@ final class FavoritesLiveModel {
         var allowSession: Bool
         var answering: Bool
         var approvalDigest: String? = nil
+        var approvalTarget: ServerRequestCenter.ApprovalTarget? = nil
     }
 
     /// Bot currently using its Browser or Screen surfaced by the "Browser & Screen" card.
@@ -328,7 +329,8 @@ final class FavoritesLiveModel {
                     isApproval: true,
                     allowSession: approval.allowSession,
                     answering: answeringApprovals.contains(approval.id) || approval.answering != nil,
-                    approvalDigest: approval.digest
+                    approvalDigest: approval.digest,
+                    approvalTarget: center.approvalTarget(approval.id)
                 )
             }
             if let clarify = summary.clarify {
@@ -349,15 +351,18 @@ final class FavoritesLiveModel {
         }
     }
 
-    func answerApproval(_ id: String, choice: ApprovalChoice, expectedDigest: String? = nil) {
-        guard let center = (MainTabController.current?.services as? AppModel)?.serverRequests,
-              !answeringApprovals.contains(id) else { return }
+    func answerApproval(_ target: ServerRequestCenter.ApprovalTarget?, choice: ApprovalChoice) {
+        guard let target,
+              let center = (MainTabController.current?.services as? AppModel)?.serverRequests,
+              center.client.account.id == target.account,
+              !answeringApprovals.contains(target.id) else { return }
+        let id = target.id
         PagesHaptics.selection()
         answeringApprovals.insert(id)
         bump()
         Task { [weak self] in
-            let res = await Result.of { try await center.answerApproval(id, choice, expectedDigest: expectedDigest) }
-            if case .success = res { PagesHaptics.success() } else { PagesHaptics.error() }
+            let res = await Result.of { try await center.answerApproval(target, choice) }
+            if case .success(.accepted) = res { PagesHaptics.success() } else { PagesHaptics.error() }
             guard let self else { return }
             self.answeringApprovals.remove(id)
             self.bump()

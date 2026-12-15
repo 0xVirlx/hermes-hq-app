@@ -44,7 +44,7 @@ nonisolated enum AuthorityWire {
         default:
             break
         }
-        if turnControls.contains(method), object["execution_generation"] == nil, let generation {
+        if turnControls.contains(method), method != "approval.respond", object["execution_generation"] == nil, let generation {
             object["execution_generation"] = .number(Double(generation))
         }
         return (method, .object(object))

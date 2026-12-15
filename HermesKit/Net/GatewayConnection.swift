@@ -296,6 +296,14 @@ actor GatewayConnection {
     /// Sends on the current socket (published or, for the replay, merely ready).
     private func send(_ method: String, _ params: JSONValue, timeout: Duration, epoch: Int) async throws -> JSONValue {
         guard let socket, socketReady, epoch == socketEpoch else { throw RPCError.notSent(.socketDead) }
+        if method == "approval.respond", params["choice"]?.string != "deny" {
+            guard sessionAuthority, let session = params["session_id"]?.string,
+                  let generation = params["execution_generation"]?.int,
+                  generations.value(for: session) == generation,
+                  params["request_id"]?.string?.isEmpty == false else {
+                throw RPCError(code: -32602, message: "Approval targeting changed; review it again.")
+            }
+        }
         let id = nextId
         nextId += 1
         // [authority] The frame as this socket's server takes it; the caller (and `pending`) keep the app's own verb.
