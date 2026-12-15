@@ -1355,7 +1355,7 @@ final class MacSidebar: UIView {
             let item = controller.tabBarItem
             return "\(item?.tag ?? -1)|\(item?.title ?? "")|\(isTool(controller) ? "t" : "p")"
         }
-        let layout = SidebarLayout.entries(for: PlacesLayout.id(for: tabs.services), openClaw: tabs.services.account?.isOpenClaw == true)
+        let layout = SidebarLayout.entries(for: tabs.services.account?.id, openClaw: tabs.services.account?.isOpenClaw == true)
             .map(\.key)
         return places + ["--"] + layout + ["open:\(tabs.services.account?.isOpenClaw == true)"]
     }
