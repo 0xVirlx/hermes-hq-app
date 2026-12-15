@@ -303,7 +303,7 @@ import UIKit
         var changed = false
         for approval in prompts.approvals {
             let (label, stale): (String, Bool)
-            if prompting is LiveChatSession {
+            if prompting is LiveChatSession || prompting is GroupRoomSession {
                 label = approval.expiresAt.map { ApprovalExpiry.label(seenAt: $0, timeout: 0) } ?? ""
                 stale = false
             } else {
@@ -323,7 +323,7 @@ import UIKit
     }
 
     func expiryLabel(firstSeen: Date) -> String {
-        if prompting is LiveChatSession {
+        if prompting is LiveChatSession || prompting is GroupRoomSession {
             guard let deadline = prompts.approvals.first(where: { $0.firstSeen == firstSeen })?.expiresAt else { return "Checking with gateway" }
             return ApprovalExpiry.label(seenAt: deadline, timeout: 0)
         }
