@@ -11,6 +11,7 @@ import Foundation
     let client: any GatewayClient
     let botStore: BotStore
     let liveStatus: LiveStatusWatch?
+    var sessionStore: SessionStore? = nil
 }
 
 /// One non-primary saved gateway tracked by `MultiGatewayPool`.
@@ -27,6 +28,7 @@ import Foundation
 
     private(set) var client: (any GatewayClient)?
     private(set) var botStore: BotStore?
+    private(set) var sessionStore: SessionStore?
     private(set) var groupStore: GroupStore?
     private(set) var liveStatus: LiveStatusWatch?
     /// Last settled roster (from disk cache at init, updated whenever `botStore` has bots) so transient disconnects
@@ -127,6 +129,12 @@ import Foundation
         store.onChange = { [weak self] in self?.botsChanged() }
         self.botStore = store
         faces.registerSecondary(store.photos)
+        let sessions = SessionStore(client: client, account: account, cacheDirectory: cacheDirectory, autoStart: false)
+        self.sessionStore = sessions
+        wireSessions(sessions, bots: store)
+        sessions.setListVisible(listVisible)
+        sessions.start()
+        if !active || occluded { sessions.appDidEnterBackground() }
 
         groupStore?.bots = store
         groupStore?.isOnline = { [weak self] in self?.connection == .ready }
@@ -157,6 +165,12 @@ import Foundation
         stopLive(shutdownClient: false)
         self.client = transfer.client
         self.botStore = transfer.botStore
+        let sessions = transfer.sessionStore ?? SessionStore(client: transfer.client, account: account, cacheDirectory: cacheDirectory, autoStart: false)
+        self.sessionStore = sessions
+        wireSessions(sessions, bots: transfer.botStore)
+        sessions.setListVisible(listVisible)
+        sessions.start()
+        if !active || occluded { sessions.appDidEnterBackground() }
         self.liveStatus = transfer.liveStatus
         self.connection = transfer.client.connectionState
         self.isHydrating = false
@@ -194,7 +208,9 @@ import Foundation
         eventsTask?.cancel(); eventsTask = nil
         botStore.onChange = nil
         liveStatus?.onChange = nil
-        let transfer = GatewayRuntimeTransfer(account: account, client: client, botStore: botStore, liveStatus: liveStatus)
+        let transfer = GatewayRuntimeTransfer(account: account, client: client, botStore: botStore, liveStatus: liveStatus, sessionStore: sessionStore)
+        sessionStore?.onChange = nil
+        sessionStore = nil
         self.client = nil
         self.botStore = nil
         self.liveStatus = nil
@@ -222,10 +238,12 @@ import Foundation
         if running {
             client?.appDidBecomeActive()
             botStore?.appDidBecomeActive()
+            sessionStore?.appDidBecomeActive()
             liveStatus?.setWanted(true)
         } else {
             // Mobile & occluded battery guardrail: pause secondary polls and let iOS drop secondary sockets cleanly.
             botStore?.appDidEnterBackground()
+            sessionStore?.appDidEnterBackground()
             liveStatus?.setWanted(false)
             #if !targetEnvironment(macCatalyst)
             client?.appDidEnterBackground()
@@ -246,17 +264,22 @@ import Foundation
 
     func setListVisible(_ visible: Bool) {
         botStore?.setListVisible(visible)
+        sessionStore?.setListVisible(visible)
         liveStatus?.setListVisible(visible)
     }
 
     func refresh() {
         guard let botStore else { return }
         Task { await botStore.refresh() }
+        if let sessionStore { Task { await sessionStore.refresh() } }
     }
 
     func stopLive(shutdownClient: Bool) {
         statesTask?.cancel(); statesTask = nil
         eventsTask?.cancel(); eventsTask = nil
+        sessionStore?.onChange = nil
+        sessionStore?.stop()
+        // Retain settled chats while offline, but never refresh a stopped context.
         botStore?.onChange = nil
         botStore?.stop()
         botStore = nil
@@ -280,6 +303,21 @@ import Foundation
     }
 
     // MARK: - Private
+
+    private func wireSessions(_ sessions: SessionStore, bots: BotStore) {
+        // Primary-only hooks must not follow the AppModel onto a different gateway.
+        sessions.syncChanged = nil
+        sessions.onDeleted = nil
+        sessions.onProbeStats = nil
+        sessions.pendingLine = nil
+        sessions.setSessionOnScreen(nil)
+        sessions.setChatFocused(false)
+        sessions.botChatsDrawers.removeAll()
+        sessions.readOnlyGateway = readOnlyGateway
+        sessions.botChatId = { [weak bots] profile in bots?.profile(named: profile)?.canonicalSession?.openId }
+        sessions.onChange = { [weak self] in self?.onUpdate() }
+        sessions.rebuild()
+    }
 
     private func closeGroupStore() {
         if let token = groupObserver { groupStore?.stopObserving(token) }

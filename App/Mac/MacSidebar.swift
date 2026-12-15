@@ -366,12 +366,13 @@ final class MacSidebar: UIView {
             !view.isHidden && view.window != nil && view.convert(view.bounds, to: scroll).contains(point)
         }
         if let row = chatRows.values.first(where: hit), let session = row.session {
+            guard ScopedBotKey(wireKey: row.bot).map({ $0.accountId == tabs?.services.account?.id }) ?? true else { return nil }
             return SessionFileDrop.Target(key: "chat:" + row.bot + "\u{1F}" + session.id, view: row, cornerRadius: dp(8),
                                           chat: .session(profile: session.profile, id: session.id),
                                           open: { [weak self, weak row] in
                                               guard let self, let row, let tabs = self.tabs else { return }
                                               self.showBots(marking: row.bot + "\u{1F}" + session.id)
-                                              tabs.botsViewController.openRailChat(session)
+                                              tabs.botsViewController.openChatUnder(session, owner: row.bot)
                                           })
         }
         if let head = heads.values.first(where: hit), let bot = head.item.bot {
@@ -1475,14 +1476,8 @@ final class MacSidebar: UIView {
             groups = MacBotsRail.titledGroups(sections, showHidden: bots.railShowsHidden)
                 .filter { open || !$0.items.isEmpty }   // the rail draws no empty section (no heading to carry it)
         }
-        // [chats-under] Open, each bot's chats under its row, as Filter › Chats Under Bots lists them in the Bots list
-        // (the rail's heads have no room for them). In All Gateways mode, attach chats under the active gateway's bots.
-        let primaryAccountId = tabs.services.account?.id
-        let primaryBotIds = groups.flatMap { $0.items.compactMap { entry -> String? in
-            if let accId = entry.item.accountId, accId != primaryAccountId { return nil }
-            return entry.item.bot?.id
-        } }
-        let chats = open ? bots.railChats(for: primaryBotIds) : [:]
+        // Each gateway's store is already warm in the pool; this lookup never starts network work.
+        let chats = open ? bots.railChats(for: groups.flatMap { $0.items.map(\.item) }) : [:]
         let style = BotChatsStyle.saved
         var nextChats: [String: MacSidebarChat] = [:]
         var nextHeadings: [String: MacSidebarHeading] = [:]
@@ -1550,23 +1545,22 @@ final class MacSidebar: UIView {
                 next[item.key] = head
                 arranged.append(head)
                 signature.append(item.key)
-                guard let bot = item.bot,
-                      (item.accountId == nil || item.accountId == primaryAccountId),
-                      let picked = chats[bot.id] else { continue }
+                guard let bot = item.bot, let picked = chats[item.key] else { continue }
                 // The list's rows (`BotChatsUnder.rows`), and its rule for where "N more" opens (`canOpenChats`).
                 let laid = BotChatsUnder.rows(for: picked, opensMore: bots.canOpenChats)
                 var looks: [(key: String, look: MacSidebarChat.Look)] = laid.chats.map { row in
-                    (bot.id + "\u{1F}" + row.session.id,
+                    (item.key + "\u{1F}" + row.session.id,
                      MacSidebarChat.Look(kind: .chat(row.session), botName: bot.name, tint: bot.chatsTint,
                                          first: row.first, last: row.last, style: style, showsPin: row.showsPin))
                 }
                 if laid.more > 0 {
-                    looks.append((bot.id + "\u{1F}more", MacSidebarChat.Look(kind: .more(laid.more), botName: bot.name,
+                    looks.append((item.key + "\u{1F}more", MacSidebarChat.Look(kind: .more(laid.more), botName: bot.name,
                                                                               tint: bot.chatsTint, first: false, last: true, style: style)))
                 }
                 for (key, look) in looks {
                     let existingRow = chatRows[key]
-                    let row = existingRow ?? makeChatRow(bot: bot.id, look: look)
+                    let owner = item.accountId.map { ScopedBotKey(accountId: $0, profile: bot.id).wireKey } ?? bot.id
+                    let row = existingRow ?? makeChatRow(bot: owner, look: look)
                     if existingRow == nil || row.update(look) { anyItemChanged = true }
                     nextChats[key] = row
                     arranged.append(row)
@@ -1730,9 +1724,9 @@ final class MacSidebar: UIView {
             self.cancelPendingRowTaps()
             if let session = row.session {
                 self.showBots(marking: row.bot + "\u{1F}" + session.id)
-                tabs.botsViewController.openRailChat(session)
+                tabs.botsViewController.openChatUnder(session, owner: row.bot)
             } else {
-                tabs.botsViewController.openAllChats(of: row.bot)
+                tabs.botsViewController.openChatsUnder(owner: row.bot)
             }
         }, for: .touchUpInside)
         // [Mac UI check 2026-11-13] Its own right click: the chat's menu as Sessions has it (`contextMenuInteraction`).
@@ -1815,7 +1809,7 @@ final class MacSidebar: UIView {
         if let activeAccountId = tabs?.services.account?.id, unifiedRoster != nil {
             if let bot { key = ScopedBotKey(accountId: activeAccountId, profile: bot).wireKey }
             else if let room { key = ScopedRoomKey(accountId: activeAccountId, roomId: room).wireKey }
-            else { key = chat }
+            else { key = chat.map { activeAccountId + "\u{1F}" + $0 } }
         } else {
             key = bot ?? room.map(MacBotsRail.Item.roomKey) ?? chat
         }
@@ -1847,8 +1841,10 @@ final class MacSidebar: UIView {
         // the parent bot highlighted so the workspace context stays clear across tab switches.
         let markedHead: String? = if !onBots || chatMarked {
             nil
-        } else if let openHead, openHead.contains("\u{1F}") {
-            openHead.split(separator: "\u{1F}", maxSplits: 1).first.map(String.init)
+        } else if let openHead, heads[openHead] != nil {
+            openHead
+        } else if let openHead, let split = openHead.range(of: "\u{1F}", options: .backwards) {
+            String(openHead[..<split.lowerBound])
         } else {
             openHead
         }
@@ -2876,6 +2872,7 @@ extension MacSidebar: UIContextMenuInteractionDelegate, UIDragInteractionDelegat
         // [Mac UI check 2026-11-13] A chat under its bot: that chat's own actions (Pin, Rename…, Move to Project,
         // Archive, Delete…), the same menu its row in Sessions has. "N more" keeps the sidebar's menu.
         if let chat = interaction.view as? MacSidebarChat, let session = chat.session {
+            guard ScopedBotKey(wireKey: chat.bot).map({ $0.accountId == tabs?.services.account?.id }) ?? true else { return nil }
             guard let organizer = tabs?.sessionsViewController.organizer else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak organizer, weak chat] _ in
                 guard let organizer, let chat else { return nil }

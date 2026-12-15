@@ -196,13 +196,12 @@ nonisolated enum BotChatsUnder {
         return out
     }
 
-    /// An All Gateways bot row and, when it belongs to the gateway the app is on (the only one whose chats are loaded),
-    /// its chats under it, as the single-gateway list draws them. Hidden bots list none.
+    /// An All Gateways bot and its own gateway's chats. Hidden bots list none.
     static func entries(for item: ScopedBotItem, primaryId: String?, opensMore: Bool,
                         pick: (String) -> (shown: [SessionSummary], more: Int)) -> [Entry] {
         var out: [Entry] = [.scopedBot(item.wireKey)]
-        if item.accountId == primaryId, !item.bot.hidden {
-            out += entries(for: item.bot.id, picked: pick(item.bot.id), opensMore: opensMore)
+        if !item.bot.hidden {
+            out += entries(for: item.wireKey, picked: pick(item.wireKey), opensMore: opensMore)
         }
         return out
     }

@@ -115,6 +115,11 @@ extension AppModel {
         )
     }
 
+    /// Pure memory lookup: redraws never fetch or wake a gateway. Cold/offline gateways can have no chats.
+    func chatsUnderStore(accountId: String) -> SessionStore? {
+        accountId == account?.id ? sessionStore : gatewayPool.context(for: accountId)?.sessionStore
+    }
+
     /// A focus hop landed: the gateway in use is the one asked for.
     nonisolated static func focusLanded(on accountId: String, current: String?) -> Bool { current == accountId }
 

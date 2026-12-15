@@ -28,14 +28,14 @@ import UIKit
             url: "https://studio.example.com",
             username: "demo",
             cookies: [SavedCookie(name: "session", value: "demo-studio", domain: "studio.example.com", secure: true)],
-            label: "Mac Studio",
+            label: ProcessInfo.processInfo.arguments.contains("-HQDemoChatsUnder") ? "Gateway A" : "Mac Studio",
             engine: .hermes
         )
         let homeStored = StoredAccount(
             url: "https://home.example.com",
             username: "demo",
             cookies: [SavedCookie(name: "session", value: "demo-home", domain: "home.example.com", secure: true)],
-            label: "Home Server",
+            label: ProcessInfo.processInfo.arguments.contains("-HQDemoChatsUnder") ? "Gateway B" : "Home Server",
             engine: .hermes
         )
         let cloudStored = StoredAccount(
@@ -74,6 +74,7 @@ import UIKit
             GatewayGroupPrefs.setCollapsed(id, false)
         }
         AllGatewaysMode.isOn = true
+        BotsView.chatsUnder = BotChatsChoice(mode: .pinned, count: 2)
         // [all-gateways] Tasks and Files as places in the shared layout (D5), for the tour's selector shots; marked as
         // started so the first focus doesn't replace it with the gateway in use's.
         UserDefaults.standard.set(true, forKey: SidebarLayout.unifiedSeededKey)
@@ -256,7 +257,8 @@ import UIKit
                 "hermes-bots": .object([
                     "title": .string(displayName),
                     "description": .string(role),
-                    "pinned": .bool(pinned),
+                    "pinned": .bool(ProcessInfo.processInfo.arguments.contains("-HQDemoChatsUnder")
+                        ? (sessionId == "studio-default-s1" || name == "juno") : pinned),
                 ]),
             ]),
         ])
@@ -373,6 +375,14 @@ import UIKit
             #if targetEnvironment(macCatalyst)
             // 1. All Gateways Together (Mac sidebar + top workspace bar + Hermes chat)
             try? await Task.sleep(for: .milliseconds(1600))
+            if ProcessInfo.processInfo.arguments.contains("-HQDemoChatsUnder"), let sidebar = tabs.split?.macSidebar {
+                MacSidebar.botsInSidebar = true
+                if MacSidebar.isCollapsed { sidebar.toggleCollapsed() }
+                if let bots = tabs.controller(for: .bots) { tabs.show(bots) }
+                try? await Task.sleep(for: .milliseconds(1200))
+                await shoot(window, name: "mac-chats-under.png", dir: dir, postBase: postBase)
+                exit(0)
+            }
             if let defaultBot = model.bots.first(where: { $0.id == "default" }) {
                 tabs.sessionsViewController.openChat(model: model.chat(for: defaultBot))
             }
@@ -560,6 +570,17 @@ private nonisolated final class DemoMultiGatewayClient: GatewayClient, Sendable 
     var latestReady: JSONValue? { ["heartbeat": true, "change_events": true] }
 
     func rest(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
+        if path.hasSuffix("/sidebar") {
+            let rows: [JSONValue] = fixture.profiles.map { profile in
+                let name = profile["name"]?.string ?? "default"
+                return ["id": .string("demo-chat-" + name), "profile": .string(name),
+                        "title": .string("Plan with " + (profile["display_name"]?.string ?? name)),
+                        "source": "desktop", "message_count": 4, "pinned": true,
+                        "last_active": .number(Date().timeIntervalSince1970 - 120)]
+            }
+            return try JSONValue.object(["recents": ["sessions": .array(rows)],
+                                         "cron": ["sessions": []], "messaging": ["sessions": []]]).encoded()
+        }
         if path.contains("/api/sessions/") && path.hasSuffix("/history") {
             let comps = path.split(separator: "/")
             if let idx = comps.firstIndex(of: "sessions"), idx + 1 < comps.count {
