@@ -162,6 +162,46 @@ struct SendAgainHoldTests {
         #expect(copies(s).count == 1 && !marked(s))
     }
 
+    /// A replay refusal does not establish that the original send failed. In particular a failed
+    /// resume after 4001/4007 must not remove the running message or offer its words as a new send.
+    @Test(arguments: [4001, 4007, 4064])
+    func aRefusedInPlaceResubmitKeepsTheBubbleAndTurn(code: Int) async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        s.turn.busy = true
+        s.turn.userAnchorId = id
+        let order = s.messages.map(\.id)
+        h.client.onCall { method, _ in
+            if method == "prompt.submit" {
+                throw RPCError(code: code, message: "session no longer live", data: nil)
+            }
+            if method == "session.resume" { throw RPCError.connectionLost("session.resume") }
+            return [:]
+        }
+        s.sendAgain(id)
+        #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && marked(s) })
+        #expect(s.messages.map(\.id) == order)
+        #expect(copies(s).count == 1 && copies(s).first?.isPending == false)
+        #expect(s.turn.userAnchorId == id && s.turn.busy)
+        #expect(s.sendFailure == nil && h.drafts.isEmpty)
+    }
+
+    @Test func aStoppedInPlaceResubmitKeepsTheBubbleAndTurn() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        s.turn.busy = true
+        s.turn.userAnchorId = id
+        let order = s.messages.map(\.id)
+        s.sendAgain(id)
+        // Stop wins before the scheduled resubmit starts. Its withdrawal must not touch the live turn.
+        s.stopEpoch += 1
+        #expect(await waitUntil { marked(s) && copies(s).first?.isPending == false })
+        #expect(h.client.calls("prompt.submit").count == 1)
+        #expect(s.messages.map(\.id) == order)
+        #expect(s.turn.userAnchorId == id && s.turn.busy)
+        #expect(s.sendFailure == nil && h.drafts.isEmpty)
+    }
+
     /// The chat closes while a read started by a held press is out: its answer sends nothing and holds nothing.
     @Test func aReadAnsweredAfterTheChatClosedSendsAndHoldsNothing() async throws {
         let (h, s, _) = try await open(Self.sidecar)

@@ -418,7 +418,7 @@ extension LiveChatSession: ChatSessionMoreActions {
                 let epoch = stopEpoch
                 Task { [weak self] in
                     await self?.submit(record.text, draft: record.display ?? record.text, localId: messageId, queued: record.queued,
-                                       holdForStop: false, epoch: epoch)
+                                       holdForStop: false, epoch: epoch, inPlaceResubmit: true)
                 }
                 return
             }

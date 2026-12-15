@@ -1658,11 +1658,29 @@ final class LiveChatSession: ChatSessionModel {
     func submit(_ text: String, draft: String? = nil, localId: String, queued: Bool, holdForStop: Bool, epoch: Int,
                 attachments: [DraftAttachment] = [], interrupted: Bool = false,
                 retryItem: QueuedMessage? = nil, allowBusyThread: Bool = false,
-                carriedContextNote: String? = nil, auto: Bool = false) async {   // [talk] interrupted
+                carriedContextNote: String? = nil, auto: Bool = false, inPlaceResubmit: Bool = false) async {   // [talk] interrupted
         let draft = draft ?? text
+        func restoreInPlaceResubmit() -> Bool {
+            guard inPlaceResubmit else { return false }
+            // Replaying a possibly admitted send is not a new message. A local refusal or Stop cannot
+            // prove non-delivery: keep its bubble and turn instead of offering a fresh send.
+            updateMessage(localId) { m in
+                m.isPending = false
+                m.error = LiveChatSession.unconfirmedMark
+            }
+            noteLostSend(localId, memo: false, sent: sendPoints[localId])
+            changes.markState()
+            scheduleFlush()
+            return true
+        }
+        func withdrawStoppedSend(localId: String, text: String, attachments: [DraftAttachment]) {
+            if restoreInPlaceResubmit() { return }
+            self.withdrawStoppedSend(localId: localId, text: text, attachments: attachments)
+        }
         // A send turned down. One that Stop overtook never went out either: its words come back as stopped, with no
         // "Couldn’t Send" card, no park and no settle (by then the chat may be running the next message's turn).
         func refuse(_ reason: String) {
+            if restoreInPlaceResubmit() { return }
             if let carriedContextNote { restoreThreadContextNote?(carriedContextNote) }
             if stopEpoch != epoch { withdrawStoppedSend(localId: localId, text: draft, attachments: attachments); return }
             refuseSend(localId: localId, text: draft, reason: reason, queued: queued, attachments: attachments)
