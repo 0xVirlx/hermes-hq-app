@@ -1098,8 +1098,9 @@ Native sources, wired in `AppModel` as the Bots row's draft already is (`NAT/App
       chat settles and reads the stored turn when its outcome is `completed`; a failed or cancelled replay keeps the mark and
       shows the failure card). The admission lives as long as its chat (a deleted chat's keeps a tombstone for seven days);
       a send older than a week reads the stored chat like the plain sidecar. It is the normal send path
-      (`beginSend(resending:)`) with the busy rules a fresh send has: nothing waits for a running reply, because the
-      gateway replays a stored admission before its busy gate and admits an unstored one under the usual rules. On the plain sidecar (which refuses the key) it reads first:
+      (`beginSend(resending:)`). A reply of another message running makes it wait: "Wait for the reply to finish.", nothing is sent
+      (a send would take that turn over). The message's own running turn is resubmitted in place under its id. When no reply
+      runs, the gateway replays a stored admission before its busy gate and admits an unstored one under the usual rules. On the plain sidecar (which refuses the key) it reads first:
       stored → not sent ("<HostWord.sentence> already has this message.", said only while the bubble is still there with
       its mark gone); not stored → sent once; the read can't be made, or a row with its words can't be placed in time → a
       confirm, "Couldn’t check whether <HostWord.phrase> has it", with Send Anyway and Cancel. The bubble shows

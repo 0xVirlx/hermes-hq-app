@@ -363,7 +363,8 @@ extension LiveChatSession: ChatSessionMoreActions {
     ///   when no read can be made the person chooses (Send Anyway) rather than a second copy running on its own.
     /// - Link away: the press is kept (and says "Waiting for connection"; a tap on the bubble cancels it, two minutes or
     ///   leaving the chat drop it), and carried out when the reconnect ends and the link is up. A second press says so.
-    /// - A reply running: no special case. It goes through `beginSend`, under the usual busy rules.
+    /// - A reply of another message running: nothing is sent ("Wait for the reply to finish."). The message's own running turn
+    ///   is resubmitted in place, under its id.
     /// - A chat with no stored id yet has nothing to look in: the message goes out at once.
     func sendAgain(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
@@ -384,11 +385,13 @@ extension LiveChatSession: ChatSessionMoreActions {
         if linkIsAway { holdSendAgain(messageId); return }
         sendAgainChecking.insert(messageId)
         onSendAgainChecking?(messageId, true)
+        let watching = observing
         Task { [weak self] in
             guard let self else { return }
             let verdict = await self.settleDeliveries([messageId])[messageId] ?? .unknown
             self.sendAgainChecking.remove(messageId)
             self.onSendAgainChecking?(messageId, false)
+            if watching && !self.observing { return }                  // the chat closed during the read: nothing is sent or held
             self.finishSendAgain(messageId, verdict)
         }
     }
@@ -400,9 +403,25 @@ extension LiveChatSession: ChatSessionMoreActions {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
         if canResubmitSameAdmission(messageId), let record = sentRecords[messageId] {
             // The normal send path under the original submission id: the gateway replays an admission it already holds
-            // (before its busy gate), and admits an unstored one under the usual busy rules (steer, queue, thread).
+            // (before its busy gate), and admits an unstored one under the usual busy rules (steer, queue, thread) when no reply is running.
+            if turn.busy, turn.userAnchorId != messageId {
+                onNotice?("Wait for the reply to finish.")      // another reply is running: beginSend would take its turn over
+                return
+            }
             AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): resubmitted under its own submission id")
             clearLostSend(messageId)                    // [sessions-m9]
+            if turn.busy {
+                // This message's own turn is running: its state stays, the call goes out again as it was.
+                updateMessage(messageId) { m in m.error = nil; m.isPending = true }
+                changes.markState()
+                scheduleFlush()
+                let epoch = stopEpoch
+                Task { [weak self] in
+                    await self?.submit(record.text, draft: record.display ?? record.text, localId: messageId, queued: record.queued,
+                                       holdForStop: false, epoch: epoch)
+                }
+                return
+            }
             removeMessage(messageId)
             changes.markState()
             beginSend(record.text, display: record.display, queued: record.queued, resending: messageId)

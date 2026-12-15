@@ -177,6 +177,10 @@ extension LiveChatSession {
                 rows = []
                 readFailed = true
             }
+            // An old mark's one read is spent whatever came of it (cap, failure, absent): it is not read again at every reconnect.
+            for send in open where send.marked && Date().timeIntervalSince(send.point.at) >= Self.autoReconcileWindow {
+                checkedThrough[send.id] = checkedThrough[send.id] ?? 0
+            }
             let fetched = !rows.isEmpty || complete
             let newest = rows.compactMap { HistoryPage.rowId($0) }.max()
             let users: [(id: Int, words: String, at: Date?)] = rows.compactMap { row in
@@ -279,6 +283,7 @@ extension LiveChatSession {
         reconcileRetryTask?.cancel()                    // this look replaces a retry that was waiting
         reconcileRetryTask = nil
         checking.forEach { sendAgainChecking.insert($0) }          // its bubble already says it is checking
+        let watching = observing
         Task { [weak self] in
             guard let self else { return }
             let settlement = await self.settle(Set(checking), readOld: reconnectEnd)
@@ -292,6 +297,7 @@ extension LiveChatSession {
             for id in checking {
                 self.sendAgainChecking.remove(id)
                 self.onSendAgainChecking?(id, false)
+                if watching && !self.observing { continue }                // the chat closed during the read: nothing is sent or held
                 self.finishSendAgain(id, verdicts[id] ?? .unknown)
             }
             let unsettled = todo.filter { id in

@@ -121,19 +121,56 @@ struct SendAgainHoldTests {
         #expect(!s.awaitingTurnComplete)
     }
 
-    /// The chat is busy with another message's reply: Send Again is a normal send, under the original submission id (no
-    /// hold, no special path); the gateway replays what it stored or admits the rest under its busy rules.
-    @Test func anAuthoritySendAgainDuringAForeignBusyTurnGoesThroughTheNormalSendPath() async throws {
+    /// Another message's reply is running: Send Again is a no-op with a notice (a send would take that turn over).
+    @Test func aSendAgainWhileAForeignReplyRunsIsRefusedAndLeavesItsTurnAlone() async throws {
         let (h, s, _) = try await open(Self.authority)
         let id = try #require(await lose(h, s))
         s.send("another question")
         #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && s.isRunning })
+        let anchor = s.turn.userAnchorId
+        let stream = s.turn.streamId
+        let messagesBefore = s.messages.map(\.id)
+        #expect(anchor != id)
+        var notice: String?
+        s.onNotice = { notice = $0 }
         s.sendAgain(id)
-        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 3 })
+        #expect(notice == "Wait for the reply to finish.")
+        #expect(s.pendingSendAgain.isEmpty, "nothing is held")
+        #expect(h.client.calls("prompt.submit").count == 2, "nothing is submitted over the running reply")
+        #expect(s.turn.userAnchorId == anchor, "its anchor stays")
+        #expect(s.turn.streamId == stream)
+        #expect(s.isRunning && s.turn.busy)
+        #expect(s.messages.map(\.id) == messagesBefore, "no bubble moved")
+        #expect(marked(s), "the mark stays")
+    }
+
+    /// The message's own turn is the one running: it is resubmitted in place under its id, the bubble stays and the reply
+    /// is not split.
+    @Test func aSendAgainDuringItsOwnRunningTurnResubmitsInPlace() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        s.turn.busy = true
+        s.turn.userAnchorId = id
+        let order = s.messages.map(\.id)
+        s.sendAgain(id)
+        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
         let ids = submissionIds(h)
-        #expect(ids[2] == ids[0], "the original submission id")
-        #expect(s.pendingSendAgain.isEmpty && s.heldSendAgain.isEmpty, "nothing is held for the reply")
-        #expect(copies(s).count == 1 && copies(s).first?.id == id)
+        #expect(ids[1] == ids[0], "the original submission id")
+        #expect(s.messages.map(\.id) == order, "the bubble does not move")
+        #expect(s.turn.userAnchorId == id, "the anchor stays")
+        #expect(s.isRunning, "the chat keeps running")
+        #expect(copies(s).count == 1 && !marked(s))
+    }
+
+    /// The chat closes while a read started by a held press is out: its answer sends nothing and holds nothing.
+    @Test func aReadAnsweredAfterTheChatClosedSendsAndHoldsNothing() async throws {
+        let (h, s, _) = try await open(Self.sidecar)
+        let id = try #require(await lose(h, s))
+        let calls = h.client.calls("prompt.submit").count
+        s.sendAgain(id)               // the look starts (the stored chat does not hold it: the verdict is .absent)
+        s.stopObserving()             // the chat closes before the answer is back
+        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > calls } == false)
+        #expect(s.pendingSendAgain.isEmpty)
     }
 
     /// The link drops while a reply ends: a press kept for the link is not carried out by the turn's end.
