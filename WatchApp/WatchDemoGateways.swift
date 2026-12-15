@@ -21,8 +21,9 @@ enum WatchDemoGateways {
     @MainActor static func source(for account: WatchAccount) -> any WatchConversationSource {
         guard account.id != "demo" else { return DemoWatchConversationSource() }
         return DemoWatchConversationSource(gateway: account.label, bots: account.bots.enumerated().map { index, bot in
-            WatchBot(id: bot.profile, name: bot.name, unread: index == 0 ? 1 : 0, activity: account.bots.count - index,
-                     preview: bot.preview)
+            WatchBot(id: bot.profile, name: bot.name,
+                     avatar: account.id.hasPrefix("fixture-") ? .remote(WatchFaces.expected(profile: bot.profile, gateway: account.id)) : nil,
+                     unread: index == 0 ? 1 : 0, activity: account.bots.count - index, preview: bot.preview)
         })
     }
 

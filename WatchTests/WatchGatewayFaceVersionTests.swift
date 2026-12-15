@@ -16,6 +16,14 @@ private actor VersionedFaceRead {
 }
 
 @Suite("Gateway face versions") struct WatchGatewayFaceVersionTests {
+    @MainActor @Test func fixtureGatewaySelectionKeepsItsOwnFileAvatar() {
+        for id in ["fixture-a", "fixture-b"] {
+            let account = WatchAccount(id: id, label: "Gateway", url: "https://example.com",
+                                       bots: [WatchRosterBot(profile: "default", name: "Demo", session: "demo")])
+            let source = WatchDemoGateways.source(for: account)
+            #expect(source.bots.first?.avatar == .remote(WatchFaces.expected(profile: "default", gateway: id)))
+        }
+    }
     @MainActor @Test func aVersionChangeDuringAReadCannotPublishOldBytes() async {
         let disk = VersionedFaceRead()
         let url = WatchFaces.url(profile: "default", gateway: "gateway-b")
