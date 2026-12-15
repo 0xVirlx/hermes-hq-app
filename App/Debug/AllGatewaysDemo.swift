@@ -403,7 +403,7 @@ import UIKit
             report += MacSidebar.debugRebuildNotes.map { "rebuild: " + $0 }
             await shoot(window, name: "mac-02-cross-gateway.png", dir: dir, postBase: postBase)
 
-            // [all-gateways] 2b. The pages' selectors (spec 3x-all-gateways §2): Tasks and Files offer each gateway only.
+            // [all-gateways] 2b. The one-gateway pages keep the gateway switcher in phase 1 (their selector is phase 2): the report says so.
             // The stand-in gateways don't answer the Files probe; the picker is what this shot shows.
             for account in model.signIn.store.accounts { MoreAvailability.set("files", available: true, account: account) }
             for (page, name) in [("tasks", "mac-02c-tasks-selector.png"), ("files", "mac-02d-files-picker.png")] {
@@ -413,18 +413,6 @@ import UIKit
                 await shoot(window, name: name, dir: dir, postBase: postBase)
                 report.append(selectorReport(page, place: place, tabs: tabs))
             }
-
-            // [all-gateways] 2c. The shared gateway sections: headers, fold, D9 rows (menus as text: the Mac's menus are
-            // windows of their own and can't be drawn into the picture).
-            let sections = GatewaySectionsDemoController(model: model)
-            let sheet = UINavigationController(rootViewController: sections)
-            sheet.modalPresentationStyle = .formSheet
-            tabs.present(sheet, animated: false)
-            try? await Task.sleep(for: .milliseconds(900))
-            await shoot(window, name: "mac-02e-section-headers.png", dir: dir, postBase: postBase)
-            report.append("header menus:\n" + sections.menuOutline())
-            tabs.dismiss(animated: false)
-            try? await Task.sleep(for: .milliseconds(300))
 
             // [all-gateways] 2f. Phase 1a again with the bots in the sidebar (Settings › Sidebar › Bots in Sidebar) and the
             // sidebar open: back to Herald on Mac Studio. The open chat's row is marked, so the pictures may differ there;
@@ -502,23 +490,7 @@ import UIKit
                           + "\(viewBefore == viewAfter) (\(viewAfter))")
             await shoot(window, name: "ios-01d-after-focus.png", dir: dir, postBase: postBase)
 
-            // [all-gateways] 1b. The shared gateway sections on the iPhone (headers, fold, D9 rows), then a header's menu
-            // open (menus are drawn outside the window: a `.ready` mark asks for a simulator screenshot while it holds).
-            let sections = GatewaySectionsDemoController(model: model)
-            tabs.present(UINavigationController(rootViewController: sections), animated: false)
-            try? await Task.sleep(for: .milliseconds(900))
-            await shoot(window, name: "ios-01b-section-headers.png", dir: dir, postBase: postBase)
-            report.append("header menus:\n" + sections.menuOutline())
-            if let header = sections.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader,
-                                                                       at: IndexPath(item: 0, section: 0)) as? GatewaySectionHeaderView {
-                await holdMenu(header.debugMenuButton, name: "ios-01c-header-menu", dir: dir)
-            } else {
-                report.append("header menu: no header")
-            }
-            tabs.dismiss(animated: false)
-            try? await Task.sleep(for: .milliseconds(400))
-
-            // [all-gateways] 1c. The pages' selectors (spec 3x-all-gateways §2): Tasks and Files list each gateway only.
+            // [all-gateways] 1c. The one-gateway pages keep the gateway switcher in phase 1 (their selector is phase 2).
             for (page, name) in [("tasks", "ios-04-tasks-selector"), ("files", "ios-05-files-picker")] {
                 if page == "files" {   // the iPhone's bar has room for three places beside More
                     // The stand-in gateways don't answer the Files probe; the picker is what this shot shows.

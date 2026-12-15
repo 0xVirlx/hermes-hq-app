@@ -65,15 +65,6 @@ struct GatewaySectionsTests {
         #expect(sections[4].spokenLabel(count: 1) == "Ready One, 1 item")
     }
 
-    @Test func headerTrailingWordIsTheStatusOrTheCount() {
-        let built = GatewaySections.build([meta("a", "A", status: "Offline", tone: .offline), meta("b", "B", count: 0), meta("c", "C", count: 4)],
-                                          savedOrder: [], collapsed: [], filter: .all)
-        #expect(GatewaySectionLook.trailing(built[0], count: nil) == "Offline")
-        #expect(GatewaySectionLook.trailing(built[1], count: nil) == nil)
-        #expect(GatewaySectionLook.trailing(built[2], count: nil) == "4")
-        #expect(GatewaySectionLook.trailing(built[2], count: 7) == "7")
-    }
-
     @Test func movingUpDownAndOntoAnotherHeaderChangesTheOneSharedOrder() {
         let visible = ["gw-studio", "gw-home", "gw-cloud"]
         #expect(GatewaySections.moving("gw-cloud", by: -1, saved: [], visible: visible) == ["gw-studio", "gw-cloud", "gw-home"])

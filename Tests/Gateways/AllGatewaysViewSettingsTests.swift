@@ -79,6 +79,27 @@ struct AllGatewaysViewSettingsTests {
                 == ["gw-studio", "gw-lab", "gw-new"])
     }
 
+    @Test func theSetIsNotSeededBeforeTheFocusedGatewaysStoreExists() {
+        let key = AllGatewaysView.key(GatewayPageState.botsPage)
+        let kept = UserDefaults.standard.object(forKey: key)
+        let keptSeed = BotsView.seed, keptReady = BotsView.seedReady
+        defer {
+            UserDefaults.standard.set(kept, forKey: key)
+            BotsView.seed = keptSeed
+            BotsView.seedReady = keptReady
+        }
+        UserDefaults.standard.removeObject(forKey: key)
+        var ready = false
+        BotsView.seedReady = { ready }
+        BotsView.seed = { BotsViewSettings(sort: ready ? .manual : .recent) }
+        // The store isn't there yet: the page reads the seed but does not keep a Recent that isn't the gateway's.
+        #expect(BotsView.shared.sort == .recent)
+        #expect(BotsView.store.stored == nil)
+        ready = true
+        #expect(BotsView.shared.sort == .manual, "seeded once the gateway's Sort By is known")
+        #expect(BotsView.store.stored?.sort == .manual)
+    }
+
     @Test func theFilterMenuEditsTheSharedSetAndNotTheGatewaysOwn() {
         let keys = [AllGatewaysView.key(GatewayPageState.botsPage), BotGroupBy.key, BotPinnedLook.key, BotChatsPrefs.key]
         let kept = keys.map { UserDefaults.standard.object(forKey: $0) }
@@ -152,11 +173,12 @@ struct AllGatewaysViewSettingsTests {
         let recent = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .recent)
         #expect(recent.gateways.map { $0.bots.map(\.bot.id) } == [recency, recency])
 
-        // Manual: each section keeps its own gateway's order (D10's one exception).
+        // Manual: each section keeps its own gateway's order (D10's one exception); a gateway with no order of its own
+        // keeps the one it showed (recent first), not the arrival order.
         let manual = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual)
-        #expect(manual.gateways.map { $0.bots.map(\.bot.id) } == [incoming, incoming])
+        #expect(manual.gateways.map { $0.bots.map(\.bot.id) } == [incoming, recency])
         let manualSections = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual, groupBy: .sections)
-        #expect(manualSections.gateways.map { $0.bots.map(\.bot.id) } == [incoming, incoming])
+        #expect(manualSections.gateways.map { $0.bots.map(\.bot.id) } == [incoming, recency])
 
         // Group By › None lists by activity even under Manual, as the one-gateway list does.
         let none = GatewayRosterBuilder.build(sources: sources, savedOrder: [], sort: .manual, groupBy: BotGroupBy.none)

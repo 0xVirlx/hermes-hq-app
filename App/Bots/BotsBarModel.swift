@@ -168,7 +168,14 @@ nonisolated struct BotsViewSettings: Codable, Equatable, Sendable {
                          groupBy: BotGroupBy.saved, pinnedLook: BotPinnedLook.saved, chatsUnder: BotChatsPrefs.all)
     }
 
-    static var shared: BotsViewSettings { store.current(seed: seed) }
+    /// The focused gateway's Sort By is known (its store exists). Before that the seed would read Recent and keep it for
+    /// good (a gateway on Manual would lose it), so the set is not saved yet; `shared` answers from the seed meanwhile.
+    static var seedReady: () -> Bool = { model?.botStore != nil }
+
+    static var shared: BotsViewSettings {
+        if store.stored == nil, !seedReady() { return seed() }
+        return store.current(seed: seed)
+    }
     static func updateShared(_ change: (inout BotsViewSettings) -> Void) { store.update(seed: seed, change) }
 
     static var kind: BotKindFilter {

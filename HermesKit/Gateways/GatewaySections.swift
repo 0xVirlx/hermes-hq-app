@@ -1,8 +1,7 @@
 // [all-gateways] The shared "gateway sections" building block (spec 3x-all-gateways §3): what a page that lists every
 // gateway shows as its sections, in the one order every page shares (D1), folded per page (D2), filtered per page (D3),
 // with a header and one row to act on for a gateway that can't list anything (D9). Pure and UIKit-free; the app's
-// `GatewaySectionsSource` feeds it the gateways and draws the headers (`GatewaySectionHeaderView`, SwiftUI's
-// `GatewaySectionHeader`).
+// header views that draw it come with the pages that take sections (phase 2).
 
 import Foundation
 

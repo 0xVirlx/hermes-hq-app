@@ -1339,7 +1339,10 @@ final class MacSidebar: UIView {
     static var debugRebuilds = 0
     static var debugGlides = 0
     /// Why each rebuild ran (its callers; for new places, what changed), for the tour's report.
-    static var debugRebuildNotes: [String] = []
+    /// Kept to the last 20 so a long session's rebuilds don't grow it without end.
+    static var debugRebuildNotes: [String] = [] {
+        didSet { if debugRebuildNotes.count > 20 { debugRebuildNotes.removeFirst(debugRebuildNotes.count - 20) } }
+    }
     #endif
 
     /// What the places look like (order, names, Tools, separators): the tab controller's children can be new while the

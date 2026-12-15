@@ -173,17 +173,18 @@ extension AppModel {
         var actions: [UIAction] = []
         let index = orderedIds.firstIndex(of: meta.accountId)
 
-        if let status = meta.statusLabel {
-            if status == "Signed Out", let acc = signIn.store.accounts.first(where: { $0.id == meta.accountId }) {
+        // The status word maps to its action in one place (`GatewaySectionAction`), not by comparing English here.
+        if let status = GatewaySectionAction(statusLabel: meta.statusLabel) {
+            if status == .signIn, let acc = signIn.store.accounts.first(where: { $0.id == meta.accountId }) {
                 actions.append(UIAction(title: "Sign In Again…", image: UIImage(systemName: "person.badge.key")) { [weak self, weak presenter] _ in
                     guard let self else { return }
                     AddGatewayFlow.present(from: presenter, services: self, prefill: acc)
                 })
-            } else if status == "Sleeping" {
+            } else if status == .wake {
                 actions.append(UIAction(title: "Wake Gateway", image: UIImage(systemName: "bolt.fill")) { [weak self] _ in
                     self?.gatewayPool.wakeAndConnect(accountId: meta.accountId)
                 })
-            } else if status == "Offline" {
+            } else if status == .reconnect {
                 actions.append(UIAction(title: "Reconnect", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
                     if meta.isPrimary {
                         self?.client?.reconnectNow()

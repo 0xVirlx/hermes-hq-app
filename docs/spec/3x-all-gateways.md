@@ -1,6 +1,7 @@
 # All Gateways: pages, sections and the gateway selectors
 
-Status: phase 1 in progress (branch `feat/all-gateways-phase1`, stacked on #1249 and the avatars fix #1251).
+Status: phase 1 in progress (branch `feat/all-gateways-phase1`, which carries the open PRs #1249, #1253, #1259, #1266 and #1267).
+The decisions below were proposed by a contributor; the owner has not signed them off yet.
 Supersedes the "one gateway at a time, no All Gateways" decisions in `3x-botslist.md` §17 and `3x-groups.md` D2 for
 devices where All Gateways is on.
 
@@ -9,7 +10,7 @@ still "in use" at a time (its client is `AppModel.client`; the others stay conne
 a chat on another gateway focuses that one (`AppModel.focusGatewayForUnifiedOpen`). OpenClaw gateways are never part
 of it.
 
-## 1. Decisions (owner, binding)
+## 1. Decisions (proposed by a contributor, for the owner to confirm)
 
 | # | Decision |
 |---|---|
@@ -18,11 +19,11 @@ of it.
 | D3 | While All Gateways is on, a page's gateway selector filters **that page only**: All Gateways (sections) or one gateway. It never switches the whole app and never turns All Gateways off. Switching the whole app stays in the sidebar's foot and in Settings. |
 | D4 | Pages that can't take sections share one "pages gateway": the gateway their one-gateway selector picks, the one the Mac's "Tools · *Gateway*" heading names. Opening a chat on another gateway does not move it (see §6 for what phase 1 does). |
 | D5 | While All Gateways is on, the places (Settings › Tabs order, the sidebar's separators, the iPhone bar) follow one layout for every Hermes gateway (`SidebarLayout.unifiedId`, `hqn.tabOrder.all-gateways`, as the workspace tabs' `WorkspaceTabList.unifiedStorageKey`). It starts once as the gateway in use's layout. With All Gateways off each gateway's own layout comes back. |
-| D9 | A gateway that is offline, sleeping, signed out or not set up always keeps its section header with its status dot, and one row under it with what to do (Reconnect, Wake Gateway, Sign In Again…; "Connecting…" while it connects). |
+| D9 | A gateway that is offline, sleeping, signed out or not set up always keeps its section header with its status dot, and one row under it with what to do (Reconnect, Wake Gateway, Sign In Again…; "Connecting…" while it connects). **Phase 1: no page draws that row yet** (it is only in the sections building block and its tests, and the scaffold branch's demo); Bots keeps its own header with the status dot and offers the same actions in the header menu. |
 | D10 | While All Gateways is on, a page with gateway sections has **one set of view settings for the whole page** (Bots: Show, Activity, Sort By, Group By, Pinned Bots, Chats Under Bots). It is saved on the device under the page's own key (`hqn.allGateways.view.<page>`), never the focused gateway's settings, and a focus change never alters it. The page's Filter menu reads and writes it. It is seeded once from the settings in use (the focused gateway's) when it doesn't exist yet. No per-gateway exceptions, except Sort By › Manual: each section keeps its own gateway's manual order. One gateway mode is unchanged (each gateway its own settings). The section order (D1) stays put across focus changes too. Sessions, Tasks, Tiles and later section pages take the same rule as they get sections. |
 | D11 | A sections page's selector can offer a third choice, **All in One List**: every gateway's items merged into one list with no gateway sections, each row labelled with its gateway. It is the page's own choice like D3's filter, beside its D10 settings. Only pages that draw it offer it; one-gateway pages never do. |
 
-## 2. The selectors (owner, 2026-12-14)
+## 2. The selectors (proposed 2026-12-14)
 
 | Where | One gateway mode | All Gateways mode |
 |---|---|---|
@@ -67,14 +68,11 @@ foot's menu and in Settings. On the iPhone and iPad (no sidebar foot) the app's 
   order), `GatewaySection` (header facts, the D9 action, the spoken line), `GatewayPageFilter`, `GatewayPageState`
   (per-page folds and filter, `GatewayPageState.didChange` with the page as object), `GatewayPageSelector` (§2's rules)
   and `UnifiedGatewayRoster.filtered(to:)`.
-- `App/Gateways/GatewaySectionsSource.swift`: the sections for one page, rebuilt on a pool change, a focus hop, a
-  switch, the mode, the order, the page's own state. Looks a gateway's client up by account id every time
-  (`AppModel.client` for the one in use, the pool's client, else `SignInService.pooledClient(for:)`). Header actions
-  (fold, move, move onto, the header menu `AppModel.gatewayHeaderMenu`, the D9 row) and VoiceOver actions.
-  `GatewayPageAdapter` is a `PagesServices` for one gateway (account, client and bots by account id), so a page can be
-  built for a gateway other than the one in use.
-- `App/Gateways/GatewaySectionHeader.swift`: the header in UIKit (`GatewaySectionHeaderView`, a collection view
-  supplementary view, drag to reorder on the Mac) and SwiftUI (`GatewaySectionHeader`).
+- Not in phase 1 (kept on `feat/all-gateways-phase2-scaffold` until a page uses them): `GatewaySectionsSource` (the
+  sections for one page, rebuilt on pool, focus, mode, order and page-state changes), `GatewayPageAdapter` (a
+  `PagesServices` for one gateway, so a page can be built for a gateway other than the one in use) and the section
+  headers in UIKit and SwiftUI (`GatewaySectionHeaderView`, `GatewaySectionHeader`; header menu, drag to reorder on the
+  Mac, VoiceOver actions). The header menu itself (`AppModel.gatewayHeaderMenu`) is used by Bots.
 - Bots keeps its own header (`BotSectionHeaderView` and the Mac sidebar's `MacSidebarHeading`) in phase 1: it already
   draws the same facts and uses the same menu, and moving the busiest list onto a new header is phase 2 work with its
   own screenshots. It does take the page filter (D3) and reorders the shared order (D1) the same three ways: Move Up /
