@@ -781,7 +781,7 @@ final class AppModel: AppServices {
         }
         // [questions] Before any chat: it subscribes to the events every request arrives on.
         if ServerRequestsSwitch.enabled {
-            let center = ServerRequestCenter(client: client)
+            let center = promoted?.serverRequests ?? ServerRequestCenter(client: client)
             let sheets = PromptSheetStore()
             center.onNeedsInput = { [weak self] runtime, profile, storedId, kind, detail in
                 self?.needsInputChanged(runtime, profile, storedId, kind, detail)
@@ -1052,7 +1052,7 @@ final class AppModel: AppServices {
         if let prevAccount = self.account, prevAccount.id != account.id,
            let prevClient = self.client, !prevClient.isShutDown,
            let prevBots = self.botStore {
-            outgoing = GatewayRuntimeTransfer(account: prevAccount, client: prevClient, botStore: prevBots, liveStatus: self.liveStatus)
+            outgoing = GatewayRuntimeTransfer(account: prevAccount, client: prevClient, botStore: prevBots, liveStatus: self.liveStatus, serverRequests: self.serverRequests)
         }
         tearDown(shutdownClient: false, keepingPool: outgoing != nil)
         if let outgoing {
@@ -1113,7 +1113,14 @@ final class AppModel: AppServices {
         HistoryFlights.shared.removeAll()
         previewTabs?.shutdown()      // [preview-tab]
         previewTabs = nil
-        serverRequests?.shutdown()   // [questions] drafts and kept sheets go too (rule 9)
+        if !keepingPool { serverRequests?.shutdown() }   // A focus hop transfers the live authority, not a sign-out.
+        else {
+            serverRequests?.onNeedsInput = nil
+            serverRequests?.onRemoved = nil
+            serverRequests?.onArrived = nil
+            serverRequests?.previewReader = nil
+            serverRequests?.previewActor = nil
+        }
         serverRequests = nil
         promptSheets?.removeAll()
         promptSheets = nil
@@ -1793,7 +1800,10 @@ final class AppModel: AppServices {
             self.runningChats[new] = (chat.profile, chat.storedSessionId)
         }
         chat.onRosterStale = { [weak self] in self?.refreshBots() }
-        if let serverRequests, serverRequests.owns(chat.client) { chat.attachPrompts(serverRequests) }   // [questions]
+        // Resolve by the chat's owning client, never by whichever gateway currently has focus.
+        let promptCenter = serverRequests?.owns(chat.client) == true ? serverRequests
+            : gatewayPool.context(for: chat.account.id)?.serverRequests
+        if let promptCenter, promptCenter.owns(chat.client) { chat.attachPrompts(promptCenter) }
         // MENUS (spec 1x §4.5): a rename shows on the Sessions row at once (and rolls back with it).
         chat.menus.onTitleApplied = { [weak self, weak chat] title in
             guard let self, let id = chat?.storedSessionId else { return }

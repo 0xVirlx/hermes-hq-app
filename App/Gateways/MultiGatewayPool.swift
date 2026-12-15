@@ -11,6 +11,7 @@ import Foundation
     let client: any GatewayClient
     let botStore: BotStore
     let liveStatus: LiveStatusWatch?
+    var serverRequests: ServerRequestCenter? = nil
 }
 
 /// One non-primary saved gateway tracked by `MultiGatewayPool`.
@@ -29,6 +30,7 @@ import Foundation
     private(set) var botStore: BotStore?
     private(set) var groupStore: GroupStore?
     private(set) var liveStatus: LiveStatusWatch?
+    private(set) var serverRequests: ServerRequestCenter?
     /// Last settled roster (from disk cache at init, updated whenever `botStore` has bots) so transient disconnects
     /// never blank the gateway's section.
     private(set) var cachedBots: [Bot] = []
@@ -115,6 +117,7 @@ import Foundation
     func attachLive(client: any GatewayClient, active: Bool, occluded: Bool, powerSaving: Bool, listVisible: Bool) {
         guard self.client == nil || self.client?.isShutDown == true else { return }
         self.client = client
+        if ServerRequestsSwitch.enabled { serverRequests = ServerRequestCenter(client: client) }
         self.connection = client.connectionState
         self.isHydrating = true
         updateStatus()
@@ -156,6 +159,7 @@ import Foundation
     func adoptDemoted(_ transfer: GatewayRuntimeTransfer, active: Bool, occluded: Bool, powerSaving: Bool, listVisible: Bool) {
         stopLive(shutdownClient: false)
         self.client = transfer.client
+        self.serverRequests = transfer.serverRequests ?? (ServerRequestsSwitch.enabled ? ServerRequestCenter(client: transfer.client) : nil)
         self.botStore = transfer.botStore
         self.liveStatus = transfer.liveStatus
         self.connection = transfer.client.connectionState
@@ -194,7 +198,8 @@ import Foundation
         eventsTask?.cancel(); eventsTask = nil
         botStore.onChange = nil
         liveStatus?.onChange = nil
-        let transfer = GatewayRuntimeTransfer(account: account, client: client, botStore: botStore, liveStatus: liveStatus)
+        let transfer = GatewayRuntimeTransfer(account: account, client: client, botStore: botStore, liveStatus: liveStatus, serverRequests: serverRequests)
+        self.serverRequests = nil
         self.client = nil
         self.botStore = nil
         self.liveStatus = nil
@@ -255,6 +260,8 @@ import Foundation
     }
 
     func stopLive(shutdownClient: Bool) {
+        serverRequests?.shutdown()
+        serverRequests = nil
         statesTask?.cancel(); statesTask = nil
         eventsTask?.cancel(); eventsTask = nil
         botStore?.onChange = nil
