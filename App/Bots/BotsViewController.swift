@@ -2251,8 +2251,7 @@ final class BotsViewController: UIViewController, UICollectionViewDelegate, UISe
     }
 
     /// [chats-under] A bot's own choice from its hold menu (nil: same as all bots).
-    func setChatsUnder(_ next: BotChatsChoice?, for bot: String) {
-        let account = services.account?.id
+    func setChatsUnder(_ next: BotChatsChoice?, for bot: String, account: String?) {
         guard next != BotChatsPrefs.own(bot, account: account) else { return }
         Haptics.play(.selection)
         BotChatsPrefs.setOwn(next, for: bot, account: account)
