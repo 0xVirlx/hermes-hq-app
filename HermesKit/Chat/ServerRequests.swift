@@ -183,7 +183,7 @@ import Synchronization
     /// [v0.23.4] `(sessionId:requestId)` keys for which `approval.received` has been sent so its timeout clock starts.
     private var approvalReceivedSent: Set<String> = []
     private var stackSize: [String: Int] = [:]
-    /// Approvals the gateway timed out, by session, newest last (a few each): their chat shows the notice, not a receipt.
+    /// Bounded expired-receipt history by runtime, newest last.
     private var timedOut: [String: [String]] = [:]
     private var timeoutOrder: [String] = []
     private func noteTimeout(_ entry: Entry) {
@@ -1248,12 +1248,15 @@ import Synchronization
     /// can't send again) and taken back if the send failed.
     private func respondOnce(_ id: String, _ result: JSONValue, offline: String, failed: String) async throws {
         guard let answerer else { throw PromptAnswerError(message: offline, offline: true) }
-        noteAnswered(id)
+        let displayed = entries.first(where: { $0.id == id })
+        noteAnswered(id, epoch: displayed?.epoch)
         do {
             let epoch = try await answerer.respond(serverRequest: id, result: result)
-            answeredOn(id, epoch: epoch)
+            if entries.first(where: { $0.id == id })?.incarnation == displayed?.incarnation {
+                answeredOn(id, epoch: epoch)
+            }
         } catch {
-            forgetAnswered(id)
+            if entries.first(where: { $0.id == id })?.incarnation == displayed?.incarnation { forgetAnswered(id) }
             if let rpc = error as? RPCError, rpc.isNotConnected { throw PromptAnswerError(message: offline, offline: true) }
             throw PromptAnswerError(message: failed, offline: false)
         }
@@ -1334,7 +1337,7 @@ import Synchronization
             }
         } catch {
             AppLog.note("chat", "approval \(AppLog.tag(id)) \(choice.rawValue) not sent (\((error as? PromptAnswerError)?.offline == true ? "offline" : "failed")); card open again")
-            if let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId }) {
+            if let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) {
                 entries[j].state = .open
                 entries[j].answering = nil
                 changed(entry.sessionId)
@@ -1346,8 +1349,8 @@ import Synchronization
         if outcome == .accepted || outcome == .gone || outcome == .expired {
             rememberSettlement(entry)
         }
-        if let current = entries.first(where: { $0.logicalId == entry.logicalId }) {
-            if outcome != .accepted, let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId }) { entries[j].answering = nil }
+        if let current = entries.first(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) {
+            if outcome != .accepted, let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) { entries[j].answering = nil }
             leave(current.id, session: entry.sessionId)
         }
         replayApprovals(entry.sessionId)

@@ -18,7 +18,7 @@ extension LiveChatSession: ChatPrompting {
             return self.turn.interrupted && self.turn.stopTerminalPending
         }
         link.onChange = { [weak self] in self?.promptsChangedForChat() }
-        link.onTimedOut = { [weak self] in self?.appendApprovalTimedOutNotice() }
+        link.onTimedOut = { } // The expired transcript receipt is the one timeout record.
         // A login saved after the bot stopped waiting for it: the bot reads its vault only while a turn runs, so the
         // chat says so (a running reply takes it as a steer, an idle chat starts a turn).
         link.onLoginSavedLate = { [weak self] site in self?.send(LateLogin.message(site: site)) }
@@ -91,8 +91,7 @@ extension LiveChatSession: ChatPrompting {
         promptLink?.screenOnChange?()
     }
 
-    /// `request.cancel {reason: timeout}` for one of this chat's approvals: a local notice, never cached (§4.2). It is
-    /// the one record of that card (no receipt line repeats it), and names whom to ask as the card did.
+    /// Legacy explicit notice helper for previews; live approvals use the expired transcript receipt instead.
     func appendApprovalTimedOutNotice() {
         localCounter += 1
         let id = "local-notice-approval-\(localCounter)"
