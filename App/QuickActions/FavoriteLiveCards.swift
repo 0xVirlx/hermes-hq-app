@@ -1236,6 +1236,7 @@ struct FavoriteUsageCard: View {
 /// [usage-limits] #1243: the tightest current plan allowance of the bot the sheet would open for ("Today 56% left ·
 /// resets 7:26 PM"), coloured as the sheet colours its bars; a tap opens Usage & Limits (QuickActionsRouter).
 struct FavoriteLimitsCard: View {
+    @AppStorage(UsageBarDirection.key) private var direction: UsageBarDirection = .left
     var tile: QuickTile
     var model: FavoritesLiveModel
     var size: QuickTileSize
@@ -1366,7 +1367,7 @@ struct FavoriteLimitsCard: View {
         .accessibilityLabel(title)
         .accessibilityValue(LimitsTileWords.spoken(glances: glances, size: size, dimmed: dimmed,
                                                    loading: model.limitsLoading && !model.limitsRead,
-                                                   online: model.isGatewayOnline, now: now))
+                                                   online: model.isGatewayOnline, now: now, direction: direction))
     }
 
     /// "Wren · Claude" with several bots and room for it (a wide tile), else "Claude". `always`: the bot's name even
@@ -1385,11 +1386,11 @@ struct FavoriteLimitsCard: View {
                 .foregroundStyle(Color.hqLabel2)
                 .lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: dp(4)) {
-                Text(glance.percent)
+                Text(direction.percent(left: glance.left))
                     .font(Font.hq(figure, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(tint(glance))
-                Text("left")
+                Text(direction.word)
                     .font(Font.hq(.caption))
                     .foregroundStyle(Color.hqLabel2)
             }
@@ -1411,11 +1412,11 @@ struct FavoriteLimitsCard: View {
     private func row(_ glance: UsageGlance, now: Date, figure: Font.TextStyle, stacked: Bool) -> some View {
         let reset = glance.shortReset(now: now).map { "resets " + $0 }
         let figureText = HStack(alignment: .firstTextBaseline, spacing: dp(3)) {
-            Text(glance.percent)
+            Text(direction.percent(left: glance.left))
                 .font(Font.hq(figure, weight: .bold))
                 .monospacedDigit()
                 .foregroundStyle(tint(glance))
-            Text("left")
+            Text(direction.word)
                 .font(Font.hq(.caption2))
                 .foregroundStyle(Color.hqLabel2)
         }

@@ -38,8 +38,8 @@ nonisolated struct UsageGlance: Hashable, Sendable {
     }
 
     /// "Today 56% left · resets 7:26 PM"
-    func line(now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        [leftLine, resetLine(now: now, calendar: calendar, locale: locale)].compactMap { $0 }.joined(separator: " · ")
+    func line(now: Date, calendar: Calendar = .current, locale: Locale = .current, direction: UsageBarDirection = .left) -> String {
+        ["\(title) \(direction.text(left: left))", resetLine(now: now, calendar: calendar, locale: locale)].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -117,10 +117,10 @@ nonisolated enum LimitsTileWords {
 
     /// VoiceOver's value: the bot's provider, then each allowance shown, or the state's words.
     static func spoken(glances: [UsageGlance], size: QuickTileSize, dimmed: Bool, loading isLoading: Bool, online: Bool,
-                       now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+                       now: Date, calendar: Calendar = .current, locale: Locale = .current, direction: UsageBarDirection = .left) -> String {
         if let words = empty(glances: glances, dimmed: dimmed, loading: isLoading, online: online) { return words }
         let shown = glances.prefix(allowances(for: size))
-        let lines = shown.map { $0.line(now: now, calendar: calendar, locale: locale) }
+        let lines = shown.map { $0.line(now: now, calendar: calendar, locale: locale, direction: direction) }
         return ([shown.first?.provider].compactMap { $0 } + lines).joined(separator: ". ")
     }
 }

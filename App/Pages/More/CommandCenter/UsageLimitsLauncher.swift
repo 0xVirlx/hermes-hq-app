@@ -30,6 +30,16 @@ enum UsageLimitsLauncher {
         return context.botChoices.first?.id ?? "default"
     }
 
+    /// More reads only the bot's cached plan, never opening a sheet or making a request for a subtitle.
+    static func subtitle(context: MorePages.Context, direction: UsageBarDirection = .chosen, now: Date = Date()) -> String? {
+        guard !context.account.isOpenClaw else { return nil }
+        let key = ModelCatalogCache.Key(account: context.account.id, profile: glanceProfile(context: context), scope: "global")
+        guard let options = ModelCatalogCache.shared.cached(key) else { return nil }
+        return UsageGlances.tightest(options, provider: options.provider,
+                                     settled: !UsageLimitsModel.worthAskingAgain(options), now: now)?
+            .line(now: now, direction: direction)
+    }
+
     /// What opens the sheet (tests count the sheets a route opens by replacing it; nothing else does).
     static var opener: (MorePages.Context, UIViewController?, UIView?) -> Void = { context, presenter, anchor in
         open(context: context, from: presenter, anchor: anchor)
