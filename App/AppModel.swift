@@ -1018,6 +1018,7 @@ final class AppModel: AppServices {
         }
         settingsDidActivate(account, client: client)  // settings stream
         notificationsDidActivate(account, client: client)   // [notifications]
+        serverRequests?.republishProjection()
         shareActivated(account)                       // [share] roster for the sheet; a share made while away opens its chat
         intentsDidActivate(account, refreshCatalog: !holdingIntentCatalog)   // [intents]
         _ = PhoneCallController.shared(for: account.id)   // [phone-calls] calls left unfinished are checked again

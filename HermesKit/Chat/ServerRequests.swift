@@ -1679,6 +1679,20 @@ import Synchronization
         return value
     }
 
+    /// Rebuild account-scoped waiting/arrival projections when a pooled authority changes presentation owner.
+    /// Existing cards and their decision capabilities stay on the same center.
+    func republishProjection() {
+        guard !shutDown else { return }
+        toldNeeds.removeAll()
+        for (runtime, metadata) in runtimes {
+            if prompts(for: [runtime]).needsInput == nil && waitingCards[runtime] == nil {
+                onNeedsInput?(runtime, metadata.profile, metadata.storedId, nil, nil)
+            }
+            changed(runtime)
+        }
+        for entry in entries where entry.state == .open { onArrived?(entry, runtimes[entry.sessionId]) }
+    }
+
     // MARK: Change fan-out
 
     /// [waiting-cards] A chat's newest reply holds a card that waits on you (`WaitingCards.detail`), or no longer does.

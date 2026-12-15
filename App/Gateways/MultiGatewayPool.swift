@@ -113,6 +113,17 @@ import Foundation
         return !client.isShutDown
     }
 
+    private func wirePromptProjection() {
+        guard let center = serverRequests, let client, center.owns(client) else { return }
+        center.onNeedsInput = { [weak self, weak center] _, profile, _, _, _ in
+            guard let self, let center, let client = self.client, center.owns(client) else { return }
+            let runtimes = center.runtimes.filter { $0.value.profile == profile }.map(\.key)
+            self.botStore?.setNeedsInput(profile, center.prompts(for: runtimes).needsInput)
+            self.onUpdate()
+        }
+        center.republishProjection()
+    }
+
     /// Starts a live WebSocket + `BotStore` + `LiveStatusWatch` for this secondary gateway.
     func attachLive(client: any GatewayClient, active: Bool, occluded: Bool, powerSaving: Bool, listVisible: Bool) {
         guard self.client == nil || self.client?.isShutDown == true else { return }
@@ -129,6 +140,7 @@ import Foundation
         if !store.bots.isEmpty { cachedBots = store.bots }
         store.onChange = { [weak self] in self?.botsChanged() }
         self.botStore = store
+        wirePromptProjection()
         faces.registerSecondary(store.photos)
 
         groupStore?.bots = store
@@ -161,6 +173,7 @@ import Foundation
         self.client = transfer.client
         self.serverRequests = transfer.serverRequests ?? (ServerRequestsSwitch.enabled ? ServerRequestCenter(client: transfer.client) : nil)
         self.botStore = transfer.botStore
+        wirePromptProjection()
         self.liveStatus = transfer.liveStatus
         self.connection = transfer.client.connectionState
         self.isHydrating = false
