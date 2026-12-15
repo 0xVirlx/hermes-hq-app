@@ -1,6 +1,6 @@
-// Send Again after the second review: a resubmit under the original submission id is taken only for the send's own turn (a
-// foreign running reply holds it until the chat is free), a replay of a settled admission settles the chat without a
-// stream, and a press that waits for the link can be seen, cancelled and expires. Fixtures only.
+// Send Again: a resubmit goes through the normal send path under the original submission id (busy or not), a replay of a
+// settled admission settles the chat without a stream (a failed one keeps the mark), and a press that waits for the link
+// can be seen, cancelled and expires. Fixtures only.
 
 import Foundation
 import Synchronization
@@ -87,31 +87,67 @@ struct SendAgainHoldTests {
         #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
         #expect(await waitUntil { copies(s).first?.isPending == false })
         #expect(await waitUntil { !s.isRunning }, "no stream will come: the chat is not left busy")
+        #expect(!s.awaitingTurnComplete)
         #expect(!marked(s))
         let ids = submissionIds(h)
         #expect(ids.count == 2 && ids[0] == ids[1])
         #expect(await waitUntil { reads(h) > readsBefore }, "the stored turn is read")
     }
 
-    /// Another message's reply is running: the press waits for it instead of taking over its bubble and Stop.
-    @Test func aSendAgainWhileAForeignReplyRunsWaitsForTheChatToBeFree() async throws {
+    /// A replay of a turn that failed or was cancelled is not a delivery: the mark stays, the failure card says so, and the
+    /// chat is not left busy.
+    @Test func aReplayOfAFailedTurnKeepsTheMarkAndShowsTheFailureCard() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let count = Mutex(0)
+        h.client.onCall { method, _ in
+            switch method {
+            case "prompt.submit":
+                let n = count.withLock { $0 += 1; return $0 }
+                if n == 1 { throw RPCError.timedOut("prompt.submit", after: .seconds(20)) }
+                return ["admission_id": "adm1", "status": "terminal", "outcome": "failed", "seq": 1]
+            case "session.active_list": return ["sessions": []]
+            default: return [:]
+            }
+        }
+        s.send(text)
+        #expect(await waitUntil { marked(s) })
+        #expect(await waitUntil { s.reconcilingSends.isEmpty })
+        let id = try #require(copies(s).first).id
+        s.sendAgain(id)
+        #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 2 })
+        #expect(await waitUntil { !s.isRunning })
+        #expect(await waitUntil { marked(s) }, "a failed replay is not a delivery")
+        #expect(s.messages.contains { $0.id.hasPrefix("local-error-") && $0.error != nil }, "the failure card")
+        #expect(!s.awaitingTurnComplete)
+    }
+
+    /// The chat is busy with another message's reply: Send Again is a normal send, under the original submission id (no
+    /// hold, no special path); the gateway replays what it stored or admits the rest under its busy rules.
+    @Test func anAuthoritySendAgainDuringAForeignBusyTurnGoesThroughTheNormalSendPath() async throws {
         let (h, s, _) = try await open(Self.authority)
         let id = try #require(await lose(h, s))
         s.send("another question")
         #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && s.isRunning })
-        let anchor = s.turn.userAnchorId
-        #expect(anchor != id)
         s.sendAgain(id)
-        #expect(s.pendingSendAgain == [id], "kept until the reply ends")
-        #expect(s.heldSendAgain[id] == "Waiting for the reply to finish")
-        #expect(h.client.calls("prompt.submit").count == 2, "nothing is submitted over the running reply")
-        #expect(s.turn.userAnchorId == anchor, "its anchor stays")
-        #expect(s.isRunning)
-        await h.emit([h.event("message.complete", ["text": "Done.", "status": "complete"])])
         #expect(await waitUntil(timeout: .seconds(10)) { h.client.calls("prompt.submit").count == 3 })
         let ids = submissionIds(h)
-        #expect(ids[2] == ids[0], "the original submission id, once the chat is free")
-        #expect(s.pendingSendAgain.isEmpty)
+        #expect(ids[2] == ids[0], "the original submission id")
+        #expect(s.pendingSendAgain.isEmpty && s.heldSendAgain.isEmpty, "nothing is held for the reply")
+        #expect(copies(s).count == 1 && copies(s).first?.id == id)
+    }
+
+    /// The link drops while a reply ends: a press kept for the link is not carried out by the turn's end.
+    @Test func aHeldPressIsNotSentAtATurnEndWhileTheLinkIsAway() async throws {
+        let (h, s, _) = try await open(Self.authority)
+        let id = try #require(await lose(h, s))
+        s.send("another question")
+        #expect(await waitUntil { h.client.calls("prompt.submit").count == 2 && s.isRunning })
+        await linkAway(h, s)
+        s.sendAgain(id)
+        #expect(s.pendingSendAgain == [id])
+        await h.emit([h.event("message.complete", ["text": "Done.", "status": "complete"])])
+        #expect(await waitUntil(timeout: .seconds(1)) { h.client.calls("prompt.submit").count > 2 } == false, "nothing is sent while offline")
+        #expect(s.pendingSendAgain == [id])
     }
 
     /// A send older than the gateway's retention for an admission is looked for in the stored chat like the sidecar's.

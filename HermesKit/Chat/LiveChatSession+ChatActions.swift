@@ -362,8 +362,8 @@ extension LiveChatSession: ChatSessionMoreActions {
     /// - Otherwise the stored chat is looked in first: when Hermes holds the message the mark goes and nothing is sent;
     ///   when no read can be made the person chooses (Send Anyway) rather than a second copy running on its own.
     /// - Link away: the press is kept (and says "Waiting for connection"; a tap on the bubble cancels it, two minutes or
-    ///   leaving the chat drop it), and carried out when the reconnect ends. A second press says so rather than doing nothing.
-    /// - A reply of another message running: the press waits for it to end (the same admission replays whenever it goes out).
+    ///   leaving the chat drop it), and carried out when the reconnect ends and the link is up. A second press says so.
+    /// - A reply running: no special case. It goes through `beginSend`, under the usual busy rules.
     /// - A chat with no stored id yet has nothing to look in: the message goes out at once.
     func sendAgain(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
@@ -373,7 +373,7 @@ extension LiveChatSession: ChatSessionMoreActions {
             return
         }
         if canResubmitSameAdmission(messageId) {
-            if linkIsAway { holdSendAgain(messageId, forIdle: false) } else { resend(messageId) }
+            if linkIsAway { holdSendAgain(messageId) } else { resend(messageId) }
             return
         }
         guard readSessionId != nil else {
@@ -381,7 +381,7 @@ extension LiveChatSession: ChatSessionMoreActions {
             resend(messageId)
             return
         }
-        if linkIsAway { holdSendAgain(messageId, forIdle: false); return }
+        if linkIsAway { holdSendAgain(messageId); return }
         sendAgainChecking.insert(messageId)
         onSendAgainChecking?(messageId, true)
         Task { [weak self] in
@@ -399,30 +399,14 @@ extension LiveChatSession: ChatSessionMoreActions {
     func resend(_ messageId: String) {
         guard let index = indexById[messageId], messages[index].role == .user, messages[index].error != nil else { return }
         if canResubmitSameAdmission(messageId), let record = sentRecords[messageId] {
-            if turn.busy, turn.userAnchorId != messageId {
-                // Another message's reply is running: a submit made now would take over its bubble, its Stop and its anchor.
-                // The same admission replays whenever it goes out, so the press waits for the chat to be free.
-                holdSendAgain(messageId, forIdle: true)
-                return
-            }
+            // The normal send path under the original submission id: the gateway replays an admission it already holds
+            // (before its busy gate), and admits an unstored one under the usual busy rules (steer, queue, thread).
             AppLog.trace("send", "send again \(AppLog.tag(messageId)) in \(logIds): resubmitted under its own submission id")
             clearLostSend(messageId)                    // [sessions-m9]
-            if turn.busy {
-                // This message's own turn is on screen: its state stays, the call goes out again as it was.
-                updateMessage(messageId) { m in m.error = nil; m.isPending = true }
-                changes.markState()
-                scheduleFlush()
-                let epoch = stopEpoch
-                Task { [weak self] in
-                    await self?.submit(record.text, draft: record.display ?? record.text, localId: messageId, queued: record.queued,
-                                       holdForStop: false, epoch: epoch)
-                }
-            } else {
-                removeMessage(messageId)
-                changes.markState()
-                beginSend(record.text, display: record.display, queued: record.queued, resending: messageId)
-                scheduleFlush()
-            }
+            removeMessage(messageId)
+            changes.markState()
+            beginSend(record.text, display: record.display, queued: record.queued, resending: messageId)
+            scheduleFlush()
             return
         }
         let text = ChatTranscript.messageText(messages[index])

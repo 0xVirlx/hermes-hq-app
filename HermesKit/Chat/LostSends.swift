@@ -212,14 +212,14 @@ nonisolated struct SendPoint: Sendable, Equatable {
     /// The one rule for a stored row to be this send's. Its id must be past the newest row the chat showed when the send was
     /// made (when it knew one). Then its time: written after the newest row the gateway itself stamped (compaction copies
     /// old rows under higher ids, but they keep their old times). Both times are the gateway's, so a clock that runs
-    /// behind the phone does not matter. With no gateway time kept, the phone's clock decides, less a minute of skew,
-    /// and a row that fails it is `doubtful`, not `no`: it may be this send's on a clock that runs behind.
+    /// With no gateway time kept, the phone's clock decides, less a minute of skew, and a row that fails it is `doubtful`,
+    /// not `no`: it may be this send's on a clock that runs behind. That holds for a send that knew no row too: its
+    /// same-words row with no or an old time is a question for the person (Send Anyway), never "not stored".
     func judge(row stored: Int, timestamp: Date?) -> Admission {
         if let row, stored <= row { return .no }
-        guard let timestamp else { return row == nil ? .no : .doubtful }
+        guard let timestamp else { return row == nil && rowAt != nil ? .no : .doubtful }
         if let rowAt { return timestamp > rowAt ? .yes : .no }
-        if timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) { return .yes }
-        return row == nil ? .no : .doubtful
+        return timestamp >= at.addingTimeInterval(-LostSends.clockSkewTolerance) ? .yes : .doubtful
     }
 
     /// Whether a stored row is surely this send's.
@@ -257,13 +257,14 @@ extension LiveChatSession {
     func sendPoint(before index: Int? = nil, at: Date = Date()) -> SendPoint {
         let end = min(index ?? messages.count, messages.count)
         let numbered = messages[..<end].compactMap(\.rowId).max()
-        // The gateway's own time of the newest stored row shown: from a row drawn from its record, never a bubble this
+        // The gateway's own time of the newest stored row shown: the LARGEST time among the rows drawn from its record (a
+        // compaction copy has a higher id and an old time, so the newest id is not the newest time), never a bubble this
         // phone made (its time is the phone's clock).
-        let stamped = messages[..<end].filter { !$0.isLocal && $0.rowId != nil && $0.timestamp != nil }.max { ($0.rowId ?? 0) < ($1.rowId ?? 0) }
+        let stamped = messages[..<end].filter { !$0.isLocal && $0.rowId != nil }.compactMap(\.timestamp).max()
         // Earlier messages with no stored row number yet: "after row 0" would let any older message with the same words
         // (a "yes") pass for this one, so the send's own time is the test instead (`storedCopy`). A new chat has
         // nothing earlier, so row 0 holds there.
-        return SendPoint(row: numbered ?? (end == 0 ? 0 : nil), at: at, rowAt: stamped?.timestamp)
+        return SendPoint(row: numbered ?? (end == 0 ? 0 : nil), at: at, rowAt: stamped)
     }
 
     /// The mark cleared: Check found it, the gateway holds it, Send Again, Delete.

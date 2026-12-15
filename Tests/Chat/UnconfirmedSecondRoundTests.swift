@@ -123,6 +123,41 @@ struct UnconfirmedSecondRoundTests {
         #expect(await s.checkDelivery(try #require(copies(s).first).id) == true)
     }
 
+    /// A send whose words Hermes did not number and whose time is old or missing is a question for the person, never "not stored".
+    @Test func aSameWordsRowWithNoOrAnOldTimeOnASendThatKnewNoRowIsDoubtful() {
+        let point = SendPoint(row: nil, at: Date())
+        #expect(point.judge(row: 5, timestamp: nil) == .doubtful)
+        #expect(point.judge(row: 5, timestamp: Date().addingTimeInterval(-3600)) == .doubtful)
+        #expect(point.judge(row: 5, timestamp: Date()) == .yes)
+        #expect(SendPoint(row: nil, at: Date(), rowAt: Date()).judge(row: 5, timestamp: nil) == .no, "a gateway time is kept: that decides")
+    }
+
+    /// The gateway's time kept for a send is the LARGEST time of the rows shown, not the time of the newest row id: a
+    /// compaction copy has the highest id and an old time.
+    @Test func theSendPointKeepsTheLargestGatewayTimeNotTheNewestRowsTime() async throws {
+        let (_, s, _) = try await open(rows: earlier() + [ChatRows.user(12, "an old question", at: now - 3000)])
+        let rowAt = try #require(s.sendPoint().rowAt)
+        #expect(s.sendPoint().row == 12)
+        #expect(abs(rowAt.timeIntervalSince1970 - (now - 599)) < 1)
+    }
+
+    /// A reconnect long after the send, Hermes' own copy already on screen: the mark and its twin go with no read of the
+    /// stored chat (the ten minutes bound only that read).
+    @Test func aReconnectAfterTenMinutesWithTheTwinOnScreenLeavesOneBubbleAndNoMark() async throws {
+        let (h, s, _) = try await open(rows: earlier())
+        #expect(await sendAndLose(h, s))
+        let id = try #require(copies(s).first).id
+        s.sendPoints[id]?.at = Date().addingTimeInterval(-3600)       // sent an hour ago, as after a long sleep
+        s.appendMessage(ChatMessage(id: "stored-12", role: .user, parts: [.text(text)], timestamp: Date(timeIntervalSince1970: now + 1), rowId: 12))
+        #expect(copies(s).count == 2, "the twin: the stored copy and the marked bubble")
+        let before = reads(h)
+        s.reconcileUnconfirmedSends(reconnectEnd: true)
+        #expect(await waitUntil { !marked(s) && s.reconcilingSends.isEmpty })
+        #expect(copies(s).count == 1)
+        #expect(copies(s).first?.rowId == 12)
+        #expect(reads(h) == before, "no read of the stored chat for it")
+    }
+
     // MARK: S1: what a look costs
 
     /// A restored mark older than ten minutes is left to Check and Send Again: tail reads and reconnects don't page back for it.

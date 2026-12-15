@@ -1081,20 +1081,25 @@ Native sources, wired in `AppModel` as the Bots row's draft already is (`NAT/App
       stamped then) or the chat has no more. A read that never reaches the point (failed page, 25 pages) is "couldn't
       tell" (nil), never "not stored". Each mark remembers the newest row a read found its words not in, and the next
       read stops there. Only a read that FAILED is tried again (twice, one retry at a time, cancelled when the chat leaves
-      the screen); a read that stopped at the page cap is not repeated. A mark restored from an earlier visit and older
-      than ten minutes is not read for unasked (every tail read would page far back for it): Check and Send Again do.
+      the screen); a read that stopped at the page cap is not repeated. A mark older than ten minutes is not read for
+      unasked (every tail read would page far back for it): Check and Send Again do, and a reconnect's end reads once for
+      it. The ten minutes bound only that read: the free look at a Hermes copy already drawn on screen runs for every mark
+      (after a long sleep the tail read draws the stored copy and the mark and its twin go). Hermes row ids only grow
+      (AUTOINCREMENT), which the "remembered newest row" relies on. The gateway time kept for a send is the largest time
+      among the stored rows shown, not the time of the newest id (a compaction copy has the highest id and an old time).
     - **A turn's end names its prompt.** `persisted_turn.user_row_id` on `message.complete` is the exact row of the
-      marked send whose turn it was; no words are compared. It counts only while no send is held behind a Stop and only
+      marked send whose turn it was (behind a Stop, the stopped send's); no words are compared. It counts only
       for a row past the rows the send was made below (the end of an older or another turn names an older row). Other
       marks are read for.
     - **Send Again** never sends a message twice. On an authority gateway it resubmits under the original submission id
       (`hq-<local id>`): `admit_session_input` answers an exact retry (same principal, chat, id and payload) from the stored
       admission before the queue cap and the busy gate, so it never adds a second turn, and the receipt it returns carries
       the admission's own status (`queued`, `started`, or `terminal` when the turn already ended: no stream follows, the
-      chat settles and reads the stored turn). The admission lives as long as its chat (a deleted chat's keeps a tombstone
-      for seven days); a send older than a week reads the stored chat like the plain sidecar. A reply of another message
-      running holds the press until it ends (a submit made then would take over that reply's bubble and Stop); only the
-      send's own running turn takes the direct resubmit. On the plain sidecar (which refuses the key) it reads first:
+      chat settles and reads the stored turn when its outcome is `completed`; a failed or cancelled replay keeps the mark and
+      shows the failure card). The admission lives as long as its chat (a deleted chat's keeps a tombstone for seven days);
+      a send older than a week reads the stored chat like the plain sidecar. It is the normal send path
+      (`beginSend(resending:)`) with the busy rules a fresh send has: nothing waits for a running reply, because the
+      gateway replays a stored admission before its busy gate and admits an unstored one under the usual rules. On the plain sidecar (which refuses the key) it reads first:
       stored → not sent ("<HostWord.sentence> already has this message.", said only while the bubble is still there with
       its mark gone); not stored → sent once; the read can't be made, or a row with its words can't be placed in time → a
       confirm, "Couldn’t check whether <HostWord.phrase> has it", with Send Anyway and Cancel. The bubble shows

@@ -252,12 +252,11 @@ final class LiveChatSession: ChatSessionModel {
     var sentRecords: [String: SentRecord] = [:]
     /// Send Again pressed while the link is away: look (or, on an authority gateway, resubmit) once it is back.
     var pendingSendAgain: [String] = []
-    /// Of those, the ones waiting for a running reply (of another message) to end rather than for the link.
-    var sendAgainHeldForIdle = Set<String>()
     /// Each held press drops itself after `sendAgainHoldLimit`.
     var sendAgainExpiry: [String: Task<Void, Never>] = [:]
     var sendAgainHoldLimit: Duration = .seconds(LiveChatSession.sendAgainHoldSeconds)
-    /// Per marked send: the newest stored row an earlier read found its words not in. The next read stops at it.
+    /// Per marked send: the newest stored row an earlier read found its words not in. The next read stops at it. Hermes row
+    /// ids only grow (AUTOINCREMENT), which is what makes "nothing at or below this" stay true.
     var checkedThrough: [String: Int] = [:]
     /// The one retry of a read that failed (a new look replaces it; leaving the chat cancels it).
     var reconcileRetryTask: Task<Void, Never>?
@@ -475,12 +474,7 @@ final class LiveChatSession: ChatSessionModel {
     }
     var indexById: [String: Int] = [:]
     var changes = ChangeSet()
-    var turn = TurnState() {
-        didSet {
-            // A Send Again that waited for a running reply goes out when the chat is free (`releaseHeldForIdle`).
-            if !turn.busy, !sendAgainHeldForIdle.isEmpty { Task { @MainActor [weak self] in self?.releaseHeldForIdle() } }
-        }
-    }
+    var turn = TurnState()
     var aliases: [String: String] = [:]            // canonical stored id → displayed id
     var doubledReply = DoubledReplyWatch()          // [doubled-reply] diagnostic only
     var pendingDeltas: [(reasoning: Bool, text: String)] = []
@@ -2034,13 +2028,25 @@ final class LiveChatSession: ChatSessionModel {
             AppLog.note("send", "send \(AppLog.tag(localId)) went to the gateway's queue (admission \(AppLog.tag(result["admission_id"]?.string))): its turn runs there")
         }
         // Send Again resubmitted under the original submission id and the gateway replayed an admission that had already
-        // settled (`status: terminal`): its turn ran and ended while the answer was lost, and no stream will come.
+        // settled (`status: terminal`): its turn ended while the answer was lost, and no stream will come. A completed one
+        // is read from the stored chat; a failed or cancelled one keeps the mark and says so.
         if result["status"]?.string == "terminal", turn.userAnchorId == localId, !turn.turnLive, !turn.sawAssistantPayload, turn.streamId == nil {
-            AppLog.note("send", "send \(AppLog.tag(localId)) in \(logIds): the gateway replayed an admission that already settled; no stream will come, turn settled and the chat read")
+            let outcome = result["outcome"]?.string
+            AppLog.note("send", "send \(AppLog.tag(localId)) in \(logIds): the gateway replayed an admission that already settled (\(outcome ?? "-")); no stream will come, turn settled")
+            awaitingTurnComplete = false
             settleFlags()
             turn.idleConfirmed = true
+            if outcome == "completed" {
+                startRefresh(force: true)
+            } else {
+                updateMessage(localId) { m in m.error = LiveChatSession.unconfirmedMark }
+                noteLostSend(localId, memo: false, sent: sendPoints[localId])
+                localCounter += 1
+                var card = ChatMessage(id: "local-error-\(localCounter)", role: .assistant, parts: [], timestamp: Date(), rowId: nil)
+                card.error = "Hermes didn’t finish this message (\(outcome ?? "no outcome"))."
+                appendMessage(card)
+            }
             changes.markState()
-            startRefresh(force: true)
         }
         scheduleFlush()
         // Stop was pressed while this prompt was on its way: the first interrupt may have reached the gateway before the
