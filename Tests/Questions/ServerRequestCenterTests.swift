@@ -17,6 +17,7 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
         var failNext: RPCError?
         var respondDelay: Duration = .zero
         var epoch = 1
+        var ready: JSONValue? = nil
         var call: @Sendable (String, JSONValue) async throws -> JSONValue = { _, _ in [:] }
         var rest: @Sendable (String, [URLQueryItem]) throws -> Data = { _, _ in Data("{}".utf8) }
         var events: [UUID: AsyncStream<GatewayEvent>.Continuation] = [:]
@@ -77,7 +78,8 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
         AsyncStream { $0.yield(.ready) }
     }
 
-    var latestReady: JSONValue? { nil }
+    var latestReady: JSONValue? { state.withLock { $0.ready } }
+    func setReady(_ ready: JSONValue) { state.withLock { $0.ready = ready } }
     func appDidBecomeActive() {}
     func appDidEnterBackground() {}
     func shutdown() {}
@@ -199,10 +201,10 @@ final class ServerRequestCenterTests {
         #expect(prompts.approvals.count == 1)
         #expect(prompts.needsInput == .approval)
         client.setRespondDelay(.milliseconds(50))
-        async let first: Void = center.answerApproval("srq-a", .once)
+        async let first = center.answerApproval("srq-a", .once)
         // Two async lets start in no set order, so the second tap waits until the first is on its way.
         for _ in 0..<1000 where prompts.approvals.first?.answering == nil { await Task.yield() }
-        async let second: Void = center.answerApproval("srq-a", .deny)
+        async let second = center.answerApproval("srq-a", .deny)
         _ = try await (first, second)
         #expect(client.answers == [PromptFakeClient.Answer(id: "srq-a", result: ["choice": "once"])])
         #expect(await waitUntil { self.prompts.approvals.isEmpty })
@@ -216,16 +218,12 @@ final class ServerRequestCenterTests {
 
     /// #256: a local alert's answer waits for its request (a cold launch replays it late), and one that never comes,
     /// or was answered already, is `.gone` rather than dropped in silence.
-    @Test func anAlertsAnswerWaitsForItsRequestOrSaysItIsGone() async throws {
+    @Test func anUnscopedAlertNeverWaitsForALaterRequest() async throws {
         #expect(try await center.answerApprovalFromAlert("srq-none", .once, within: .milliseconds(300)) == .gone)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(150))
-            self.deliver("srq-late", "approval", Self.approval)
-        }
-        #expect(try await center.answerApprovalFromAlert("srq-late", .deny, within: .seconds(3)) == .sent)
-        #expect(client.answers == [PromptFakeClient.Answer(id: "srq-late", result: ["choice": "deny"])])
+        #expect(try await center.answerApprovalFromAlert("srq-late", .deny, within: .seconds(3)) == .gone)
+        deliver("srq-late", "approval", Self.approval)
         #expect(try await center.answerApprovalFromAlert("srq-late", .once, within: .milliseconds(300)) == .gone)
-        #expect(client.answers.count == 1)
+        #expect(client.answers.isEmpty)
     }
 
     @Test func aFailedSendPutsTheRequestBack() async {
@@ -335,11 +333,12 @@ final class ServerRequestCenterTests {
     }
 
     @Test func queueOnlyApprovalsAnswerThroughApprovalRespond() async throws {
+        client.setReady(["session_authority": true])
         client.onCall { method, _ in method == "approval.respond" ? ["resolved": 1] : ["approvals": []] }
-        openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list"])
-        try await center.answerApproval("queue:abc", .session)
+        openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list", "execution_generation": 7])
+        #expect(try await center.answerApproval("queue:abc", .session) == .accepted)
         let respond = try #require(client.calls("approval.respond").first)
-        #expect(respond.params == ["session_id": .string(session), "choice": "session", "all": false, "request_id": "abc"])
+        #expect(respond.params == ["session_id": .string(session), "choice": "session", "all": false, "request_id": "abc", "execution_generation": 7])
         #expect(await waitUntil { self.prompts.approvals.isEmpty })
     }
 

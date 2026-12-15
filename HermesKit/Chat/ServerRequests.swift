@@ -20,6 +20,7 @@ import Synchronization
         /// An answered approval card fades out this long before it goes (§4.2).
         var leaving: Duration = .milliseconds(200)
         var approvalRespondTimeout: Duration = .seconds(330)
+        var approvalUnconfirmedAfter: TimeInterval = 30
         var lockTimeout: Duration = .seconds(30)
         var recentlyAnsweredTTL: TimeInterval = 600
         var timeoutCacheTTL: TimeInterval = 300
@@ -32,19 +33,52 @@ import Synchronization
 
     enum EntryState: Equatable { case open, answering, leaving }
 
+    /// A displayed decision is a capability for one incarnation, not an id lookup on the focused gateway.
+    /// A cold launch deliberately cannot revive this capability: open the card and review it again.
+    struct ApprovalTarget: Codable, Equatable {
+        let account: String
+        let center: String
+        let incarnation: String
+        let runtime: String
+        let id: String
+        let generation: Int?
+        let digest: String
+    }
+    private let approvalAuthority = UUID().uuidString
+
+    func approvalTarget(_ id: String) -> ApprovalTarget? {
+        guard !shutDown, let entry = entries.first(where: { $0.id == id && $0.kind == .approval && $0.state == .open }) else { return nil }
+        return ApprovalTarget(account: client.account.id, center: approvalAuthority, incarnation: entry.incarnation,
+                              runtime: entry.sessionId, id: entry.id, generation: entry.params["execution_generation"]?.int,
+                              digest: Self.approvalDigest(of: entry.params))
+    }
+
+    func answerApproval(_ target: ApprovalTarget, _ choice: ApprovalChoice) async throws -> AnswerOutcome {
+        expireApprovals()
+        guard target.account == client.account.id, target.center == approvalAuthority,
+              approvalTarget(target.id) == target else { return .gone }
+        return try await answerApproval(target.id, choice, expectedDigest: target.digest)
+    }
+
     /// One open srq, or a queue-backed approval with no srq (`srqOpen == false`, id "queue:<request_id>").
     struct Entry {
         let id: String
+        var incarnation = UUID().uuidString
         var kind: PromptKind
         var sessionId: String
         var params: JSONValue
         var srqOpen: Bool
+        /// Immutable approval UUID from params.request_id, never derived from the runtime or srq transport id.
         var queueRequestId: String?
+        var immutableRequestId: String? { queueRequestId }
         var deliveredSeq: Int
         var epoch: Int
         var firstSeen: Date
         var state: EntryState = .open
         var answering: ApprovalChoice?
+        var approvalStale = false
+        /// Stable while a queue projection upgrades to its live transport alias.
+        var logicalId = UUID().uuidString
         /// The `gateway.ready` generation that still has to confirm it (rule 7); nil = confirmed.
         var unconfirmedSince: Int?
         /// A `vault.save_login` the bot stopped waiting for (timed out, or the gateway shut down): Hermes drops a late
@@ -92,15 +126,27 @@ import Synchronization
     func owns(_ candidate: any GatewayClient) -> Bool {
         !shutDown && client === candidate && client.account.id == candidate.account.id
     }
-    private struct ApprovalIdentity: Hashable { let session: String; let id: String }
+    private struct ApprovalIdentity: Hashable {
+        let session: String
+        let id: String
+        var generation: Int? = nil
+        var kind = "approval"
+    }
     private var settledApprovals: Set<ApprovalIdentity> = []
-    private func isSettled(_ session: String, _ id: String) -> Bool {
-        settledApprovals.contains(ApprovalIdentity(session: session, id: id))
+    private var settlementOrder: [ApprovalIdentity] = []
+    private func rememberSettlementIdentity(_ identity: ApprovalIdentity) {
+        guard settledApprovals.insert(identity).inserted else { return }
+        settlementOrder.append(identity)
+        while settlementOrder.count > 512 { settledApprovals.remove(settlementOrder.removeFirst()) }
+    }
+    private func isSettled(_ session: String, _ id: String, generation: Int? = nil, kind: String = "approval") -> Bool {
+        settledApprovals.contains(ApprovalIdentity(session: session, id: id, generation: generation, kind: kind))
     }
     private func rememberSettlement(_ entry: Entry) {
-        settledApprovals.insert(ApprovalIdentity(session: entry.sessionId, id: entry.id))
+        let generation = entry.params["execution_generation"]?.int
+        rememberSettlementIdentity(ApprovalIdentity(session: entry.sessionId, id: entry.id, generation: generation, kind: "transport"))
         if let request = entry.queueRequestId {
-            settledApprovals.insert(ApprovalIdentity(session: entry.sessionId, id: request))
+            rememberSettlementIdentity(ApprovalIdentity(session: entry.sessionId, id: request, generation: generation))
         }
     }
     var timing: Timing
@@ -135,6 +181,14 @@ import Synchronization
     private var stackSize: [String: Int] = [:]
     /// Approvals the gateway timed out, by session, newest last (a few each): their chat shows the notice, not a receipt.
     private var timedOut: [String: [String]] = [:]
+    private var timeoutOrder: [String] = []
+    private func noteTimeout(_ entry: Entry) {
+        if timedOut[entry.sessionId] == nil { timeoutOrder.append(entry.sessionId) }
+        var ids = timedOut[entry.sessionId] ?? []
+        if !ids.contains(entry.id) { ids.append(entry.id) }
+        timedOut[entry.sessionId] = Array(ids.suffix(16))
+        while timeoutOrder.count > 128 { timedOut[timeoutOrder.removeFirst()] = nil }
+    }
     /// [waiting-cards] A card in a chat's newest reply waits on you (a draft, an ask, an order): its words, by session.
     /// The card tools end the turn, so no request is open; this keeps the Bots row and Needs You honest.
     private var waitingCards: [String: String] = [:]
@@ -360,6 +414,7 @@ import Synchronization
             if out.sentClarify == nil { out.sentClarify = sent[session] }
             if undelivered.contains(session) && out.clarify == nil { out.clarifyUndelivered = true }
         }
+        out.approvals = out.approvals.filter { !$0.unconfirmed } + out.approvals.filter(\.unconfirmed)
         out.approvalStackTotal = max(out.approvalStackTotal, out.approvals.count)
         return out
     }
@@ -486,7 +541,8 @@ import Synchronization
                               firstSeen: entry.firstSeen, answering: entry.answering, leaving: entry.state == .leaving,
                               kind: kind, path: path?.isEmpty == false ? path : nil, access: access,
                               host: host?.isEmpty == false ? host : nil, label: label?.isEmpty == false ? label : nil,
-                              risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p), expiresAt: approvalDeadline(entry))
+                              risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p), expiresAt: approvalDeadline(entry),
+                              unconfirmed: entry.approvalStale)
     }
 
     private func clockKey(_ entry: Entry) -> String {
@@ -631,7 +687,8 @@ import Synchronization
             }
         }
         let queueRequest = kind == .approval ? params["request_id"]?.string.flatMap { $0.isEmpty ? nil : $0 } : nil
-        if kind == .approval, isSettled(session, id) || queueRequest.map({ isSettled(session, $0) }) == true { return }
+        if kind == .approval, isSettled(session, id, generation: params["execution_generation"]?.int, kind: "transport")
+            || queueRequest.map({ isSettled(session, $0, generation: params["execution_generation"]?.int) }) == true { return }
         if kind == .approval, replayed, let queueRequest {
             approvalReceivedSent.remove("\(session):\(queueRequest)")
         }
@@ -651,7 +708,14 @@ import Synchronization
                     return
                 }
             }
-            // Same request again: keep its UI state, take the new params (a replay may add clarify `answers`).
+            // An authoritative redelivery after an unacknowledged write requires a fresh tap.
+            if kind == .approval, entries[i].state != .open {
+                leavingTasks.removeValue(forKey: id)?.cancel()
+                entries[i].state = .open
+                entries[i].answering = nil
+                entries[i].incarnation = UUID().uuidString
+            }
+            // Same request again: take the new params (a replay may add clarify `answers`).
             entries[i].params = params
             entries[i].epoch = epoch
             entries[i].srqOpen = true
@@ -670,8 +734,9 @@ import Synchronization
                     return
                 }
             }
-            entries[i] = Entry(id: id, kind: kind, sessionId: session, params: params, srqOpen: true, queueRequestId: queueRequest,
-                               deliveredSeq: seq, epoch: epoch, firstSeen: old.firstSeen, state: old.state, answering: old.answering)
+            entries[i] = Entry(id: id, incarnation: old.incarnation, kind: kind, sessionId: session, params: params, srqOpen: true, queueRequestId: queueRequest,
+                               deliveredSeq: seq, epoch: epoch, firstSeen: old.firstSeen, state: old.state, answering: old.answering,
+                               approvalStale: old.approvalStale, logicalId: old.logicalId)
         } else {
             var entry = Entry(id: id, kind: kind, sessionId: session, params: params, srqOpen: true, queueRequestId: queueRequest,
                               deliveredSeq: seq, epoch: epoch, firstSeen: now())
@@ -815,7 +880,7 @@ import Synchronization
 
     private func addQueueOnly(_ session: String, _ approval: JSONValue) {
         guard let request = approval["request_id"]?.string, !request.isEmpty,
-              !isSettled(session, request) else { return }
+              !isSettled(session, request, generation: approval["execution_generation"]?.int) else { return }
         let id = "queue:\(request)"
         guard !recentlyAnswered.contains(where: { $0.id == id }) else { return }
         var params = approval
@@ -863,7 +928,10 @@ import Synchronization
     private func withdrawn(_ event: GatewayEvent) {
         guard let id = event.payload["id"]?.string else { return }
         let session = event.payload["session_id"]?.string ?? event.sessionId
-        if !session.isEmpty { settledApprovals.insert(ApprovalIdentity(session: session, id: id)) }
+        if !session.isEmpty {
+            let generation = event.payload["execution_generation"]?.int ?? entries.first(where: { $0.id == id && $0.sessionId == session })?.params["execution_generation"]?.int
+            rememberSettlementIdentity(ApprovalIdentity(session: session, id: id, generation: generation, kind: "transport"))
+        }
         let reason = event.payload["reason"]?.string ?? "-"
         let botStopped = Self.botStoppedWaiting.contains(reason)
         if let sentLogin = sentLogins.removeValue(forKey: id), botStopped {
@@ -895,9 +963,8 @@ import Synchronization
             rememberSettlement(entry)
             bumpApprovals(entry.sessionId)
             if event.payload["reason"]?.string == "timeout" {
-                // Before `changed`: the card's chat folds it knowing why it went (the notice, never "Answered Elsewhere").
-                timedOut[entry.sessionId, default: []].append(id)
-                if let ids = timedOut[entry.sessionId], ids.count > 16 { timedOut[entry.sessionId] = Array(ids.suffix(16)) }
+                // The expired transcript receipt is the record; never call this Answered Elsewhere.
+                noteTimeout(entry)
                 for link in links(for: entry.sessionId) { link.approvalTimedOut() }
             }
         }
@@ -911,15 +978,21 @@ import Synchronization
         let ids = Set([event.payload["prompt_id"]?.string, event.payload["request_id"]?.string,
                        event.payload["id"]?.string].compactMap { $0 }.filter { !$0.isEmpty })
         guard !session.isEmpty, !ids.isEmpty else { return }
-        for id in ids { settledApprovals.insert(ApprovalIdentity(session: session, id: id)) }
+        for key in ["prompt_id", "request_id", "id"] {
+            if let id = event.payload[key]?.string, !id.isEmpty {
+                rememberSettlementIdentity(ApprovalIdentity(session: session, id: id,
+                    generation: event.payload["execution_generation"]?.int, kind: key == "id" ? "transport" : "approval"))
+            }
+        }
         let gone = entries.filter {
             $0.kind == .approval && $0.sessionId == session
+                && $0.params["execution_generation"]?.int == event.payload["execution_generation"]?.int
                 && (ids.contains($0.id) || $0.queueRequestId.map(ids.contains) == true)
         }
         for entry in gone {
             rememberSettlement(entry)
             if ["timeout", "expired"].contains(event.payload["reason"]?.string ?? "") {
-                timedOut[session, default: []].append(entry.id)
+                noteTimeout(entry)
             }
         }
         entries.removeAll { e in gone.contains { $0.id == e.id } }
@@ -932,10 +1005,12 @@ import Synchronization
         let requests = Set((event.payload["request_ids"]?.array ?? []).compactMap(\.string))
         guard !requests.isEmpty else { return }
         let session = event.payload["session_id"]?.string ?? event.sessionId
-        let gone = entries.filter { $0.kind == .approval && (session.isEmpty || $0.sessionId == session) && $0.queueRequestId.map(requests.contains) == true }
+        let generation = event.payload["execution_generation"]?.int
+        let gone = entries.filter { $0.kind == .approval && (session.isEmpty || $0.sessionId == session)
+            && $0.params["execution_generation"]?.int == generation && $0.queueRequestId.map(requests.contains) == true }
         for entry in gone { rememberSettlement(entry) }
         if !session.isEmpty {
-            for id in requests { settledApprovals.insert(ApprovalIdentity(session: session, id: id)) }
+            for id in requests { rememberSettlementIdentity(ApprovalIdentity(session: session, id: id, generation: generation)) }
             bumpApprovals(session)
         }
         guard !gone.isEmpty else { return }
@@ -1032,10 +1107,6 @@ import Synchronization
             try? await Task.sleep(for: firstWait)
             for _ in 0..<8 {
                 guard let self, !Task.isCancelled, !self.shutDown else { return }
-                if self.entries.contains(where: { $0.sessionId == session && $0.kind == .approval }) {
-                    self.approvalWatch[session] = nil
-                    return
-                }
                 self.replayApprovals(session)
                 try? await Task.sleep(for: interval)
             }
@@ -1076,6 +1147,12 @@ import Synchronization
         for i in entries.indices where entries[i].sessionId == session && entries[i].kind == .approval
             && entries[i].queueRequestId.map(requests.contains) == true {
             entries[i].unconfirmedSince = nil
+            if let row = listed.first(where: { $0["request_id"]?.string == entries[i].queueRequestId }),
+               let deadline = row["expires_at"], case .object(var params) = entries[i].params {
+                params["expires_at"] = deadline
+                entries[i].params = .object(params)
+                any = true
+            }
         }
         if any {
             bumpApprovals(session)
@@ -1206,10 +1283,15 @@ import Synchronization
         Task { _ = try? await client.call("approval.received", .object(params), timeout: .seconds(10)) }
     }
 
-    func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil) async throws {
+    enum AnswerOutcome: Equatable { case accepted, gone, expired, unconfirmed, failed }
+
+    @discardableResult
+    func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil) async throws -> AnswerOutcome {
         guard !shutDown else { throw PromptAnswerError(message: Self.approvalOffline, offline: true) }
+        let wasExpired = entries.first(where: { $0.id == id }).flatMap(approvalDeadline).map { $0 <= now() } == true
         expireApprovals()
-        guard let i = entries.firstIndex(where: { $0.id == id }), entries[i].kind == .approval, entries[i].state == .open else { return }
+        let matches = entries.indices.filter { entries[$0].id == id && entries[$0].kind == .approval }
+        guard matches.count == 1, let i = matches.first, entries[i].state == .open else { return wasExpired ? .expired : .gone }
         if let expectedDigest, !expectedDigest.isEmpty {
             let currentDigest = Self.approvalDigest(of: entries[i].params)
             guard currentDigest == expectedDigest else {
@@ -1226,17 +1308,19 @@ import Synchronization
         entries[i].state = .answering
         entries[i].answering = choice
         changed(entry.sessionId)
+        let outcome: AnswerOutcome
         do {
             if entry.srqOpen {
                 var payload: [String: JSONValue] = ["choice": .string(choice.rawValue)]
                 if let denyReason { payload["reason"] = .string(denyReason) }
                 try await respondOnce(id, .object(payload), offline: Self.approvalOffline, failed: Self.approvalFailed)
+                outcome = .unconfirmed
             } else {
-                try await approvalRespond(entry, choice, reason: denyReason)
+                outcome = try await approvalRespond(entry, choice, reason: denyReason)
             }
         } catch {
             AppLog.note("chat", "approval \(AppLog.tag(id)) \(choice.rawValue) not sent (\((error as? PromptAnswerError)?.offline == true ? "offline" : "failed")); card open again")
-            if let j = entries.firstIndex(where: { $0.id == id }) {
+            if let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId }) {
                 entries[j].state = .open
                 entries[j].answering = nil
                 changed(entry.sessionId)
@@ -1244,52 +1328,76 @@ import Synchronization
             throw error
         }
         AppLog.trace("chat", "approval \(AppLog.tag(id)) answered \(choice.rawValue) via \(entry.srqOpen ? "server request" : "approval.respond")")
-        rememberSettlement(entry)
-        if let request = entry.queueRequestId { noteAnswered("queue:\(request)") }
-        leave(id, session: entry.sessionId)
+        // A socket write is provisional; only an acknowledgement or exact settle event is definitive.
+        if outcome == .accepted || outcome == .gone || outcome == .expired {
+            rememberSettlement(entry)
+        }
+        if let current = entries.first(where: { $0.logicalId == entry.logicalId }) {
+            if outcome != .accepted, let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId }) { entries[j].answering = nil }
+            leave(current.id, session: entry.sessionId)
+        }
         replayApprovals(entry.sessionId)
+        return outcome
     }
 
     /// What Approve / Deny on a local alert came to: sent, or the request is gone (answered elsewhere, expired, or it
     /// never reached the phone).
     enum AlertAnswer: Equatable { case sent, gone }
 
-    /// Approve / Deny from a local alert (UX study #256). On a cold launch the request isn't here until the socket is up
-    /// and the chat's approvals are replayed, so this waits for it to be open, up to `within`; a request that never
-    /// shows (or was answered on this phone already) is `.gone`, said, never dropped in silence. Send failures throw
-    /// as `answerApproval`'s do.
-    func answerApprovalFromAlert(_ id: String, _ choice: ApprovalChoice, within: Duration = .seconds(6), expectedDigest: String? = nil) async throws -> AlertAnswer {
-        let deadline = ContinuousClock.now + within
-        while true {
-            if recentlyAnswered.contains(where: { $0.id == id }) { AppLog.trace("chat", "approval \(AppLog.tag(id)) from alert: already answered"); return .gone }
-            if entries.contains(where: { $0.id == id && $0.kind == .approval && $0.state == .open }) {
-                try await answerApproval(id, choice, expectedDigest: expectedDigest)
-                return .sent
-            }
-            guard ContinuousClock.now < deadline else { AppLog.note("chat", "approval \(AppLog.tag(id)) from alert: request never showed, gone"); return .gone }
-            try? await Task.sleep(for: .milliseconds(200))
+    /// Alert actions authorize only the immutable request that was displayed. No polling, transport-id fallback,
+    /// session-derived id, focused-owner fallback, or next-item selection is permitted. Legacy unscoped alerts close.
+    func answerApprovalFromAlert(requestId: String, choice: ApprovalChoice, expectedDigest: String,
+                                 expiresAt: Date?, owner: String, runtime: String, generation: Int?) async throws -> AnswerOutcome {
+        guard !shutDown, !requestId.isEmpty, !expectedDigest.isEmpty, owner == client.account.id,
+              !runtime.isEmpty, expiresAt.map({ $0 > now() }) ?? true else { return .gone }
+        expireApprovals()
+        let matches = entries.filter {
+            $0.kind == .approval && $0.state == .open && $0.immutableRequestId == requestId
+                && $0.sessionId == runtime && $0.params["execution_generation"]?.int == generation
         }
+        guard matches.count == 1, let entry = matches.first,
+              Self.approvalDigest(of: entry.params) == expectedDigest,
+              approvalDeadline(entry).map({ $0 > now() }) ?? true else { return .gone }
+        return try await answerApproval(entry.id, choice, expectedDigest: expectedDigest)
+    }
+
+    /// Compatibility for previously posted unscoped alerts. They must be reopened and reviewed, never answered.
+    func answerApprovalFromAlert(_ id: String, _ choice: ApprovalChoice, within: Duration = .seconds(6), expectedDigest: String? = nil) async throws -> AlertAnswer {
+        return .gone
     }
 
     /// A queue-backed approval with no srq: `approval.respond` (330 s, retried once on a timeout only).
-    private func approvalRespond(_ entry: Entry, _ choice: ApprovalChoice, reason: String? = nil) async throws {
+    private func approvalRespond(_ entry: Entry, _ choice: ApprovalChoice, reason: String? = nil) async throws -> AnswerOutcome {
         guard connection == .ready else { throw PromptAnswerError(message: Self.approvalOffline, offline: true) }
         var params: [String: JSONValue] = ["session_id": .string(entry.sessionId), "choice": .string(choice.rawValue),
                                            "all": false]
         if let request = entry.queueRequestId { params["request_id"] = .string(request) }
+        if let generation = entry.params["execution_generation"] { params["execution_generation"] = generation }
+        // Old gateways can ignore request_id and answer their oldest queue item. Fail closed for an allow.
+        if choice != .deny, !client.account.isOpenClaw {
+            guard client.latestReady?["session_authority"]?.bool == true,
+                  entry.queueRequestId != nil, entry.params["execution_generation"]?.int != nil else {
+                throw PromptAnswerError(message: Self.approvalChanged, offline: false)
+            }
+        }
         if let profile = runtimes[entry.sessionId]?.profileParam { params["profile"] = .string(profile) }
         if let reason, !reason.isEmpty { params["reason"] = .string(reason) }
-        noteAnswered(entry.id)
         var attempt = 0
         while true {
             attempt += 1
             do {
-                _ = try await client.call("approval.respond", .object(params), timeout: timing.approvalRespondTimeout)
-                return
-            } catch let error as RPCError where error.isTimeout && attempt == 1 {
+                let result = try await client.call("approval.respond", .object(params), timeout: timing.approvalRespondTimeout)
+                if result["resolved"]?.int == 0 || result["applied"]?.bool == false || result["status"]?.string == "not_found" { return .gone }
+                if result["status"]?.string == "expired" { return .expired }
+                if (result["resolved"]?.int ?? 0) > 0 || result["accepted"]?.bool == true || result["applied"]?.bool == true { return .accepted }
+                forgetAnswered(entry.id)
+                return .unconfirmed
+            } catch let error as RPCError where error.isTimeout && attempt == 1 && choice == .deny {
                 continue
             } catch let error as RPCError {
                 forgetAnswered(entry.id)
+                let message = error.message.lowercased()
+                if error.code == 404 || message.contains("approval not found") || message.contains("request not found") { return .gone }
                 throw PromptAnswerError(message: error.isNotConnected ? Self.approvalOffline : Self.approvalFailed,
                                         offline: error.isNotConnected)
             } catch {
@@ -1309,13 +1417,14 @@ import Synchronization
     private func leave(_ id: String, session: String) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[i].state = .leaving
+        let logicalId = entries[i].logicalId
         changed(session)
         let wait = timing.leaving
         leavingTasks[id] = Task { [weak self] in
             if wait > .zero { try? await Task.sleep(for: wait) }
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.leavingTasks[id] = nil
-            guard let j = self.entries.firstIndex(where: { $0.id == id }) else { return }
+            guard let j = self.entries.firstIndex(where: { $0.logicalId == logicalId && $0.state == .leaving }) else { return }
             self.entries.remove(at: j)
             self.bumpApprovals(session)
             self.changed(session)
@@ -1594,7 +1703,7 @@ import Synchronization
         let expired = entries.filter { $0.kind == .approval && $0.state == .open && approvalDeadline($0).map { $0 <= now() } == true }
         for entry in expired {
             rememberSettlement(entry)
-            timedOut[entry.sessionId, default: []].append(entry.id)
+            noteTimeout(entry)
         }
         entries.removeAll { e in expired.contains { $0.id == e.id } }
         for session in Set(expired.map(\.sessionId)) { bumpApprovals(session); changed(session) }
@@ -1603,12 +1712,27 @@ import Synchronization
     private func scheduleExpiry() {
         expiryTask?.cancel()
         guard !shutDown, let deadline = entries.filter({ $0.kind == .approval && $0.state == .open })
-            .compactMap({ approvalDeadline($0) }).min() else { return }
+            .compactMap({ entry -> Date? in
+                approvalDeadline(entry) ?? (entry.approvalStale ? nil : entry.firstSeen.addingTimeInterval(timing.approvalUnconfirmedAfter))
+            }).min() else { return }
         let delay = max(0, deadline.timeIntervalSince(now()))
         expiryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
-            self?.expireApprovals()
+            guard !Task.isCancelled, let self else { return }
+            self.expireApprovals()
+            var staleSessions: Set<String> = []
+            for i in self.entries.indices where self.entries[i].kind == .approval && self.entries[i].state == .open
+                && !self.entries[i].approvalStale && self.approvalDeadline(self.entries[i]) == nil
+                && self.now().timeIntervalSince(self.entries[i].firstSeen) >= self.timing.approvalUnconfirmedAfter {
+                self.entries[i].approvalStale = true
+                staleSessions.insert(self.entries[i].sessionId)
+            }
+            for session in staleSessions {
+                // Probe exact open request IDs, but omission alone never closes or tombstones this card.
+                self.probeSoon(session)
+                self.replayApprovals(session)
+                self.changed(session)
+            }
         }
     }
 

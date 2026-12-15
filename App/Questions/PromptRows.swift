@@ -166,8 +166,7 @@ nonisolated enum ApprovalReceipts {
         return .closed
     }
 
-    /// The line a card that went leaves, or none: one the gateway timed out already has the chat's "Approval timed
-    /// out" notice, its one record (whatever this app sent for it never ran).
+    /// Gateway timeout is recorded by the expired transcript receipt, never as a successful local choice.
     static func line(choice: ApprovalChoice?, expired: Bool, timedOut: Bool, turnRunning: Bool) -> ApprovalReceiptRow.Outcome? {
         if timedOut { return .expired }
         return outcome(choice: choice, expired: expired, turnRunning: turnRunning)

@@ -1107,8 +1107,10 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
             }
             let choice = params["choice"]?.string ?? "deny"
             let decision = OpenClawTranslation.openClawApprovalDecision(from: choice)
-            let pending = bridge.withLock { $0.pendingApprovals[requestId] }
-            let kind = pending?.kind ?? "exec"
+            guard let pending = bridge.withLock({ $0.pendingApprovals[requestId] }) else {
+                return .object(["applied": false])
+            }
+            let kind = pending.kind
             var resolveParams: [String: JSONValue] = [
                 "id": .string(requestId),
                 "kind": .string(kind),
@@ -1127,8 +1129,8 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
                     "decision": .string(decision),
                 ]), timeout: timeout)
             }
+            guard let applied = res["applied"]?.bool else { return .object(["ok": true]) }
             let removed = bridge.withLock { $0.pendingApprovals.removeValue(forKey: requestId) }
-            let applied = res["applied"]?.bool ?? true
             if !applied {
                 eventHub.yield(GatewayEvent(
                     type: "approval.cancelled",
@@ -1825,25 +1827,8 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
             }
             seenByKind["system-agent"] = ids
         }
-        // Reconcile stale approvals whose list RPC succeeded and no longer includes them (answered while offline).
-        let staleApprovals: [(id: String, sessionKey: String)] = bridge.withLock { b in
-            var removed: [(String, String)] = []
-            for (id, entry) in b.pendingApprovals {
-                if let liveIds = seenByKind[entry.kind], !liveIds.contains(id) {
-                    removed.append((id, entry.sessionKey))
-                }
-            }
-            for (id, _) in removed { b.pendingApprovals.removeValue(forKey: id) }
-            return removed
-        }
-        for (id, sessionKey) in staleApprovals {
-            eventHub.yield(GatewayEvent(
-                type: "approval.cancelled",
-                sessionId: sessionKey,
-                seq: nil,
-                payload: .object(["request_ids": .array([.string(id)])])
-            ))
-        }
+        // List omission is not an authoritative settlement. Retain the bridge mapping until an exact
+        // resolved/expired event or a targeted answer confirms closure (including legacy eventless servers).
 
         if let questionsList {
             var liveQIds = Set<String>()

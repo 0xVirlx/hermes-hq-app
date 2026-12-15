@@ -130,19 +130,23 @@ struct SecurityWave2ApprovalsDataTests {
     @Test func approvalFromAlertFailsClosedOnDigestMismatch() async throws {
         let (center, client) = makeCenter()
         deliver(center, id: "srq-alert-1", params: [
+            "request_id": "approval-alert-1",
             "command": "echo hello",
             "description": "Echo",
             "choices": ["once", "deny"],
         ])
         let prompt = try #require(center.prompts(for: ["s-sec-1"]).approvals.first)
 
-        await #expect(throws: PromptAnswerError.self) {
-            _ = try await center.answerApprovalFromAlert("srq-alert-1", .once, within: .milliseconds(200), expectedDigest: "wrong")
-        }
+        let rejected = try await center.answerApprovalFromAlert(requestId: "approval-alert-1", choice: .once,
+                                                                expectedDigest: "wrong", expiresAt: nil,
+                                                                owner: client.account.id, runtime: "s-sec-1", generation: nil)
+        #expect(rejected == .gone)
         #expect(client.answers.isEmpty)
 
-        let outcome = try await center.answerApprovalFromAlert("srq-alert-1", .once, within: .milliseconds(200), expectedDigest: prompt.digest)
-        #expect(outcome == .sent)
+        let outcome = try await center.answerApprovalFromAlert(requestId: "approval-alert-1", choice: .once,
+                                                               expectedDigest: prompt.digest, expiresAt: nil,
+                                                               owner: client.account.id, runtime: "s-sec-1", generation: nil)
+        #expect(outcome == .unconfirmed)
         #expect(client.answers.count == 1)
     }
 

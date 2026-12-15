@@ -174,7 +174,7 @@ import UIKit
             command: first.command, description: first.description, showsDescription: first.showsDescription,
             position: max(1, total - prompts.approvals.count + 1), total: total, allowSession: first.allowSession,
             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
-            leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: chat?.botName,
+            leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
             kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk)
     }
 
@@ -204,10 +204,9 @@ import UIKit
         for gone in previous.approvals where !open.contains(gone.id) {
             let place = receiptAnchors.removeValue(forKey: gone.id)
             let choice = receiptChoices.removeValue(forKey: gone.id) ?? (gone.leaving ? gone.answering : nil)
-            // Timed out by the gateway: the chat's notice is its one record, so no line here. A room shows no notice
-            // (`GroupRoomSession`): there its line says it expired, whatever was sent for it.
+            // Gateway expiry leaves one expired transcript receipt, including in group rooms.
             let timedOut = prompts.timedOut.contains(gone.id)
-            let noticed = timedOut && prompting is LiveChatSession
+            let noticed = timedOut
             guard let outcome = ApprovalReceipts.line(choice: timedOut ? nil : choice, expired: expired.contains(gone.id) || timedOut,
                                                       timedOut: noticed, turnRunning: chat?.session.isRunning ?? false) else {
                 AppLog.note("chat", "approval \(AppLog.tag(gone.id)) timed out: the notice stands for it, no receipt")
@@ -441,13 +440,17 @@ import UIKit
     private func answer(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil) {
         // Answered elsewhere meanwhile: nothing is sent, so nothing confirms it (no success tap, no allowlist rule).
         guard isOpen(id, digest: expectedDigest) else { return }
-        receiptChoices[id] = choice   // [receipts] the line names it once the card goes
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.prompting.answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
-                // Allowing plays success; Reject is silent (MEM:taptic-feedback-gaps).
-                if choice != .deny { Haptics.play(.success) }
+                let outcome = try await self.prompting.answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)
+                if outcome == .accepted {
+                    self.receiptChoices[id] = choice
+                    if choice != .deny { Haptics.play(.success) }
+                } else {
+                    self.receiptChoices[id] = nil
+                    self.chat?.showNotice(outcome == .unconfirmed ? "Answer unconfirmed. Review a redelivered request before answering again." : "Approval Closed", action: nil)
+                }
             } catch {
                 self.receiptChoices[id] = nil   // [receipts] not sent: the card is open again
                 self.failed(error, fallback: ServerRequestCenter.approvalFailed)

@@ -10,6 +10,135 @@ import Testing
                                    payload: ["id": .string(id), "method": "approval", "epoch": 1, "params": .object(params)]))
     }
 
+    @Test func expiredAlertCannotAnswerANewRequestInTheSameSessionEvenWithAReusedId() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        center.now = { Date(timeIntervalSince1970: 1000) }
+        deliver(center, expires: 1001)
+        let target = try #require(center.approvalTarget("srq-live"))
+        center.now = { Date(timeIntervalSince1970: 1002) }
+        center.expireApprovals()
+        // B can even reuse a legacy transport id. The displayed incarnation is not B's capability.
+        deliver(center, id: "srq-B", request: "new-request", session: "runtime")
+        #expect(center.entry("srq-B")?.state == .open)
+        #expect(try await center.answerApprovalFromAlert(requestId: "pending", choice: .once, expectedDigest: target.digest,
+                                                       expiresAt: Date(timeIntervalSince1970: 1001), owner: client.account.id,
+                                                       runtime: "runtime", generation: nil) == .gone)
+        #expect(try await center.answerApproval(target, .once) == .gone)
+        #expect(center.entry("srq-B")?.state == .open)
+        #expect(client.answers.isEmpty)
+    }
+
+    @Test func delayedDecisionCannotCrossGatewayWithCollidingIds() async throws {
+        let a = PromptFakeClient(accountId: "gateway-a"), b = PromptFakeClient(accountId: "gateway-b")
+        let ca = ServerRequestCenter(client: a, enabled: true), cb = ServerRequestCenter(client: b, enabled: true)
+        defer { ca.shutdown(); cb.shutdown() }
+        deliver(ca); deliver(cb)
+        let target = try #require(ca.approvalTarget("srq-live"))
+        #expect(try await cb.answerApproval(target, .once) == .gone)
+        #expect(a.answers.isEmpty && b.answers.isEmpty)
+    }
+
+    @Test func unacknowledgedWriteDoesNotTombstoneAuthoritativeRedelivery() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
+        defer { center.shutdown() }
+        deliver(center)
+        let oldTarget = try #require(center.approvalTarget("srq-live"))
+        #expect(try await center.answerApproval("srq-live", .once) == .unconfirmed)
+        center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: "runtime", seq: nil,
+                                   payload: ["id": "srq-live", "method": "approval", "epoch": 2,
+                                             "params": ["command": "echo demo", "request_id": "pending", "choices": ["once", "deny"]]]))
+        #expect(center.entry("srq-live")?.state == .open)
+        #expect(try await center.answerApproval(oldTarget, .once) == .gone)
+        #expect(client.answers.count == 1)
+    }
+
+    @Test func legacyQueueCannotAllowAndAnAllowTimeoutIsNeverRetried() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                   payload: ["ids": [], "pending_approval": ["request_id": "legacy", "command": "echo demo"]]))
+        await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:legacy", .once) }
+        #expect(client.calls("approval.respond").isEmpty)
+        client.setReady(["session_authority": true])
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                   payload: ["ids": [], "pending_approval": ["request_id": "exact", "command": "echo demo", "execution_generation": 7]]))
+        client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
+        await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:exact", .once) }
+        #expect(client.calls("approval.respond").count == 1)
+        #expect(client.calls("approval.respond").first?.params["execution_generation"]?.int == 7)
+    }
+
+    @Test(arguments: [false, true]) func zeroAndNotFoundCloseWithoutAChoice(notFound: Bool) async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
+        defer { center.shutdown() }
+        client.onCall { method, _ in
+            if method == "approval.respond" {
+                if notFound { throw RPCError(code: 404, message: "Approval not found") }
+                return ["resolved": 0]
+            }
+            return ["approvals": []]
+        }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                   payload: ["ids": [], "pending_approval": ["request_id": "gone", "command": "echo demo"]]))
+        #expect(try await center.answerApproval("queue:gone", .deny) == .gone)
+        #expect(center.entry("queue:gone")?.answering == nil)
+        #expect(await waitUntil { center.entry("queue:gone") == nil })
+    }
+
+    @Test func laterPendingDeadlineReallyExpiresAnExistingCard() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        deliver(center)
+        let deadline = Date().addingTimeInterval(0.15).timeIntervalSince1970
+        client.onCall { _, _ in ["approvals": [["request_id": "pending", "command": "echo demo", "expires_at": .number(deadline)]]] }
+        center.replayApprovals("runtime")
+        #expect(await waitUntil { center.entry("srq-live") == nil })
+        #expect(center.prompts(for: ["runtime"]).timedOut.contains("srq-live"))
+        #expect(client.answers.isEmpty)
+    }
+
+    @Test func eventlessLegacyCardBecomesNonBlockingWithoutInferringSettlement() async throws {
+        let client = PromptFakeClient()
+        var timing = ServerRequestCenterTests.timing
+        timing.approvalUnconfirmedAfter = 0.05
+        let center = ServerRequestCenter(client: client, timing: timing, enabled: true)
+        defer { center.shutdown() }
+        deliver(center)
+        #expect(await waitUntil { center.prompts(for: ["runtime"]).approvals.first?.unconfirmed == true })
+        #expect(center.prompts(for: ["runtime"]).needsInput == nil)
+        deliver(center, id: "srq-B", request: "request-B")
+        #expect(center.prompts(for: ["runtime"]).approvals.first?.id == "srq-B")
+        #expect(center.entry("srq-live") != nil)
+        #expect(await waitUntil { !client.calls("session.events.since").isEmpty })
+        #expect(client.answers.isEmpty)
+    }
+
+    @Test func queueUpgradeCompletesAnInFlightAnswerUsingLogicalIdentity() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
+        defer { center.shutdown() }
+        client.onCall { method, _ in
+            if method == "approval.respond" { try await Task.sleep(for: .milliseconds(100)); return ["resolved": 1] }
+            return ["approvals": []]
+        }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                   payload: ["ids": [], "pending_approval": ["request_id": "pending", "command": "echo demo", "choices": ["once", "deny"]]]))
+        let logicalId = try #require(center.entry("queue:pending")?.logicalId)
+        let answer = Task { try await center.answerApproval("queue:pending", .deny) }
+        #expect(await waitUntil { center.entry("queue:pending")?.state == .answering })
+        deliver(center)
+        #expect(center.entry("srq-live")?.logicalId == logicalId)
+        #expect(try await answer.value == .accepted)
+        #expect(await waitUntil { center.entry("srq-live") == nil })
+        #expect(client.calls("approval.respond").count == 1)
+    }
+
     @Test func repeatedOmissionsAndTurnEndKeepExactAnswerableRequest() async throws {
         let client = PromptFakeClient()
         let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
