@@ -21,10 +21,15 @@ nonisolated struct WatchFaceRequest: Codable, Hashable, Sendable {
     /// The bots of every gateway the iPhone can send faces for (not the ones over its SSH tunnel) whose roster names a
     /// face and whose file `exists` isn't on the watch. Capped.
     static func missing(in handoff: WatchHandoff, exists: (_ gateway: String, _ profile: String) -> Bool) -> [WatchFaceRequest] {
+        missing(in: handoff, matches: { gateway, profile, _ in exists(gateway, profile) })
+    }
+
+    /// Existing but older files need a new transfer too, independently for each gateway.
+    static func missing(in handoff: WatchHandoff, matches: (_ gateway: String, _ profile: String, _ faceKey: String) -> Bool) -> [WatchFaceRequest] {
         var found: [WatchFaceRequest] = []
         for account in handoff.accounts where !account.overSSH {
             for bot in account.bots {
-                guard let key = bot.faceKey, !key.isEmpty, !exists(account.id, bot.profile) else { continue }
+                guard let key = bot.faceKey, !key.isEmpty, !matches(account.id, bot.profile, key) else { continue }
                 found.append(WatchFaceRequest(gateway: account.id, profile: bot.profile, faceKey: key))
                 if found.count == maxItems { return found }
             }

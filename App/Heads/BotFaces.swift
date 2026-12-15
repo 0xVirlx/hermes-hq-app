@@ -16,6 +16,8 @@ import UIKit
 @MainActor @Observable
 final class BotFaces {
     static let shared = BotFaces()
+    /// A registered gateway's photo changed, including a non-focused gateway.
+    static let didChange = Notification.Name("BotFaces.didChange")
     /// The app-icon corner: a share of the picture's width, never a circle (owner, 2026-10-02).
     static let cornerShare: CGFloat = 0.2237
     /// Photos decoded before the first frame after a store is set (the top of the Bots list), within `firstPaintBudget`.
@@ -280,6 +282,7 @@ final class BotFaces {
     func register(_ view: HeadView) { views.add(view) }
 
     private func changed(_ profile: String, in target: BotPhotoStore, accountId: String) {
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
         let key = ScopedBotKey(accountId: accountId, profile: profile)
         if !target.hasPhoto(profile) {
             cache[key] = nil

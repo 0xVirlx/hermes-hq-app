@@ -68,7 +68,7 @@ import WatchConnectivity
             Task { @MainActor in WatchSync.shared.dictationMaybeChanged() }
         }
         // The bot menu's models: a star added or removed, or a catalog read that names them or their levels.
-        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore, AllGatewaysMode.didChange, GatewayGroupPrefs.didChange, AppIcons.changed].map { name in
+        modelObservers = [ModelPrefs.didChange, ModelCatalogCache.didStore, AllGatewaysMode.didChange, GatewayGroupPrefs.didChange, AppIcons.changed, BotFaces.didChange].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
                 Task { @MainActor in WatchSync.shared.schedule() }
             }
@@ -151,9 +151,18 @@ import WatchConnectivity
         let parked = parkedBots.mapValues { WatchParkedRoster.rows(bots: $0) }
         let parkedManual = parkedRosters.manualGateways
         let models = saved.map { Self.favoriteModels(for: $0) } ?? [:]
-        let handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked,
+        var handoff = Self.handoff(saved: saved, roster: roster, dictation: Self.dictation, models: models, parked: parked,
                                    parkedManual: parkedManual, allGateways: AllGatewaysMode.isOn, gatewayOrder: GatewayGroupPrefs.order,
                                    groupBy: BotGroupBy.saved.rawValue, icon: AppIcons.handoffName)
+        // StoredAccount.key is the wire identity; BotFaces uses GatewayAccount.id. Never use the
+        // ambient primary store for another gateway's identically named profile.
+        let photoAccounts = Dictionary((saved?.accounts ?? []).compactMap { stored in
+            stored.gatewayAccount.map { (stored.key, $0.id) }
+        }, uniquingKeysWith: { first, _ in first })
+        handoff = Self.faceVersions(handoff) { gateway, profile in
+            guard let account = photoAccounts[gateway] else { return nil }
+            return BotFaces.shared.sharePhoto(profile, accountId: account)?.fingerprint
+        }
         guard let data = try? handoff.encoded() else { return nil }
         guard watchReady else { return data }
         if data != lastSent {
@@ -166,26 +175,23 @@ import WatchConnectivity
             }
         }
         let usable = Set(handoff.accounts.filter { !$0.overSSH }.map(\.id))
-        sendFaces(current: handoff.current, parked: parkedBots.filter { usable.contains($0.key) })
+        sendFaces(current: handoff.current, parked: parkedBots.filter { usable.contains($0.key) }, photoAccounts: photoAccounts)
         return data
     }
 
-    /// The faces the watch doesn't have yet, drawn off the main thread: the current gateway's bots (with the photos
-    /// they wear) and the other gateways' saved bots (their heads; a photo is kept per bot name for the current
-    /// gateway only). File metadata: `gateway` is whose; `face` for the current gateway, `gatewayFace` for the others,
-    /// so a watch that predates the gateway list files only the current gateway's faces.
-    private func sendFaces(current: String?, parked: [String: [Bot]]) {
-        struct Due { let gateway: String; let key: String; let bot: Bot; let photo: URL?; let isCurrent: Bool; let live: Bool }
+    /// Every gateway's bots with their own registered photo store. File metadata names the gateway,
+    /// profile and the same face version advertised in the application context.
+    private func sendFaces(current: String?, parked: [String: [Bot]], photoAccounts: [String: String]) {
+        struct Due { let gateway: String; let key: String; let bot: Bot; let photo: URL?; let isCurrent: Bool }
         var due: [Due] = []
-        if let roster {
-            for bot in roster.bots where !bot.hidden && faces.isDue(WatchFaceLedger.key(gateway: roster.account, profile: bot.id), faceKey: faceKey(bot, photo: true)) {
-                due.append(Due(gateway: roster.account, key: faceKey(bot, photo: true), bot: bot, photo: ShareRosterWriter.photo(for: bot)?.url, isCurrent: roster.account == current, live: true))
-            }
-        }
-        for (gateway, bots) in parked where gateway != roster?.account {
-            for bot in bots.filter({ !$0.hidden }).prefix(WatchParkedRoster.maxBots)
-            where faces.isDue(WatchFaceLedger.key(gateway: gateway, profile: bot.id), faceKey: faceKey(bot, photo: false)) {
-                due.append(Due(gateway: gateway, key: faceKey(bot, photo: false), bot: bot, photo: nil, isCurrent: gateway == current, live: false))
+        var all = parked
+        if let roster { all[roster.account] = roster.bots }
+        for (gateway, bots) in all {
+            for bot in bots.filter({ !$0.hidden }).prefix(WatchParkedRoster.maxBots) {
+                let photo = photoAccounts[gateway].flatMap { BotFaces.shared.sharePhoto(bot.id, accountId: $0) }
+                let key = Self.faceVersion(head: ShareRosterRows.imageKey(head: bot.head, profile: bot.id), photo: photo?.fingerprint)
+                guard faces.isDue(WatchFaceLedger.key(gateway: gateway, profile: bot.id), faceKey: key) else { continue }
+                due.append(Due(gateway: gateway, key: key, bot: bot, photo: photo?.url, isCurrent: gateway == current))
             }
         }
         guard !due.isEmpty else { return }
@@ -195,7 +201,9 @@ import WatchConnectivity
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("WatchFaces", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             for item in due {
-                let png = item.photo.flatMap { ShareRosterWriter.photoPNG(at: $0) } ?? ShareRosterWriter.face(for: item.bot)
+                let png: Data?
+                if let photo = item.photo { png = ShareRosterWriter.photoPNG(at: photo) }
+                else { png = ShareRosterWriter.face(for: item.bot) }
                 guard let png else {
                     await MainActor.run { WatchSync.shared.faces.finished(WatchFaceLedger.key(gateway: item.gateway, profile: item.bot.id), faceKey: item.key, error: true) }
                     continue
@@ -211,9 +219,18 @@ import WatchConnectivity
         }
     }
 
-    /// Changes exactly when the face would: its head (`ShareRosterRows.imageKey`) or the photo it wears.
-    private func faceKey(_ bot: Bot, photo: Bool) -> String {
-        ShareRosterRows.imageKey(head: bot.head, profile: bot.id) + "|" + (photo ? ShareRosterWriter.photo(for: bot)?.fingerprint ?? "" : "")
+    nonisolated static func faceVersion(head: String, photo: String?) -> String { head + "|" + (photo ?? "") }
+
+    /// The exact same face version is advertised in the roster and attached to its PNG transfer.
+    nonisolated static func faceVersions(_ input: WatchHandoff, photo: (String, String) -> String?) -> WatchHandoff {
+        var handoff = input
+        for a in handoff.accounts.indices {
+            for b in handoff.accounts[a].bots.indices {
+                let bot = handoff.accounts[a].bots[b]
+                handoff.accounts[a].bots[b].faceKey = faceVersion(head: bot.faceKey ?? "", photo: photo(handoff.accounts[a].id, bot.profile))
+            }
+        }
+        return fit(handoff)
     }
 
     /// The models starred for a gateway (`GatewayAccount.id`), named as the iPhone's menus name them and with the
