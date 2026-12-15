@@ -96,6 +96,8 @@ nonisolated struct ApprovalPrompt: Equatable, Sendable, Identifiable {
     /// Canonical SHA-256 digest of the security-relevant approval fields (`kind`, `command`, `path`, `access`, `host`,
     /// `choices`, `allowSession`, `allowAlways`) used to prevent TOCTOU approval mutation between display and answer.
     var digest: String = ""
+    /// The gateway's stated deadline, never inferred from when a replay reached this device.
+    var expiresAt: Date? = nil
 
     var isSandbox: Bool { kind == .access || kind == .network }
 

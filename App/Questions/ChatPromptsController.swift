@@ -99,7 +99,7 @@ import UIKit
     /// with these choices (once, session, always, deny; `expire` lets the first run out as its countdown would), so
     /// their receipts can be looked at.
     func answerForDemo(words: [Substring]? = ChatDemo.argument("-HQDemoApprovalAnswer")?.split(separator: ",")) {
-        guard let words, !words.isEmpty else { return }
+        guard prompting is FakeChatSession, let words, !words.isEmpty else { return }
         for (n, word) in words.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(n) * 1.2) { [weak self] in
                 guard let self, let first = self.prompts.approvals.first(where: { !$0.leaving }) else { return }
@@ -193,7 +193,7 @@ import UIKit
             if receiptAnchors[approval.id] == nil {
                 receiptAnchors[approval.id] = (chat?.session.messages.last?.id, approval.firstSeen)
             }
-            if let choice = approval.answering { receiptChoices[approval.id] = choice }
+            if approval.leaving, let choice = approval.answering { receiptChoices[approval.id] = choice }
             // Back again (a reconnect dropped it, then the gateway named it again): its line goes.
             if let at = lines.firstIndex(where: { $0.id == approval.id }) {
                 if let anchor = lines[at].anchor { touched.append(anchor) }
@@ -203,7 +203,7 @@ import UIKit
         let open = Set(prompts.approvals.map(\.id))
         for gone in previous.approvals where !open.contains(gone.id) {
             let place = receiptAnchors.removeValue(forKey: gone.id)
-            let choice = receiptChoices.removeValue(forKey: gone.id) ?? gone.answering
+            let choice = receiptChoices.removeValue(forKey: gone.id) ?? (gone.leaving ? gone.answering : nil)
             // Timed out by the gateway: the chat's notice is its one record, so no line here. A room shows no notice
             // (`GroupRoomSession`): there its line says it expired, whatever was sent for it.
             let timedOut = prompts.timedOut.contains(gone.id)
@@ -302,7 +302,13 @@ import UIKit
         guard let timeout else { return }
         var changed = false
         for approval in prompts.approvals {
-            let (label, stale) = ApprovalExpiry.countdown(seenAt: approval.firstSeen, timeout: timeout.value, readAt: timeout.readAt)
+            let (label, stale): (String, Bool)
+            if prompting is LiveChatSession {
+                label = approval.expiresAt.map { ApprovalExpiry.label(seenAt: $0, timeout: 0) } ?? ""
+                stale = false
+            } else {
+                (label, stale) = ApprovalExpiry.countdown(seenAt: approval.firstSeen, timeout: timeout.value, readAt: timeout.readAt)
+            }
             if stale { readTimeout(fresh: true) }
             if label == ApprovalExpiry.expired, !expired.contains(approval.id) {
                 expired.insert(approval.id)
@@ -317,6 +323,10 @@ import UIKit
     }
 
     func expiryLabel(firstSeen: Date) -> String {
+        if prompting is LiveChatSession {
+            guard let deadline = prompts.approvals.first(where: { $0.firstSeen == firstSeen })?.expiresAt else { return "Checking with gateway" }
+            return ApprovalExpiry.label(seenAt: deadline, timeout: 0)
+        }
         guard let timeout else { return "" }
         return ApprovalExpiry.countdown(seenAt: firstSeen, timeout: timeout.value, readAt: timeout.readAt).label
     }

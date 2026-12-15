@@ -7,7 +7,8 @@ import Foundation
 extension LiveChatSession: ChatPrompting {
     /// Ties this chat to the account's centre (AppModel.wire). Idempotent.
     func attachPrompts(_ center: ServerRequestCenter) {
-        guard promptLink == nil else { return }
+        guard center.owns(client), promptLink?.center !== center else { return }
+        promptLink = nil
         let link = PromptChatLink(center: center)
         // Only while the stopped turn is still unwinding (Stop sent, its terminal frame not seen yet): `interrupted`
         // stays set until this phone's next send, and a later turn another client, cron or a chained goal started in
@@ -81,7 +82,7 @@ extension LiveChatSession: ChatPrompting {
     /// had, which `promptRuntimeBound` skips): the chat on screen reads the approval queue now.
     func approvalsConfirmed(_ runtime: String) {
         guard observing else { return }
-        promptLink?.center?.replayApprovals(runtime)
+        ownedPromptCenter?.replayApprovals(runtime)
     }
 
     private func promptsChangedForChat() {
@@ -127,54 +128,66 @@ extension LiveChatSession: ChatPrompting {
         set { promptLink?.screenOnChange = newValue }
     }
 
+    private var ownedPromptCenter: ServerRequestCenter? {
+        guard let center = promptLink?.center, center.owns(client) else { return nil }
+        return center
+    }
+
+    private func requirePromptCenter() throws -> ServerRequestCenter {
+        guard let center = ownedPromptCenter else {
+            throw PromptAnswerError(message: "Open this chat on its gateway to answer.", offline: true)
+        }
+        return center
+    }
+
     func answerApproval(_ id: String, _ choice: ApprovalChoice) async throws {
-        try await promptLink?.center?.answerApproval(id, choice, reason: nil)
+        try await requirePromptCenter().answerApproval(id, choice, reason: nil)
     }
 
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?) async throws {
-        try await promptLink?.center?.answerApproval(id, choice, reason: reason)
+        try await requirePromptCenter().answerApproval(id, choice, reason: reason)
     }
 
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws {
-        try await promptLink?.center?.answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
+        try await requirePromptCenter().answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
     }
 
     func approvalDisplayed(_ id: String) {
-        promptLink?.center?.markApprovalDisplayed(id)
+        ownedPromptCenter?.markApprovalDisplayed(id)
     }
 
-    func dismissExpiredApproval(_ id: String) { promptLink?.center?.dismissExpiredApproval(id) }
+    func dismissExpiredApproval(_ id: String) { ownedPromptCenter?.dismissExpiredApproval(id) }
 
     func approvalTimeout(fresh: Bool) async -> TimeInterval {
-        await promptLink?.center?.approvalTimeout(profile: profileParam, fresh: fresh) ?? ApprovalExpiry.defaultTimeout
+        await ownedPromptCenter?.approvalTimeout(profile: profileParam, fresh: fresh) ?? ApprovalExpiry.defaultTimeout
     }
 
-    func clarifyDraft(_ requestId: String) -> ClarifyDraft? { promptLink?.center?.draft(requestId) }
+    func clarifyDraft(_ requestId: String) -> ClarifyDraft? { ownedPromptCenter?.draft(requestId) }
 
-    func saveClarifyDraft(_ requestId: String, _ draft: ClarifyDraft) { promptLink?.center?.saveDraft(requestId, draft) }
+    func saveClarifyDraft(_ requestId: String, _ draft: ClarifyDraft) { ownedPromptCenter?.saveDraft(requestId, draft) }
 
     func sendClarify(_ requestId: String, answers: [(qid: String, answer: String?)]) async throws {
-        try await promptLink?.center?.sendClarify(requestId, answers: answers)
+        try await requirePromptCenter().sendClarify(requestId, answers: answers)
     }
 
-    func skipClarify(_ requestId: String) async throws { try await promptLink?.center?.skipClarify(requestId) }
+    func skipClarify(_ requestId: String) async throws { try await requirePromptCenter().skipClarify(requestId) }
 
     func answerValue(_ requestId: String, _ value: String) async throws {
-        try await promptLink?.center?.answerValue(requestId, value)
+        try await requirePromptCenter().answerValue(requestId, value)
     }
 
     func reconnectNow() { client.reconnectNow() }
 
     /// The chat came on screen (or back to the foreground with it open): probe what is still open, replay approvals.
     func promptsCameOnScreen() {
-        guard let center = promptLink?.center, let rid = runtimeSessionId else { return }
+        guard let center = ownedPromptCenter, let rid = runtimeSessionId else { return }
         probeOpenPrompts()
         center.replayApprovals(rid)
     }
 
     /// Probes what is still open (without the approvals replay).
     private func probeOpenPrompts() {
-        guard let center = promptLink?.center, let rid = runtimeSessionId else { return }
+        guard let center = ownedPromptCenter, let rid = runtimeSessionId else { return }
         let prompts = center.prompts(for: [rid])
         if prompts.clarify != nil || !prompts.values.isEmpty || prompts.approvals.contains(where: { $0.id.hasPrefix("srq-") }) {
             center.probeSoon(rid)
