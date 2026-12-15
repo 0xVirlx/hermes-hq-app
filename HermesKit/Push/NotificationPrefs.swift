@@ -116,7 +116,8 @@ nonisolated enum NotificationRules {
     /// The gateway account a pushed alert came from (the plugin's opaque account tag), nil for a local alert or a
     /// plugin that doesn't say (UX study #262: an alert from a gateway switched away from opens nothing here).
     static func account(_ info: [AnyHashable: Any]) -> String? {
-        ((info["dispatch"] as? [String: Any])?["account"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let remote = info["dispatch"] as? [String: Any]
+        return (remote?["account"] as? String ?? info["account"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// A pushed alert's kind in the app's own names (UX study #261): an approval, a question, a failed reply or a

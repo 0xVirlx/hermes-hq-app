@@ -9,6 +9,11 @@ import Foundation
 import Security
 
 nonisolated enum PushSeal {
+    static func thread(owner: String, profile: String, stored: String) -> String {
+        let data = try! JSONEncoder().encode([owner, profile, stored])
+        return "hq:" + data.base64EncodedString()
+    }
+
     static let aad = Data("dispatch-push seal v1".utf8)
 
     static func makeKey() -> Data { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }

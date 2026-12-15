@@ -62,6 +62,9 @@ nonisolated enum NotificationOpener {
         info[PushSeal.openedProofKey] = PushSeal.proof(dispatch: remote, key: openedSeal.key)
         opened.userInfo = info
         let account = remote["account"] as? String ?? "", profile = remote["profile"] as? String ?? ""
+        if !account.isEmpty, let session = remote["session"] as? String, !session.isEmpty {
+            opened.threadIdentifier = PushSeal.thread(owner: account, profile: profile, stored: session)
+        }
         let face = env.face(account, profile)
         env.record(face == nil && !profile.isEmpty ? "noFace" : "opened")
         let shown = PushFaces.message(opened, sender: alert.title, profile: profile, face: face, chat: alert.subtitle,

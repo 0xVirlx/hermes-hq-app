@@ -43,7 +43,9 @@ private func environment(keys: [Data], face: Data? = nil, locked: Bool = false, 
         let shown = NotificationOpener.process(Vectors.content("approval"), environment: environment(keys: [PushSeal.makeKey(), Vectors.key], recorder: recorder))
         #expect(shown.title == "Sam")
         #expect(shown.body == "Wants to run: npm run deploy")
-        #expect(shown.threadIdentifier == "20261003_101500_ab12cd")
+        let threadRemote = shown.userInfo["dispatch"] as? [String: Any] ?? [:]
+        #expect(shown.threadIdentifier == PushSeal.thread(owner: threadRemote["account"] as? String ?? "",
+                                                        profile: "sam", stored: "20261003_101500_ab12cd"))
         #expect(shown.categoryIdentifier == NotificationHub.approvalCategory)
         #expect(shown.relevanceScore == 1.0)
         #expect(shown.userInfo["seal"] == nil)

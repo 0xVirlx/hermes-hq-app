@@ -22,13 +22,18 @@ import UIKit
         var badge: String
         /// [all-gateways] Owning gateway account id when the alert comes from a pooled secondary gateway.
         var accountId: String? = nil
+        var owner: String? = nil
     }
 
     /// Opens a chat (stored id, bot profile). Nil until the signed-in app is up: a tap that cold-launched waits in `pending`.
+    var accountIdForOwner: ((String) -> String?)?
+    var unambiguousLegacyOwner: (() -> String?)?
     var openChat: ((_ stored: String, _ profile: String?) -> Void)? { didSet { deliverPending() } }
     /// [all-gateways] Opens a chat on a specific gateway account (promoting it seamlessly when needed).
     var openScopedChat: ((_ accountId: String, _ stored: String, _ profile: String?) -> Void)? { didSet { deliverPending() } }
     /// Answers an approval the app holds (a local alert's Approve/Deny): entry id, choice.
+    var answerScopedLocal: (([AnyHashable: Any], Bool) async -> Void)? { didSet { deliverPending() } }
+    private var pendingScopedAnswer: ([AnyHashable: Any], Bool)?
     var answerLocal: ((_ request: String, _ approve: Bool) async -> Void)? { didSet { deliverPending() } }
     /// The bot's face for a profile (for the peek and Communication Notifications), and whether it is the bot's photo
     /// ([photoheads] the peek draws a photo as an app-icon tile and cuts only a head round).
@@ -45,6 +50,7 @@ import UIKit
     /// [device-access] Opens a bot's email or text draft (DraftsStore) in its composer: the draft's id.
     var openDraft: ((_ id: String) -> Void)? { didSet { deliverPending() } }
     /// [tasks] A task's alert (`kind: "task"`, pushed or this phone's own due reminder): that task's sheet.
+    var openScopedTask: ((String, String, String?) -> Void)? { didSet { deliverPending() } }
     var openTask: ((_ id: String, _ profile: String?) -> Void)? { didSet { deliverPending() } }
 
     /// A cold launch has one navigation request, not a chat and a task that can replay
@@ -109,17 +115,27 @@ import UIKit
         switch pending {
         case let .chat(stored, profile, account):
             if let openChat {
-                pending = nil
-                if let account, let owner = PushRegistrar.shared.owner, account != owner {
+                if let account, let accountIdForOwner {
+                    guard let accountId = accountIdForOwner(account) else { pending = nil; return }
+                    guard let openScopedChat else { return }
+                    pending = nil
+                    openScopedChat(accountId, stored, profile)
+                } else if let account, let owner = PushRegistrar.shared.owner, account != owner {
+                    pending = nil
                     pendingOther = (account, (stored, profile))
-                } else { openChat(stored, profile) }
+                } else { pending = nil; openChat(stored, profile) }
             }
         case let .task(id, profile, account):
             if let openTask {
-                pending = nil
-                if let account, let owner = PushRegistrar.shared.owner, account != owner {
+                if let account, let accountIdForOwner {
+                    guard let accountId = accountIdForOwner(account) else { pending = nil; return }
+                    guard let openScopedTask else { return }
+                    pending = nil
+                    openScopedTask(accountId, id, profile)
+                } else if let account, let owner = PushRegistrar.shared.owner, account != owner {
+                    pending = nil
                     pendingOther = (account, nil)
-                } else { openTask(id, profile) }
+                } else { pending = nil; openTask(id, profile) }
             }
         case let .scopedChat(accountId, stored, profile):
             if let openScopedChat {
@@ -127,6 +143,10 @@ import UIKit
                 openScopedChat(accountId, stored, profile)
             }
         case nil: break
+        }
+        if let pendingScopedAnswer, let answerScopedLocal {
+            self.pendingScopedAnswer = nil
+            Task { await answerScopedLocal(pendingScopedAnswer.0, pendingScopedAnswer.1) }
         }
         if let pendingAnswer, let answerLocal {
             self.pendingAnswer = nil
@@ -237,13 +257,25 @@ import UIKit
 
     // MARK: Local alerts
 
+    var remoteDelivers: (String, String?) -> Bool = { PushRegistrar.shared.delivers($0, owner: $1) }
+    /// A deterministic local-delivery seam for notification policy tests.
+    var socketAlert: ((String, String, String, Entry?) -> Void)?
+
+    private func postSocket(kind: String, session: String, id: String, text: String, entry: Entry?) {
+        if let socketAlert { socketAlert(kind, session, id, entry); return }
+        let current = epoch
+        Task { _ = await self.post(kind: kind, session: session, id: id, text: text, entry: entry, epoch: current) }
+    }
+
     /// A frame's event from the gateway socket for a chat the directory knows (`runtime`): a finished or failed reply.
     func observeTurnEnd(runtime: String, seq: Int?, failed: Bool, text: String, entry: Entry?) {
         let kind = failed ? "turnError" : "message.complete"
-        let key = "\(runtime):\(seq.map(String.init) ?? String(text.hashValue)):\(kind)"
+        let scope = NotificationScope.thread(owner: entry?.owner ?? PushRegistrar.shared.owner ?? "",
+                                             profile: entry?.profile ?? "", stored: entry?.stored ?? runtime)
+        let key = "\(scope):\(runtime):\(seq.map(String.init) ?? String(text.hashValue)):\(kind)"
         guard remember(key) else { return }
         // Once the gateway's push plugin delivers these, local copies would duplicate them (its push still peeks here).
-        guard !PushRegistrar.shared.delivers(kind) else {
+        guard !remoteDelivers(kind, entry?.owner ?? PushRegistrar.shared.owner) else {
             AppLog.trace("notify", "local \(kind) \(AppLog.tag(runtime)) skipped: push plugin delivers it")
             return
         }
@@ -252,21 +284,20 @@ import UIKit
                                            viewing: viewing ?? viewingStored, viewingStored: viewingStored),
               runtime != viewing else { return }
         let shown = failed ? text : NotificationText.preview(text)
-        let current = epoch
-        Task { _ = await self.post(kind: kind, session: session, id: key, text: shown, entry: entry, epoch: current) }
+        postSocket(kind: kind, session: session, id: key, text: shown, entry: entry)
     }
 
     /// [all-gateways] A finished or failed reply observed on a pooled secondary gateway's WebSocket.
-    /// Secondary gateways aren't the currently viewed chat and don't own the primary push registration, so they post
-    /// a local alert (or in-app peek) scoped with `accountId`.
+    /// Secondary sockets defer to that owner's APNs registration. Without a relay,
+    /// the local fallback uses the same owner/session/event key as a primary socket.
     func observeSecondaryTurnEnd(accountId: String, runtime: String, seq: Int?, failed: Bool, text: String, entry: Entry) {
         let kind = failed ? "turnError" : "message.complete"
-        let key = "gw:\(accountId):\(runtime):\(seq.map(String.init) ?? String(text.hashValue)):\(kind)"
-        guard remember(key) else { return }
+        let scope = NotificationScope.thread(owner: entry.owner ?? "", profile: entry.profile, stored: entry.stored)
+        let key = "\(scope):\(runtime):\(seq.map(String.init) ?? String(text.hashValue)):\(kind)"
+        guard remember(key), !remoteDelivers(kind, entry.owner) else { return }
         let session = entry.stored.isEmpty ? runtime : entry.stored
         let shown = failed ? text : NotificationText.preview(text)
-        let current = epoch
-        Task { _ = await self.post(kind: kind, session: session, id: key, text: shown, entry: entry, epoch: current) }
+        postSocket(kind: kind, session: session, id: key, text: shown, entry: entry)
     }
 
     /// [v0.23.6] Active claim ownership per notification key (`notification.show` / `notification.clear`).
@@ -360,6 +391,11 @@ import UIKit
     func post(kind: String, session: String, id: String = UUID().uuidString, title: String? = nil, text: String? = nil,
               about: String? = nil, request: String = "", entry: Entry? = nil, epoch: Int? = nil) async -> Bool {
         let observed = epoch ?? self.epoch
+        var scopedEntry = entry ?? directory[session]
+        if scopedEntry?.accountId == nil { scopedEntry?.accountId = directoryClient?.account.id }
+        if scopedEntry?.owner == nil { scopedEntry?.owner = PushRegistrar.shared.owner }
+        let postingAccount = scopedEntry?.accountId ?? directoryClient?.account.id
+        let postingOwner = scopedEntry?.owner ?? PushRegistrar.shared.owner
         let prefs = NotificationPrefs.load()
         guard kind == "test" || prefs.allows(NotificationPrefs.preference(kind)) else {
             AppLog.trace("notify", "\(kind) \(AppLog.tag(session)) skipped: preference off")
@@ -372,7 +408,7 @@ import UIKit
             return false
         }
         let active = UIApplication.shared.applicationState == .active
-        let entry = entry ?? directory[session]
+        let entry = scopedEntry
         // Per-bot Mute on this iPhone: a muted bot's finished replies neither alert nor peek; approvals still do.
         guard BotMuteCenter.shared.allows(kind: kind, profile: entry?.profile ?? "") else {
             AppLog.note("notify", "muted \(kind) \(AppLog.tag(session))")
@@ -399,12 +435,12 @@ import UIKit
         content.interruptionLevel = .active
         content.relevanceScore = NotificationRules.relevance(kind: kind, session: session, viewing: viewingStored)
         let stored = entry?.stored ?? session
-        let entryAccountId = entry?.accountId
-        if !session.isEmpty {
-            content.threadIdentifier = entryAccountId.map { "gw:\($0):\(stored)" } ?? stored
+        let entryAccountId = postingAccount
+        if !session.isEmpty, let postingOwner {
+            content.threadIdentifier = NotificationScope.thread(owner: postingOwner, profile: entry?.profile ?? "", stored: stored)
         }
         content.userInfo = NotificationText.localInfo(session: session, stored: stored, request: request, kind: kind,
-                                                      profile: entry?.profile ?? "", accountId: entryAccountId)
+                                                      profile: entry?.profile ?? "", accountId: entryAccountId, owner: postingOwner)
         let command = kind == "approval.request" ? NotificationText.commandSummary(text ?? "") : ""
         if prefs.previews, NotificationText.approvable(command), NotificationRules.valid(session), !request.isEmpty {
             content.categoryIdentifier = Self.localApprovalCategory
@@ -467,6 +503,7 @@ import UIKit
     func clear() {
         epoch += 1
         directoryClient = nil
+        pendingScopedAnswer = nil
         seen.removeAll(); order.removeAll(); directory.removeAll(); directoryOrder.removeAll(); savedFaces.removeAll()
         badge = NotificationBadge(); badgeCount = 0; pending = nil; pendingAnswer = nil; pendingOther = nil; pendingDraft = nil; viewing = nil; viewingStored = nil
         ReplyPeek.shared.dismiss(up: true)
@@ -495,17 +532,30 @@ import UIKit
 
     /// UX study #257: a chat came on screen: its delivered alerts (by thread, the chat's stored id) go.
     func withdrawDelivered(thread: String) {
-        guard NotificationRules.valid(thread) else { return }
-        Task { await withdrawDeliveredNow(thread: thread) }
+        guard NotificationRules.valid(thread), let owner = PushRegistrar.shared.owner,
+              let profile = directory[thread]?.profile else { return }
+        Task { await withdrawDeliveredNow(thread: thread, owner: owner, profile: profile) }
     }
 
-    /// Issue 784: the same, finished before it returns (the add-on's silent "read" push: the chat was read on another
-    /// device, and iOS may suspend the app right after).
-    func withdrawDeliveredNow(thread: String) async {
-        guard NotificationRules.valid(thread) else { return }
+    /// Match canonical threads and payload-qualified legacy alerts. Never remove by
+    /// raw session alone: another gateway can have exactly the same session id.
+    func withdrawDeliveredNow(thread: String, owner: String? = nil, profile: String? = nil) async {
+        guard NotificationRules.valid(thread), let owner = owner ?? PushRegistrar.shared.owner,
+              let profile = profile ?? directory[thread]?.profile else { return }
         let center = UNUserNotificationCenter.current()
-        let ids = await center.deliveredNotifications().filter { $0.request.content.threadIdentifier == thread }
-            .map { $0.request.identifier }
+        let ids = await center.deliveredNotifications().filter {
+            let content = $0.request.content
+            var info = PushSeal.opened(content.userInfo, keys: PushSealKeys.all())
+            if NotificationRules.account(info) == nil {
+                if let accountId = info["gatewayAccountId"] as? String {
+                    if accountIdForOwner?(owner) == accountId { info["account"] = owner }
+                } else if unambiguousLegacyOwner?() == owner {
+                    info["account"] = owner
+                }
+            }
+            return NotificationScope.matches(info: info, thread: content.threadIdentifier,
+                                             owner: owner, profile: profile, stored: thread)
+        }.map { $0.request.identifier }
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
         AppLog.note("notify", "read: \(ids.count) withdrawn")
     }
@@ -544,7 +594,10 @@ import UIKit
             // Issue 784: a chat read on another device reached the app on screen as a presented push (silent from the
             // add-on; a simulator only delivers it with words): its alerts go, and nothing shows.
             if remote["kind"] as? String == "read" {
-                if let session = remote["session"] as? String { Task { await self.withdrawDeliveredNow(thread: session) } }
+                if let session = remote["session"] as? String, let owner = remote["account"] as? String,
+                   let profile = remote["profile"] as? String {
+                    Task { await self.withdrawDeliveredNow(thread: session, owner: owner, profile: profile) }
+                }
                 return []
             }
             // [tasks] The list changed on the computer: read it again (the alert still shows).
@@ -662,7 +715,8 @@ import UIKit
             let session = remote["session"] as? String ?? "", profile = remote["profile"] as? String ?? ""
             let known = self.entry(session, profile: profile, stored: session)?.who.sender ?? ""
             let about = PushRegistrar.About(who: known.isEmpty && delivered["seal"] == nil ? shown.title : known,
-                                            command: NotificationText.shownCommand(shown.body), profile: profile)
+                                            command: NotificationText.shownCommand(shown.body), profile: profile,
+                                            owner: remote["account"] as? String)
             if action == "approve", !PushPolicy.mayAnswer(action, delivered: delivered) {
                 await PushRegistrar.shared.unseenApproval(remote["request"] as? String ?? "", session: session, about: about)
                 return
@@ -670,16 +724,39 @@ import UIKit
             await PushRegistrar.shared.answer(remote, choice: action == "approve" ? "once" : "deny", about: about)
             return
         }
+        if action == "approve" || action == "deny", remote == nil,
+           NotificationRules.account(info) != nil {
+            if let answerScopedLocal { await answerScopedLocal(info, action == "approve") }
+            else { pendingScopedAnswer = (info, action == "approve") }
+            return
+        }
+        let taskInfo = remote ?? info.reduce(into: [String: Any]()) { result, pair in
+            if let key = pair.key as? String { result[key] = pair.value }
+        }
+        if taskInfo["kind"] as? String == "task",
+           let id = (taskInfo["task_id"] as? String) ?? (taskInfo["request"] as? String), !id.isEmpty {
+            pending = .task(id, taskInfo["profile"] as? String, NotificationRules.account(info))
+            deliverPending()
+            return
+        }
         // UX study #262: an alert from a gateway this phone switched away from would open a chat id this gateway
         // doesn't have; it says where it came from instead.
         let target = NotificationRules.target(info)
         // [all-gateways] A local alert from a pooled secondary gateway routes straight to that gateway + chat.
-        if !(response.notification.request.trigger is UNPushNotificationTrigger), remote == nil,
+        if action == UNNotificationDefaultActionIdentifier,
+           !(response.notification.request.trigger is UNPushNotificationTrigger), remote == nil,
            let gatewayAccountId = info["gatewayAccountId"] as? String, !gatewayAccountId.isEmpty, let target {
+            if let owner = NotificationRules.account(info), let resolve = accountIdForOwner,
+               resolve(owner) != gatewayAccountId { return }
             openScoped(accountId: gatewayAccountId, stored: target.session, profile: target.profile)
             return
         }
         let account = NotificationRules.account(info)
+        if target != nil, remote?["kind"] as? String != "task",
+           action == UNNotificationDefaultActionIdentifier, account != nil {
+            if let target { open(target.session, profile: target.profile, account: account) }
+            return
+        }
         if let account, let owner = PushRegistrar.shared.owner, account != owner {
             AppLog.note("notify", "alert from another gateway")
             let chat = target.map { (stored: $0.session, profile: $0.profile) }
@@ -694,17 +771,6 @@ import UIKit
             } else {
                 pendingAnswer = (request, action == "approve")
             }
-            return
-        }
-        // [tasks] A task's alert opens its sheet (a pushed one in `dispatch`, this phone's own due reminder at the top).
-        let taskInfo: [AnyHashable: Any] = remote.map { $0.reduce(into: [AnyHashable: Any]()) { $0[$1.key] = $1.value } } ?? info
-        // The add-on's alert carries the task's id as its `request` (hermes-hq-push 0.9.32); this phone's own due
-        // reminder says `task_id`.
-        if taskInfo["kind"] as? String == "task", let id = (taskInfo["task_id"] as? String) ?? (taskInfo["request"] as? String), !id.isEmpty {
-            let profile = taskInfo["profile"] as? String
-            AppLog.note("notify", "response task")
-            pending = .task(id, profile, account)
-            deliverPending()
             return
         }
         // No owner yet (a cold launch): the account goes with the waiting tap and is checked when the app is up.
@@ -727,6 +793,10 @@ import UIKit
     func queueOpen(_ stored: String, profile: String?) { open(stored, profile: profile) }
 
     #if DEBUG
+    func queueOwnedChat(_ stored: String, profile: String?, owner: String?) {
+        open(stored, profile: profile, account: owner)
+    }
+
     /// A task's alert tapped before the app was up (AlertDebugHooks): kept, as `respond` keeps one.
     func queueTask(_ id: String, profile: String?, account: String? = nil) {
         pending = .task(id, profile, account)

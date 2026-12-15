@@ -33,7 +33,10 @@ enum TasksHub {
         made.readOnlyGateway = context.readOnly
         made.onListChanged = { tasks in
             let accountKey = TileWidgetIndex.key(made.account.id)
-            if made.settings.enabled { TaskReminders.sync(tasks, account: accountKey) }
+            if made.settings.enabled {
+                TaskReminders.sync(tasks, account: accountKey, owner: PushPolicy.owner(url: made.account.baseURL.absoluteString,
+                    username: made.account.username ?? ""), accountId: made.account.id)
+            }
             else { TaskReminders.removeAll(account: accountKey) }
             NotificationCenter.default.post(name: listDidChange, object: made)
         }
@@ -542,7 +545,8 @@ enum TaskReminders {
         }
     }
 
-    static func sync(_ tasks: [TodoTask], account: String? = nil, now: Date = Date()) {
+    static func sync(_ tasks: [TodoTask], account: String? = nil, now: Date = Date(),
+                     owner: String? = nil, accountId: String? = nil) {
         withdrawDone(tasks, account: account)
         let scope = accountPrefix(account)
         let wanted = select(tasks, now: now, limit: maxPending)
@@ -573,8 +577,10 @@ enum TaskReminders {
                 content.title = item.title
                 content.body = item.body
                 content.sound = .default
-                content.threadIdentifier = "hq.tasks"
+                content.threadIdentifier = owner.map { PushSeal.thread(owner: $0, profile: item.profile ?? "", stored: "task:" + item.id) } ?? "hq.tasks"
                 var info: [String: Any] = ["kind": "task", "task_id": item.id]
+                info["account"] = owner
+                info["gatewayAccountId"] = accountId
                 if let profile = item.profile { info["profile"] = profile }
                 content.userInfo = info
                 let request = UNNotificationRequest(identifier: scope + item.id, content: content,

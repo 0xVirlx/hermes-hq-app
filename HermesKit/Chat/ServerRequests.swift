@@ -1207,11 +1207,18 @@ import Synchronization
     /// and the chat's approvals are replayed, so this waits for it to be open, up to `within`; a request that never
     /// shows (or was answered on this phone already) is `.gone`, said, never dropped in silence. Send failures throw
     /// as `answerApproval`'s do.
-    func answerApprovalFromAlert(_ id: String, _ choice: ApprovalChoice, within: Duration = .seconds(6), expectedDigest: String? = nil) async throws -> AlertAnswer {
+    func answerApprovalFromAlert(_ id: String, _ choice: ApprovalChoice, within: Duration = .seconds(6),
+                                 expectedDigest: String? = nil, runtime: String? = nil, profile: String? = nil,
+                                 valid: () -> Bool = { true }) async throws -> AlertAnswer {
         let deadline = ContinuousClock.now + within
         while true {
+            guard valid() else { return .gone }
             if recentlyAnswered.contains(where: { $0.id == id }) { AppLog.trace("chat", "approval \(AppLog.tag(id)) from alert: already answered"); return .gone }
-            if entries.contains(where: { $0.id == id && $0.kind == .approval && $0.state == .open }) {
+            if entries.contains(where: {
+                $0.id == id && $0.kind == .approval && $0.state == .open &&
+                    (runtime == nil || $0.sessionId == runtime) &&
+                    (profile == nil || runtimes[$0.sessionId]?.profile == profile)
+            }) {
                 try await answerApproval(id, choice, expectedDigest: expectedDigest)
                 return .sent
             }

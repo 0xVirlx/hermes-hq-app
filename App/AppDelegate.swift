@@ -146,10 +146,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         // Issue 784: a chat was read on another device (the add-on's silent kind "read"): its alerts leave this one.
         if let remote = opened["dispatch"] as? [String: Any], remote["kind"] as? String == "read",
-           let session = remote["session"] as? String {
+           let session = remote["session"] as? String, let owner = remote["account"] as? String,
+           let profile = remote["profile"] as? String {
             let done = UnsafeTransfer(completionHandler)
             Task { @MainActor in
-                await NotificationHub.shared.withdrawDeliveredNow(thread: session)
+                await NotificationHub.shared.withdrawDeliveredNow(thread: session, owner: owner, profile: profile)
                 done.value(.newData)
             }
             return
