@@ -12,7 +12,7 @@ import UIKit
     /// Holds the active demo `AppModel` for the lifetime of the launch.
     private static var activeModel: AppModel?
 
-    static func install(in window: UIWindow) -> MainTabController {
+    static func install(in window: UIWindow, openInitialChat: Bool = true) -> MainTabController {
         var vault = AccountVault(
             service: "hqn.demo.allgateways.\(UUID().uuidString)",
             signedOutKey: "hqn.demo.allgateways.signedOut.\(UUID().uuidString)"
@@ -204,12 +204,14 @@ import UIKit
         window.makeKeyAndVisible()
 
         // Open Mac Studio's default Hermes chat on the right pane so the Mac demo opens populated.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            #if targetEnvironment(macCatalyst)
-            if let defaultBot = model.bots.first(where: { $0.id == "default" }) {
-                tabs.sessionsViewController.openChat(model: model.chat(for: defaultBot))
+        if openInitialChat {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                #if targetEnvironment(macCatalyst)
+                if let defaultBot = model.bots.first(where: { $0.id == "default" }) {
+                    tabs.sessionsViewController.openChat(model: model.chat(for: defaultBot))
+                }
+                #endif
             }
-            #endif
         }
 
         let snapDir = argument("-HQDemoAllGatewaysSnap")
