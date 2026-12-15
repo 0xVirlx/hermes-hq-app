@@ -243,7 +243,9 @@ nonisolated enum GatewayRosterBuilder {
             // By. Manual keeps each gateway's own manual order as it arrives; Group By › None lists by activity even
             // then, as the one-gateway list's None does (`BotListLayout.flat`). A gateway section has no user-section
             // sub-headers yet, so Group By › Sections with Recent Activity lists by recency too (#1254).
-            let manual = (sort.map { $0 == .manual } ?? source.manualOrder) && groupBy != .some(BotGroupBy.none)
+            // Manual from the page's shared Sort By still needs a gateway to have an order of its own: one with none keeps
+            // the order it showed (recent first) instead of falling back to the sections' arrival order.
+            let manual = (sort.map { $0 == .manual && source.manualOrder } ?? source.manualOrder) && groupBy != .some(BotGroupBy.none)
             if !manual { groupBots = recentFirst(groupBots) }
 
             let meta = GatewaySectionMeta(
