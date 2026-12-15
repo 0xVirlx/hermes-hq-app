@@ -307,8 +307,8 @@ import UIKit
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.room.approveHosted(action, choice: choice)
-                Haptics.play(.success)
+                let outcome = try await self.room.approveHostedOutcome(action, choice: choice)
+                if outcome == .accepted { Haptics.play(.success) }
             } catch {
                 if let chat = self.chat {
                     FailureAlert.present(error, fallbackTitle: "Couldn’t Answer Approval", from: chat)
@@ -718,6 +718,8 @@ final class RoomHostedApprovalCard: UIView {
     private let allowButton = UIButton(type: .system).hqPad()
     private let denyButton = UIButton(type: .system).hqPad()
     private var currentAction: HostedPendingAction?
+    private var interactionAction: HostedPendingAction?
+    @objc private func approvalTouchBegan() { interactionAction = currentAction }
     private var lastKey = ""
 
     override init(frame: CGRect) {
@@ -729,7 +731,8 @@ final class RoomHostedApprovalCard: UIView {
         allowButton.configuration = allowCfg
         allowButton.accessibilityIdentifier = "room.approval.allow"
         allowButton.addAction(UIAction { [weak self] _ in
-            guard let self, let action = self.currentAction else { return }
+            guard let self, let action = self.interactionAction ?? self.currentAction, action == self.currentAction else { return }
+            self.interactionAction = nil
             self.onDecision?(action, .once)
         }, for: .touchUpInside)
 
@@ -740,10 +743,13 @@ final class RoomHostedApprovalCard: UIView {
         denyButton.configuration = denyCfg
         denyButton.accessibilityIdentifier = "room.approval.deny"
         denyButton.addAction(UIAction { [weak self] _ in
-            guard let self, let action = self.currentAction else { return }
+            guard let self, let action = self.interactionAction ?? self.currentAction, action == self.currentAction else { return }
+            self.interactionAction = nil
             self.onDecision?(action, .deny)
         }, for: .touchUpInside)
 
+        allowButton.addTarget(self, action: #selector(approvalTouchBegan), for: .touchDown)
+        denyButton.addTarget(self, action: #selector(approvalTouchBegan), for: .touchDown)
         let buttons = UIStackView(arrangedSubviews: [allowButton, denyButton, UIView()])
         buttons.axis = .horizontal
         buttons.spacing = dp(8)

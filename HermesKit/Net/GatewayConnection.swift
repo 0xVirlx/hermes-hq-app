@@ -1613,7 +1613,8 @@ actor GatewayConnection {
 
     /// Writes one answer frame on the current socket and returns once it went out, with that socket's epoch. Throws
     /// `RPCError.notSent` when no socket is up (nothing is queued), `connectionLost` when the send failed.
-    @discardableResult func sendAnswer(_ text: String) async throws -> Int {
+    @discardableResult func sendAnswer(_ text: String, expectedEpoch: Int? = nil) async throws -> Int {
+        guard expectedEpoch == nil || expectedEpoch == socketEpoch else { throw RPCError.notSent(.connectionChanged) }
         guard let socket, socketReady, published else {
             let reason: GatewayFailure = signedOut ?? (shutDown ? .connectionChanged : !networkUp ? .offline
                 : backgroundClosed ? .paused : .socketDead)

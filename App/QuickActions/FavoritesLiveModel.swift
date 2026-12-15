@@ -361,7 +361,7 @@ final class FavoritesLiveModel {
         answeringApprovals.insert(id)
         bump()
         Task { [weak self] in
-            let res = await Result.of { try await center.answerApproval(target, choice) }
+            let res = await Result.of { try await center.answerApproval(target, choice, source: .favorites) }
             if case .success(.accepted) = res { PagesHaptics.success() } else { PagesHaptics.error() }
             guard let self else { return }
             self.answeringApprovals.remove(id)

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Testing
 @testable import HermesHQNative
 
@@ -9,6 +10,53 @@ import Testing
         if let expires { params["expires_at"] = .number(expires) }
         center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: session, seq: nil,
                                    payload: ["id": .string(id), "method": "approval", "epoch": 1, "params": .object(params)]))
+    }
+
+    @Test func movingAnApprovalRestartsTheVisibleSafetyWindow() {
+        let now = Date(timeIntervalSince1970: 1000)
+        ApprovalTapGuard.observe("movement-regression", rect: CGRect(x: 0, y: 0, width: 100, height: 100), now: now)
+        #expect(!ApprovalTapGuard.ready("movement-regression", now: now.addingTimeInterval(0.59)))
+        #expect(ApprovalTapGuard.ready("movement-regression", now: now.addingTimeInterval(0.61)))
+        ApprovalTapGuard.observe("movement-regression", rect: CGRect(x: 0, y: 20, width: 100, height: 120), now: now.addingTimeInterval(1))
+        #expect(!ApprovalTapGuard.ready("movement-regression", now: now.addingTimeInterval(1.59)))
+        #expect(ApprovalTapGuard.ready("movement-regression", now: now.addingTimeInterval(1.61)))
+    }
+
+    @Test func renderedCapabilityCannotFollowAnAliasOrSocketReplacement() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        deliver(center)
+        let rendered = try #require(center.prompts(for: ["runtime"]).approvals.first?.target)
+        deliver(center, request: "replacement")
+        deliver(center, request: "replacement")
+        #expect(try await center.answerApproval(rendered, .once) == .gone)
+        #expect(client.answers.isEmpty)
+        let replacement = try #require(center.approvalTarget("srq-live"))
+        client.setEpoch(2)
+        await #expect(throws: PromptAnswerError.self) { try await center.answerApproval(replacement, .once) }
+        #expect(client.answers.isEmpty)
+    }
+
+    @Test func replayKeepsDeadlineAndRejectsUnofferedChoice() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        center.now = { Date(timeIntervalSince1970: 1000) }
+        deliver(center, expires: 1100)
+        deliver(center)
+        let target = try #require(center.prompts(for: ["runtime"]).approvals.first?.target)
+        #expect(target.expiresAt == Date(timeIntervalSince1970: 1100))
+        #expect(try await center.answerApproval(target, .always) == .gone)
+        #expect(client.answers.isEmpty)
+    }
+
+    @Test(arguments: ["description", "pattern", "label", "risk"])
+    func digestBindsEveryDisplayedSecurityField(_ field: String) {
+        let original: JSONValue = ["command": "echo demo", "choices": ["once", "deny"]]
+        var fields = original.object ?? [:]
+        fields[field] = "Changed"
+        #expect(ServerRequestCenter.approvalDigest(of: original) != ServerRequestCenter.approvalDigest(of: .object(fields)))
     }
 
     @Test func expiredAlertCannotAnswerANewRequestInTheSameSessionEvenWithAReusedId() async throws {
@@ -223,8 +271,12 @@ import Testing
         center.replayApprovals("runtime")
         try? await Task.sleep(for: .milliseconds(250))
         #expect(center.prompts(for: ["runtime"]).approvals.map(\.id) == ["srq-live"])
-        try await center.answerApproval("srq-live", .once)
-        #expect(client.answers == [PromptFakeClient.Answer(id: "srq-live", result: ["choice": "once"])])
+        #expect(try await center.answerApproval("srq-live", .once) == .gone)
+        #expect(client.answers.isEmpty)
+        // Omission does not settle it, but a new socket needs an exact redelivery before another review.
+        deliver(center)
+        #expect(try await center.answerApproval("srq-live", .once) == .unconfirmed)
+        #expect(client.answers.count == 1)
     }
 
     @Test func canonicalSettlementOnlyClosesItsMatchAndBlocksLateSnapshots() async {

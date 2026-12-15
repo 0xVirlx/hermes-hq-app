@@ -80,6 +80,8 @@ nonisolated struct ApprovalCardRow: Sendable, Equatable, Hashable {
     var host: String? = nil
     var label: String? = nil
     var risk: String? = nil
+    var target: ServerRequestCenter.ApprovalTarget? = nil
+    var interactionSource: ApprovalAnswerSource = .button
 }
 
 /// [receipts] Owner 2026-12-05 (Grok Bot design study, step 4): an answered approval card is not wiped away. It folds
@@ -287,13 +289,15 @@ nonisolated enum PromptRows {
 
     /// Receipt placement is historical: keep its exact message anchor or a known earlier timestamp.
     /// A missing anchor with untimed history is not permission to append it to the newest message on every render.
-    /// Such an unplaceable receipt is omitted instead of sitting below later turns.
+    /// Keep a receipt before all history when its old anchor is retired and the history is untimed.
+    /// A known anchor/timestamp still places it immediately under the original message.
     static func receiptPlaces(_ receipts: [ApprovalReceiptRow], messages: [ChatMessage]) -> [Int: [ApprovalReceiptRow]] {
         guard !receipts.isEmpty, !messages.isEmpty else { return [:] }
         var out: [Int: [ApprovalReceiptRow]] = [:]
         for receipt in receipts {
             guard let index = receipt.anchor.flatMap({ anchor in messages.firstIndex { $0.id == anchor } })
-                ?? messages.lastIndex(where: { $0.timestamp.map { $0 <= receipt.seen } == true }) else { continue }
+                ?? messages.lastIndex(where: { $0.timestamp.map { $0 <= receipt.seen } == true })
+                ?? (messages.allSatisfy { $0.timestamp == nil } ? -1 : nil) else { continue }
             out[index, default: []].append(receipt)
         }
         return out

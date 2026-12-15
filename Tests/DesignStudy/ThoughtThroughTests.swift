@@ -77,9 +77,9 @@ import UIKit
         // A missing/retired anchor and untimed history formerly reattached the receipt to the newest reply.
         prompts.receipts = [ApprovalReceiptRow(id: "lost", outcome: .once, subject: "echo demo", anchor: "retired-live-message", seen: seen)]
         input.prompts = prompts
-        #expect(!ChatRowBuilder.build(input).contains { $0.id.contains("|receipt|") })
+        #expect(ChatRowBuilder.build(input).contains { $0.id == "approval-message|receipt|lost" })
         input.isRunning = true
-        #expect(!ChatRowBuilder.build(input).contains { $0.id.contains("|receipt|") })
+        #expect(ChatRowBuilder.build(input).contains { $0.id == "approval-message|receipt|lost" })
     }
 
     // MARK: One command table

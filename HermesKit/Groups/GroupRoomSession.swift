@@ -224,6 +224,11 @@ import Foundation
         try await hosted.approve(roomKey, action: action, choice: choice)
     }
 
+    func approveHostedOutcome(_ action: HostedPendingAction, choice: ApprovalChoice) async throws -> ServerRequestCenter.AnswerOutcome {
+        guard let hosted = store.hostedRooms else { return .gone }
+        return try await hosted.approveOutcome(roomKey, action: action, choice: choice)
+    }
+
     func continueHostedDiscussion() async throws {
         guard let hosted = store.hostedRooms, let pause = room?.pausedDiscussion else { return }
         try await hosted.continueDiscussion(roomKey, discussionEventId: pause.discussionEventId)
@@ -419,6 +424,14 @@ import Foundation
         guard let center = promptLink?.center, center.owns(engine.client), center.client.account.id == accountId,
               let entry = center.entry(id), promptLink?.sessionIds.contains(entry.sessionId) == true else { return .gone }
         let outcome = try await center.answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
+        engine.wake()
+        return outcome
+    }
+
+    func answerApprovalTarget(_ target: ServerRequestCenter.ApprovalTarget, _ choice: ApprovalChoice, reason: String?, source: ApprovalAnswerSource) async throws -> ServerRequestCenter.AnswerOutcome {
+        guard let center = promptLink?.center, center.owns(engine.client), center.client.account.id == accountId,
+              promptLink?.sessionIds.contains(target.runtime) == true else { return .gone }
+        let outcome = try await center.answerApproval(target, choice, reason: reason, source: .group)
         engine.wake()
         return outcome
     }

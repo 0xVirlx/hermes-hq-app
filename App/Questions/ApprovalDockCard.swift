@@ -17,27 +17,36 @@ private nonisolated enum ApprovalDockFill {
     }
 }
 
-/// [approvals] A card that just took another's place ignores taps for half a second: a second tap meant for the card
-/// that went must not answer the one that came (system security prompts do the same). Kept by approval id, from when
-/// it first showed on either card (the transcript's or the docked one), so scrolling back to it, a rebuild or a
-/// relayout never starts it again: a card that has been up a while always takes its tap.
+/// Pointer/touch actions wait 600 ms after appearance or geometry changes. VoiceOver activation is deliberate
+/// and bypasses this spatial guard; immutable-target validation still applies to every accessibility action.
 @MainActor enum ApprovalTapGuard {
-    static let settle: TimeInterval = 0.5
+    static let settle: TimeInterval = 0.6
     /// Ids remembered; past it the oldest half goes (only a card shown again after a thousand others would wait once
     /// more).
     static let kept = 1024
     private static var firstShown: [String: Date] = [:]
+    private static var geometry: [String: CGRect] = [:]
+
+    static func observe(_ id: String, rect: CGRect, now: Date = Date()) {
+        if geometry[id] != rect { moved(id, now: now); geometry[id] = rect }
+    }
 
     static func shown(_ id: String, now: Date = Date()) {
         guard firstShown[id] == nil else { return }
         if firstShown.count >= kept {
             let oldest = firstShown.sorted { $0.value < $1.value }.prefix(kept / 2).map(\.key)
-            for key in oldest { firstShown[key] = nil }
+            for key in oldest { firstShown[key] = nil; geometry[key] = nil }
         }
         firstShown[id] = now
     }
 
+    static func moved(_ id: String, now: Date = Date()) {
+        shown(id, now: now)
+        firstShown[id] = now
+    }
+
     static func ready(_ id: String, now: Date = Date()) -> Bool {
+        if UIAccessibility.isVoiceOverRunning { return true }
         guard let at = firstShown[id] else { return true }
         return now.timeIntervalSince(at) >= settle
     }
@@ -45,7 +54,7 @@ private nonisolated enum ApprovalDockFill {
 
 final class ApprovalDockCard: UIView {
     /// A button of the card (the same taps the transcript's card sends).
-    var onButton: ((_ id: String, _ button: ApprovalButton) -> Void)?
+    var onButton: ((_ row: ApprovalCardRow, _ button: ApprovalButton) -> Void)?
     /// The command is longer than the card shows: the whole of it, in a sheet.
     var onShowAll: ((_ id: String) -> Void)?
     /// "Expires within 1:52" for a card first seen at a time (the prompts controller's clock); "" while not known.
@@ -273,8 +282,27 @@ final class ApprovalDockCard: UIView {
         (a.showsDescription || a.kind == .network) ? HQFont.preferred(.footnote) : PromptFonts.mono(category)
     }
 
+    private var approvalSafetyTask: Task<Void, Never>?
+
+    private func updateApprovalSafety() {
+        guard let a = approval, window != nil else { return }
+        let key = (a.target?.incarnation ?? a.id) + ":dock"
+        ApprovalTapGuard.observe(key, rect: convert(bounds, to: nil))
+        let ready = ApprovalTapGuard.ready(key)
+        for button in buttons.values { button.isEnabled = ready && a.answering == nil && !a.leaving }
+        if !ready {
+            approvalSafetyTask?.cancel()
+            approvalSafetyTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(610))
+                guard !Task.isCancelled else { return }
+                self?.updateApprovalSafety()
+            }
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        updateApprovalSafety()
         // Only when what the width decides changed (a new width that cuts the command or crowds the buttons): drawn
         // again inside this pass, so no frame shows the old shape. The dock's width is set by the screen, never by its
         // content, so the second pass measures the same shape and stops. The screen's insets follow once, after.
@@ -296,7 +324,7 @@ final class ApprovalDockCard: UIView {
         let category = traitCollection.preferredContentSizeCategory
         let shape = fit(a, width: bounds.width)
         shownFit = shape
-        ApprovalTapGuard.shown(a.id)   // the next card in a stack takes taps only after a moment
+        ApprovalTapGuard.shown(a.target?.incarnation ?? a.id)   // the next card in a stack takes taps only after a moment
         icon.image = UIImage(systemName: a.expired ? "clock" : "checkmark.shield",
                              withConfiguration: UIImage.SymbolConfiguration(pointSize: MacIdiom.half(15), weight: .medium))
         icon.tintColor = a.expired ? ChatPalette.label3 : ChatPalette.tint
@@ -360,6 +388,7 @@ final class ApprovalDockCard: UIView {
         headRow.accessibilityTraits = .header
         // Answered: the card dims while its answer goes out; the screen takes it away when the request closes.
         box.alpha = a.leaving ? 0.5 : 1
+        updateApprovalSafety()
     }
 
     private static func matches(_ button: ApprovalButton, _ choice: ApprovalChoice) -> Bool {
@@ -370,15 +399,21 @@ final class ApprovalDockCard: UIView {
         }
     }
 
+    private var interactionApproval: ApprovalCardRow?
+    @objc private func approvalTouchBegan() { interactionApproval = approval }
+
     private func makeButton(_ kind: ApprovalButton) -> UIButton {
         let button = UIButton(type: .system).hqPad()
+        button.addTarget(self, action: #selector(approvalTouchBegan), for: .touchDown)
         button.accessibilityIdentifier = "chat.approval.dock.\(kind)"
         if kind == .more {
             button.showsMenuAsPrimaryAction = true
         } else {
             button.addAction(UIAction { [weak self] _ in
-                guard let self, let a = self.approval else { return }
-                self.tapped(a.id, kind)
+                guard let self, var a = self.interactionApproval ?? self.approval else { return }
+                a.interactionSource = self.interactionApproval == nil && !UIAccessibility.isVoiceOverRunning ? .keyboard : .button
+                self.interactionApproval = nil
+                self.tapped(a, kind)
             }, for: .primaryActionTriggered)
         }
         #if targetEnvironment(macCatalyst)
@@ -424,20 +459,22 @@ final class ApprovalDockCard: UIView {
 
     private func moreMenu(_ a: ApprovalCardRow) -> UIMenu {
         var items: [UIMenuElement] = []
-        let id = a.id
         if a.allowSession {
-            items.append(UIAction(title: PromptLayout.buttonTitle(.session)) { [weak self] _ in self?.tapped(id, .session) })
+            items.append(UIAction(title: PromptLayout.buttonTitle(.session)) { [weak self] _ in self?.tapped(a, .session) })
         }
         if a.allowAlways {
-            items.append(UIAction(title: PromptLayout.buttonTitle(.always)) { [weak self] _ in self?.tapped(id, .always) })
+            items.append(UIAction(title: PromptLayout.buttonTitle(.always)) { [weak self] _ in self?.tapped(a, .always) })
         }
         return UIMenu(children: items)
     }
 
     /// Only while card `id` is the one shown, open, and past its first moment on screen.
-    private func tapped(_ id: String, _ kind: ApprovalButton) {
-        guard let a = approval, a.id == id, a.answering == nil, !a.leaving, ApprovalTapGuard.ready(id) else { return }
-        onButton?(id, kind)
+    private func tapped(_ displayed: ApprovalCardRow, _ kind: ApprovalButton) {
+        updateApprovalSafety()
+        guard let a = approval, a.id == displayed.id, a.target == displayed.target,
+              a.answering == nil, !a.leaving, ApprovalTapGuard.ready(displayed.target?.incarnation ?? a.id),
+              ApprovalTapGuard.ready((displayed.target?.incarnation ?? a.id) + ":dock") else { return }
+        onButton?(displayed, kind)
     }
 
     // MARK: Look

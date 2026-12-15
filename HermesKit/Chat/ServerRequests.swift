@@ -35,7 +35,7 @@ import Synchronization
 
     /// A displayed decision is a capability for one incarnation, not an id lookup on the focused gateway.
     /// A cold launch deliberately cannot revive this capability: open the card and review it again.
-    struct ApprovalTarget: Codable, Equatable {
+    nonisolated struct ApprovalTarget: Codable, Hashable, Sendable {
         let account: String
         let center: String
         let incarnation: String
@@ -45,6 +45,8 @@ import Synchronization
         let generation: Int?
         let digest: String
         let expiresAt: Date?
+        let epoch: Int
+        let offeredChoices: [String]
     }
     private let approvalAuthority = UUID().uuidString
 
@@ -54,14 +56,15 @@ import Synchronization
         return ApprovalTarget(account: client.account.id, center: approvalAuthority, incarnation: entry.incarnation,
                               runtime: entry.sessionId, id: entry.id, requestId: requestId,
                               generation: entry.params["execution_generation"]?.int,
-                              digest: Self.approvalDigest(of: entry.params), expiresAt: approvalDeadline(entry))
+                              digest: Self.approvalDigest(of: entry.params), expiresAt: approvalDeadline(entry),
+                              epoch: entry.epoch, offeredChoices: Self.offeredApprovalChoices(entry.params))
     }
 
-    func answerApproval(_ target: ApprovalTarget, _ choice: ApprovalChoice) async throws -> AnswerOutcome {
+    func answerApproval(_ target: ApprovalTarget, _ choice: ApprovalChoice, reason: String? = nil, source: ApprovalAnswerSource = .button) async throws -> AnswerOutcome {
         expireApprovals()
         guard target.account == client.account.id, target.center == approvalAuthority,
               approvalTarget(target.id) == target else { return .gone }
-        return try await answerApproval(target.id, choice, expectedDigest: target.digest)
+        return try await answerApproval(target.id, choice, reason: reason, expectedDigest: target.digest, source: source)
     }
 
     /// One open srq, or a queue-backed approval with no srq (`srqOpen == false`, id "queue:<request_id>").
@@ -81,6 +84,7 @@ import Synchronization
         var state: EntryState = .open
         var answering: ApprovalChoice?
         var approvalStale = false
+        var lastConfirmed: Date? = nil
         /// Stable while a queue projection upgrades to its live transport alias.
         var logicalId = UUID().uuidString
         /// The `gateway.ready` generation that still has to confirm it (rule 7); nil = confirmed.
@@ -418,7 +422,10 @@ import Synchronization
             if out.sentClarify == nil { out.sentClarify = sent[session] }
             if undelivered.contains(session) && out.clarify == nil { out.clarifyUndelivered = true }
         }
-        out.approvals = out.approvals.filter { !$0.unconfirmed } + out.approvals.filter(\.unconfirmed)
+        out.approvals.sort {
+            if $0.unconfirmed != $1.unconfirmed { return !$0.unconfirmed }
+            return $0.unconfirmed ? $0.firstSeen > $1.firstSeen : $0.firstSeen < $1.firstSeen
+        }
         out.approvalStackTotal = max(out.approvalStackTotal, out.approvals.count)
         return out
     }
@@ -436,7 +443,10 @@ import Synchronization
     }
 
     func allOpenPrompts() -> [OpenPromptSummary] {
-        entries.compactMap { entry in
+        entries.sorted {
+            if $0.approvalStale != $1.approvalStale { return !$0.approvalStale }
+            return $0.approvalStale ? $0.firstSeen > $1.firstSeen : $0.firstSeen < $1.firstSeen
+        }.compactMap { entry in
             guard entry.state != .leaving else { return nil }
             let rt = runtimes[entry.sessionId]
             switch entry.kind {
@@ -476,17 +486,17 @@ import Synchronization
         drafts[requestId] = draft
     }
 
-    private static func approvalKind(of params: JSONValue) -> ApprovalKind {
+    nonisolated private static func approvalKind(of params: JSONValue) -> ApprovalKind {
         guard let raw = params["kind"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
               let kind = ApprovalKind(rawValue: raw) else { return .command }
         return kind
     }
 
-    private static func approvalChoices(of params: JSONValue) -> [String]? {
+    nonisolated private static func approvalChoices(of params: JSONValue) -> [String]? {
         params["choices"]?.array?.compactMap(\.string) ?? (params["smart_denied"]?.bool == true ? ["once", "deny"] : nil)
     }
 
-    private static func approvalScopeFlags(of params: JSONValue, kind: ApprovalKind, choices: [String]?) -> (allowSession: Bool, allowAlways: Bool) {
+    nonisolated private static func approvalScopeFlags(of params: JSONValue, kind: ApprovalKind, choices: [String]?) -> (allowSession: Bool, allowAlways: Bool) {
         // [v0.23.4] Sandbox folder/website approvals never offer "Allow for This Chat" (`session`), even if `choices` lists it.
         // Fail closed when `choices` is absent: require explicit `== true` rather than `!= false`.
         let allowSession = kind == .command ? (choices?.contains("session") ?? (params["allow_session"]?.bool == true)) : false
@@ -518,6 +528,10 @@ import Synchronization
         appendField("path", path)
         appendField("access", access)
         appendField("host", host)
+        // These fields are displayed or define the permanent rule; changing any requires a fresh review.
+        for field in ["description", "pattern", "label", "risk", "_hq_approval_kind", "_hq_approval_incarnation"] {
+            appendField(field, params[field]?.string ?? "")
+        }
         if let choices {
             appendField("choices_present", "1")
             appendField("choices_count", "\(choices.count)")
@@ -528,6 +542,14 @@ import Synchronization
         appendField("allowSession", allowSession ? "1" : "0")
         appendField("allowAlways", allowAlways ? "1" : "0")
         return SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static func offeredApprovalChoices(_ params: JSONValue) -> [String] {
+        if let choices = approvalChoices(of: params) {
+            return choices.filter { $0 != "session" || approvalKind(of: params) == .command }
+        }
+        let flags = approvalScopeFlags(of: params, kind: approvalKind(of: params), choices: nil)
+        return ["once", "deny"] + (flags.0 ? ["session"] : []) + (flags.1 ? ["always"] : [])
     }
 
     private func approvalPrompt(_ entry: Entry) -> ApprovalPrompt {
@@ -546,7 +568,7 @@ import Synchronization
                               kind: kind, path: path?.isEmpty == false ? path : nil, access: access,
                               host: host?.isEmpty == false ? host : nil, label: label?.isEmpty == false ? label : nil,
                               risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p), expiresAt: approvalDeadline(entry),
-                              unconfirmed: entry.approvalStale)
+                              unconfirmed: entry.approvalStale, target: approvalTarget(entry.id), logicalId: entry.logicalId)
     }
 
     private func clockKey(_ entry: Entry) -> String {
@@ -710,14 +732,20 @@ import Synchronization
             // Security: never allow a same-ID re-delivery to mutate an open approval's security-relevant parameters
             // (or change prompt kind) in place under the same confirmation state.
             if entries[i].kind != kind {
-                AppLog.note("chat", "server request \(AppLog.tag(id)) re-delivery changed kind (\(entries[i].kind.rawValue) -> \(kind.rawValue)); rejected")
+                AppLog.note("chat", "server request \(AppLog.tag(id)) changed kind; displayed authorization revoked")
+                let old = entries.remove(at: i)
+                leavingTasks.removeValue(forKey: old.id)?.cancel()
+                changed(old.sessionId)
                 return
             }
             if entries[i].kind == .approval {
                 let oldDigest = Self.approvalDigest(of: entries[i].params)
                 let newDigest = Self.approvalDigest(of: params)
                 if oldDigest != newDigest {
-                    AppLog.note("chat", "server request approval \(AppLog.tag(id)) re-delivery mutated security fields; rejected")
+                    AppLog.note("chat", "server request approval \(AppLog.tag(id)) changed security fields; displayed authorization revoked")
+                    let old = entries.remove(at: i)
+                    leavingTasks.removeValue(forKey: old.id)?.cancel()
+                    changed(old.sessionId)
                     return
                 }
             }
@@ -729,7 +757,12 @@ import Synchronization
                 entries[i].incarnation = UUID().uuidString
             }
             // Same request again: take the new params (a replay may add clarify `answers`).
-            entries[i].params = params
+            entries[i].params = Self.preservingDeadline(params, from: entries[i].params)
+            if kind == .approval, entries[i].epoch != epoch {
+                entries[i].incarnation = UUID().uuidString
+            }
+            entries[i].approvalStale = false
+            entries[i].lastConfirmed = now()
             entries[i].epoch = epoch
             entries[i].srqOpen = true
             entries[i].late = false
@@ -744,13 +777,16 @@ import Synchronization
                 let oldDigest = Self.approvalDigest(of: old.params)
                 let newDigest = Self.approvalDigest(of: params)
                 if oldDigest != newDigest {
-                    AppLog.note("chat", "server request approval \(AppLog.tag(id)) queue upgrade for \(AppLog.tag(queueRequest)) mutated security fields; rejected")
+                    AppLog.note("chat", "server request approval \(AppLog.tag(id)) queue upgrade changed security fields; displayed authorization revoked")
+                    entries.remove(at: i)
+                    leavingTasks.removeValue(forKey: old.id)?.cancel()
+                    changed(old.sessionId)
                     return
                 }
             }
-            entries[i] = Entry(id: id, incarnation: old.incarnation, kind: kind, sessionId: session, params: params, srqOpen: true, queueRequestId: queueRequest,
+            entries[i] = Entry(id: id, incarnation: old.incarnation, kind: kind, sessionId: session, params: Self.preservingDeadline(params, from: old.params), srqOpen: true, queueRequestId: queueRequest,
                                deliveredSeq: seq, epoch: epoch, firstSeen: old.firstSeen, state: old.state, answering: old.answering,
-                               approvalStale: old.approvalStale, logicalId: old.logicalId)
+                               approvalStale: false, lastConfirmed: now(), logicalId: old.logicalId)
         } else {
             var entry = Entry(id: id, kind: kind, sessionId: session, params: params, srqOpen: true, queueRequestId: queueRequest,
                               deliveredSeq: seq, epoch: epoch, firstSeen: now())
@@ -842,8 +878,18 @@ import Synchronization
             guard entry.sessionId == session, !entry.late else { kept.append(entry); continue }
             // An omitted approval is still answerable. Only exact settlements or its deadline close it.
             if entry.kind == .approval {
-                if ids.contains(entry.id) || pending?["request_id"]?.string == entry.queueRequestId {
-                    entry.unconfirmedSince = nil
+                if let pending, pending["request_id"]?.string == entry.queueRequestId {
+                    let merged = Self.mergingProjection(pending, into: entry.params)
+                    guard Self.approvalDigest(of: merged) == Self.approvalDigest(of: entry.params),
+                          merged["execution_generation"]?.int == entry.params["execution_generation"]?.int else {
+                        changedAny = true
+                        continue
+                    }
+                    entry.params = merged
+                    if !entry.srqOpen { entry.unconfirmedSince = nil }
+                    entry.approvalStale = false
+                    entry.lastConfirmed = now()
+                    changedAny = true
                 }
                 kept.append(entry)
                 continue
@@ -914,6 +960,11 @@ import Synchronization
         readyGeneration += 1
         let generation = readyGeneration
         for i in entries.indices where entries[i].unconfirmedSince == nil && !entries[i].late { entries[i].unconfirmedSince = generation }
+        for i in entries.indices where entries[i].kind == .approval {
+            entries[i].incarnation = UUID().uuidString
+            entries[i].approvalStale = true
+        }
+        for session in Set(entries.filter { $0.kind == .approval }.map(\.sessionId)) { changed(session) }
         staleTask?.cancel()
         let wait = timing.staleDrop
         staleTask = Task { [weak self] in
@@ -942,6 +993,10 @@ import Synchronization
     private func withdrawn(_ event: GatewayEvent) {
         guard let id = event.payload["id"]?.string else { return }
         let session = event.payload["session_id"]?.string ?? event.sessionId
+        if let current = entries.first(where: { $0.id == id && $0.kind == .approval }) {
+            guard session.isEmpty || current.sessionId == session,
+                  event.payload["execution_generation"]?.int.map({ $0 == current.params["execution_generation"]?.int }) ?? true else { return }
+        }
         if !session.isEmpty {
             let generation = event.payload["execution_generation"]?.int ?? entries.first(where: { $0.id == id && $0.sessionId == session })?.params["execution_generation"]?.int
             rememberSettlementIdentity(ApprovalIdentity(session: session, id: id, generation: generation, kind: "transport"))
@@ -1158,15 +1213,23 @@ import Synchronization
             addQueueOnly(session, approval)
             any = true
         }
-        for i in entries.indices where entries[i].sessionId == session && entries[i].kind == .approval
+        for i in entries.indices.reversed() where entries[i].sessionId == session && entries[i].kind == .approval
             && entries[i].queueRequestId.map(requests.contains) == true {
-            entries[i].unconfirmedSince = nil
-            if let row = listed.first(where: { $0["request_id"]?.string == entries[i].queueRequestId }),
-               let deadline = row["expires_at"], case .object(var params) = entries[i].params {
-                params["expires_at"] = deadline
-                entries[i].params = .object(params)
+            guard let row = listed.first(where: { $0["request_id"]?.string == entries[i].queueRequestId }) else { continue }
+            let merged = Self.mergingProjection(row, into: entries[i].params)
+            guard Self.approvalDigest(of: merged) == Self.approvalDigest(of: entries[i].params),
+                  merged["execution_generation"]?.int == entries[i].params["execution_generation"]?.int else {
+                let old = entries.remove(at: i)
+                leavingTasks.removeValue(forKey: old.id)?.cancel()
                 any = true
+                continue
             }
+            // A queue projection cannot confirm the socket binding of a raw srq.
+            if !entries[i].srqOpen { entries[i].unconfirmedSince = nil }
+            entries[i].approvalStale = false
+            entries[i].lastConfirmed = now()
+            entries[i].params = merged
+            any = true
         }
         if any {
             bumpApprovals(session)
@@ -1251,7 +1314,12 @@ import Synchronization
         let displayed = entries.first(where: { $0.id == id })
         noteAnswered(id, epoch: displayed?.epoch)
         do {
-            let epoch = try await answerer.respond(serverRequest: id, result: result)
+            let epoch: Int
+            if let displayed, displayed.kind == .approval {
+                epoch = try await answerer.respond(serverRequest: id, result: result, expectedEpoch: displayed.epoch)
+            } else {
+                epoch = try await answerer.respond(serverRequest: id, result: result)
+            }
             if entries.first(where: { $0.id == id })?.incarnation == displayed?.incarnation {
                 answeredOn(id, epoch: epoch)
             }
@@ -1303,7 +1371,7 @@ import Synchronization
     enum AnswerOutcome: Equatable { case accepted, gone, expired, unconfirmed, failed }
 
     @discardableResult
-    func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil) async throws -> AnswerOutcome {
+    func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil, source: ApprovalAnswerSource = .button) async throws -> AnswerOutcome {
         guard !shutDown else { throw PromptAnswerError(message: Self.approvalOffline, offline: true) }
         let wasExpired = entries.first(where: { $0.id == id }).flatMap(approvalDeadline).map { $0 <= now() } == true
         expireApprovals()
@@ -1316,12 +1384,17 @@ import Synchronization
                 throw PromptAnswerError(message: Self.approvalChanged, offline: false)
             }
         }
+        guard Self.offeredApprovalChoices(entries[i].params).contains(choice.rawValue),
+              entries[i].unconfirmedSince == nil else { return .gone }
         (client as? ClientActivityReporting)?.noteActivityInput()
         let entry = entries[i]
         let isSandbox = Self.approvalKind(of: entry.params) != .command
         let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let denyReason: String? = (choice == .deny && isSandbox && trimmedReason?.isEmpty == false)
             ? trimmedReason.map { String($0.prefix(500)) } : nil
+        if let sourceTarget = approvalTarget(id) {
+            AppLog.note("chat", "approval answer source=\(source.rawValue) immutable=\(AppLog.tag(sourceTarget.requestId)) incarnation=\(AppLog.tag(sourceTarget.incarnation)) choice=\(choice.rawValue)")
+        }
         entries[i].state = .answering
         entries[i].answering = choice
         changed(entry.sessionId)
@@ -1375,7 +1448,7 @@ import Synchronization
         guard matches.count == 1, let entry = matches.first,
               Self.approvalDigest(of: entry.params) == expectedDigest,
               approvalDeadline(entry).map({ $0 > now() }) ?? true else { return .gone }
-        return try await answerApproval(entry.id, choice, expectedDigest: expectedDigest)
+        return try await answerApproval(entry.id, choice, expectedDigest: expectedDigest, source: .alert)
     }
 
     /// Compatibility for previously posted unscoped alerts. They must be reopened and reviewed, never answered.
@@ -1383,7 +1456,7 @@ import Synchronization
         return .gone
     }
 
-    /// A queue-backed approval with no srq: `approval.respond` (330 s, retried once on a timeout only).
+    /// Queue-backed answers pin the exact request and generation. Only a deny may retry one timeout.
     private func approvalRespond(_ entry: Entry, _ choice: ApprovalChoice, reason: String? = nil) async throws -> AnswerOutcome {
         guard connection == .ready else { throw PromptAnswerError(message: Self.approvalOffline, offline: true) }
         var params: [String: JSONValue] = ["session_id": .string(entry.sessionId), "choice": .string(choice.rawValue),
@@ -1398,6 +1471,10 @@ import Synchronization
             }
         }
         if let profile = runtimes[entry.sessionId]?.profileParam { params["profile"] = .string(profile) }
+        if client.account.isOpenClaw {
+            params["expected_kind"] = entry.params["_hq_approval_kind"]
+            params["expected_incarnation"] = entry.params["_hq_approval_incarnation"]
+        }
         if let reason, !reason.isEmpty { params["reason"] = .string(reason) }
         var attempt = 0
         while true {
@@ -1414,7 +1491,7 @@ import Synchronization
             } catch let error as RPCError {
                 forgetAnswered(entry.id)
                 let message = error.message.lowercased()
-                if error.code == 404 || message.contains("approval not found") || message.contains("request not found") { return .gone }
+                if error.code == 404 || message.contains("approval not found") || message.contains("request not found") || message.contains("session not found") { return .gone }
                 throw PromptAnswerError(message: error.isNotConnected ? Self.approvalOffline : Self.approvalFailed,
                                         offline: error.isNotConnected)
             } catch {
@@ -1707,13 +1784,24 @@ import Synchronization
 
     private var expiryTask: Task<Void, Never>?
 
-    private func approvalDeadline(_ entry: Entry) -> Date? {
-        if let seconds = entry.params["expires_at"]?.double, seconds.isFinite, seconds > 0 {
-            return Date(timeIntervalSince1970: seconds)
-        }
-        if let text = entry.params["expires_at"]?.string { return ISO8601DateFormatter().date(from: text) }
-        return nil
+    nonisolated private static func mergingProjection(_ incoming: JSONValue, into original: JSONValue) -> JSONValue {
+        guard var fields = original.object, let updates = incoming.object else { return original }
+        fields.merge(updates) { _, new in new }
+        return preservingDeadline(.object(fields), from: original)
     }
+
+    nonisolated private static func preservingDeadline(_ incoming: JSONValue, from original: JSONValue) -> JSONValue {
+        guard case .object(var fields) = incoming else { return incoming }
+        if deadline(incoming) == nil, deadline(original) != nil { fields["expires_at"] = original["expires_at"] }
+        return .object(fields)
+    }
+
+    nonisolated private static func deadline(_ params: JSONValue) -> Date? {
+        if let seconds = params["expires_at"]?.double, seconds.isFinite, seconds > 0 { return Date(timeIntervalSince1970: seconds) }
+        return params["expires_at"]?.string.flatMap { ISO8601DateFormatter().date(from: $0) }
+    }
+
+    private func approvalDeadline(_ entry: Entry) -> Date? { Self.deadline(entry.params) }
 
     /// Expire only against a deadline supplied by this gateway, never a local replay-age estimate.
     func expireApprovals() {
@@ -1730,7 +1818,7 @@ import Synchronization
         expiryTask?.cancel()
         guard !shutDown, let deadline = entries.filter({ $0.kind == .approval && $0.state == .open })
             .compactMap({ entry -> Date? in
-                approvalDeadline(entry) ?? (entry.approvalStale ? nil : entry.firstSeen.addingTimeInterval(timing.approvalUnconfirmedAfter))
+                approvalDeadline(entry) ?? (entry.approvalStale ? nil : (entry.lastConfirmed ?? entry.firstSeen).addingTimeInterval(timing.approvalUnconfirmedAfter))
             }).min() else { return }
         let delay = max(0, deadline.timeIntervalSince(now()))
         expiryTask = Task { [weak self] in
@@ -1740,7 +1828,7 @@ import Synchronization
             var staleSessions: Set<String> = []
             for i in self.entries.indices where self.entries[i].kind == .approval && self.entries[i].state == .open
                 && !self.entries[i].approvalStale && self.approvalDeadline(self.entries[i]) == nil
-                && self.now().timeIntervalSince(self.entries[i].firstSeen) >= self.timing.approvalUnconfirmedAfter {
+                && self.now().timeIntervalSince(self.entries[i].lastConfirmed ?? self.entries[i].firstSeen) >= self.timing.approvalUnconfirmedAfter {
                 self.entries[i].approvalStale = true
                 staleSessions.insert(self.entries[i].sessionId)
             }
