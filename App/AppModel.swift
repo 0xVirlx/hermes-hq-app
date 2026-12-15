@@ -162,6 +162,9 @@ final class AppModel: AppServices {
     private var stepsPush: Task<Void, Never>?
     /// [sessions-m9] Stored ids of the chats where an approval, a question or a password prompt waits (3x-sessions §3.3).
     private var needsInputSessions: Set<String> = []
+    #if DEBUG
+    var debugNeedsInputSessions: Set<String> { needsInputSessions }
+    #endif
     /// The Bots list (or the Mac sidebar holding the bots) is showing: `BotStore` uses its on-screen cadence and
     /// `LiveStatusWatch` checks at the visible-list pace while it is.
     private var botsListShown = true
