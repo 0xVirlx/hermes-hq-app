@@ -157,6 +157,24 @@ import Testing
         #expect(client.answers.isEmpty)
     }
 
+    @Test func reusedTransportAliasRevokesTheOldImmutableDecision() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        deliver(center, request: "request-A")
+        let oldTarget = try #require(center.approvalTarget("srq-live"))
+        // A's timeout was not delivered. The server reuses its transport alias for B in the same runtime.
+        deliver(center, request: "request-B")
+        #expect(center.approvalTarget("srq-live") == nil)
+        #expect(try await center.answerApproval(oldTarget, .once) == .gone)
+        #expect(try await center.answerApprovalFromAlert(requestId: "request-A", choice: .once, expectedDigest: oldTarget.digest,
+                                                       expiresAt: nil, owner: client.account.id, runtime: "runtime", generation: nil) == .gone)
+        deliver(center, request: "request-B")
+        #expect(center.entry("srq-live")?.immutableRequestId == "request-B")
+        #expect(try await center.answerApproval(oldTarget, .once) == .gone)
+        #expect(client.answers.isEmpty)
+    }
+
     @Test func repeatedOmissionsAndTurnEndKeepExactAnswerableRequest() async throws {
         let client = PromptFakeClient()
         let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)

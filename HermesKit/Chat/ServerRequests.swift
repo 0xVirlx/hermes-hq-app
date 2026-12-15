@@ -699,7 +699,14 @@ import Synchronization
         AppLog.trace("chat", "server request \(kind.rawValue) \(AppLog.tag(id)) for \(AppLog.tag(session)): \(entries.contains(where: { $0.id == id }) ? "again, params refreshed" : "shown"), replayed=\(replayed), epoch \(epoch)")
         if let i = entries.firstIndex(where: { $0.id == id }) {
             guard entries[i].sessionId == session,
-                  entries[i].params["execution_generation"]?.int == params["execution_generation"]?.int else { return }
+                  entries[i].params["execution_generation"]?.int == params["execution_generation"]?.int,
+                  kind != .approval || entries[i].immutableRequestId == queueRequest else {
+                // A reused transport alias revokes the old displayed decision. Do not retain A under B's socket id.
+                let old = entries.remove(at: i)
+                leavingTasks.removeValue(forKey: id)?.cancel()
+                changed(old.sessionId)
+                return
+            }
             // Security: never allow a same-ID re-delivery to mutate an open approval's security-relevant parameters
             // (or change prompt kind) in place under the same confirmation state.
             if entries[i].kind != kind {
