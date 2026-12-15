@@ -3,8 +3,9 @@ import Testing
 @testable import HermesHQNative
 
 @MainActor struct ApprovalReceiptProvenanceTests {
-    func deliver(_ center: ServerRequestCenter, id: String = "srq-live", request: String = "pending", session: String = "runtime", expires: Double? = nil) {
+    func deliver(_ center: ServerRequestCenter, id: String = "srq-live", request: String = "pending", session: String = "runtime", expires: Double? = nil, generation: Int? = nil) {
         var params: [String: JSONValue] = ["command": "echo demo", "request_id": .string(request), "choices": ["once", "deny"]]
+        if let generation { params["execution_generation"] = .number(Double(generation)) }
         if let expires { params["expires_at"] = .number(expires) }
         center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: session, seq: nil,
                                    payload: ["id": .string(id), "method": "approval", "epoch": 1, "params": .object(params)]))
@@ -137,6 +138,22 @@ import Testing
         #expect(try await answer.value == .accepted)
         #expect(await waitUntil { center.entry("srq-live") == nil })
         #expect(client.calls("approval.respond").count == 1)
+    }
+
+    @Test func lateSettlementAndTombstoneCannotCloseADifferentGeneration() throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        deliver(center, generation: 1)
+        let oldTarget = try #require(center.approvalTarget("srq-live"))
+        let settled = GatewayEvent(type: "approval.settled", sessionId: "runtime", seq: nil,
+                                   payload: ["request_id": "pending", "execution_generation": 1])
+        center.receive(settled)
+        deliver(center, generation: 2)
+        center.receive(settled)
+        #expect(center.entry("srq-live")?.params["execution_generation"]?.int == 2)
+        #expect(center.approvalTarget("srq-live") != oldTarget)
+        #expect(client.answers.isEmpty)
     }
 
     @Test func repeatedOmissionsAndTurnEndKeepExactAnswerableRequest() async throws {
