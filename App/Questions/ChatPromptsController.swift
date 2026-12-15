@@ -175,7 +175,8 @@ import UIKit
             position: max(1, total - prompts.approvals.count + 1), total: total, allowSession: first.allowSession,
             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
             leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
-            kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk)
+            kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
+            target: first.target)
     }
 
     /// [openclaw-look] Shows, changes or takes away the docked card (nothing on a Hermes gateway).
@@ -190,20 +191,27 @@ import UIKit
         var touched: [String] = []
         var lines = receipts
         for approval in prompts.approvals {
-            if receiptAnchors[approval.id] == nil {
-                receiptAnchors[approval.id] = (chat?.session.messages.last?.id, approval.firstSeen)
+            let key = approval.logicalId.isEmpty ? approval.id : approval.logicalId
+            if receiptAnchors[key]?.anchor == nil || !(chat?.session.messages.contains { $0.id == receiptAnchors[key]?.anchor } ?? false) {
+                // Hydration can supply the historical row after the approval arrived. Prefer an older timestamp;
+                // with untimed history the first row is conservative and never pins a receipt below later turns.
+                let messages = chat?.session.messages ?? []
+                let anchor = messages.last(where: { $0.timestamp.map { $0 <= approval.firstSeen } == true })?.id
+                    ?? messages.first?.id
+                receiptAnchors[key] = (anchor, approval.firstSeen)
             }
-            if approval.leaving, let choice = approval.answering { receiptChoices[approval.id] = choice }
+            if approval.leaving, let choice = approval.answering { receiptChoices[key] = choice }
             // Back again (a reconnect dropped it, then the gateway named it again): its line goes.
-            if let at = lines.firstIndex(where: { $0.id == approval.id }) {
+            if let at = lines.firstIndex(where: { $0.id == key }) {
                 if let anchor = lines[at].anchor { touched.append(anchor) }
                 lines.remove(at: at)
             }
         }
-        let open = Set(prompts.approvals.map(\.id))
-        for gone in previous.approvals where !open.contains(gone.id) {
-            let place = receiptAnchors.removeValue(forKey: gone.id)
-            let choice = receiptChoices.removeValue(forKey: gone.id) ?? (gone.leaving ? gone.answering : nil)
+        let open = Set(prompts.approvals.map { $0.logicalId.isEmpty ? $0.id : $0.logicalId })
+        for gone in previous.approvals where !open.contains(gone.logicalId.isEmpty ? gone.id : gone.logicalId) {
+            let key = gone.logicalId.isEmpty ? gone.id : gone.logicalId
+            let place = receiptAnchors.removeValue(forKey: key)
+            let choice = receiptChoices.removeValue(forKey: key) ?? (gone.leaving ? gone.answering : nil)
             // Gateway expiry leaves one expired transcript receipt, including in group rooms.
             let timedOut = prompts.timedOut.contains(gone.id)
             let noticed = timedOut
@@ -216,7 +224,7 @@ import UIKit
             let subject = gone.kind == .command
                 ? (gone.showsDescription ? gone.description : gone.command)
                 : gone.kind == .access ? (gone.path ?? gone.description) : (gone.host ?? gone.label ?? "")
-            let line = ApprovalReceiptRow(id: gone.id, outcome: outcome, kind: gone.kind, subject: subject,
+            let line = ApprovalReceiptRow(id: key, outcome: outcome, kind: gone.kind, subject: subject,
                                           anchor: place?.anchor, seen: place?.seen ?? gone.firstSeen)
             AppLog.note("chat", "approval \(AppLog.tag(gone.id)) folded to its receipt (\(outcome.rawValue))")
             lines.append(line)
@@ -330,17 +338,22 @@ import UIKit
         return ApprovalExpiry.countdown(seenAt: firstSeen, timeout: timeout.value, readAt: timeout.readAt).label
     }
 
-    func cardTapped(_ id: String, _ button: ApprovalButton) {
-        let digest = prompts.approvals.first(where: { $0.id == id })?.digest
+    func cardTapped(_ row: ApprovalCardRow, _ button: ApprovalButton) {
+        let id = row.id
+        let target = row.target
+        if prompting is LiveChatSession || prompting is GroupRoomSession {
+            guard let target, prompting.approvalTarget(id) == target else { return }
+        }
+        let digest = target?.digest ?? prompts.approvals.first(where: { $0.id == id })?.digest
         switch button {
-        case .run: answer(id, .once, expectedDigest: digest)
+        case .run: answer(id, .once, expectedDigest: digest, expectedTarget: target, source: row.interactionSource)
         case .reject:
             if let approval = prompts.approvals.first(where: { $0.id == id }), approval.isSandbox {
                 confirmSandboxDeny(approval)
             } else {
-                answer(id, .deny, expectedDigest: digest)
+                answer(id, .deny, expectedDigest: digest, expectedTarget: target, source: row.interactionSource)
             }
-        case .session: answer(id, .session, expectedDigest: digest)
+        case .session: answer(id, .session, expectedDigest: digest, expectedTarget: target)
         case .always: confirmAlways(id)
         case .dismiss: prompting.dismissExpiredApproval(id)
         case .more: break
@@ -443,7 +456,7 @@ import UIKit
     }
 
     private func answer(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil,
-                        expectedTarget: ServerRequestCenter.ApprovalTarget? = nil) {
+                        expectedTarget: ServerRequestCenter.ApprovalTarget? = nil, source: ApprovalAnswerSource = .button) {
         // Freeze the displayed incarnation before scheduling work, including confirmations across runtime changes.
         let target = expectedTarget ?? prompting.approvalTarget(id)
         if prompting is LiveChatSession || prompting is GroupRoomSession { guard target != nil else { return } }
@@ -451,7 +464,13 @@ import UIKit
         Task { [weak self] in
             guard let self, target == nil || self.prompting.approvalTarget(id) == target else { return }
             do {
-                let outcome = try await self.prompting.answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)
+                let outcome: ServerRequestCenter.AnswerOutcome
+                if let target {
+                    let source: ApprovalAnswerSource = choice == .session || choice == .always ? .menu : source
+                    outcome = try await self.prompting.answerApprovalTarget(target, choice, reason: reason, source: source)
+                } else {
+                    outcome = try await self.prompting.answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)
+                }
                 if outcome == .accepted {
                     // The leaving projection records the accepted choice. Do not retain a late receipt by transport id.
                     if choice != .deny { Haptics.play(.success) }

@@ -399,6 +399,11 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
         return try await connection.sendAnswer(RPCFrame.response(id: id, result: result))
     }
 
+    @discardableResult func respond(serverRequest id: String, result: JSONValue, expectedEpoch: Int) async throws -> Int {
+        if closed.value { throw RPCError.notSent(.connectionChanged) }
+        return try await connection.sendAnswer(RPCFrame.response(id: id, result: result), expectedEpoch: expectedEpoch)
+    }
+
     @discardableResult func fail(serverRequest id: String, code: Int, message: String) async throws -> Int {
         if closed.value { throw RPCError.notSent(.connectionChanged) }
         return try await connection.sendAnswer(RPCFrame.errorResponse(id: id, code: code, message: message))

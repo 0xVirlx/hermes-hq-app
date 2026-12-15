@@ -686,7 +686,12 @@ nonisolated enum HostedRoomLog {
 
     /// Answers a member's pending approval inside a hosted group chat (`groups.approve`).
     func approve(_ key: String, action: HostedPendingAction, choice: ApprovalChoice) async throws {
-        guard let room = store.room(key), let ref = room.hosted else { return }
+        _ = try await approveOutcome(key, action: action, choice: choice)
+    }
+
+    func approveOutcome(_ key: String, action: HostedPendingAction, choice: ApprovalChoice) async throws -> ServerRequestCenter.AnswerOutcome {
+        guard let room = store.room(key), let ref = room.hosted,
+              room.pendingActions.contains(action) else { return .gone }
         guard action.isApproval, action.executionGeneration >= 1,
               let requestId = action.requestId, !requestId.isEmpty else {
             throw BotWriteError(title: "Couldn’t Answer Approval", reason: "This group chat approval is no longer available.")
@@ -710,9 +715,13 @@ nonisolated enum HostedRoomLog {
             "request_id": .string(requestId),
         ]
         do {
-            _ = try await client.call("groups.approve", params, timeout: .seconds(20))
+            AppLog.note("chat", "approval answer source=group immutable=\(AppLog.tag(requestId)) choice=\(choice.rawValue)")
+            let result = try await client.call("groups.approve", params, timeout: .seconds(20))
             _ = await readState(key)
             pull(key)
+            if result["applied"]?.bool == false || result["resolved"]?.int == 0 { return .gone }
+            if result["applied"]?.bool == true || result["accepted"]?.bool == true || (result["resolved"]?.int ?? 0) > 0 { return .accepted }
+            return .unconfirmed
         } catch let error as RPCError {
             throw BotWriteError(title: "Couldn’t Answer Approval", reason: Self.words(error))
         }

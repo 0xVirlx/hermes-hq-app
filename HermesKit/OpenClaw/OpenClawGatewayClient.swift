@@ -59,6 +59,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
         var kind: String // "exec" | "plugin" | "system-agent"
         var createdAtMs: Double
         var row: JSONValue
+        var incarnation = UUID().uuidString
     }
 
     private struct PendingQuestion {
@@ -124,6 +125,8 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
                     "heartbeat": .bool(true),
                 ])
                 box.value?.resetListFlights()
+                // A new connection cannot confirm capabilities from a previous connection's pending registry.
+                box.value?.bridge.withLock { $0.pendingApprovals.removeAll() }
                 readyLock.set(syntheticReady)
                 events.yield(GatewayEvent(type: "gateway.ready", sessionId: "", seq: nil, payload: syntheticReady))
                 Task { await box.value?.hydratePendingApprovalsAndQuestions() }
@@ -1111,6 +1114,9 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
                 return .object(["applied": false])
             }
             let kind = pending.kind
+            guard pending.sessionKey == params["session_id"]?.string,
+                  kind == params["expected_kind"]?.string,
+                  pending.incarnation == params["expected_incarnation"]?.string else { return .object(["applied": false]) }
             var resolveParams: [String: JSONValue] = [
                 "id": .string(requestId),
                 "kind": .string(kind),
@@ -1122,7 +1128,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
             let res: JSONValue
             do {
                 res = try await connection.request("approval.resolve", params: .object(resolveParams), timeout: timeout)
-            } catch let err where OpenClawErrors.isUnknownMethod(err) {
+            } catch let err where OpenClawErrors.isUnknownMethod(err) && ["plugin", "exec"].contains(kind) {
                 let fallbackMethod = kind == "plugin" ? "plugin.approval.resolve" : "exec.approval.resolve"
                 res = try await connection.request(fallbackMethod, params: .object([
                     "id": .string(requestId),
@@ -1130,11 +1136,15 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
                 ]), timeout: timeout)
             }
             guard let applied = res["applied"]?.bool else { return .object(["ok": true]) }
-            let removed = bridge.withLock { $0.pendingApprovals.removeValue(forKey: requestId) }
+            let removed = bridge.withLock { state -> PendingApproval? in
+                guard state.pendingApprovals[requestId]?.incarnation == pending.incarnation else { return nil }
+                return state.pendingApprovals.removeValue(forKey: requestId)
+            }
+            guard let removed else { return .object(["ok": true]) }
             if !applied {
                 eventHub.yield(GatewayEvent(
                     type: "approval.cancelled",
-                    sessionId: removed?.sessionKey ?? "",
+                    sessionId: removed.sessionKey,
                     seq: nil,
                     payload: .object(["request_ids": .array([.string(requestId)])])
                 ))
@@ -1889,20 +1899,30 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
         let createdAtMs = payload["createdAtMs"]?.double
             ?? payload["request"]?["createdAtMs"]?.double
             ?? (Date().timeIntervalSince1970 * 1000.0)
-        bridge.withLock {
-            $0.pendingApprovals[mapped.requestId] = PendingApproval(
-                id: mapped.requestId,
-                sessionKey: mapped.sessionKey,
-                kind: mapped.kind,
-                createdAtMs: createdAtMs,
-                row: mapped.row
-            )
+        let row: JSONValue = bridge.withLock { state in
+            var cleanOld = state.pendingApprovals[mapped.requestId]?.row.object ?? [:]
+            cleanOld.removeValue(forKey: "_hq_approval_kind")
+            cleanOld.removeValue(forKey: "_hq_approval_incarnation")
+            let old = state.pendingApprovals[mapped.requestId]
+            let same = old?.sessionKey == mapped.sessionKey && old?.kind == mapped.kind
+                && ServerRequestCenter.approvalDigest(of: .object(cleanOld)) == ServerRequestCenter.approvalDigest(of: mapped.row)
+                && (payload["createdAtMs"] == nil || old?.createdAtMs == createdAtMs)
+            let incarnation = same ? (old?.incarnation ?? UUID().uuidString) : UUID().uuidString
+            var fields = mapped.row.object ?? [:]
+            fields["_hq_approval_kind"] = .string(mapped.kind)
+            fields["_hq_approval_incarnation"] = .string(incarnation)
+            let row = JSONValue.object(fields)
+            state.pendingApprovals[mapped.requestId] = PendingApproval(
+                id: mapped.requestId, sessionKey: mapped.sessionKey, kind: mapped.kind,
+                createdAtMs: same ? (old?.createdAtMs ?? createdAtMs) : createdAtMs,
+                row: row, incarnation: incarnation)
+            return row
         }
         eventHub.yield(GatewayEvent(
             type: "approval.request",
             sessionId: mapped.sessionKey,
             seq: nextSeq(for: mapped.sessionKey),
-            payload: mapped.row
+            payload: row
         ))
     }
 

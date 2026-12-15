@@ -46,6 +46,11 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
         return state.withLock { $0.answers.append(Answer(id: id, result: result)); return $0.epoch }
     }
 
+    func respond(serverRequest id: String, result: JSONValue, expectedEpoch: Int) async throws -> Int {
+        guard state.withLock({ $0.epoch }) == expectedEpoch else { throw RPCError.notSent(.connectionChanged) }
+        return try await respond(serverRequest: id, result: result)
+    }
+
     func fail(serverRequest id: String, code: Int, message: String) async throws -> Int {
         let fail = state.withLock { s -> RPCError? in defer { s.failNext = nil }; return s.failNext }
         if let fail { throw fail }
@@ -335,7 +340,7 @@ final class ServerRequestCenterTests {
     @Test func queueOnlyApprovalsAnswerThroughApprovalRespond() async throws {
         client.setReady(["session_authority": true])
         client.onCall { method, _ in method == "approval.respond" ? ["resolved": 1] : ["approvals": []] }
-        openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list", "execution_generation": 7])
+        openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list", "execution_generation": 7, "choices": ["once", "session", "deny"]])
         #expect(try await center.answerApproval("queue:abc", .session) == .accepted)
         let respond = try #require(client.calls("approval.respond").first)
         #expect(respond.params == ["session_id": .string(session), "choice": "session", "all": false, "request_id": "abc", "execution_generation": 7])

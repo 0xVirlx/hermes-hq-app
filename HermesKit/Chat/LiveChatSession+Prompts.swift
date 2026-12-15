@@ -155,6 +155,10 @@ extension LiveChatSession: ChatPrompting {
         return try await requirePromptCenter().answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
     }
 
+    func answerApprovalTarget(_ target: ServerRequestCenter.ApprovalTarget, _ choice: ApprovalChoice, reason: String?, source: ApprovalAnswerSource) async throws -> ServerRequestCenter.AnswerOutcome {
+        return try await requirePromptCenter().answerApproval(target, choice, reason: reason, source: source)
+    }
+
     func approvalTarget(_ id: String) -> ServerRequestCenter.ApprovalTarget? { ownedPromptCenter?.approvalTarget(id) }
 
     func approvalDisplayed(_ id: String) {
