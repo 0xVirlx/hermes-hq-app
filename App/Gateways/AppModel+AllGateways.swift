@@ -107,6 +107,9 @@ extension AppModel {
         )
     }
 
+    /// A focus hop landed: the gateway in use is the one asked for.
+    nonisolated static func focusLanded(on accountId: String, current: String?) -> Bool { current == accountId }
+
     /// Focuses `accountId` (if not already primary) preserving the unified Bots list, then runs `openTarget` on the
     /// newly focused gateway. Handles sleeping Cloud wake and signed-out re-auth prompts gracefully.
     func focusGatewayForUnifiedOpen(accountId: String,
@@ -137,6 +140,9 @@ extension AppModel {
                 guard let self else { return }
                 do {
                     try await self.settingsHub.switchTo(accountId, preserveLists: true)
+                    // `switchTo` returns without switching when another hop is running or the account changed under
+                    // it: opening the target now would look it up (a bot by profile) on the wrong gateway.
+                    guard Self.focusLanded(on: accountId, current: self.account?.id) else { return }
                     openTarget()
                 } catch GatewaySwitchError.needsSignIn(let needsAccount) {
                     AddGatewayFlow.present(from: presenter, services: self, prefill: needsAccount)
