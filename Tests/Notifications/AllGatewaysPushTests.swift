@@ -187,13 +187,16 @@ import Testing
             center.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: "default", storedId: "20261003_101500_ab12cd")
             center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: "runtime", seq: nil,
                 payload: ["id": "req_demo", "method": "approval", "epoch": 1,
-                          "params": ["session_id": "runtime", "command": "demo-command", "choices": ["once", "deny"]]]))
+                         "params": ["request_id": "req_demo", "session_id": "runtime", "command": "demo-command", "choices": ["once", "deny"]]]))
         }
-        #expect(try await centers[0].answerApprovalFromAlert("req_demo", .deny, runtime: "runtime", profile: "default") == .sent)
+        let digest = ServerRequestCenter.approvalDigest(of: centers[0].entries[0].params)
+        #expect(try await centers[0].answerApprovalFromAlert(requestId: "req_demo", choice: .deny, expectedDigest: digest,
+            expiresAt: nil, owner: a.account.id, runtime: "runtime", generation: nil) == .unconfirmed)
         #expect(a.answers.count == 1 && b.answers.isEmpty)
-        #expect(try await centers[1].answerApprovalFromAlert("req_demo", .once, within: .zero, runtime: "wrong", profile: "default") == .gone)
-        #expect(try await centers[1].answerApprovalFromAlert("req_demo", .once, within: .zero, runtime: "runtime", profile: "other") == .gone)
-        #expect(try await centers[1].answerApprovalFromAlert("req_demo", .once, runtime: "runtime", profile: "default", valid: { false }) == .gone)
+        #expect(try await centers[1].answerApprovalFromAlert(requestId: "req_demo", choice: .once, expectedDigest: digest,
+            expiresAt: nil, owner: b.account.id, runtime: "wrong", generation: nil) == .gone)
+        #expect(try await centers[1].answerApprovalFromAlert(requestId: "req_demo", choice: .once, expectedDigest: digest,
+            expiresAt: nil, owner: "other-owner", runtime: "runtime", generation: nil) == .gone)
         #expect(b.answers.isEmpty)
     }
 

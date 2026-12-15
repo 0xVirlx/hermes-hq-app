@@ -62,9 +62,12 @@ import UserNotifications
     /// the answer queue and the focused gateway's Settings interface.
     private(set) var registrations: [String: PushRegistrar] = [:]
     private var retiring = false
+    private var socketOnly = false
     private var retiringOwners = Set<String>()
     private var finishedRetirements = Set<String>()
     private var reactivationRequested = Set<String>()
+    private var authenticatedIncarnations: [String: String] = [:]
+    private var retiredIncarnations: [String: String] = [:]
     private var forgettingOwners = Set<String>()
     private var desiredOwnerCalls: [String: Call] = [:]
 
@@ -81,6 +84,7 @@ import UserNotifications
     func retire(_ departing: String) {
         guard retiringOwners.insert(departing).inserted else { return }
         finishedRetirements.remove(departing)
+        retiredIncarnations[departing] = authenticatedIncarnations[departing] ?? "legacy"
         defaults.set(UUID().uuidString, forKey: "hermes.push.login." + departing)
         if let worker = registrations[departing] {
             worker.retiring = true
@@ -88,7 +92,11 @@ import UserNotifications
         }
     }
 
-    func activate(_ owner: String) {
+    func activate(_ owner: String, incarnation: String? = nil) {
+        // UI attachment is not authentication. Only a verified new login can revive retirement.
+        guard let incarnation, !incarnation.isEmpty else { return }
+        if retiringOwners.contains(owner), retiredIncarnations[owner] == incarnation { return }
+        authenticatedIncarnations[owner] = incarnation
         // A fresh login waits behind PUT → DELETE, including a budget-exceeding removal.
         if retiringOwners.contains(owner), !finishedRetirements.contains(owner) {
             reactivationRequested.insert(owner)
@@ -113,8 +121,7 @@ import UserNotifications
             let owner = String(key.dropFirst("hermes.push.ledger.".count))
             if all[owner] == nil { all[owner] = PushLedger.decode(value as? Data) }
         }
-        var legacy = ledger
-        if let owner { legacy.adopt(owner) }
+        let legacy = ledger
         let owners = Set(legacy.owed + [legacy.owner, legacy.candidate].compactMap { $0 })
         for owner in owners {
             var target = all[owner] ?? PushLedger()
@@ -132,11 +139,14 @@ import UserNotifications
         }
     }
 
-    func reconcileOwners(_ calls: [String: Call]) {
+    func reconcileOwners(_ calls: [String: Call], hosts: [String: String] = [:]) {
         desiredOwnerCalls = calls
+        let winners = Dictionary(grouping: calls.keys, by: { hosts[$0] ?? $0 })
+            .compactMapValues { $0.sorted().first }
         migrateLedgers()
         for (owner, call) in calls where !retiringOwners.contains(owner) {
             let worker = registrations[owner] ?? PushRegistrar(defaults: defaults, registrationOwner: owner)
+            worker.socketOnly = winners[hosts[owner] ?? owner] != owner
             worker.call = call
             worker.token = token
             worker.availableOverride = availableOverride
@@ -246,7 +256,7 @@ import UserNotifications
         guard owner != self.owner else { return }
         self.owner = owner
         epoch = UUID(); absentUntil = .distantPast; legacyStatus = false; lastPluginState = .unknown; lastPluginVersion = nil
-        if let owner { ledger.adopt(owner); ledger.switchTo(owner); save() }
+        if let owner { ledger.switchTo(owner); save() }
     }
 
     private func save() {
@@ -266,7 +276,7 @@ import UserNotifications
     /// Registered with this account's gateway for at least one kind: local copies of those kinds would duplicate pushes.
     var active: Bool {
         if let owner, let worker = registrations[owner] { return worker.active && !retiringOwners.contains(owner) }
-        return !retiring && owner != nil && ledger.owner == owner && !ledger.kinds.isEmpty && !retryValue
+        return !socketOnly && !retiring && owner != nil && ledger.owner == owner && !ledger.kinds.isEmpty && !retryValue
     }
     func delivers(_ kind: String) -> Bool {
         if let owner, let worker = registrations[owner] { return worker.delivers(kind) }
@@ -452,7 +462,7 @@ import UserNotifications
             return
         }
         guard !removing else { registerAfterRemoval = true; return }
-        guard !retiring, canPush, let call, let owner, !retiringOwners.contains(owner) else { return }
+        guard !socketOnly, !retiring, canPush, let call, let owner, !retiringOwners.contains(owner) else { return }
         let admitted = epoch
         let authorized = await isAuthorized()
         guard epoch == admitted else { return }
@@ -583,7 +593,7 @@ import UserNotifications
         defer {
             finishedRetirements.insert(account)
             if reactivationRequested.remove(account) != nil {
-                activate(account)
+                activate(account, incarnation: authenticatedIncarnations[account])
                 reconcileOwners(desiredOwnerCalls)
                 sync()
             }
@@ -595,6 +605,7 @@ import UserNotifications
             registrations.removeValue(forKey: account)
         }
         answers.drop(owner: account); save()
+        await NotificationHub.shared.clear(owner: account)
         PushSealKeys.remove(account)
         PushFaces.remove(account: account)
         guard let call else { return }

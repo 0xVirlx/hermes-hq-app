@@ -88,7 +88,9 @@ extension AppModel {
         let stored = signIn.store.stored(account)
         push.setOwner(PushPolicy.owner(url: stored?.url ?? account.baseURL.absoluteString,
                                        username: stored?.username ?? account.username ?? ""))
-        if let owner = push.owner { push.activate(owner) }
+        if let stored, stored.hasSession, let owner = push.owner {
+            push.activate(owner, incarnation: stored.sessionIncarnation ?? "legacy")
+        }
         notificationsReconcileOwners()
         let hub = NotificationHub.shared
         hub.bindDirectory(to: client)
@@ -317,11 +319,22 @@ extension AppModel {
     func notificationsReconcileOwners() {
         let push = PushRegistrar.shared
         var calls: [String: PushRegistrar.Call] = [:]
+        var hosts: [String: String] = [:]
         for account in signIn.store.accounts {
             guard let stored = signIn.store.stored(account), stored.hasSession else { continue }
-            calls[PushPolicy.owner(url: stored.url, username: stored.username)] = Self.pushCall(stored, vault: signIn.store.vault)
+            let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+            push.activate(owner, incarnation: stored.sessionIncarnation ?? "legacy")
+            let incarnation = stored.sessionIncarnation ?? "legacy"
+            hosts[owner] = GatewayAddress.accountKey(url: stored.url, username: "")
+            let authenticated = Self.pushCall(stored, vault: signIn.store.vault)
+            calls[owner] = { [weak self] path, method, body in
+                guard let self, let current = self.signIn.store.stored(account), current.hasSession,
+                      (current.sessionIncarnation ?? "legacy") == incarnation,
+                      method != "PUT" || push.loginGeneration(owner) != nil else { return (0, nil) }
+                return await authenticated(path, method, body)
+            }
         }
-        push.reconcileOwners(calls)
+        push.reconcileOwners(calls, hosts: hosts)
         push.ownerCall = { [weak self] owner in
             guard let self, let saved = self.savedGateway(owner: owner),
                   let stored = self.signIn.store.stored(saved.account), stored.hasSession else { return nil }
@@ -372,8 +385,12 @@ extension AppModel {
         NotificationHub.shared.viewing = nil
         NotificationHub.shared.viewingStored = nil
         PushSetupOffer.shared.reset()
-        Task { @MainActor in
-            await PushRegistrar.withBudget(seconds: 2) { await DeviceAccessCenter.shared.leaving() }
+        let leaving = PushRegistrar.shared.owner
+        let call = PushRegistrar.shared.call
+        if let leaving, let call {
+            Task { @MainActor in
+                await PushRegistrar.withBudget(seconds: 2) { await DeviceAccessCenter.shared.leaving(owner: leaving, call: call) }
+            }
         }
     }
 
@@ -408,6 +425,8 @@ extension AppModel {
     /// A saved gateway removed from this phone (not the one in use).
     func notificationsForget(_ account: GatewayAccount, stored: StoredAccount?) async {
         let owner = PushPolicy.owner(url: stored?.url ?? account.baseURL.absoluteString, username: stored?.username ?? account.username ?? "")
+        TaskReminders.removeAll(account: TileWidgetIndex.key(account.id))
+        await DeviceAccessCenter.shared.leaving(owner: owner, call: stored.map { Self.pushCall($0, vault: signIn.store.vault) } ?? { _, _, _ in (0, nil) })
         // Sent with its own session, before its sign-out ends that session.
         await PushRegistrar.shared.forget(owner, call: stored.map { Self.pushCall($0, vault: signIn.store.vault) })
         PushRegistrar.shared.sync() // Restore surviving registrations, including a same-host account whose slot was removed.

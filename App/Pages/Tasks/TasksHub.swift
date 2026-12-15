@@ -147,11 +147,12 @@ enum TasksHub {
     static func signedOut() {
         ideasStore?.ideas.forget()
         ideasStore = nil
+        let accountKey = store.map { TileWidgetIndex.key($0.account.id) }
+        if let accountKey { TaskReminders.removeAll(account: accountKey) }
         store?.forget()
         store = nil
         tapRead = nil
         TodoOfferStates.forget()
-        TaskReminders.removeAll()
     }
 
     // MARK: Opening
@@ -483,13 +484,14 @@ enum TaskReminders {
     /// Legacy local reminders predate account scoping and may have no userInfo.
     nonisolated static func deliveredToWithdraw(
         _ delivered: [(identifier: String, userInfo: [AnyHashable: Any])],
-        doneIDs: Set<String>, account: String?
+        doneIDs: Set<String>, account: String?, owner: String? = nil
     ) -> [String] {
         let localIDs = Set(doneIDs.flatMap { [accountPrefix(account) + $0, prefix + $0] })
         return delivered.compactMap { notification in
             let info = notification.userInfo
             if let dispatch = info["dispatch"] as? [String: Any] {
-                guard dispatch["kind"] as? String == "task",
+                guard let owner, dispatch["account"] as? String == owner,
+                      dispatch["kind"] as? String == "task",
                       let request = dispatch["request"] as? String, doneIDs.contains(request) else { return nil }
                 return notification.identifier
             }
@@ -499,7 +501,7 @@ enum TaskReminders {
         }
     }
 
-    private static func withdrawDone(_ tasks: [TodoTask], account: String?) {
+    private static func withdrawDone(_ tasks: [TodoTask], account: String?, owner: String?) {
         let scope = accountPrefix(account)
         let done = Set(tasks.filter(\.isDone).map(\.id))
         let previous = doneByScope[scope] ?? []
@@ -511,7 +513,7 @@ enum TaskReminders {
             // Undo/reopen (or sign-out) while waiting must not withdraw an open task's alert.
             let stillDone = done.intersection(doneByScope[scope] ?? [])
             let ids = deliveredToWithdraw(delivered.map { ($0.request.identifier, $0.request.content.userInfo) },
-                                          doneIDs: stillDone, account: account)
+                                          doneIDs: stillDone, account: account, owner: owner)
             if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
             AppLog.note("tasks", "done tasks: \(ids.count) alerts withdrawn")
         }
@@ -546,7 +548,7 @@ enum TaskReminders {
 
     static func sync(_ tasks: [TodoTask], account: String? = nil, now: Date = Date(),
                      owner: String? = nil, accountId: String? = nil) {
-        withdrawDone(tasks, account: account)
+        withdrawDone(tasks, account: account, owner: owner)
         let scope = accountPrefix(account)
         let wanted = select(tasks, now: now, limit: maxPending)
         let signature = wanted.map { "\($0.task.id)|\($0.task.title)|\(TodoReminder.body($0.task))|\($0.when.timeIntervalSince1970)" }

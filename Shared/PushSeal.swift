@@ -36,7 +36,7 @@ nonisolated enum PushSeal {
     }
 
     static func approvalFieldsComplete(_ remote: [String: Any], now: Date = Date()) -> Bool {
-        let fields = ["request", "account", "gatewayAccountId", "runtime", "stored", "profile", "loginGeneration"]
+        let fields = ["request", "account", "gatewayAccountId", "runtime", "stored", "profile", "loginGeneration", "sessionKey", "token"]
         guard fields.allSatisfy({ (remote[$0] as? String)?.isEmpty == false }),
               let request = remote["request"] as? String,
               request.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil,

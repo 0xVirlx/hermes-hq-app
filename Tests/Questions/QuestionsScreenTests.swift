@@ -91,6 +91,24 @@ final class QuestionsScreenTests {
         try? await Task.sleep(for: .milliseconds(50))
     }
 
+    // A demo launch argument must never operate a real request center.
+    @Test func demoLaunchHookCannotApproveARealCenterRequestWithoutATap() async throws {
+        let spy = PromptSpyChat(center: center, runtime: runtime)
+        let chat = ChatViewController(session: spy)
+        chat.loadViewIfNeeded()
+        let controller = try #require(chat.promptsUI)
+        controller.answerForDemo(words: ["once"])
+        // Request B arrives after opening the chat, before the deferred demo callback.
+        deliver("srq-B", "approval", ["command": "python3 /Users/me/example.py", "request_id": "request-B", "choices": ["once", "deny"]])
+        #expect(client.answers.isEmpty)
+        try? await Task.sleep(for: .seconds(2)) // beyond the deferred demo callback
+        #expect(client.answers.isEmpty)
+        #expect(controller.prompts.approvals.map(\.id) == ["srq-B"])
+        #expect(client.calls("approval.respond").isEmpty, "this live srq is answered by its response frame")
+        controller.uninstall()
+        center.shutdown()
+    }
+
     // Reviewer major 1: an offline Send kept the request but wiped the sheet (a new, empty one landed in the chip).
     @Test func anOfflineSendKeepsTheSameSheetUpWithItsText() async throws {
         let store = PromptSheetStore()

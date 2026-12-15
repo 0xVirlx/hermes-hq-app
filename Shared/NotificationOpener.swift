@@ -67,7 +67,7 @@ nonisolated enum NotificationOpener {
         info[PushSeal.openedProofKey] = nil
         for (key, value) in inner { info[key] = value }
         let remote = inner["dispatch"] as? [String: Any] ?? [:]
-        if remote["kind"] as? String == "approval", !PushSeal.approvalFieldsComplete(remote) {
+        if ["approval", "approval.request"].contains(remote["kind"] as? String ?? ""), !PushSeal.approvalFieldsComplete(remote) {
             opened.categoryIdentifier = "" // Legacy alerts remain readable/openable, never answerable.
         }
         info[PushSeal.openedProofKey] = PushSeal.proof(dispatch: remote, key: openedSeal.key)

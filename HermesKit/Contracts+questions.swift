@@ -96,6 +96,10 @@ nonisolated struct ApprovalPrompt: Equatable, Sendable, Identifiable {
     /// Canonical SHA-256 digest of the security-relevant approval fields (`kind`, `command`, `path`, `access`, `host`,
     /// `choices`, `allowSession`, `allowAlways`) used to prevent TOCTOU approval mutation between display and answer.
     var digest: String = ""
+    /// The gateway's stated deadline, never inferred from when a replay reached this device.
+    var expiresAt: Date? = nil
+    /// No exact status confirmation within the bounded probe window; still reviewable, not waiting.
+    var unconfirmed = false
 
     var isSandbox: Bool { kind == .access || kind == .network }
 
@@ -192,7 +196,7 @@ nonisolated struct ChatPrompts: Equatable, Sendable {
     /// The header and Bots-row words (§3.6, Q11): any approval or value prompt → approval; a clarify → reply. A late
     /// login doesn't count: nothing waits for it any more.
     var needsInput: NeedsInput? {
-        if approvals.contains(where: { !$0.leaving }) || values.contains(where: { !$0.late }) { return .approval }
+        if approvals.contains(where: { !$0.leaving && !$0.unconfirmed }) || values.contains(where: { !$0.late }) { return .approval }
         if clarify != nil { return .reply }
         return nil
     }
@@ -217,7 +221,9 @@ protocol ChatPrompting: AnyObject {
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?) async throws
     /// Optional `expectedDigest` binding the answer to the inspected `ApprovalPrompt.digest`.
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws
+    func answerApprovalOutcome(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws -> ServerRequestCenter.AnswerOutcome
     /// [v0.23.4] Tells the gateway the approval card is on screen (`approval.received`) so its timeout starts.
+    func approvalTarget(_ id: String) -> ServerRequestCenter.ApprovalTarget?
     func approvalDisplayed(_ id: String)
     func dismissExpiredApproval(_ id: String)
     /// `approvals.timeout` of the chat's profile in seconds (cached 5 min; 300 when unset). `fresh` reads it again.
@@ -235,11 +241,16 @@ protocol ChatPrompting: AnyObject {
 }
 
 extension ChatPrompting {
+    func answerApprovalOutcome(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws -> ServerRequestCenter.AnswerOutcome {
+        try await answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
+        return .unconfirmed
+    }
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?) async throws {
         try await answerApproval(id, choice)
     }
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws {
         try await answerApproval(id, choice, reason: reason)
     }
+    func approvalTarget(_ id: String) -> ServerRequestCenter.ApprovalTarget? { nil }
     func approvalDisplayed(_ id: String) {}
 }

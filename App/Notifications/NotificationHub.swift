@@ -283,6 +283,50 @@ import UIKit
         Task { _ = await self.post(kind: kind, session: session, id: id, text: text, entry: entry, epoch: current) }
     }
 
+    private var fallbackTasks: [String: Task<Void, Never>] = [:]
+    var fallbackDelay: Duration = .seconds(20)
+    var foreground: () -> Bool = { UIApplication.shared.applicationState == .active }
+    var fallbackPeek: ((Entry, String) -> Void)?
+    private var fallbackBackgroundObserver: NSObjectProtocol?
+
+    func cancelFallback(owner: String, profile: String, stored: String) {
+        let scope = NotificationScope.thread(owner: owner, profile: profile, stored: stored)
+        fallbackTasks.removeValue(forKey: scope)?.cancel()
+    }
+
+    private func scheduleFallback(runtime: String, text: String, entry: Entry?) {
+        guard foreground(), let entry, let owner = entry.owner, let accountId = entry.accountId,
+              accountIdForOwner?(owner) == accountId,
+              let generation = PushRegistrar.shared.loginGeneration(owner) else { return }
+        if fallbackBackgroundObserver == nil {
+            fallbackBackgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.fallbackTasks.values.forEach { $0.cancel() }
+                    self?.fallbackTasks.removeAll()
+                }
+            }
+        }
+        let scope = NotificationScope.thread(owner: owner, profile: entry.profile, stored: entry.stored)
+        fallbackTasks.removeValue(forKey: scope)?.cancel()
+        let deadline = Date().addingTimeInterval(60)
+        let admitted = epoch
+        fallbackTasks[scope] = Task { [weak self] in
+            guard let self else { return }
+            do { try await Task.sleep(for: self.fallbackDelay) } catch { return }
+            guard !Task.isCancelled, self.foreground(), self.epoch == admitted, Date() < deadline,
+                  self.accountIdForOwner?(owner) == accountId,
+                  PushRegistrar.shared.loginGeneration(owner) == generation else { return }
+            self.fallbackTasks[scope] = nil
+            let prefs = NotificationPrefs.load()
+            guard prefs.enabled, prefs.kinds["turnDone"] != false, NotificationPrefs.banners(),
+                  !(self.directoryClient?.account.id == accountId && (self.viewing == runtime || self.viewingStored == entry.stored)),
+                  BotMutes.allows(kind: "message.complete", account: owner, profile: entry.profile, mutes: BotMutes.stored()),
+                  ProjectMutes.allows(kind: "message.complete", account: owner, session: entry.stored, levels: ProjectMutes.stored()) else { return }
+            if let fallbackPeek = self.fallbackPeek { fallbackPeek(entry, text) }
+            else { self.showPeek(name: entry.who.sender, body: text, entry: entry) }
+        }
+    }
+
     /// A frame's event from the gateway socket for a chat the directory knows (`runtime`): a finished or failed reply.
     func observeTurnEnd(runtime: String, seq: Int?, failed: Bool, text: String, entry: Entry?) {
         let kind = failed ? "turnError" : "message.complete"
@@ -292,6 +336,7 @@ import UIKit
         guard remember(key) else { return }
         // Once the gateway's push plugin delivers these, local copies would duplicate them (its push still peeks here).
         guard !remoteDelivers(kind, entry?.owner ?? PushRegistrar.shared.owner) else {
+            if !failed { scheduleFallback(runtime: runtime, text: NotificationText.preview(text), entry: entry) }
             AppLog.trace("notify", "local \(kind) \(AppLog.tag(runtime)) skipped: push plugin delivers it")
             return
         }
@@ -310,7 +355,11 @@ import UIKit
         let kind = failed ? "turnError" : "message.complete"
         let scope = NotificationScope.thread(owner: entry.owner ?? "", profile: entry.profile, stored: entry.stored)
         let key = "\(scope):\(runtime):\(seq.map(String.init) ?? String(text.hashValue)):\(kind)"
-        guard remember(key), !remoteDelivers(kind, entry.owner) else { return }
+        guard remember(key) else { return }
+        if remoteDelivers(kind, entry.owner) {
+            if !failed { scheduleFallback(runtime: runtime, text: NotificationText.preview(text), entry: entry) }
+            return
+        }
         let session = entry.stored.isEmpty ? runtime : entry.stored
         let shown = failed ? text : NotificationText.preview(text)
         postSocket(kind: kind, session: session, id: key, text: shown, entry: entry)
@@ -467,10 +516,9 @@ import UIKit
         content.userInfo = NotificationText.localInfo(session: session, stored: stored, request: request, kind: kind,
                                                       profile: entry?.profile ?? "", accountId: entryAccountId, owner: postingOwner)
         for (key, value) in approvalInfo { content.userInfo[key] = value }
-        let command = kind == "approval.request" ? NotificationText.commandSummary(text ?? "") : ""
-        if prefs.previews, NotificationText.approvable(command), LocalApprovalIdentity(info: content.userInfo) != nil {
-            content.categoryIdentifier = Self.localApprovalCategory
-        }
+        // Local socket alerts are review-only. A complete authenticated, immutable
+        // capability is not supplied by the current producer; never offer answer buttons.
+        content.categoryIdentifier = ""
         let chat = entry?.badge ?? stored
         if prefs.enabled, badge.alert(kind: kind, chat: chat, active: active) {
             content.badge = NSNumber(value: badge.count)
@@ -600,6 +648,7 @@ import UIKit
     func withdrawDeliveredNow(thread: String, owner: String? = nil, profile: String? = nil) async {
         guard NotificationRules.valid(thread), let owner = owner ?? PushRegistrar.shared.owner,
               let profile = profile ?? directory[thread]?.profile else { return }
+        cancelFallback(owner: owner, profile: profile, stored: thread)
         let ids = await deliveredRequests().filter {
             let content = $0.content
             var info = PushSeal.trustedOpened(content.userInfo, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
@@ -633,17 +682,22 @@ import UIKit
     private func present(_ notification: UNNotification) -> UNNotificationPresentationOptions {
         let content = notification.request.content
         // [device-access] A bot's draft waiting on this phone (DraftsStore): always shown, it's for no chat.
-        if content.userInfo["deviceDraft"] is String { return [.banner, .list, .sound] }
+        if !(notification.request.trigger is UNPushNotificationTrigger), content.userInfo["deviceDraft"] is String { return [.banner, .list, .sound] }
         // [update-flow] A Hermes update ended while its sheet wasn't on screen: always shown.
-        if content.userInfo[HermesUpdate.alertKey] is String { return [.banner, .list, .sound] }
+        if !(notification.request.trigger is UNPushNotificationTrigger), content.userInfo[HermesUpdate.alertKey] is String { return [.banner, .list, .sound] }
         // [phone-calls] The assistant on a call asks something, or background time ran out: always shown (the call's
         // sheet wasn't on screen when it was posted).
-        if content.userInfo[PhoneAlerts.alertKey] is String { return [.banner, .list, .sound] }
+        if !(notification.request.trigger is UNPushNotificationTrigger), content.userInfo[PhoneAlerts.alertKey] is String { return [.banner, .list, .sound] }
         let info = PushSeal.trustedOpened(content.userInfo, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
         guard !info.isEmpty else { return [] }
+        if notification.request.trigger is UNPushNotificationTrigger, info["dispatch"] == nil { return [] }
         let kind: String
         let muteKind: String
         if let remote = info["dispatch"] as? [String: Any] {
+            if let owner = remote["account"] as? String, let profile = remote["profile"] as? String,
+               let stored = remote["session"] as? String {
+                cancelFallback(owner: owner, profile: profile, stored: stored)
+            }
             // [device-access] A bot's request reached the app on screen as a presented push (the add-on sends it silent;
             // a simulator only delivers it with words): answered, never shown.
             if remote["kind"] as? String == "device" {
@@ -745,20 +799,20 @@ import UIKit
 
     private func respond(_ response: UNNotificationResponse) async {
         let delivered = response.notification.request.content.userInfo
-        if let draft = delivered["deviceDraft"] as? String {
+        if !(response.notification.request.trigger is UNPushNotificationTrigger), let draft = delivered["deviceDraft"] as? String {
             // [device-access] A bot's email or text: its composer, filled in (nothing is sent until Send there).
             AppLog.note("notify", "response draft")
             if let openDraft { openDraft(draft) } else { pendingDraft = draft }
             return
         }
-        if let key = delivered[HermesUpdate.alertKey] as? String {
+        if !(response.notification.request.trigger is UNPushNotificationTrigger), let key = delivered[HermesUpdate.alertKey] as? String {
             // [update-flow] The update's sheet, with how it ended.
             AppLog.note("notify", "response hermes update")
             let shown = response.notification.request.content
             HermesUpdateCenter.shared.open(key, title: shown.title, body: shown.body)
             return
         }
-        if delivered[PhoneAlerts.alertKey] is String {
+        if !(response.notification.request.trigger is UNPushNotificationTrigger), delivered[PhoneAlerts.alertKey] is String {
             // [phone-calls] That call's chat, then its call sheet.
             AppLog.note("notify", "response phone call")
             PhoneAlerts.open(delivered)
@@ -776,14 +830,11 @@ import UIKit
                 guard request.trigger is UNPushNotificationTrigger,
                       request.content.categoryIdentifier == Self.approvalCategory else { return }
             } else {
-                guard !(request.trigger is UNPushNotificationTrigger),
-                      request.content.categoryIdentifier == Self.localApprovalCategory,
-                      LocalApprovalIdentity(info: info) != nil else {
-                    if let target = NotificationRules.target(info) {
-                        open(target.session, profile: target.profile, account: NotificationRules.account(info))
-                    }
-                    return
+                // Also fence actions on previously delivered local notifications.
+                if !(request.trigger is UNPushNotificationTrigger), let target = NotificationRules.target(info) {
+                    open(target.session, profile: target.profile, account: NotificationRules.account(info))
                 }
+                return
             }
         }
         if action == "approve" || action == "deny", let remote {
@@ -857,16 +908,10 @@ import UIKit
     }
 
     func respondLocalApproval(info: [AnyHashable: Any], approve: Bool, isPush: Bool, category: String) async {
-        guard !isPush, category == Self.localApprovalCategory,
-              let identity = LocalApprovalIdentity(info: info),
-              accountIdForOwner?(identity.owner) == identity.accountId else {
-            if let target = NotificationRules.target(info) {
-                open(target.session, profile: target.profile, account: NotificationRules.account(info))
-            }
-            return
+        guard !isPush else { return }
+        if let target = NotificationRules.target(info) {
+            open(target.session, profile: target.profile, account: NotificationRules.account(info))
         }
-        if let answerScopedLocal { await answerScopedLocal(info, approve) }
-        else { pendingScopedAnswer = (info, approve) }
     }
 
     func open(_ stored: String, profile: String?) { open(stored, profile: profile, account: nil) }

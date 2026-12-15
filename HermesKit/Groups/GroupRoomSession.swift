@@ -368,7 +368,7 @@ import Foundation
     private(set) var promptLink: PromptChatLink?
 
     func attachPrompts(_ center: ServerRequestCenter) {
-        guard promptLink == nil else { return }
+        guard promptLink == nil, center.owns(engine.client), center.client.account.id == accountId else { return }
         let link = PromptChatLink(center: center)
         link.interruptedProbe = { false }
         link.onChange = { [weak self] in
@@ -382,7 +382,8 @@ import Foundation
 
     /// The member on turn: its hidden session is the one whose requests this room shows.
     func bind(runtime: String, profile: String, stored: String?) {
-        guard let link = promptLink else { return }
+        guard let link = promptLink, link.center?.owns(engine.client) == true else { return }
+        askingProfiles[runtime] = profile
         link.bind(runtime: runtime, profile: profile, profileParam: profile.isEmpty ? nil : profile, storedId: stored)
         boundRuntime = runtime
         boundProfile = profile
@@ -391,9 +392,11 @@ import Foundation
 
     private var boundRuntime: String?
     private var boundProfile: String?
+    private var askingProfiles: [String: String] = [:]
 
     var promptAsker: String? {
-        guard let profile = boundProfile else { return nil }
+        let askingRuntime = prompts.approvals.first.flatMap { promptLink?.center?.entry($0.id)?.sessionId }
+        guard let profile = askingRuntime.flatMap({ askingProfiles[$0] }) ?? boundProfile else { return nil }
         return seats.first { $0.name == profile }?.display
     }
 
@@ -405,13 +408,25 @@ import Foundation
     }
 
     func answerApproval(_ id: String, _ choice: ApprovalChoice) async throws {
-        try await promptLink?.center?.answerApproval(id, choice)
-        engine.wake()
+        _ = try await answerApprovalOutcome(id, choice, reason: nil, expectedDigest: nil)
     }
 
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws {
-        try await promptLink?.center?.answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
+        _ = try await answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)
+    }
+
+    func answerApprovalOutcome(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws -> ServerRequestCenter.AnswerOutcome {
+        guard let center = promptLink?.center, center.owns(engine.client), center.client.account.id == accountId,
+              let entry = center.entry(id), promptLink?.sessionIds.contains(entry.sessionId) == true else { return .gone }
+        let outcome = try await center.answerApproval(id, choice, reason: reason, expectedDigest: expectedDigest)
         engine.wake()
+        return outcome
+    }
+
+    func approvalTarget(_ id: String) -> ServerRequestCenter.ApprovalTarget? {
+        guard let center = promptLink?.center, center.owns(engine.client),
+              let entry = center.entry(id), promptLink?.sessionIds.contains(entry.sessionId) == true else { return nil }
+        return center.approvalTarget(id)
     }
 
     func dismissExpiredApproval(_ id: String) { promptLink?.center?.dismissExpiredApproval(id) }

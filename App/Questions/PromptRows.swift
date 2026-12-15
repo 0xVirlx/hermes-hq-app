@@ -159,19 +159,16 @@ nonisolated struct ApprovalReceiptRow: Sendable, Equatable, Hashable {
 
 /// [receipts] What a card that went came to.
 nonisolated enum ApprovalReceipts {
-    /// The choice this app saw sent wins; else a card that had run out of time expired; else, with the turn still
-    /// running, it was answered on another device (the gateway does not say with which button); else its turn ended
-    /// (Stop, or the gateway cancelled it) and the card simply closed.
+    /// Unknown closure is neutral. A running turn is not evidence that another device answered.
     static func outcome(choice: ApprovalChoice?, expired: Bool, turnRunning: Bool) -> ApprovalReceiptRow.Outcome {
         if let choice { return ApprovalReceiptRow.outcome(choice) }
         if expired { return .expired }
-        return turnRunning ? .elsewhere : .closed
+        return .closed
     }
 
-    /// The line a card that went leaves, or none: one the gateway timed out already has the chat's "Approval timed
-    /// out" notice, its one record (whatever this app sent for it never ran).
+    /// Gateway timeout is recorded by the expired transcript receipt, never as a successful local choice.
     static func line(choice: ApprovalChoice?, expired: Bool, timedOut: Bool, turnRunning: Bool) -> ApprovalReceiptRow.Outcome? {
-        if timedOut { return nil }
+        if timedOut { return .expired }
         return outcome(choice: choice, expired: expired, turnRunning: turnRunning)
     }
 }
@@ -288,15 +285,15 @@ nonisolated enum PromptRows {
         return nil
     }
 
-    /// [receipts] Which message each answered approval's line goes under: its anchor message, else the last message
-    /// that came before the card showed, else the newest. Built once per row build (message index → lines, oldest first).
+    /// Receipt placement is historical: keep its exact message anchor or a known earlier timestamp.
+    /// A missing anchor with untimed history is not permission to append it to the newest message on every render.
+    /// Such an unplaceable receipt is omitted instead of sitting below later turns.
     static func receiptPlaces(_ receipts: [ApprovalReceiptRow], messages: [ChatMessage]) -> [Int: [ApprovalReceiptRow]] {
         guard !receipts.isEmpty, !messages.isEmpty else { return [:] }
         var out: [Int: [ApprovalReceiptRow]] = [:]
         for receipt in receipts {
-            let index = receipt.anchor.flatMap { anchor in messages.lastIndex { $0.id == anchor } }
-                ?? messages.lastIndex { ($0.timestamp ?? .distantFuture) <= receipt.seen }
-                ?? messages.count - 1
+            guard let index = receipt.anchor.flatMap({ anchor in messages.firstIndex { $0.id == anchor } })
+                ?? messages.lastIndex(where: { $0.timestamp.map { $0 <= receipt.seen } == true }) else { continue }
             out[index, default: []].append(receipt)
         }
         return out

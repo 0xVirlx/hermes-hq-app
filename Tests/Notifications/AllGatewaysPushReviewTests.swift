@@ -7,7 +7,7 @@ import UserNotifications
 @MainActor @Suite(.serialized) struct AllGatewaysPushReviewTests {
     private let stored = "20261003_101500_ab12cd"
     private func params(_ id: String) -> JSONValue {
-        ["request_id": .string(id), "command": "demo-command", "choices": ["once", "deny"],
+        ["request_id": .string(id), "execution_generation": 1, "command": "demo-command", "choices": ["once", "deny"],
          "expires_at": .number(Date().addingTimeInterval(120).timeIntervalSince1970)]
     }
     private func info(_ p: JSONValue) -> [AnyHashable: Any] {
@@ -45,9 +45,9 @@ import UserNotifications
         #expect(request.content.userInfo["runtime"] as? String == "runtime")
         #expect(request.content.userInfo["stored"] as? String == stored)
         #expect(request.content.userInfo["request"] as? String == "approval-r1")
-        #expect(request.content.categoryIdentifier == NotificationHub.localApprovalCategory)
-        await hub.respondLocalApproval(info: request.content.userInfo, approve: false, isPush: false, category: request.content.categoryIdentifier)
-        #expect(client.answers.count == 1)
+        #expect(request.content.categoryIdentifier.isEmpty)
+        await hub.respondLocalApproval(info: request.content.userInfo, approve: false, isPush: false, category: NotificationHub.localApprovalCategory)
+        #expect(client.answers.isEmpty)
     }
 
     @Test func oldAlertCannotAnswerReplacementWithReusedTransport() async throws {
@@ -91,7 +91,7 @@ import UserNotifications
         await hub.respondLocalApproval(info: payload, approve: false, isPush: false, category: NotificationHub.approvalCategory)
         #expect(answers == 0)
         await hub.respondLocalApproval(info: payload, approve: false, isPush: false, category: NotificationHub.localApprovalCategory)
-        #expect(answers == 1)
+        #expect(answers == 0)
     }
 
     @Test func sealOwnerMismatchAndModifiedProofCannotRoute() throws {
@@ -112,7 +112,7 @@ import UserNotifications
     @Test func completeSealedApprovalOffersActionsButLegacyQueueIsNotReplayed() throws {
         let key = Data(repeating: 4, count: 32)
         let remote = info(params("approval-r1")).reduce(into: [String: Any]()) { if let k = $1.key as? String { $0[k] = $1.value } }
-            .merging(["kind": "approval"]) { old, _ in old }
+            .merging(["kind": "approval", "sessionKey": "fixture-session", "token": "fixture-token"]) { old, _ in old }
         #expect(PushSeal.approvalFieldsComplete(remote))
         let bytes = try JSONSerialization.data(withJSONObject: ["dispatch": remote,
             "aps": ["alert": ["title": "Bot", "body": "demo-command"], "category": NotificationHub.approvalCategory]])
@@ -186,7 +186,7 @@ import UserNotifications
         guard let release = gate else { Issue.record("PUT gate not reached"); registering.cancel(); return }
         push.retire("gateway-a")
         let forgetting = Task { await push.forget("gateway-a", call: call) }
-        push.activate("gateway-a")
+        push.activate("gateway-a", incarnation: "new-authenticated-session")
         push.reconcileOwners(["gateway-a": call])
         push.received(token: Data([2]))
         await push.register()

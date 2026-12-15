@@ -11,6 +11,7 @@ nonisolated struct LocalApprovalIdentity: Equatable, Sendable {
     let stored: String
     let profile: String
     let generation: String
+    let executionGeneration: Int
 
     init?(info: [AnyHashable: Any], now: Date = Date()) {
         guard let request = info["request"] as? String, PushPolicy.validRequest(request),
@@ -22,7 +23,9 @@ nonisolated struct LocalApprovalIdentity: Equatable, Sendable {
               let runtime = info["runtime"] as? String, NotificationRules.valid(runtime),
               let stored = info["stored"] as? String, NotificationRules.valid(stored),
               let profile = info["profile"] as? String, !profile.isEmpty,
-              let generation = info["loginGeneration"] as? String, !generation.isEmpty else { return nil }
+              let generation = info["loginGeneration"] as? String, !generation.isEmpty,
+              let executionGeneration = (info["executionGeneration"] as? Int) ?? (info["executionGeneration"] as? String).flatMap(Int.init) else { return nil }
+        self.executionGeneration = executionGeneration
         self.request = request; self.digest = digest; self.expiresAt = expiresAt
         self.owner = owner; self.accountId = accountId; self.runtime = runtime
         self.stored = stored; self.profile = profile; self.generation = generation
@@ -37,6 +40,7 @@ nonisolated struct LocalApprovalIdentity: Equatable, Sendable {
         // Missing server expiry is not replaced with a fresh local lifetime on replay.
         if let expiry = params["expires_at"]?.double { result["expiresAt"] = String(expiry) }
         result["loginGeneration"] = generation
+        if let execution = params["execution_generation"]?.int { result["executionGeneration"] = String(execution) }
         return result
     }
 
@@ -44,21 +48,19 @@ nonisolated struct LocalApprovalIdentity: Equatable, Sendable {
         guard let mapping = center.runtimes[runtime], mapping.profile == profile, mapping.storedId == stored else { return false }
         return center.entries.contains {
             $0.kind == .approval && $0.sessionId == runtime &&
-            ($0.params["request_id"]?.string ?? $0.queueRequestId ?? $0.params["approval_id"]?.string) == request &&
+            $0.immutableRequestId == request &&
+            $0.params["execution_generation"]?.int == executionGeneration &&
+            $0.params["expires_at"]?.double == expiresAt &&
             ServerRequestCenter.approvalDigest(of: $0.params) == digest
         }
     }
 
-    /// TODO(approval-alert-api): replace this single adapter with the immutable-id,
-    /// digest, expiry and owner API when the approval branch supplies it. Do not bind
-    /// a runtime from notification data or fall back to a bare transport identifier.
+    /// This adapter remains fail-closed; local delivered alerts are review-only.
     @MainActor func answer(center: ServerRequestCenter, approve: Bool, valid: () -> Bool) async throws -> ServerRequestCenter.AlertAnswer {
-        guard valid(), Date().timeIntervalSince1970 < expiresAt, matches(center: center),
-              let entry = center.entries.first(where: {
-                  $0.sessionId == runtime && ($0.params["request_id"]?.string ?? $0.queueRequestId ?? $0.params["approval_id"]?.string) == request
-              }) else { return .gone }
-        return try await center.answerApprovalFromAlert(entry.id, approve ? .once : .deny, within: .zero,
-            expectedDigest: digest, runtime: runtime, profile: profile,
-            valid: { valid() && Date().timeIntervalSince1970 < expiresAt && matches(center: center) })
+        guard valid(), Date().timeIntervalSince1970 < expiresAt, matches(center: center) else { return .gone }
+        let outcome = try await center.answerApprovalFromAlert(requestId: request, choice: approve ? .once : .deny,
+            expectedDigest: digest, expiresAt: Date(timeIntervalSince1970: expiresAt),
+            owner: accountId, runtime: runtime, generation: executionGeneration)
+        return outcome == .accepted || outcome == .unconfirmed ? .sent : .gone
     }
 }
