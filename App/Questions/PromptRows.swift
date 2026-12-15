@@ -285,15 +285,15 @@ nonisolated enum PromptRows {
         return nil
     }
 
-    /// [receipts] Which message each answered approval's line goes under: its anchor message, else the last message
-    /// that came before the card showed, else the newest. Built once per row build (message index → lines, oldest first).
+    /// Receipt placement is historical: keep its exact message anchor or a known earlier timestamp.
+    /// A missing anchor with untimed history is not permission to append it to the newest message on every render.
+    /// Such an unplaceable receipt is omitted instead of sitting below later turns.
     static func receiptPlaces(_ receipts: [ApprovalReceiptRow], messages: [ChatMessage]) -> [Int: [ApprovalReceiptRow]] {
         guard !receipts.isEmpty, !messages.isEmpty else { return [:] }
         var out: [Int: [ApprovalReceiptRow]] = [:]
         for receipt in receipts {
-            let index = receipt.anchor.flatMap { anchor in messages.lastIndex { $0.id == anchor } }
-                ?? messages.lastIndex { ($0.timestamp ?? .distantFuture) <= receipt.seen }
-                ?? messages.count - 1
+            guard let index = receipt.anchor.flatMap({ anchor in messages.firstIndex { $0.id == anchor } })
+                ?? messages.lastIndex(where: { $0.timestamp.map { $0 <= receipt.seen } == true }) else { continue }
             out[index, default: []].append(receipt)
         }
         return out
