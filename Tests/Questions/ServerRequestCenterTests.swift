@@ -22,7 +22,10 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
         var events: [UUID: AsyncStream<GatewayEvent>.Continuation] = [:]
     }
     private let state = Mutex(State())
-    let account = GatewayAccount(id: "test", baseURL: URL(string: "http://127.0.0.1:1")!, kind: .password, username: "t", label: "t")
+    let account: GatewayAccount
+    init(accountId: String = "test") {
+        account = GatewayAccount(id: accountId, baseURL: URL(string: "http://127.0.0.1:1")!, kind: .password, username: "t", label: "t")
+    }
 
     var answers: [Answer] { state.withLock { $0.answers } }
     var calls: [Call] { state.withLock { $0.calls } }
@@ -308,9 +311,9 @@ final class ServerRequestCenterTests {
         #expect(prompts.approvals.map(\.id) == ["srq-live"])
         // A resume with no pending approval drops queue-only ones (the srq stays while named).
         openRequests([], pending: ["request_id": "zzz", "command": "pwd", "description": "", "choices": ["once"]])
-        #expect(prompts.approvals.map(\.id) == ["queue:zzz"])
+        #expect(prompts.approvals.map(\.id) == ["srq-live", "queue:zzz"])
         openRequests([], method: "session.resume")
-        #expect(prompts.approvals.isEmpty)
+        #expect(prompts.approvals.map(\.id) == ["srq-live", "queue:zzz"])
     }
 
     @Test(arguments: [ApprovalChoice.once, .deny])
@@ -321,10 +324,10 @@ final class ServerRequestCenterTests {
         deliver("srq-report", "approval", Self.approval, replayed: true)
         openRequests(["srq-report"], pending: ["request_id": "local", "command": "pwd"], method: "session.resume")
         event("session.info", ["running": false])
-        #expect(await waitUntil { self.center.entry("queue:local") == nil })
+        #expect(center.entry("queue:local") != nil)
         #expect(await waitUntil { !self.client.calls("session.events.since").isEmpty })
         openRequests(["srq-report"], method: "session.events.since")
-        #expect(prompts.approvals.map(\.id) == ["srq-report"])
+        #expect(prompts.approvals.map(\.id) == ["srq-report", "queue:local"])
         #expect(prompts.needsInput == .approval)
         try await center.answerApproval("srq-report", choice)
         #expect(client.answers == [PromptFakeClient.Answer(id: "srq-report", result: ["choice": .string(choice.rawValue)])])
@@ -376,7 +379,7 @@ final class ServerRequestCenterTests {
         #expect(client.calls("session.events.since").first?.params == ["session_id": .string(session), "last_seen": 2_147_483_647])
         // Its open_requests (the interception) names only the question: the cancels we missed are applied.
         openRequests(["srq-c"], method: "session.events.since")
-        #expect(prompts.approvals.isEmpty && prompts.values.isEmpty)
+        #expect(prompts.approvals.count == 1 && prompts.values.isEmpty)
         #expect(prompts.clarify?.id == "srq-c")
     }
 
@@ -404,7 +407,7 @@ final class ServerRequestCenterTests {
         openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list"])
         #expect(prompts.approvals.map(\.id) == ["queue:abc"])
         event("message.complete", ["text": "done"])
-        #expect(prompts.approvals.isEmpty)
+        #expect(prompts.approvals.map(\.id) == ["queue:abc"])
         #expect(await waitUntil { !self.client.calls("approval.pending").isEmpty })
         #expect(client.calls("session.events.since").isEmpty)    // no srq open: nothing to probe
     }

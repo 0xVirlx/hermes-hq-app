@@ -159,19 +159,17 @@ nonisolated struct ApprovalReceiptRow: Sendable, Equatable, Hashable {
 
 /// [receipts] What a card that went came to.
 nonisolated enum ApprovalReceipts {
-    /// The choice this app saw sent wins; else a card that had run out of time expired; else, with the turn still
-    /// running, it was answered on another device (the gateway does not say with which button); else its turn ended
-    /// (Stop, or the gateway cancelled it) and the card simply closed.
+    /// Unknown closure is neutral. A running turn is not evidence that another device answered.
     static func outcome(choice: ApprovalChoice?, expired: Bool, turnRunning: Bool) -> ApprovalReceiptRow.Outcome {
         if let choice { return ApprovalReceiptRow.outcome(choice) }
         if expired { return .expired }
-        return turnRunning ? .elsewhere : .closed
+        return .closed
     }
 
     /// The line a card that went leaves, or none: one the gateway timed out already has the chat's "Approval timed
     /// out" notice, its one record (whatever this app sent for it never ran).
     static func line(choice: ApprovalChoice?, expired: Bool, timedOut: Bool, turnRunning: Bool) -> ApprovalReceiptRow.Outcome? {
-        if timedOut { return nil }
+        if timedOut { return .expired }
         return outcome(choice: choice, expired: expired, turnRunning: turnRunning)
     }
 }

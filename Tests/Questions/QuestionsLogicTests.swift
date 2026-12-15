@@ -313,11 +313,11 @@ struct ApprovalOutcomeTests {
         ChatMessage(id: id, role: role, parts: parts, timestamp: at, rowId: nil)
     }
 
-    @Test func aTimedOutApprovalLeavesNoReceiptOnlyItsNotice() {
-        #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: true) == nil)
-        #expect(ApprovalReceipts.line(choice: .once, expired: false, timedOut: true, turnRunning: true) == nil)
+    @Test func aTimedOutApprovalLeavesAnExpiredReceipt() {
+        #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: true) == .expired)
+        #expect(ApprovalReceipts.line(choice: .once, expired: false, timedOut: true, turnRunning: true) == .expired)
         #expect(ApprovalReceipts.line(choice: nil, expired: true, timedOut: false, turnRunning: true) == .expired)
-        #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: false, turnRunning: true) == .elsewhere)
+        #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: false, turnRunning: true) == .closed)
         #expect(LiveChatSession.approvalTimedOutNotice(botName: "otto")
                 == "Approval timed out — the command was not run. Ask otto to try again.")
         #expect(LiveChatSession.approvalTimedOutNotice(botName: " ") == "Approval timed out — the command was not run. Ask the bot to try again.")

@@ -91,9 +91,8 @@ final class QuestionsScreenTests {
         try? await Task.sleep(for: .milliseconds(50))
     }
 
-    // A diagnostic reproduction, not a desired-behavior regression: the debug launch hook
-    // is not restricted to FakeChatSession and chooses the request present when its timer fires.
-    @Test func demoLaunchHookCanApproveARealCenterRequestWithoutATap() async throws {
+    // A demo launch argument must never operate a real request center.
+    @Test func demoLaunchHookCannotApproveARealCenterRequestWithoutATap() async throws {
         let spy = PromptSpyChat(center: center, runtime: runtime)
         let chat = ChatViewController(session: spy)
         chat.loadViewIfNeeded()
@@ -102,9 +101,9 @@ final class QuestionsScreenTests {
         // Request B arrives after opening the chat, before the deferred demo callback.
         deliver("srq-B", "approval", ["command": "python3 /Users/me/example.py", "request_id": "request-B", "choices": ["once", "deny"]])
         #expect(client.answers.isEmpty)
-        #expect(await waitUntil(timeout: .seconds(5)) {
-            self.client.answers.contains { $0.id == "srq-B" && $0.result?["choice"]?.string == "once" }
-        })
+        try? await Task.sleep(for: .seconds(2)) // beyond the deferred demo callback
+        #expect(client.answers.isEmpty)
+        #expect(controller.prompts.approvals.map(\.id) == ["srq-B"])
         #expect(client.calls("approval.respond").isEmpty, "this live srq is answered by its response frame")
         controller.uninstall()
         center.shutdown()

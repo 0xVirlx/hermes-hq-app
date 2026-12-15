@@ -30,7 +30,7 @@ import UIKit
         #expect(ApprovalReceipts.outcome(choice: .always, expired: false, turnRunning: false) == .always)
         #expect(ApprovalReceipts.outcome(choice: .deny, expired: true, turnRunning: true) == .denied)   // the sent choice wins
         #expect(ApprovalReceipts.outcome(choice: nil, expired: true, turnRunning: true) == .expired)
-        #expect(ApprovalReceipts.outcome(choice: nil, expired: false, turnRunning: true) == .elsewhere)
+        #expect(ApprovalReceipts.outcome(choice: nil, expired: false, turnRunning: true) == .closed)
         #expect(ApprovalReceipts.outcome(choice: nil, expired: false, turnRunning: false) == .closed)
     }
 
