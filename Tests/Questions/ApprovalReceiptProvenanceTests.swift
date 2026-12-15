@@ -140,7 +140,7 @@ import Testing
         #expect(client.calls("approval.respond").count == 1)
     }
 
-    @Test func lateSettlementAndTombstoneCannotCloseADifferentGeneration() throws {
+    @Test func lateSettlementAndTombstoneCannotCloseADifferentGeneration() async throws {
         let client = PromptFakeClient()
         let center = ServerRequestCenter(client: client, enabled: true)
         defer { center.shutdown() }
@@ -153,6 +153,7 @@ import Testing
         center.receive(settled)
         #expect(center.entry("srq-live")?.params["execution_generation"]?.int == 2)
         #expect(center.approvalTarget("srq-live") != oldTarget)
+        #expect(try await center.answerApproval(oldTarget, .always) == .gone)
         #expect(client.answers.isEmpty)
     }
 

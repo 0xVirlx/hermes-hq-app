@@ -423,6 +423,12 @@ import Foundation
         return outcome
     }
 
+    func approvalTarget(_ id: String) -> ServerRequestCenter.ApprovalTarget? {
+        guard let center = promptLink?.center, center.owns(engine.client),
+              let entry = center.entry(id), promptLink?.sessionIds.contains(entry.sessionId) == true else { return nil }
+        return center.approvalTarget(id)
+    }
+
     func dismissExpiredApproval(_ id: String) { promptLink?.center?.dismissExpiredApproval(id) }
 
     func approvalTimeout(fresh: Bool) async -> TimeInterval {
