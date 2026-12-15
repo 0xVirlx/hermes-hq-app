@@ -98,8 +98,8 @@ import UIKit
     /// [receipts] `-HQDemoApprovalAnswer once,deny`: the demo's approval cards are answered in turn, a second apart,
     /// with these choices (once, session, always, deny; `expire` lets the first run out as its countdown would), so
     /// their receipts can be looked at.
-    private func answerForDemo() {
-        guard let words = ChatDemo.argument("-HQDemoApprovalAnswer")?.split(separator: ","), !words.isEmpty else { return }
+    func answerForDemo(words: [Substring]? = ChatDemo.argument("-HQDemoApprovalAnswer")?.split(separator: ",")) {
+        guard let words, !words.isEmpty else { return }
         for (n, word) in words.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(n) * 1.2) { [weak self] in
                 guard let self, let first = self.prompts.approvals.first(where: { !$0.leaving }) else { return }
