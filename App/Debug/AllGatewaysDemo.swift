@@ -298,16 +298,6 @@ import UIKit
     }
     #endif
 
-    /// [all-gateways] What a page's gateway selector shows: on or off, its line, its menu's items.
-    private static func selectorReport(_ page: String, place: UIViewController, tabs: MainTabController) -> String {
-        let root = (place as? UINavigationController)?.viewControllers.first ?? place
-        guard let selector = tabs.pages?.gatewaySelector(on: root) else { return "\(page): no selector" }
-        let line = (root.navigationItem.largeSubtitleView as? UIButton)?.configuration?.attributedTitle.map { String($0.characters) } ?? "none"
-        let items = selector.pageMenuContent().children.flatMap { ($0 as? UIMenu)?.children ?? [$0] }
-            .compactMap { ($0 as? UIAction).map { "\($0.title)\($0.state == .on ? " ✓" : "")" } }
-        return "\(page): active \(selector.isActive), menu shown \(selector.isPageSelectorShown), line \"\(line)\", items [\(items.joined(separator: ", "))]"
-    }
-
     private static func runSnapshotTour(window: UIWindow, tabs: MainTabController, model: AppModel,
                                         secondHermesAccount: GatewayAccount, outputDir: String?, postBase: String?) {
         let dir = outputDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -341,26 +331,6 @@ import UIKit
                           + "glides \(MacSidebar.debugGlides - glides), tools heading \(toolsBefore) -> \(sidebar.map(toolsHeading) ?? "?")")
             await shoot(window, name: "mac-02-cross-gateway.png", dir: dir, postBase: postBase)
 
-            // [all-gateways] 2b. The pages' selectors (spec 3x-all-gateways §2): Tasks and Files offer each gateway only.
-            for (page, name) in [("tasks", "mac-02c-tasks-selector.png"), ("files", "mac-02d-files-picker.png")] {
-                guard let place = tabs.placedTab(tagged: PagesTabs.placeTag(page)) else { report.append("\(page): not a place"); continue }
-                if let split = tabs.split { split.switchPlace(to: place) { tabs.show(place) } } else { tabs.show(place) }
-                try? await Task.sleep(for: .milliseconds(900))
-                await shoot(window, name: name, dir: dir, postBase: postBase)
-                report.append(selectorReport(page, place: place, tabs: tabs))
-            }
-
-            // [all-gateways] 2c. The shared gateway sections: headers, fold, D9 rows (menus as text: the Mac's menus are
-            // windows of their own and can't be drawn into the picture).
-            let sections = GatewaySectionsDemoController(model: model)
-            let sheet = UINavigationController(rootViewController: sections)
-            sheet.modalPresentationStyle = .formSheet
-            tabs.present(sheet, animated: false)
-            try? await Task.sleep(for: .milliseconds(900))
-            await shoot(window, name: "mac-02e-section-headers.png", dir: dir, postBase: postBase)
-            report.append("header menus:\n" + sections.menuOutline())
-            tabs.dismiss(animated: false)
-            try? await Task.sleep(for: .milliseconds(300))
             if let dir {
                 try? report.joined(separator: "\n").write(to: dir.appendingPathComponent("mac-report.txt"), atomically: true, encoding: .utf8)
             }
@@ -386,33 +356,11 @@ import UIKit
             AllGatewaysMode.isOn = false
             try? await Task.sleep(for: .milliseconds(800))
             await shoot(window, name: "mac-04-single-gateway-off.png", dir: dir, postBase: postBase)
-            // [all-gateways] Rule 2: no page selector in one gateway mode (Tasks shows nothing, Bots a plain line).
-            if let place = tabs.placedTab(tagged: PagesTabs.placeTag("tasks")) {
-                if let split = tabs.split { split.switchPlace(to: place) { tabs.show(place) } } else { tabs.show(place) }
-                try? await Task.sleep(for: .milliseconds(900))
-                await shoot(window, name: "mac-05-single-gateway-tasks.png", dir: dir, postBase: postBase)
-                let line = selectorReport("tasks (one gateway mode)", place: place, tabs: tabs)
-                print("[AllGatewaysDemo] " + line)
-                if let dir, let handle = try? FileHandle(forWritingTo: dir.appendingPathComponent("mac-report.txt")) {
-                    handle.seekToEndOfFile()
-                    handle.write(Data(("\n" + line + "\n").utf8))
-                    try? handle.close()
-                }
-            }
             exit(0)
             #else
             // 1. iOS unified Bots list (All Gateways Together)
             try? await Task.sleep(for: .milliseconds(1600))
             await shoot(window, name: "ios-01-all-gateways.png", dir: dir, postBase: postBase)
-
-            // [all-gateways] 1b. The shared gateway sections on the iPhone (headers, fold, D9 rows).
-            let sections = GatewaySectionsDemoController(model: model)
-            tabs.present(UINavigationController(rootViewController: sections), animated: false)
-            try? await Task.sleep(for: .milliseconds(900))
-            await shoot(window, name: "ios-01b-section-headers.png", dir: dir, postBase: postBase)
-            print("[AllGatewaysDemo] header menus:\n" + sections.menuOutline())
-            tabs.dismiss(animated: false)
-            try? await Task.sleep(for: .milliseconds(400))
 
             // 2. Settings → Gateways showing the optional toggle
             SettingsScreens.presentGateways(from: tabs, services: model)
