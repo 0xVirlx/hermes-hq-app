@@ -41,16 +41,20 @@ import Synchronization
         let incarnation: String
         let runtime: String
         let id: String
+        let requestId: String
         let generation: Int?
         let digest: String
+        let expiresAt: Date?
     }
     private let approvalAuthority = UUID().uuidString
 
     func approvalTarget(_ id: String) -> ApprovalTarget? {
-        guard !shutDown, let entry = entries.first(where: { $0.id == id && $0.kind == .approval && $0.state == .open }) else { return nil }
+        guard !shutDown, let entry = entries.first(where: { $0.id == id && $0.kind == .approval && $0.state == .open }),
+              let requestId = entry.immutableRequestId, !requestId.isEmpty else { return nil }
         return ApprovalTarget(account: client.account.id, center: approvalAuthority, incarnation: entry.incarnation,
-                              runtime: entry.sessionId, id: entry.id, generation: entry.params["execution_generation"]?.int,
-                              digest: Self.approvalDigest(of: entry.params))
+                              runtime: entry.sessionId, id: entry.id, requestId: requestId,
+                              generation: entry.params["execution_generation"]?.int,
+                              digest: Self.approvalDigest(of: entry.params), expiresAt: approvalDeadline(entry))
     }
 
     func answerApproval(_ target: ApprovalTarget, _ choice: ApprovalChoice) async throws -> AnswerOutcome {
