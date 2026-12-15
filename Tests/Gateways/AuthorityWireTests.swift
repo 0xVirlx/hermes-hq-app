@@ -55,10 +55,16 @@ import Testing
     }
 
     @Test func approvalAnswerUsesTheAuthorityShape() {
-        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "all": false, "request_id": "p-9", "profile": "default"]
-        let out = AuthorityWire.adapt("approval.respond", params, authority: true, generation: 1).params
+        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "all": false, "request_id": "p-9", "profile": "default", "execution_generation": 1]
+        let out = AuthorityWire.adapt("approval.respond", params, authority: true, generation: 2).params
         #expect(out == ["session_id": "rt-1", "choice": "once", "prompt_id": "p-9", "profile": "default", "execution_generation": 1])
         #expect(AuthorityWire.adapt("approval.respond", params, authority: false, generation: 1).params == params)
+    }
+
+    @Test func approvalNeverBorrowsTheLatestGeneration() {
+        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "request_id": "p-9"]
+        let out = AuthorityWire.adapt("approval.respond", params, authority: true, generation: 99).params
+        #expect(out["execution_generation"] == nil)
     }
 
     @Test func createUsesTheAuthorityShape() {
