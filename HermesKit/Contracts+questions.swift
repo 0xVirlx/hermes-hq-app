@@ -223,6 +223,7 @@ protocol ChatPrompting: AnyObject {
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws
     func answerApprovalOutcome(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws -> ServerRequestCenter.AnswerOutcome
     /// [v0.23.4] Tells the gateway the approval card is on screen (`approval.received`) so its timeout starts.
+    func approvalTarget(_ id: String) -> ServerRequestCenter.ApprovalTarget?
     func approvalDisplayed(_ id: String)
     func dismissExpiredApproval(_ id: String)
     /// `approvals.timeout` of the chat's profile in seconds (cached 5 min; 300 when unset). `fresh` reads it again.
@@ -250,5 +251,6 @@ extension ChatPrompting {
     func answerApproval(_ id: String, _ choice: ApprovalChoice, reason: String?, expectedDigest: String?) async throws {
         try await answerApproval(id, choice, reason: reason)
     }
+    func approvalTarget(_ id: String) -> ServerRequestCenter.ApprovalTarget? { nil }
     func approvalDisplayed(_ id: String) {}
 }

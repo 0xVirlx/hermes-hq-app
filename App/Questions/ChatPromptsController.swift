@@ -350,7 +350,9 @@ import UIKit
     /// [v0.23.4] Sandbox folder/website denials accept an optional reason string sent back to the sandbox.
     private func confirmSandboxDeny(_ approval: ApprovalPrompt) {
         let digest = approval.digest
-        guard let chat else { answer(approval.id, .deny, expectedDigest: digest); return }
+        let decisionTarget = prompting.approvalTarget(approval.id)
+        if prompting is LiveChatSession || prompting is GroupRoomSession { guard decisionTarget != nil else { return } }
+        guard let chat else { answer(approval.id, .deny, expectedDigest: digest, expectedTarget: decisionTarget); return }
         let target = approval.kind == .access ? (approval.path ?? "this folder") : (approval.label ?? approval.host ?? "this website")
         let title = approval.kind == .access ? "Deny Folder Access?" : "Deny Website Access?"
         let alert = UIAlertController(title: title, message: "You can optionally tell \(chat.botName) why \(target) was denied.", preferredStyle: .alert)
@@ -362,15 +364,17 @@ import UIKit
         alert.addAction(UIAlertAction(title: "Deny", style: .destructive) { [weak self, weak alert] _ in
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = raw.map { String($0.prefix(500)) }
-            self?.answer(approval.id, .deny, reason: reason, expectedDigest: digest)
+            self?.answer(approval.id, .deny, reason: reason, expectedDigest: digest, expectedTarget: decisionTarget)
         })
-        alwaysConfirm = (approval.id, digest, alert)
+        alwaysConfirm = (approval.id, digest, decisionTarget, alert)
         chat.present(alert, animated: true)
     }
 
     private func confirmAlways(_ id: String) {
         guard let chat, let approval = prompts.approvals.first(where: { $0.id == id }) else { return }
         let digest = approval.digest
+        let decisionTarget = prompting.approvalTarget(id)
+        if prompting is LiveChatSession || prompting is GroupRoomSession { guard decisionTarget != nil else { return } }
         let title: String
         var message: String
         switch approval.kind {
@@ -397,15 +401,15 @@ import UIKit
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Always Allow", style: .destructive) { [weak self] _ in
-            self?.answer(id, .always, expectedDigest: digest)
+            self?.answer(id, .always, expectedDigest: digest, expectedTarget: decisionTarget)
         })
-        alwaysConfirm = (id, digest, alert)
+        alwaysConfirm = (id, digest, decisionTarget, alert)
         chat.present(alert, animated: true)
     }
 
     /// Verify round 3: the Always allow confirm, while it is up. It goes as soon as its approval is answered elsewhere
     /// (or expires): a tap on it then would allow nothing while feeling like a permanent rule was written.
-    private var alwaysConfirm: (id: String, digest: String, alert: UIAlertController)?
+    private var alwaysConfirm: (id: String, digest: String, target: ServerRequestCenter.ApprovalTarget?, alert: UIAlertController)?
     private var lastDisplayedApprovalId: String?
 
     /// The "Skip All Questions?" confirm, while it is up: it goes as soon as its questions are answered or withdrawn
@@ -415,7 +419,8 @@ import UIKit
     private func dropStaleConfirm() {
         if let confirm = alwaysConfirm {
             let showing = confirm.alert.presentingViewController != nil && !confirm.alert.isBeingDismissed
-            if !(showing && isOpen(confirm.id, digest: confirm.digest)) {
+            if !(showing && isOpen(confirm.id, digest: confirm.digest)
+                 && (confirm.target == nil || prompting.approvalTarget(confirm.id) == confirm.target)) {
                 alwaysConfirm = nil
                 if showing { confirm.alert.dismiss(animated: true) }
             }
@@ -437,11 +442,14 @@ import UIKit
         }
     }
 
-    private func answer(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil) {
-        // Answered elsewhere meanwhile: nothing is sent, so nothing confirms it (no success tap, no allowlist rule).
-        guard isOpen(id, digest: expectedDigest) else { return }
+    private func answer(_ id: String, _ choice: ApprovalChoice, reason: String? = nil, expectedDigest: String? = nil,
+                        expectedTarget: ServerRequestCenter.ApprovalTarget? = nil) {
+        // Freeze the displayed incarnation before scheduling work, including confirmations across runtime changes.
+        let target = expectedTarget ?? prompting.approvalTarget(id)
+        if prompting is LiveChatSession || prompting is GroupRoomSession { guard target != nil else { return } }
+        guard isOpen(id, digest: expectedDigest), target == nil || prompting.approvalTarget(id) == target else { return }
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, target == nil || self.prompting.approvalTarget(id) == target else { return }
             do {
                 let outcome = try await self.prompting.answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)
                 if outcome == .accepted {
