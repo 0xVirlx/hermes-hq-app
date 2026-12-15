@@ -352,9 +352,10 @@ final class FavoritesLiveModel {
     }
 
     func answerApproval(_ target: ServerRequestCenter.ApprovalTarget?, choice: ApprovalChoice) {
-        guard let target,
-              let center = (MainTabController.current?.services as? AppModel)?.serverRequests,
-              center.client.account.id == target.account,
+        guard let target, let model = MainTabController.current?.services as? AppModel else { return }
+        let owner = model.serverRequests?.client.account.id == target.account ? model.serverRequests
+            : model.gatewayPool.context(for: target.account)?.serverRequests
+        guard let center = owner, center.client.account.id == target.account,
               !answeringApprovals.contains(target.id) else { return }
         let id = target.id
         PagesHaptics.selection()
