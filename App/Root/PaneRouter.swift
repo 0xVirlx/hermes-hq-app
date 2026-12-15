@@ -274,7 +274,8 @@ extension MainTabController {
             if live.menus.isBotChat {
                 bot = ScopedBotKey(accountId: live.account.id, profile: live.profile)
             } else if let id = live.storedSessionId ?? live.resolvedStoredId {
-                session = live.profile + "\u{1F}" + id
+                session = SessionsViewController.onShowKey(profile: live.profile, storedId: id, chatAccount: live.account.id,
+                                                           listAccount: services.account?.id)   // [#1263] only this gateway's rows
             }
         } else if let chat = root as? ChatViewController, let group = chat.session as? ChatRoomSurface {
             room = group.roomKey   // [groups] a group chat marks its row in the Bots list too

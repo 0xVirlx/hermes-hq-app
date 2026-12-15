@@ -22,6 +22,8 @@ import UIKit
         var badge: String
         /// [all-gateways] Owning gateway account id when the alert comes from a pooled secondary gateway.
         var accountId: String? = nil
+        /// PushPolicy.owner, the identity used by existing mute storage (not the navigation account id).
+        var muteOwner: String? = nil
     }
 
     /// Opens a chat (stored id, bot profile). Nil until the signed-in app is up: a tap that cold-launched waits in `pending`.
@@ -374,7 +376,7 @@ import UIKit
         let active = UIApplication.shared.applicationState == .active
         let entry = entry ?? directory[session]
         // Per-bot Mute on this iPhone: a muted bot's finished replies neither alert nor peek; approvals still do.
-        guard BotMuteCenter.shared.allows(kind: kind, profile: entry?.profile ?? "") else {
+        guard BotMuteCenter.shared.allows(kind: kind, profile: entry?.profile ?? "", account: entry?.muteOwner) else {
             AppLog.note("notify", "muted \(kind) \(AppLog.tag(session))")
             return false
         }
@@ -404,7 +406,7 @@ import UIKit
             content.threadIdentifier = entryAccountId.map { "gw:\($0):\(stored)" } ?? stored
         }
         content.userInfo = NotificationText.localInfo(session: session, stored: stored, request: request, kind: kind,
-                                                      profile: entry?.profile ?? "", accountId: entryAccountId)
+                                                      profile: entry?.profile ?? "", accountId: entryAccountId, muteOwner: entry?.muteOwner)
         let command = kind == "approval.request" ? NotificationText.commandSummary(text ?? "") : ""
         if prefs.previews, NotificationText.approvable(command), NotificationRules.valid(session), !request.isEmpty {
             content.categoryIdentifier = Self.localApprovalCategory
@@ -570,7 +572,7 @@ import UIKit
         let gatewayAccountId = notification.request.trigger is UNPushNotificationTrigger || info["dispatch"] != nil
             ? nil : (info["gatewayAccountId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         // Per-bot Mute: a muted bot's finished reply shows nothing while the app is open (the extension already made it quiet).
-        if let profile = target?.profile ?? (gatewayAccountId == nil ? directory[session]?.profile : nil), !BotMuteCenter.shared.allows(kind: muteKind, profile: profile) {
+        if let profile = target?.profile ?? (gatewayAccountId == nil ? directory[session]?.profile : nil), !BotMuteCenter.shared.allows(kind: muteKind, profile: profile, account: gatewayAccountId == nil ? nil : info["botMuteOwner"] as? String) {
             AppLog.trace("notify", "incoming \(kind) \(AppLog.tag(session)) presented as nothing: bot muted")
             return []
         }
