@@ -895,6 +895,7 @@ final class MacSidebar: UIView {
         guard let tabs else { return }
         #if DEBUG
         Self.debugRebuilds += 1
+        Self.debugRebuildNotes.append(Thread.callStackSymbols.dropFirst().prefix(4).joined(separator: " <- "))
         #endif
         badgeWatch = []
         rows.forEach { $0.cancelPendingTap(); $0.removeFromSuperview() }
@@ -1337,6 +1338,11 @@ final class MacSidebar: UIView {
     /// `-HQDemoAllGateways` tour read them: opening a chat on another gateway must leave both where they were).
     static var debugRebuilds = 0
     static var debugGlides = 0
+    /// Why each rebuild ran (its callers; for new places, what changed), for the tour's report.
+    /// Kept to the last 20 so a long session's rebuilds don't grow it without end.
+    static var debugRebuildNotes: [String] = [] {
+        didSet { if debugRebuildNotes.count > 20 { debugRebuildNotes.removeFirst(debugRebuildNotes.count - 20) } }
+    }
     #endif
 
     /// What the places look like (order, names, Tools, separators): the tab controller's children can be new while the
@@ -1361,7 +1367,14 @@ final class MacSidebar: UIView {
         guard let tabs else { return }
         let signature = currentPlacesSignature()
         guard signature == placesSignature, rows.count == tabs.placedTabs.count,
-              zip(rows, tabs.placedTabs).allSatisfy({ $0.item.tag == $1.tabBarItem.tag }) else { return rebuild() }
+              zip(rows, tabs.placedTabs).allSatisfy({ $0.item.tag == $1.tabBarItem.tag }) else {
+            #if DEBUG
+            let was = Set(placesSignature), now = Set(signature)
+            Self.debugRebuildNotes.append("places: gone \(was.subtracting(now).sorted()), new \(now.subtracting(was).sorted()), "
+                                          + "rows \(rows.count) tabs \(tabs.placedTabs.count)")
+            #endif
+            return rebuild()
+        }
         badgeWatch = []
         for (row, controller) in zip(rows, tabs.placedTabs) {
             row.repoint(controller)

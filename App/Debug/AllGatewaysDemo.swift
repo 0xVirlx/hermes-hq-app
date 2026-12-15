@@ -13,10 +13,15 @@ import UIKit
     private static var activeModel: AppModel?
 
     static func install(in window: UIWindow) -> MainTabController {
-        let vault = AccountVault(
+        var vault = AccountVault(
             service: "hqn.demo.allgateways.\(UUID().uuidString)",
             signedOutKey: "hqn.demo.allgateways.signedOut.\(UUID().uuidString)"
         )
+        #if targetEnvironment(macCatalyst)
+        // [all-gateways] An unsigned Mac build has no Keychain: without this a cross-gateway open can't save the switch
+        // and the tour's hop never happens.
+        vault.memoryOnly = true
+        #endif
         let store = AccountStore(vault: vault)
 
         let studioStored = StoredAccount(
