@@ -160,46 +160,52 @@ enum NewChatLast {
         return ScopedBotKey(accountId: account, profile: bot).wireKey
     }
 
-    /// Old device-wide choices belong to the first focused gateway that opens the sheet, not every gateway.
-    /// Move all bare-profile entries together, including recents when the last choice was No Project.
-    private static func migrate(account: String?, defaults: UserDefaults) {
-        guard let account, !account.isEmpty else { return }
-        var projects = defaults.dictionary(forKey: projectsKey) as? [String: String] ?? [:]
-        for (profile, project) in projects where ScopedBotKey(wireKey: profile) == nil {
-            let key = entryKey(profile, account: account)
-            if projects[key] == nil { projects[key] = project }
+    /// Run at launch, before a sheet can read these choices. Only one saved gateway proves legacy ownership.
+    static func migrate(savedAccountIds: [String], defaults: UserDefaults = .standard) {
+        let account = savedAccountIds.count == 1 ? savedAccountIds[0] : nil
+        let oldProjects = defaults.dictionary(forKey: projectsKey) as? [String: String] ?? [:]
+        var projects = oldProjects
+        for (profile, project) in oldProjects where ScopedBotKey(wireKey: profile) == nil {
+            if let account {
+                let key = entryKey(profile, account: account)
+                if projects[key] == nil { projects[key] = project }
+            }
             projects[profile] = nil
         }
-        defaults.set(projects, forKey: projectsKey)
-        var recents = defaults.dictionary(forKey: recentsKey) as? [String: [String]] ?? [:]
-        for (profile, recent) in recents where ScopedBotKey(wireKey: profile) == nil {
-            let key = entryKey(profile, account: account)
-            if recents[key] == nil { recents[key] = recent }
+        if projects != oldProjects { defaults.set(projects, forKey: projectsKey) }
+        let oldRecents = defaults.dictionary(forKey: recentsKey) as? [String: [String]] ?? [:]
+        var recents = oldRecents
+        for (profile, recent) in oldRecents where ScopedBotKey(wireKey: profile) == nil {
+            if let account {
+                let key = entryKey(profile, account: account)
+                if recents[key] == nil { recents[key] = recent }
+            }
             recents[profile] = nil
         }
-        defaults.set(recents, forKey: recentsKey)
+        if recents != oldRecents { defaults.set(recents, forKey: recentsKey) }
         if let old = defaults.string(forKey: botKey) {
-            var bots = defaults.dictionary(forKey: botsKey) as? [String: String] ?? [:]
-            if bots[account] == nil { bots[account] = old }
-            defaults.set(bots, forKey: botsKey)
+            if let account {
+                var bots = defaults.dictionary(forKey: botsKey) as? [String: String] ?? [:]
+                if bots[account] == nil {
+                    bots[account] = old
+                    defaults.set(bots, forKey: botsKey)
+                }
+            }
             defaults.removeObject(forKey: botKey)
         }
     }
 
     static func bot(account: String? = nil, defaults: UserDefaults = .standard) -> String? {
-        migrate(account: account, defaults: defaults)
         guard let account, !account.isEmpty else { return defaults.string(forKey: botKey) }
         return (defaults.dictionary(forKey: botsKey) as? [String: String])?[account]
     }
 
     /// The project `bot` last started in on this gateway: a key, `none`, or nil when never used.
     static func project(for bot: String, account: String? = nil, defaults: UserDefaults = .standard) -> String? {
-        migrate(account: account, defaults: defaults)
         return (defaults.dictionary(forKey: projectsKey) as? [String: String])?[entryKey(bot, account: account)]
     }
 
     static func note(bot: String, project: String?, account: String? = nil, defaults: UserDefaults = .standard) {
-        migrate(account: account, defaults: defaults)
         if let account, !account.isEmpty {
             var bots = defaults.dictionary(forKey: botsKey) as? [String: String] ?? [:]
             bots[account] = bot
@@ -219,7 +225,6 @@ enum NewChatLast {
 
     /// The projects `bot` started chats in on this gateway, newest first.
     static func recents(for bot: String, account: String? = nil, defaults: UserDefaults = .standard) -> [String] {
-        migrate(account: account, defaults: defaults)
         return (defaults.dictionary(forKey: recentsKey) as? [String: [String]])?[entryKey(bot, account: account)] ?? []
     }
 

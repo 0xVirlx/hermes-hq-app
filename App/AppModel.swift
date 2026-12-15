@@ -212,6 +212,7 @@ final class AppModel: AppServices {
     init(signIn: SignInService = SignInService(), readOnlyGateway: Bool = false) {
         self.signIn = signIn
         self.readOnlyGateway = readOnlyGateway
+        NewChatLast.migrate(savedAccountIds: signIn.savedAccounts.map(\.id))
         offlineHub.model = self                       // [offline]
         // [live words] The bots' names are words every memo, Dictate and Talk take can write as spelled.
         LiveWordsVocabulary.botNames = { [weak self] in self?.bots.map(\.name) ?? [] }

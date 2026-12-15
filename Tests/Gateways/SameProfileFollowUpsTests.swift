@@ -85,12 +85,15 @@ import UIKit
         defaults.set(["default": "/work/old"], forKey: NewChatLast.projectsKey)
         defaults.set(["default": ["/work/old", "/work/older"]], forKey: NewChatLast.recentsKey)
         let a = Self.accountA.id
+        NewChatLast.migrate(savedAccountIds: [a], defaults: defaults)
+        // B can read first: migration still belongs to the only saved gateway, A.
+        #expect(NewChatLast.bot(account: Self.accountB.id, defaults: defaults) == nil)
         #expect(NewChatLast.bot(account: a, defaults: defaults) == "default")
         #expect(NewChatLast.project(for: "default", account: a, defaults: defaults) == "/work/old")
         #expect(NewChatLast.recents(for: "default", account: a, defaults: defaults) == ["/work/old", "/work/older"])
         #expect(NewChatLast.bot(account: Self.accountB.id, defaults: defaults) == nil)
         #expect(NewChatLast.project(for: "default", account: Self.accountB.id, defaults: defaults) == nil,
-                "even a read claims the legacy choice for the focused gateway only")
+                "the single saved gateway, not the first reader, owns the legacy choice")
         #expect(NewChatLast.recents(for: "default", account: Self.accountB.id, defaults: defaults).isEmpty)
         // New choices retain the migrated history only on the gateway that claimed it.
         NewChatLast.note(bot: "default", project: "/work/new", account: a, defaults: defaults)
@@ -109,6 +112,7 @@ import UIKit
         var recents = defaults.dictionary(forKey: NewChatLast.recentsKey) as! [String: [String]]
         recents["default"] = ["/work/old"]
         defaults.set(recents, forKey: NewChatLast.recentsKey)
+        NewChatLast.migrate(savedAccountIds: [a], defaults: defaults)
         #expect(NewChatLast.project(for: "default", account: a, defaults: defaults) == "/work/new")
         #expect(NewChatLast.recents(for: "default", account: a, defaults: defaults) == ["/work/new"])
         #expect(NewChatLast.project(for: "default", account: b, defaults: defaults) == nil)
@@ -116,6 +120,7 @@ import UIKit
         let old = Self.defaults("legacy-no-project")
         old.set(["default": NewChatLast.none], forKey: NewChatLast.projectsKey)
         old.set(["default": ["/work/old"]], forKey: NewChatLast.recentsKey)
+        NewChatLast.migrate(savedAccountIds: [a], defaults: old)
         #expect(NewChatLast.project(for: "default", account: a, defaults: old) == NewChatLast.none)
         #expect(NewChatLast.recents(for: "default", account: a, defaults: old) == ["/work/old"])
         #expect(NewChatLast.recents(for: "default", account: b, defaults: old).isEmpty)
