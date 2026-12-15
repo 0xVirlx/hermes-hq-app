@@ -694,6 +694,8 @@ import Synchronization
         }
         AppLog.trace("chat", "server request \(kind.rawValue) \(AppLog.tag(id)) for \(AppLog.tag(session)): \(entries.contains(where: { $0.id == id }) ? "again, params refreshed" : "shown"), replayed=\(replayed), epoch \(epoch)")
         if let i = entries.firstIndex(where: { $0.id == id }) {
+            guard entries[i].sessionId == session,
+                  entries[i].params["execution_generation"]?.int == params["execution_generation"]?.int else { return }
             // Security: never allow a same-ID re-delivery to mutate an open approval's security-relevant parameters
             // (or change prompt kind) in place under the same confirmation state.
             if entries[i].kind != kind {
@@ -722,7 +724,8 @@ import Synchronization
             entries[i].late = false
             entries[i].unconfirmedSince = nil
             entries[i].deliveredSeq = seq
-        } else if let queueRequest, let i = entries.firstIndex(where: { !$0.srqOpen && $0.queueRequestId == queueRequest }) {
+        } else if let queueRequest, let i = entries.firstIndex(where: { !$0.srqOpen && $0.sessionId == session
+            && $0.params["execution_generation"]?.int == params["execution_generation"]?.int && $0.queueRequestId == queueRequest }) {
             // The live request replaces a restored queue-only copy (never the other way round).
             // Reject the upgrade if security-relevant approval fields mutated from what the user was already shown.
             let old = entries[i]
