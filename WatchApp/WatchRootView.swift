@@ -481,7 +481,9 @@ struct WatchRootView: View {
     /// tap it was meant to be (`WatchRowTouch`; the tap gesture, when it does fire, and this one are counted once).
     private func stoppingTap(_ id: String, open: @escaping () -> Void) -> some Gesture {
         DragGesture(minimumDistance: 0)
-            .onChanged { _ in rowTouch.began(at: Date()) }
+            .onChanged { value in
+                rowTouch.began(at: Date(), distance: Double(hypot(value.translation.width, value.translation.height)))
+            }
             .onEnded { value in
                 guard rowTouch.endedAsStoppingTap(distance: Double(hypot(value.translation.width, value.translation.height))) else { return }
                 rowTapped(id, isCentered: carousel.centered == id, open: open)
@@ -501,6 +503,13 @@ struct WatchRootView: View {
         case .scrollTo: withAnimation { carouselPosition.scrollTo(id: id, anchor: .center) }
         case .ignore: break
         }
+    }
+
+    private var stoppingTouchMask: GestureMask {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-WatchNativePan") { return .subviews }
+        #endif
+        return .all
     }
 
     private func carouselList(_ bots: [WatchBot]) -> some View {
@@ -527,7 +536,6 @@ struct WatchRootView: View {
                         .onTapGesture {
                             rowTapped(bot.id, isCentered: carousel.centered == bot.id) { openChat(bot) }
                         }
-                        .simultaneousGesture(stoppingTap(bot.id) { openChat(bot) })
                         .accessibilityAction { if entry == .list { openChat(bot) } }
                         .accessibilityIdentifier("watch.bot.\(bot.id)")
                     }
@@ -546,12 +554,17 @@ struct WatchRootView: View {
                     .onTapGesture {
                         rowTapped(WatchCarousel.settingsID, isCentered: carousel.centeredIsSettings) { path.append(.settings) }
                     }
-                    .simultaneousGesture(stoppingTap(WatchCarousel.settingsID) { path.append(.settings) })
                     .accessibilityAction { if entry == .list { path.append(.settings) } }
                     .accessibilityIdentifier("watch.carousel.settings")
                 }
                 .scrollTargetLayout()
             }
+            // Observe beside the scroll view's own pan, not on its descendant tiles. A zero-distance
+            // descendant drag can win watchOS gesture arbitration even with simultaneousGesture.
+            .simultaneousGesture(stoppingTap(carousel.centered ?? "") {
+                if carousel.centeredIsSettings { path.append(.settings) }
+                else if let bot = bots.first(where: { $0.id == carousel.centered }) { openChat(bot) }
+            }, including: stoppingTouchMask)
             .scrollPosition($carouselPosition)
             .id(crownKeeper.identity)
             .focused($carouselFocused)

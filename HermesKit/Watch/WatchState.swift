@@ -619,6 +619,7 @@ nonisolated struct WatchRowTouch: Equatable, Sendable {
     private(set) var touching = false
     private(set) var beganInMotion = false
     private(set) var lastTap: Date?
+    private var farthest: Double = 0
 
     mutating func scrollPhaseChanged(moving now: Bool, at date: Date) {
         if moving && !now { stoppedAt = date }
@@ -626,7 +627,8 @@ nonisolated struct WatchRowTouch: Equatable, Sendable {
     }
 
     /// The finger went down (called for every change of the touch; only the first counts).
-    mutating func began(at date: Date) {
+    mutating func began(at date: Date, distance: Double = 0) {
+        farthest = max(touching ? farthest : 0, distance)
         guard !touching else { return }
         touching = true
         beganInMotion = moving || stoppedAt.map { date.timeIntervalSince($0) <= Self.grace } ?? false
@@ -635,7 +637,7 @@ nonisolated struct WatchRowTouch: Equatable, Sendable {
     /// The finger lifted: true when this touch should count as a tap (it began in the motion and barely moved).
     mutating func endedAsStoppingTap(distance: Double) -> Bool {
         defer { touching = false; beganInMotion = false }
-        return touching && beganInMotion && distance <= Self.slop
+        return touching && beganInMotion && max(farthest, distance) <= Self.slop
     }
 
     /// Whether a tap at `date` is new (not the twin of one a moment ago); counts it.
