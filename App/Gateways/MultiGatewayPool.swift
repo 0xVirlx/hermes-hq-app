@@ -465,6 +465,16 @@ import Foundation
         observers.removeValue(forKey: id)
     }
 
+    private func retireRejected(_ id: String) {
+        parkedAuthAccounts.insert(id)
+        if let account = signIn.store.accounts.first(where: { $0.id == id }), let stored = signIn.store.stored(account) {
+            let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+            let call = AppModel.pushCall(stored, vault: signIn.store.vault, persisted: false)
+            _ = AppModel.retireNotificationOwner(owner, accountId: id, call: call)
+        }
+        signIn.releasePooledClient(accountId: id)
+    }
+
     private var reconciling = false
     private func notify() {
         guard !reconciling else { return }
@@ -527,8 +537,7 @@ import Foundation
                     initialBots: shouldDial ? [] : nil,
                     onUpdate: { [weak self] in self?.notify() },
                     onAuthParked: { [weak self] id in
-                        self?.parkedAuthAccounts.insert(id)
-                        self?.signIn.releasePooledClient(accountId: id)
+                        self?.retireRejected(id)
                     },
                     onTurnEnd: { [weak self] account, event, profile, bot in
                         self?.onSecondaryTurnEnd?(account, event, profile, bot)
@@ -601,8 +610,7 @@ import Foundation
             initialBots: transfer.botStore.bots,
             onUpdate: { [weak self] in self?.notify() },
             onAuthParked: { [weak self] id in
-                self?.parkedAuthAccounts.insert(id)
-                self?.signIn.releasePooledClient(accountId: id)
+                self?.retireRejected(id)
             },
             onTurnEnd: { [weak self] account, event, profile, bot in
                 self?.onSecondaryTurnEnd?(account, event, profile, bot)

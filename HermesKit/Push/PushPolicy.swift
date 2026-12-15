@@ -297,6 +297,18 @@ nonisolated enum PushPolicy {
         return PushSeal.verifyProof(in: delivered, keys: sealKeys)
     }
 
+    /// The plugin device/token store belongs to a normalized origin, not a username
+    /// or UI focus. Default ports and path spelling must not elect extra APNs owners.
+    static func registrationHost(url: String) -> String {
+        guard var parts = URLComponents(string: url), let host = parts.host else { return url.lowercased() }
+        let scheme = parts.scheme?.lowercased() ?? "https"
+        parts.scheme = scheme
+        parts.host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
+        parts.path = ""; parts.query = nil; parts.fragment = nil; parts.user = nil; parts.password = nil
+        return parts.string ?? url.lowercased()
+    }
+
     /// A request id the approval route takes.
     static func validRequest(_ id: String) -> Bool { id.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil }
 }
@@ -315,7 +327,7 @@ nonisolated struct PushAnswers: Codable, Equatable, Sendable {
         var loginGeneration: String? = nil
         var expiresAt: Double? = nil
     }
-    enum Outcome: String, Sendable { case queued, answered, failed, expired, stale, waiting, send, duplicate }
+    enum Outcome: String, Sendable { case queued, answered, unconfirmed, failed, expired, stale, waiting, send, duplicate }
     private(set) var pending: [Answer] = []
     private(set) var answered: [String] = []
 
@@ -332,7 +344,7 @@ nonisolated struct PushAnswers: Codable, Equatable, Sendable {
     }
 
     mutating func discardUnverifiableLegacyAlerts() {
-        for answer in pending where answer.loginGeneration == nil || answer.expiresAt == nil {
+        for answer in pending where answer.choice != "deny" || answer.loginGeneration == nil || answer.expiresAt == nil {
             settle(answer.request, owner: answer.owner)
         }
     }
@@ -371,7 +383,15 @@ nonisolated struct PushAnswers: Codable, Equatable, Sendable {
         answered = Array(answered.suffix(64))
     }
     mutating func result(_ answer: Answer, status: Int, resolved: Int?) -> Outcome {
-        guard status != 0 else { return .waiting }
+        if status == 0 {
+            if answer.choice == "deny" { return .waiting }
+            settle(answer.request, owner: answer.owner)
+            return .unconfirmed
+        }
+        if answer.choice != "deny", status >= 500 || (status == 200 && resolved == nil) {
+            settle(answer.request, owner: answer.owner)
+            return .unconfirmed
+        }
         settle(answer.request, owner: answer.owner)
         return status == 200 && (resolved ?? 0) >= 1 ? .answered : .failed
     }

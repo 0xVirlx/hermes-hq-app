@@ -105,11 +105,14 @@ nonisolated enum NotificationRules {
     /// The chat an alert opens: its stored id when it carries one, else its session (a push's `dispatch.session` is the
     /// stored id), and the bot profile when known.
     static func target(_ info: [AnyHashable: Any]) -> (session: String, profile: String?)? {
-        let remote = info["dispatch"] as? [String: Any]
-        let session = info["session"] as? String ?? remote?["session"] as? String
+        if let remote = info["dispatch"] as? [String: Any] {
+            guard let stored = remote["session"] as? String, valid(stored) else { return nil }
+            return (stored, (remote["profile"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+        }
+        let session = info["session"] as? String
         let stored = (info["stored"] as? String).flatMap { valid($0) ? $0 : nil } ?? session.flatMap { valid($0) ? $0 : nil }
         guard let stored else { return nil }
-        let profile = (info["profile"] as? String ?? remote?["profile"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let profile = (info["profile"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return (stored, profile)
     }
 

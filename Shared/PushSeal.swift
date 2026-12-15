@@ -36,12 +36,14 @@ nonisolated enum PushSeal {
     }
 
     static func approvalFieldsComplete(_ remote: [String: Any], now: Date = Date()) -> Bool {
+        guard ["approval", "approval.request"].contains(remote["kind"] as? String ?? "") else { return false }
         let fields = ["request", "account", "gatewayAccountId", "runtime", "stored", "profile", "loginGeneration", "sessionKey", "token"]
         guard fields.allSatisfy({ (remote[$0] as? String)?.isEmpty == false }),
               let request = remote["request"] as? String,
               request.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil,
               let digest = remote["approvalDigest"] as? String,
               digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { return false }
+        guard let execution = (remote["executionGeneration"] as? Int) ?? (remote["executionGeneration"] as? String).flatMap(Int.init), execution >= 0 else { return false }
         let expiry = (remote["expiresAt"] as? NSNumber)?.doubleValue ?? (remote["expiresAt"] as? String).flatMap(Double.init)
         return expiry.map { $0.isFinite && $0 > now.timeIntervalSince1970 } ?? false
     }

@@ -108,7 +108,7 @@ import UIKit
 
     /// The caller captures both values before yielding or changing focus. Queue DELETE
     /// behind this owner's PUT, never behind another gateway's mutable facade.
-    func leaving(owner: String, call: @escaping PushRegistrar.Call) async {
+    func beginLeaving(owner: String, call: @escaping PushRegistrar.Call) -> Task<Int, Never> {
         detachedOwners.insert(owner)
         let previous = sharingTails[owner]
         let task = Task { @MainActor in
@@ -119,7 +119,11 @@ import UIKit
             return result.status
         }
         sharingTails[owner] = task
-        _ = await task.value
+        return task
+    }
+
+    func leaving(owner: String, call: @escaping PushRegistrar.Call) async {
+        _ = await beginLeaving(owner: owner, call: call).value
     }
 
     /// PUT/DELETE sharing operations are serialized per captured owner.

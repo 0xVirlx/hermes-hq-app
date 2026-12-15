@@ -161,7 +161,10 @@ import Testing
         push.reconcileOwners(["gateway-a": a.call, "gateway-b": b.call])
         push.setOwner("gateway-b")
         push.ownerCall = { $0 == "gateway-a" ? a.call : ($0 == "gateway-b" ? b.call : nil) }
-        await push.answer(["request": "req_demo", "session": "20261003_101500_ab12cd", "sessionKey": "demo", "token": "fixture", "account": "gateway-a"], choice: "deny")
+        await push.answer(["kind": "approval", "request": "req_demo", "session": "20261003_101500_ab12cd", "sessionKey": "demo", "token": "fixture", "account": "gateway-a",
+            "gatewayAccountId": "account-a", "runtime": "runtime", "stored": "20261003_101500_ab12cd", "profile": "default",
+            "executionGeneration": 1, "approvalDigest": String(repeating: "a", count: 64),
+            "loginGeneration": push.loginGeneration("gateway-a")!, "expiresAt": Date().addingTimeInterval(120).timeIntervalSince1970], choice: "deny", authenticated: true)
         #expect(a.calls.contains { $0.0.contains("/approvals/") && $0.1 == "POST" })
         #expect(!b.calls.contains { $0.0.contains("/approvals/") })
         #expect(push.owner == "gateway-b")

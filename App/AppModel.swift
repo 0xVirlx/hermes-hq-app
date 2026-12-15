@@ -642,14 +642,11 @@ final class AppModel: AppServices {
         let departingStored = account.flatMap { signIn.store.stored($0) }
         let departingOwner = departingStored.map { PushPolicy.owner(url: $0.url, username: $0.username) }
         let departingCall = departingStored.map { Self.pushCall($0, vault: signIn.store.vault, persisted: false) }
-        if let departingOwner { PushRegistrar.shared.retire(departingOwner) }
+        let retirement = departingOwner.map { Self.retireNotificationOwner($0, accountId: asked.account?.id ?? "", call: departingCall) }
         Task { @MainActor in
             defer { signingOut = false }
             await screenLeaving()                 // [screen] control is handed back while the client can still ask
-            if let departingOwner, let departingCall {
-                await DeviceAccessCenter.shared.leaving(owner: departingOwner, call: departingCall)
-            }
-            await notificationsLeaving(signingOut: true, departingOwner: departingOwner, departingStored: departingStored)
+            await notificationsLeaving(signingOut: true, departingOwner: departingOwner, departingStored: departingStored, retirement: retirement)
             switch Self.signOutDecision(asked: asked.account, current: account) {
             case .fullSignOut(let resolved):
                 let bots = account == nil ? asked.bots : botStore
@@ -1415,8 +1412,8 @@ final class AppModel: AppServices {
         if case .signedOut = state, let account {
             if let stored = signIn.store.stored(account) {
                 let owner = PushPolicy.owner(url: stored.url, username: stored.username)
-                PushRegistrar.shared.retire(owner)
-                Task { await PushRegistrar.shared.forget(owner, call: Self.pushCall(stored, vault: signIn.store.vault, persisted: false)) }
+                let call = Self.pushCall(stored, vault: signIn.store.vault, persisted: false)
+                _ = Self.retireNotificationOwner(owner, accountId: account.id, call: call)
             }
             // The saved session was refused for good: back to sign-in with the address (and username) filled in. The
             // Keychain entry stays; a new sign-in replaces its session.

@@ -16,11 +16,11 @@ struct TaskDeliveredAlertsTests {
 
     @Test func pushedTaskAlertsUseRequestNotIdentifier() {
         let alerts: [Alert] = [
-            ("push-one", ["dispatch": ["kind": "task", "request": "t_done"]]),
-            ("push-two", ["dispatch": ["kind": "task", "request": "t_done"]]),
-            ("push-open", ["dispatch": ["kind": "task", "request": "t_open"]])
+            ("push-one", ["dispatch": ["kind": "task", "request": "t_done", "account": "owner-demo"]]),
+            ("push-two", ["dispatch": ["kind": "task", "request": "t_done", "account": "owner-demo"]]),
+            ("push-open", ["dispatch": ["kind": "task", "request": "t_open", "account": "owner-demo"]])
         ]
-        #expect(TaskReminders.deliveredToWithdraw(alerts, doneIDs: ["t_done"], account: "demo") ==
+        #expect(TaskReminders.deliveredToWithdraw(alerts, doneIDs: ["t_done"], account: "demo", owner: "owner-demo") ==
                 ["push-one", "push-two"])
     }
 

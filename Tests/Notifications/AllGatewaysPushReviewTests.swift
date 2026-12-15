@@ -13,7 +13,7 @@ import UserNotifications
     private func info(_ p: JSONValue) -> [AnyHashable: Any] {
         var result: [AnyHashable: Any] = ["account": "gateway-a", "gatewayAccountId": "a", "runtime": "runtime",
             "stored": stored, "session": "runtime", "profile": "default", "loginGeneration": "generation"]
-        for (k, v) in LocalApprovalIdentity.fields(params: p, runtime: "runtime", entry: nil, generation: "generation") { result[k] = v }
+        for (k, v) in LocalApprovalIdentity.fields(params: p, runtime: "runtime", generation: "generation") { result[k] = v }
         return result
     }
     private func receive(_ center: ServerRequestCenter, transport: String, p: JSONValue) {
@@ -36,7 +36,7 @@ import UserNotifications
         hub.answerScopedLocal = { payload, approve in
             guard let identity = LocalApprovalIdentity(info: payload) else { Issue.record("identity missing"); return }
             let result = try? await identity.answer(center: center, approve: approve, valid: { true })
-            #expect(result == .sent)
+            #expect(result == .unconfirmed)
         }
         let entry = NotificationHub.Entry(who: NotificationWho(), stored: stored, profile: "default", badge: stored, accountId: "a", owner: "gateway-a")
         let fields = info(p).reduce(into: [String: String]()) { if let k = $1.key as? String, let v = $1.value as? String { $0[k] = v } }

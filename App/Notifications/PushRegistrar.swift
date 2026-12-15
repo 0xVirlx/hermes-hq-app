@@ -70,6 +70,7 @@ import UserNotifications
     private var retiredIncarnations: [String: String] = [:]
     private var forgettingOwners = Set<String>()
     private var desiredOwnerCalls: [String: Call] = [:]
+    private var desiredOwnerHosts: [String: String] = [:]
 
     func loginGeneration(_ owner: String) -> String? {
         guard !retiringOwners.contains(owner), !(registrationOwner == owner && retiring) else { return nil }
@@ -141,6 +142,7 @@ import UserNotifications
 
     func reconcileOwners(_ calls: [String: Call], hosts: [String: String] = [:]) {
         desiredOwnerCalls = calls
+        desiredOwnerHosts = hosts
         let winners = Dictionary(grouping: calls.keys, by: { hosts[$0] ?? $0 })
             .compactMapValues { $0.sorted().first }
         migrateLedgers()
@@ -594,21 +596,22 @@ import UserNotifications
             finishedRetirements.insert(account)
             if reactivationRequested.remove(account) != nil {
                 activate(account, incarnation: authenticatedIncarnations[account])
-                reconcileOwners(desiredOwnerCalls)
+                reconcileOwners(desiredOwnerCalls, hosts: desiredOwnerHosts)
                 sync()
             }
         }
+        await NotificationHub.shared.clear(owner: account)
+        let socketOnly = registrations[account]?.socketOnly == true
         if let worker = registrations[account] {
             worker.call = call ?? worker.call
-            await worker.unregister()
+            if !socketOnly { await worker.unregister() }
             worker.clear()
             registrations.removeValue(forKey: account)
         }
         answers.drop(owner: account); save()
-        await NotificationHub.shared.clear(owner: account)
         PushSealKeys.remove(account)
         PushFaces.remove(account: account)
-        guard let call else { return }
+        guard !socketOnly, let call else { return }
         await removeDevice(from: account, call: call)
     }
 
@@ -669,9 +672,15 @@ import UserNotifications
                 await failure(answer.request, session: answer.session, outcome: decision, about: About(answer)); continue
             }
             guard let activeCall else { continue }
+            if answer.choice != "deny" {
+                // Persist consumption BEFORE sending: a lost response or process death
+                // must never turn an ambiguous allow into a second execution.
+                answers.settle(answer.request, owner: answer.owner)
+                save()
+            }
             let result = await send(activeCall, account: answer.owner, "/approvals/" + answer.request, "POST",
                                     ["session_key": answer.sessionKey, "choice": answer.choice, "token": answer.token])
-            guard answers.pending.contains(answer) else { continue }
+            guard answer.choice != "deny" || answers.pending.contains(answer) else { continue }
             let resolved = (result.body?["resolved"] as? NSNumber)?.intValue
             let outcome = answers.result(answer, status: result.status, resolved: resolved)
             save()
@@ -683,7 +692,7 @@ import UserNotifications
                 if UIApplication.shared.applicationState == .active, let window = MainTabController.current?.view.window {
                     MenusHUD.show(LocalApprovalWords.sent(approve: answer.choice != "deny"), in: window)
                 }
-            } else if outcome == .failed {
+            } else if outcome == .failed || outcome == .unconfirmed {
                 await failure(answer.request, session: answer.session, outcome: outcome, resolved: result.status == 200 && resolved == 0,
                               about: About(answer))
             }
@@ -700,6 +709,7 @@ import UserNotifications
                              app: String = AppIdentity.current.displayName) -> String {
         let quoted = command.isEmpty ? nil : "“\(command)”"
         switch outcome {
+        case .unconfirmed: return "Not confirmed. Open the chat to review. This approval will not be sent again."
         case .waiting: return quoted.map { "Your answer to \($0) hasn’t been sent yet. Open \(app) to send it." }
             ?? "Your answer hasn’t been sent yet. Open \(app) to send it."
         case .expired: return quoted.map { "Couldn’t answer \($0) in time. Open \(app) to review it." }
@@ -780,25 +790,22 @@ import UserNotifications
 
     /// An Approve/Deny tapped on a pushed alert. The token binds the answer to that one request; it goes only to the
     /// account whose registration the alert came from. Returns within about 20 s (a background launch is short).
-    func answer(_ remote: [String: Any], choice: String, about: About = About()) async {
+    func answer(_ remote: [String: Any], choice: String, about: About = About(), authenticated: Bool = false) async {
         let request = remote["request"] as? String ?? "", session = remote["session"] as? String ?? ""
         guard let key = remote["sessionKey"] as? String, let token = remote["token"] as? String, PushPolicy.validRequest(request) else {
             await failure(request, session: session, about: about); return
         }
         let tag = remote["account"] as? String
-        let soleOwner = registrations.filter { $0.value.call != nil }.keys
-        let legacyOwner = tag == nil && soleOwner.count == 1 ? soleOwner.first : nil
-        let scopedOwner = (tag ?? legacyOwner).flatMap { value in
+        let scopedOwner = tag.flatMap { value in
             if let ownerCall { return ownerCall(value) != nil ? value : nil }
+            if self.owner == value, self.call != nil { return value }
             return self.owner == nil && headlessCall?(value) != nil ? value : nil
         }
-        guard let owner = scopedOwner ?? (ownerCall == nil ? ledger.sender(tag) : nil), !retiringOwners.contains(owner) else {
-            // "Another gateway" only when the alert's tag names one other than this phone's: signed out, or an older
-            // plugin's untagged alert while the registration is unsettled, gets the plain words.
-            let tag = remote["account"] as? String, holder = ledger.owner ?? ledger.candidate
-            let other = tag != nil && holder != nil && tag != holder
-            AppLog.note("push", "approval answer not sent: \(other ? "other gateway" : "no sender")")
-            await failure(request, session: session, outcome: other ? .stale : .failed, about: about); return
+        guard authenticated, PushSeal.approvalFieldsComplete(remote),
+              let owner = scopedOwner, !retiringOwners.contains(owner),
+              let generation = remote["loginGeneration"] as? String, loginGeneration(owner) == generation else {
+            await notify(request, session: session, about: about, body: "Not sent. Open the chat to review.")
+            return
         }
         let redactedCommand = about.command.isEmpty ? "" : NotificationText.redact(about.command)
         let redactedAbout = About(who: about.who, command: redactedCommand, profile: about.profile, owner: owner)

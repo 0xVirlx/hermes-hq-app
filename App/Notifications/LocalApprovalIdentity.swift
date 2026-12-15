@@ -31,7 +31,7 @@ nonisolated struct LocalApprovalIdentity: Equatable, Sendable {
         self.stored = stored; self.profile = profile; self.generation = generation
     }
 
-    @MainActor static func fields(params: JSONValue, runtime: String, entry: NotificationHub.Entry?, generation: String?) -> [String: String] {
+    @MainActor static func fields(params: JSONValue, runtime: String, generation: String?) -> [String: String] {
         var result = ["runtime": runtime]
         if let request = params["request_id"]?.nonEmptyString ?? params["approval_id"]?.nonEmptyString {
             result["request"] = request
@@ -56,11 +56,10 @@ nonisolated struct LocalApprovalIdentity: Equatable, Sendable {
     }
 
     /// This adapter remains fail-closed; local delivered alerts are review-only.
-    @MainActor func answer(center: ServerRequestCenter, approve: Bool, valid: () -> Bool) async throws -> ServerRequestCenter.AlertAnswer {
+    @MainActor func answer(center: ServerRequestCenter, approve: Bool, valid: () -> Bool) async throws -> ServerRequestCenter.AnswerOutcome {
         guard valid(), Date().timeIntervalSince1970 < expiresAt, matches(center: center) else { return .gone }
-        let outcome = try await center.answerApprovalFromAlert(requestId: request, choice: approve ? .once : .deny,
+        return try await center.answerApprovalFromAlert(requestId: request, choice: approve ? .once : .deny,
             expectedDigest: digest, expiresAt: Date(timeIntervalSince1970: expiresAt),
             owner: accountId, runtime: runtime, generation: executionGeneration)
-        return outcome == .accepted || outcome == .unconfirmed ? .sent : .gone
     }
 }

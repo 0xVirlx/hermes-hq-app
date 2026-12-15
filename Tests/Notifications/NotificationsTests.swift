@@ -803,18 +803,21 @@ enum UIImageForTests {
         defer { PushSealKeys.remove(owner) }
         await push.register()
         let remote: [String: Any] = ["kind": "approval", "session": "s_1", "request": "req_42", "sessionKey": "agent:main:desktop:dm:1",
-                                     "token": String(repeating: "f", count: 64), "account": owner]
-        await push.answer(remote, choice: "once")
+            "loginGeneration": push.loginGeneration(owner)!, "expiresAt": Date().addingTimeInterval(120).timeIntervalSince1970,
+            "gatewayAccountId": "account-a", "runtime": "runtime", "stored": "s_1", "profile": "default",
+            "executionGeneration": 1, "approvalDigest": String(repeating: "a", count: 64),
+            "token": String(repeating: "f", count: 64), "account": owner]
+        await push.answer(remote, choice: "once", authenticated: true)
         let post = try #require(plugin.calls.first { $0.method == "POST" })
         #expect(post.path == PushPolicy.route + "/approvals/req_42")
         #expect(post.body?["choice"] as? String == "once" && post.body?["session_key"] as? String == "agent:main:desktop:dm:1"
                 && post.body?["token"] as? String == String(repeating: "f", count: 64))
-        await push.answer(remote, choice: "deny")
+        await push.answer(remote, choice: "deny", authenticated: true)
         #expect(plugin.calls.filter { $0.method == "POST" }.count == 1, "only the first tap counts")
         var other = remote
         other["request"] = "req_43"
         other["account"] = String(repeating: "cd", count: 32)
-        await push.answer(other, choice: "once")
+        await push.answer(other, choice: "once", authenticated: true)
         #expect(plugin.calls.filter { $0.method == "POST" }.count == 1, "another account's alert is never answered here")
         #expect(PushAnswers.decode(defaults.data(forKey: "hermes.push.answers")).pending.isEmpty)
     }
@@ -837,8 +840,11 @@ enum UIImageForTests {
 
         let remote: [String: Any] = ["kind": "approval", "session": "s_watch", "request": "req_watch_1",
                                      "sessionKey": "agent:main:desktop:dm:1",
-                                     "token": String(repeating: "a", count: 64), "account": owner]
-        await cold.answer(remote, choice: "once")
+            "loginGeneration": cold.loginGeneration(owner)!, "expiresAt": Date().addingTimeInterval(120).timeIntervalSince1970,
+            "gatewayAccountId": "account-a", "runtime": "runtime", "stored": "s_watch", "profile": "default",
+            "executionGeneration": 1, "approvalDigest": String(repeating: "a", count: 64),
+            "token": String(repeating: "a", count: 64), "account": owner]
+        await cold.answer(remote, choice: "once", authenticated: true)
         let post = try #require(watchPlugin.calls.first { $0.method == "POST" })
         #expect(post.path == PushPolicy.route + "/approvals/req_watch_1")
         #expect(post.body?["choice"] as? String == "once")
@@ -847,7 +853,7 @@ enum UIImageForTests {
         // Deny from Apple Watch on cold launch also goes through immediately.
         var denyRemote = remote
         denyRemote["request"] = "req_watch_2"
-        await cold.answer(denyRemote, choice: "deny")
+        await cold.answer(denyRemote, choice: "deny", authenticated: true)
         let denyPost = try #require(watchPlugin.calls.last { $0.method == "POST" })
         #expect(denyPost.path == PushPolicy.route + "/approvals/req_watch_2")
         #expect(denyPost.body?["choice"] as? String == "deny")
