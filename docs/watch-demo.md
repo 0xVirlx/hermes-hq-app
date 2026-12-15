@@ -32,12 +32,12 @@ Existing `Bot` and `ChatMessage` in `HermesKit/Contracts.swift` are Foundation/S
 
 ## Carousel finger-scroll regression
 
-The zero-distance stopping-touch observer belongs to the **ScrollView**, simultaneous with its native pan, not to
-individual descendant tiles. Rows keep their ordinary tap and accessibility actions. The observer only opens the
-centred tile, and `WatchRowTouch` debounces it against the ordinary tap. Movement is the greatest excursion of the
-whole touch, not just its final displacement: dragging away and back never opens a bot. Snap targeting, early portrait
-growth and crown focus are unchanged. DEBUG `-WatchNativePan` disables only this observer for an input-route control;
-it does not move the carousel programmatically. Unit tests cover returned drags and exactly-once stopping taps.
+A stationary `SpatialTapGesture` observes the **ScrollView**, simultaneous with its native pan, rather than a
+zero-distance drag on individual descendant tiles. Rows keep their ordinary tap and accessibility actions. The
+observer handles only the centred tile's band, and `WatchRowTouch` debounces it against the ordinary tap. A spatial
+tap fails on movement, so it cannot claim a vertical drag. Snap targeting, early portrait growth and crown focus are
+unchanged. DEBUG `-WatchNativePan` disables only this observer for an input-route control; it does not move the
+carousel programmatically. Unit tests cover returned drags and exactly-once stopping taps.
 
 ## Verification
 

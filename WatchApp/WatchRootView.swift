@@ -476,17 +476,18 @@ struct WatchRootView: View {
 
     private static let settingsItem = WatchBot(id: WatchCarousel.settingsID, name: "Settings", unread: 0, activity: 0)
 
-    /// The touch that lands while the list still decelerates: the scroll view takes it to stop the list and sends no tap, so
-    /// the row's own touch is watched too; if it was a short touch that began in (or just after) the motion, it counts as the
-    /// tap it was meant to be (`WatchRowTouch`; the tap gesture, when it does fire, and this one are counted once).
-    private func stoppingTap(_ id: String, open: @escaping () -> Void) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                rowTouch.began(at: Date(), distance: Double(hypot(value.translation.width, value.translation.height)))
-            }
+    /// An ancestor tap recognizer observes a touch that only stopped deceleration, without a
+    /// zero-distance drag competing with the ScrollView's native pan. Tile and observer taps
+    /// share `rowTapped`'s debounce, so a stationary touch opens once.
+    private func stoppingTap(_ bots: [WatchBot], mid: CGFloat, pitch: CGFloat) -> some Gesture {
+        SpatialTapGesture()
             .onEnded { value in
-                guard rowTouch.endedAsStoppingTap(distance: Double(hypot(value.translation.width, value.translation.height))) else { return }
-                rowTapped(id, isCentered: carousel.centered == id, open: open)
+                guard abs(value.location.y - mid) <= pitch / 2,
+                      let id = carousel.centered else { return }
+                rowTapped(id, isCentered: true) {
+                    if id == WatchCarousel.settingsID { path.append(.settings) }
+                    else if let bot = bots.first(where: { $0.id == id }) { openChat(bot) }
+                }
             }
     }
 
@@ -559,12 +560,8 @@ struct WatchRootView: View {
                 }
                 .scrollTargetLayout()
             }
-            // Observe beside the scroll view's own pan, not on its descendant tiles. A zero-distance
-            // descendant drag can win watchOS gesture arbitration even with simultaneousGesture.
-            .simultaneousGesture(stoppingTap(carousel.centered ?? "") {
-                if carousel.centeredIsSettings { path.append(.settings) }
-                else if let bot = bots.first(where: { $0.id == carousel.centered }) { openChat(bot) }
-            }, including: stoppingTouchMask)
+            // A stationary observer beside the native pan, never a descendant zero-distance drag.
+            .simultaneousGesture(stoppingTap(bots, mid: mid, pitch: pitch), including: stoppingTouchMask)
             .scrollPosition($carouselPosition)
             .id(crownKeeper.identity)
             .focused($carouselFocused)
