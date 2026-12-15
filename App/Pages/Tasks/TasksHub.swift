@@ -34,8 +34,7 @@ enum TasksHub {
         made.onListChanged = { tasks in
             let accountKey = TileWidgetIndex.key(made.account.id)
             if made.settings.enabled {
-                TaskReminders.sync(tasks, account: accountKey, owner: PushPolicy.owner(url: made.account.baseURL.absoluteString,
-                    username: made.account.username ?? ""), accountId: made.account.id)
+                TaskReminders.sync(tasks, account: accountKey, owner: NotificationHub.shared.ownerForAccountId?(made.account.id), accountId: made.account.id)
             }
             else { TaskReminders.removeAll(account: accountKey) }
             NotificationCenter.default.post(name: listDidChange, object: made)

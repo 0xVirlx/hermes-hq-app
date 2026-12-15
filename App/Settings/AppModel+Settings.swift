@@ -183,8 +183,7 @@ import UIKit
             // [offline] §3.4: this phone's saved app data must open for the account, or the switch is not made.
             try await AccountStorage.checkOffMain(account, switching: true)
             guard switchEpoch == op, model.account?.id == leavingId else { return }
-            // [notifications] Push comes from one gateway: on full switches await removal (<= 4 s); on fast All Gateways
-            // focus hops, hand off push removal asynchronously so a slow outgoing gateway never blocks opening another bot.
+            // Focus changes keep every signed-in owner's push registration and delivered alerts.
             await model.screenLeaving()               // [screen] an open Screen in control hands back before the client ends
             guard switchEpoch == op, model.account?.id == leavingId else { return }
             if preserveLists && keepPool {
@@ -451,8 +450,7 @@ extension AppModel: SettingsServices {
     var rosterCount: Int { botStore?.profiles.count ?? 0 }
 
     func adoptSignedInAccount(_ account: GatewayAccount) {
-        // [notifications] The old gateway's alerts go and this phone leaves its push list with that account's own
-        // session (its client already ended with the sign-in).
+        // Adding a gateway detaches viewing only; existing owners retain push and alerts.
         notificationsLeftForAdded(stored: self.account.flatMap { signIn.store.stored($0) })
         activateSwitched(account)
         settingsHub.switcher.switched(to: account.id)

@@ -636,10 +636,13 @@ final class AppModel: AppServices {
         // The account being left, as it is now: if the gateway ends its session during the waits below (the app off
         // screen), it is torn down early and `account` reads nil, but its chats, drafts and memos still go.
         let asked = (account: account, bots: botStore, sessions: sessionStore)
+        let departingStored = account.flatMap { signIn.store.stored($0) }
+        let departingOwner = departingStored.map { PushPolicy.owner(url: $0.url, username: $0.username) }
+        if let departingOwner { PushRegistrar.shared.retire(departingOwner) }
         Task { @MainActor in
             defer { signingOut = false }
             await screenLeaving()                 // [screen] control is handed back while the client can still ask
-            await notificationsLeaving(signingOut: true)
+            await notificationsLeaving(signingOut: true, departingOwner: departingOwner, departingStored: departingStored)
             switch Self.signOutDecision(asked: asked.account, current: account) {
             case .fullSignOut(let resolved):
                 let bots = account == nil ? asked.bots : botStore
@@ -786,9 +789,10 @@ final class AppModel: AppServices {
             center.onNeedsInput = { [weak self] runtime, profile, storedId, kind, detail in
                 self?.needsInputChanged(runtime, profile, storedId, kind, detail)
             }
+            let notificationOwner = signIn.store.stored(account).map { PushPolicy.owner(url: $0.url, username: $0.username) }
             center.onRemoved = { [weak sheets] ids in
                 sheets?.drop(ids)
-                NotificationHub.shared.withdrawLocal(requests: ids)   // [notifications] UX study #257
+                NotificationHub.shared.withdrawLocal(requests: ids, owner: notificationOwner)   // [notifications] UX study #257
             }
             serverRequests = center
             promptSheets = sheets
@@ -1391,6 +1395,11 @@ final class AppModel: AppServices {
         ServerIssueSweep.shared.connectionChanged()   // [battery] reactive sweep without 2 s polling timer
         ComposioReconciler.shared.connectionChanged() // [battery] reactive reconcile without 2 s polling timer
         if case .signedOut = state, let account {
+            if let stored = signIn.store.stored(account) {
+                let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+                PushRegistrar.shared.retire(owner)
+                Task { await PushRegistrar.shared.forget(owner, call: Self.pushCall(stored, vault: signIn.store.vault, persisted: false)) }
+            }
             // The saved session was refused for good: back to sign-in with the address (and username) filled in. The
             // Keychain entry stays; a new sign-in replaces its session.
             let prefill = SignInService.Prefill(address: account.baseURL.absoluteString,

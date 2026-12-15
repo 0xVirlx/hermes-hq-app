@@ -312,6 +312,8 @@ nonisolated struct PushAnswers: Codable, Equatable, Sendable {
         /// What a failure alert about it names (UX study #260): the bot, the command its alert showed, the bot's
         /// profile. Absent in answers saved by an older build.
         var who: String? = nil, command: String? = nil, profile: String? = nil
+        var loginGeneration: String? = nil
+        var expiresAt: Double? = nil
     }
     enum Outcome: String, Sendable { case queued, answered, failed, expired, stale, waiting, send, duplicate }
     private(set) var pending: [Answer] = []
@@ -322,10 +324,17 @@ nonisolated struct PushAnswers: Codable, Equatable, Sendable {
     static func decode(_ data: Data?) -> Self { data.flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self() }
 
     mutating func enqueue(_ answer: Answer) -> Outcome {
-        guard !answered.contains(answer.request), !pending.contains(where: { $0.request == answer.request }) else { return .duplicate }
+        guard !answered.contains(answer.request), !answered.contains(Self.key(owner: answer.owner, request: answer.request)),
+              !pending.contains(where: { $0.owner == answer.owner && $0.request == answer.request }) else { return .duplicate }
         var sanitized = answer
         sanitized.command = answer.command.map(NotificationText.redact)
         pending.append(sanitized); return .queued
+    }
+
+    mutating func discardUnverifiableLegacyAlerts() {
+        for answer in pending where answer.loginGeneration == nil || answer.expiresAt == nil {
+            settle(answer.request, owner: answer.owner)
+        }
     }
 
     mutating func redactCommands() {
@@ -340,21 +349,30 @@ nonisolated struct PushAnswers: Codable, Equatable, Sendable {
         return copy
     }
     mutating func decision(_ answer: Answer, owner: String?, ready: Bool, now: Date) -> Outcome {
-        if now.timeIntervalSince(answer.tappedAt) >= 600 { settle(answer.request); return .expired }
-        if let owner, owner != answer.owner { settle(answer.request); return .stale }
+        if let expiresAt = answer.expiresAt, now.timeIntervalSince1970 >= expiresAt { settle(answer.request, owner: answer.owner); return .expired }
+        if now.timeIntervalSince(answer.tappedAt) >= 600 { settle(answer.request, owner: answer.owner); return .expired }
+        if let owner, owner != answer.owner { settle(answer.request, owner: answer.owner); return .stale }
         return ready && owner == answer.owner ? .send : .waiting
     }
     mutating func drop(owner: String) {
-        for answer in pending where answer.owner == owner { settle(answer.request) }
+        for answer in pending where answer.owner == owner { settle(answer.request, owner: answer.owner) }
     }
-    mutating func settle(_ request: String) {
-        pending.removeAll { $0.request == request }
-        if !answered.contains(request) { answered.append(request) }
+    static func key(owner: String, request: String) -> String {
+        "scoped:" + ((try? JSONEncoder().encode([owner, request])) ?? Data()).base64EncodedString()
+    }
+    mutating func settle(_ request: String, owner: String? = nil) {
+        // A legacy settle can infer an owner only when the pending inventory is unambiguous.
+        let owners = Set(pending.filter { $0.request == request }.map(\.owner))
+        let resolved = owner ?? (owners.count == 1 ? owners.first : nil)
+        if owner == nil && owners.count > 1 { return }
+        pending.removeAll { $0.request == request && (resolved == nil || $0.owner == resolved) }
+        let key = resolved.map { Self.key(owner: $0, request: request) } ?? request
+        if !answered.contains(key) { answered.append(key) }
         answered = Array(answered.suffix(64))
     }
     mutating func result(_ answer: Answer, status: Int, resolved: Int?) -> Outcome {
         guard status != 0 else { return .waiting }
-        settle(answer.request)
+        settle(answer.request, owner: answer.owner)
         return status == 200 && (resolved ?? 0) >= 1 ? .answered : .failed
     }
 }
@@ -454,7 +472,7 @@ nonisolated struct PushLedger: Codable, Equatable, Sendable {
     }
     mutating func owe(_ owner: String) {
         if !owed.contains(owner) { owed.append(owner) }
-        owed = Array(owed.suffix(4))
+        // Removal debt must not disappear merely because more accounts are added.
     }
     mutating func switchTo(_ next: String) {
         if let owner, owner != next { owe(owner); self.owner = nil; kinds = [] }
@@ -463,7 +481,7 @@ nonisolated struct PushLedger: Codable, Equatable, Sendable {
     mutating func adopt(_ account: String) {
         if unknown { owe(account); unknown = false }
     }
-    func needsRemoval(_ account: String) -> Bool { unknown || owner == account || owed.contains(account) }
+    func needsRemoval(_ account: String) -> Bool { unknown || owner == account || candidate == account || owed.contains(account) }
     mutating func attempt(_ account: String) {
         switchTo(account); owe(account); candidate = account
     }

@@ -26,6 +26,7 @@ import UIKit
     }
 
     /// Opens a chat (stored id, bot profile). Nil until the signed-in app is up: a tap that cold-launched waits in `pending`.
+    var ownerForAccountId: ((String) -> String?)?
     var accountIdForOwner: ((String) -> String?)?
     var unambiguousLegacyOwner: (() -> String?)?
     var openChat: ((_ stored: String, _ profile: String?) -> Void)? { didSet { deliverPending() } }
@@ -65,6 +66,7 @@ import UIKit
     private var pendingAnswer: (request: String, approve: Bool)?
     private var pendingDraft: String?
     private(set) var epoch = 0
+    private var localRequestNotices: [String: [String: String]] = [:]
     private var seen = Set<String>()
     private var order: [String] = []
     /// The chat on screen (nil on a list), by runtime id and by stored id.
@@ -260,6 +262,20 @@ import UIKit
     var remoteDelivers: (String, String?) -> Bool = { PushRegistrar.shared.delivers($0, owner: $1) }
     /// A deterministic local-delivery seam for notification policy tests.
     var socketAlert: ((String, String, String, Entry?) -> Void)?
+    var delivery: ((UNNotificationRequest) async throws -> Void)?
+    var authorization: (() async -> Bool)?
+    var deliveredInventory: (() async -> [UNNotificationRequest])?
+    var removeDelivered: (([String]) -> Void)?
+
+    private func deliveredRequests() async -> [UNNotificationRequest] {
+        if let deliveredInventory { return await deliveredInventory() }
+        return await UNUserNotificationCenter.current().deliveredNotifications().map(\.request)
+    }
+
+    private func removeDeliveredRequests(_ ids: [String]) {
+        if let removeDelivered { removeDelivered(ids) }
+        else { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
+    }
 
     private func postSocket(kind: String, session: String, id: String, text: String, entry: Entry?) {
         if let socketAlert { socketAlert(kind, session, id, entry); return }
@@ -343,9 +359,9 @@ import UIKit
 
     /// A request the app holds for a chat (approval, question, password): it alerts when that chat isn't on screen.
     func observeRequest(id: String, kind: PromptKind, runtime: String, params: JSONValue, entry: Entry?) {
-        guard remember("request:\(id)") else { return }
+        guard remember("request:\(entry?.owner ?? ""):\(params["request_id"]?.string ?? id)") else { return }
         let alertKind = kind == .approval ? "approval.request" : "input"
-        if PushRegistrar.shared.delivers(alertKind) { return }
+        if PushRegistrar.shared.delivers(alertKind, owner: entry?.owner) { return }
         let session = entry?.stored ?? runtime
         guard NotificationRules.shouldPost(session: session, active: UIApplication.shared.applicationState == .active,
                                            viewing: viewing ?? viewingStored, viewingStored: viewingStored),
@@ -374,8 +390,13 @@ import UIKit
             about = ""
         }
         let current = epoch
-        Task { _ = await self.post(kind: alertKind, session: session, id: "request-" + id, text: text, about: about,
-                                   request: kind == .approval ? id : "", entry: entry, epoch: current) }
+        let approvalInfo = kind == .approval ? LocalApprovalIdentity.fields(params: params, runtime: runtime, entry: entry,
+            generation: entry?.owner.flatMap { PushRegistrar.shared.loginGeneration($0) }) : [:]
+        let immutable = approvalInfo["request"] ?? ""
+        let notice = "request-" + (entry?.owner ?? "") + ":" + (immutable.isEmpty ? id : immutable)
+        if let owner = entry?.owner { localRequestNotices[owner, default: [:]][id] = notice }
+        Task { _ = await self.post(kind: alertKind, session: runtime, id: notice, text: text, about: about,
+                                   request: immutable, entry: entry, approvalInfo: approvalInfo, epoch: current) }
     }
 
     private func remember(_ key: String) -> Bool {
@@ -389,13 +410,14 @@ import UIKit
     /// the Settings test's own words or an approval's description.
     @discardableResult
     func post(kind: String, session: String, id: String = UUID().uuidString, title: String? = nil, text: String? = nil,
-              about: String? = nil, request: String = "", entry: Entry? = nil, epoch: Int? = nil) async -> Bool {
+              about: String? = nil, request: String = "", entry: Entry? = nil, approvalInfo: [String: String] = [:], epoch: Int? = nil) async -> Bool {
         let observed = epoch ?? self.epoch
         var scopedEntry = entry ?? directory[session]
         if scopedEntry?.accountId == nil { scopedEntry?.accountId = directoryClient?.account.id }
         if scopedEntry?.owner == nil { scopedEntry?.owner = PushRegistrar.shared.owner }
         let postingAccount = scopedEntry?.accountId ?? directoryClient?.account.id
         let postingOwner = scopedEntry?.owner ?? PushRegistrar.shared.owner
+        let postingGeneration = postingOwner.flatMap { PushRegistrar.shared.loginGeneration($0) }
         let prefs = NotificationPrefs.load()
         guard kind == "test" || prefs.allows(NotificationPrefs.preference(kind)) else {
             AppLog.trace("notify", "\(kind) \(AppLog.tag(session)) skipped: preference off")
@@ -403,23 +425,26 @@ import UIKit
         }
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
-        guard NotificationText.mayPost(observed: observed, current: self.epoch) else {
+        guard NotificationText.mayPost(observed: observed, current: self.epoch),
+              postingOwner == nil || (postingGeneration != nil && postingGeneration == postingOwner.flatMap({ PushRegistrar.shared.loginGeneration($0) })) else {
             AppLog.trace("notify", "\(kind) \(AppLog.tag(session)) skipped: sign-out epoch changed mid-post")
             return false
         }
         let active = UIApplication.shared.applicationState == .active
         let entry = scopedEntry
         // Per-bot Mute on this iPhone: a muted bot's finished replies neither alert nor peek; approvals still do.
-        guard BotMuteCenter.shared.allows(kind: kind, profile: entry?.profile ?? "") else {
+        guard postingOwner.map({ BotMutes.allows(kind: kind, account: $0, profile: entry?.profile ?? "", mutes: BotMutes.stored()) }) ?? BotMuteCenter.shared.allows(kind: kind, profile: entry?.profile ?? "") else {
             AppLog.note("notify", "muted \(kind) \(AppLog.tag(session))")
             return false
         }
         // [project-mute] The chat's project is on Only When It Needs Me or Mute: no alert and no peek for what it quiets.
-        guard ProjectMuteCenter.shared.allows(kind: kind, session: entry?.stored ?? session) else {
+        guard postingOwner.map({ ProjectMutes.allows(kind: kind, account: $0, session: entry?.stored ?? session, levels: ProjectMutes.stored()) }) ?? ProjectMuteCenter.shared.allows(kind: kind, session: entry?.stored ?? session) else {
             AppLog.note("notify", "project quiets \(kind) \(AppLog.tag(session))")
             return false
         }
-        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+        let authorized = await authorization?() ?? (settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional)
+        guard postingOwner == nil || (postingGeneration != nil && postingGeneration == postingOwner.flatMap({ PushRegistrar.shared.loginGeneration($0) })) else { return false }
+        guard authorized else {
             // No permission: inside the app a reply still peeks.
             AppLog.trace("notify", "\(kind) \(AppLog.tag(session)) skipped: not authorized")
             if kind == "message.complete", active, let entry { showPeek(name: entry.who.sender, body: text ?? "", entry: entry) }
@@ -441,8 +466,9 @@ import UIKit
         }
         content.userInfo = NotificationText.localInfo(session: session, stored: stored, request: request, kind: kind,
                                                       profile: entry?.profile ?? "", accountId: entryAccountId, owner: postingOwner)
+        for (key, value) in approvalInfo { content.userInfo[key] = value }
         let command = kind == "approval.request" ? NotificationText.commandSummary(text ?? "") : ""
-        if prefs.previews, NotificationText.approvable(command), NotificationRules.valid(session), !request.isEmpty {
+        if prefs.previews, NotificationText.approvable(command), LocalApprovalIdentity(info: content.userInfo) != nil {
             content.categoryIdentifier = Self.localApprovalCategory
         }
         let chat = entry?.badge ?? stored
@@ -463,7 +489,14 @@ import UIKit
         }
         donateConversation(kind: kind, entry: entry, subtitle: copy.subtitle, stored: stored, face: png)   // [intents] not waited for
         do {
-            try await center.add(UNNotificationRequest(identifier: id, content: final, trigger: nil))
+            let notification = UNNotificationRequest(identifier: id, content: final, trigger: nil)
+            if let delivery { try await delivery(notification) }
+            else { try await center.add(notification) }
+            guard postingOwner == nil || (postingGeneration != nil && postingGeneration == postingOwner.flatMap({ PushRegistrar.shared.loginGeneration($0) })) else {
+                center.removePendingNotificationRequests(withIdentifiers: [id])
+                removeDeliveredRequests([id])
+                return false
+            }
             AppLog.note("notify", "posted \(kind) \(AppLog.tag(session))")
             return true
         } catch {
@@ -489,16 +522,37 @@ import UIKit
     private func showRoutePeek(_ alert: PeekAlert, in window: UIWindow) {
         let client = directoryClient
         ReplyPeek.shared.show(alert, in: window) { [weak self, weak client] alert in
-            guard let self, let client, self.directoryClient === client else { return }
+            guard let self else { return }
             if let accountId = alert.accountId {
+                guard self.accountIdForOwner != nil else { return }
                 self.openScoped(accountId: accountId, stored: alert.session, profile: alert.profile)
             } else {
+                guard let client, self.directoryClient === client else { return }
                 self.open(alert.session, profile: alert.profile)
             }
         }
     }
 
     // MARK: Sign-out
+
+    func clear(owner: String) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let pendingRequests = await center.pendingNotificationRequests()
+        func belongs(_ info: [AnyHashable: Any]) -> Bool {
+            let opened = PushSeal.trustedOpened(info, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
+            guard info["seal"] == nil || !opened.isEmpty else { return false }
+            return NotificationRules.account(opened) == owner ||
+                (NotificationRules.account(opened) == nil && NotificationRules.target(opened) != nil && unambiguousLegacyOwner?() == owner)
+        }
+        center.removeDeliveredNotifications(withIdentifiers: delivered.filter { belongs($0.request.content.userInfo) }.map { $0.request.identifier })
+        center.removePendingNotificationRequests(withIdentifiers: pendingRequests.filter { belongs($0.content.userInfo) }.map(\.identifier))
+        directory = directory.filter { $0.value.owner != owner }
+        directoryOrder.removeAll { directory[$0] == nil }
+        if pendingScopedAnswer.map({ NotificationRules.account($0.0) == owner }) == true { pendingScopedAnswer = nil }
+        localRequestNotices[owner] = nil
+        // Do not reset another owner's badge, viewing state, donation or notification inventory.
+    }
 
     func clear() {
         epoch += 1
@@ -514,20 +568,24 @@ import UIKit
     }
 
     /// An approval answered anywhere (the plugin's silent settle push): its alert, saved answer and notice go.
-    func settle(request: String) async {
-        PushRegistrar.shared.withdraw(request)
+    func settle(request: String, owner: String? = nil) async {
+        guard let owner = owner ?? unambiguousLegacyOwner?() else { return }
+        PushRegistrar.shared.withdraw(request, owner: owner)
         let center = UNUserNotificationCenter.current()
         let ids = await center.deliveredNotifications().filter {
-            (($0.request.content.userInfo["dispatch"] as? [String: Any])?["request"] as? String) == request
+            let info = PushSeal.trustedOpened($0.request.content.userInfo, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
+            let remote = info["dispatch"] as? [String: Any]
+            return NotificationRules.account(info) == owner && ((remote?["request"] as? String) ?? (info["request"] as? String)) == request
         }.map { $0.request.identifier }
-        center.removeDeliveredNotifications(withIdentifiers: ids + [PushRegistrar.notice(request)])
+        center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
     /// UX study #257: requests the app held that went (answered here or elsewhere, withdrawn, expired): their local
     /// alerts (`request-<id>`) leave Notification Center, so no stale Approve is left to tap.
-    func withdrawLocal(requests: Set<String>) {
-        guard !requests.isEmpty else { return }
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: requests.map { "request-" + $0 })
+    func withdrawLocal(requests: Set<String>, owner: String? = nil) {
+        guard !requests.isEmpty, let owner = owner ?? unambiguousLegacyOwner?() else { return }
+        let ids = requests.compactMap { localRequestNotices[owner]?.removeValue(forKey: $0) }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
     }
 
     /// UX study #257: a chat came on screen: its delivered alerts (by thread, the chat's stored id) go.
@@ -542,10 +600,10 @@ import UIKit
     func withdrawDeliveredNow(thread: String, owner: String? = nil, profile: String? = nil) async {
         guard NotificationRules.valid(thread), let owner = owner ?? PushRegistrar.shared.owner,
               let profile = profile ?? directory[thread]?.profile else { return }
-        let center = UNUserNotificationCenter.current()
-        let ids = await center.deliveredNotifications().filter {
-            let content = $0.request.content
-            var info = PushSeal.opened(content.userInfo, keys: PushSealKeys.all())
+        let ids = await deliveredRequests().filter {
+            let content = $0.content
+            var info = PushSeal.trustedOpened(content.userInfo, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
+            guard !info.isEmpty else { return false }
             if NotificationRules.account(info) == nil {
                 if let accountId = info["gatewayAccountId"] as? String {
                     if accountIdForOwner?(owner) == accountId { info["account"] = owner }
@@ -555,8 +613,8 @@ import UIKit
             }
             return NotificationScope.matches(info: info, thread: content.threadIdentifier,
                                              owner: owner, profile: profile, stored: thread)
-        }.map { $0.request.identifier }
-        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }.map(\.identifier)
+        if !ids.isEmpty { removeDeliveredRequests(ids) }
         AppLog.note("notify", "read: \(ids.count) withdrawn")
     }
 
@@ -581,7 +639,8 @@ import UIKit
         // [phone-calls] The assistant on a call asks something, or background time ran out: always shown (the call's
         // sheet wasn't on screen when it was posted).
         if content.userInfo[PhoneAlerts.alertKey] is String { return [.banner, .list, .sound] }
-        let info = PushSeal.opened(content.userInfo, keys: PushSealKeys.all())
+        let info = PushSeal.trustedOpened(content.userInfo, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
+        guard !info.isEmpty else { return [] }
         let kind: String
         let muteKind: String
         if let remote = info["dispatch"] as? [String: Any] {
@@ -604,7 +663,7 @@ import UIKit
             if remote["kind"] as? String == "task" { NotificationCenter.default.post(name: NotificationHub.taskPushed, object: nil) }
             if remote["settled"] as? Bool == true {
                 let request = remote["request"] as? String ?? ""
-                Task { await self.settle(request: request) }
+                Task { await self.settle(request: request, owner: remote["account"] as? String) }
                 return []
             }
             // UX study #261: its real kind, so only a finished reply borrows the peek (questions keep iOS's banner).
@@ -614,21 +673,22 @@ import UIKit
             kind = info["kind"] as? String ?? ""
             muteKind = kind
         }
-        if let owner = NotificationRules.account(info), owner != PushRegistrar.shared.owner {
-            return [.banner, .list, .sound, .badge]
-        }
+        // Resolve ownership below before applying viewing or mute rules; focus is not ownership.
         let target = NotificationRules.target(info)
         let session = target?.session ?? ""
         // Only local notifications carry a trusted gateway id. Remote taps use the push owner check.
-        let gatewayAccountId = notification.request.trigger is UNPushNotificationTrigger || info["dispatch"] != nil
-            ? nil : (info["gatewayAccountId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let resolvedAccountId = NotificationRules.account(info).flatMap { accountIdForOwner?($0) }
+            ?? (notification.request.trigger is UNPushNotificationTrigger ? nil : info["gatewayAccountId"] as? String)
+        let gatewayAccountId = resolvedAccountId == directoryClient?.account.id ? nil : resolvedAccountId
         // Per-bot Mute: a muted bot's finished reply shows nothing while the app is open (the extension already made it quiet).
-        if let profile = target?.profile ?? (gatewayAccountId == nil ? directory[session]?.profile : nil), !BotMuteCenter.shared.allows(kind: muteKind, profile: profile) {
+        if let owner = NotificationRules.account(info), let profile = target?.profile,
+           !BotMutes.allows(kind: muteKind, account: owner, profile: profile, mutes: BotMutes.stored()) { return [] }
+        if let profile = target?.profile ?? (gatewayAccountId == nil ? directory[session]?.profile : nil), NotificationRules.account(info) == nil, !BotMuteCenter.shared.allows(kind: muteKind, profile: profile) {
             AppLog.trace("notify", "incoming \(kind) \(AppLog.tag(session)) presented as nothing: bot muted")
             return []
         }
         // [project-mute] As a muted bot's: the extension already made it quiet, and it shows nothing in the open app.
-        if !ProjectMuteCenter.shared.allows(kind: muteKind, session: session) {
+        if !(NotificationRules.account(info).map { ProjectMutes.allows(kind: muteKind, account: $0, session: session, levels: ProjectMutes.stored()) } ?? ProjectMuteCenter.shared.allows(kind: muteKind, session: session)) {
             AppLog.trace("notify", "incoming \(kind) \(AppLog.tag(session)) presented as nothing: project quiets it")
             return []
         }
@@ -704,12 +764,37 @@ import UIKit
             PhoneAlerts.open(delivered)
             return
         }
-        let info = PushSeal.opened(delivered, keys: PushSealKeys.all())
+        let info = PushSeal.trustedOpened(delivered, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
         let action = response.actionIdentifier
         let remote = info["dispatch"] as? [String: Any]
+        if response.notification.request.trigger is UNPushNotificationTrigger, remote == nil { return }
         let actionSession = (remote?["session"] as? String) ?? (info["kind"] != nil ? NotificationRules.target(info)?.session : nil)
         AppLog.note("notify", "response \(action == UNNotificationDefaultActionIdentifier ? "open" : action) \(AppLog.tag(actionSession))")
+        if action == "approve" || action == "deny" {
+            let request = response.notification.request
+            if remote != nil {
+                guard request.trigger is UNPushNotificationTrigger,
+                      request.content.categoryIdentifier == Self.approvalCategory else { return }
+            } else {
+                guard !(request.trigger is UNPushNotificationTrigger),
+                      request.content.categoryIdentifier == Self.localApprovalCategory,
+                      LocalApprovalIdentity(info: info) != nil else {
+                    if let target = NotificationRules.target(info) {
+                        open(target.session, profile: target.profile, account: NotificationRules.account(info))
+                    }
+                    return
+                }
+            }
+        }
         if action == "approve" || action == "deny", let remote {
+            guard let identity = LocalApprovalIdentity(info: remote.reduce(into: [:]) { $0[$1.key] = $1.value }),
+                  accountIdForOwner?(identity.owner) == identity.accountId,
+                  PushRegistrar.shared.loginGeneration(identity.owner) == identity.generation else {
+                if let target = NotificationRules.target(info) {
+                    open(target.session, profile: target.profile, account: NotificationRules.account(info))
+                }
+                return
+            }
             // UX study #260: a follow-up about this answer names the bot and the command the alert showed.
             let shown = response.notification.request.content
             let session = remote["session"] as? String ?? "", profile = remote["profile"] as? String ?? ""
@@ -726,8 +811,8 @@ import UIKit
         }
         if action == "approve" || action == "deny", remote == nil,
            NotificationRules.account(info) != nil {
-            if let answerScopedLocal { await answerScopedLocal(info, action == "approve") }
-            else { pendingScopedAnswer = (info, action == "approve") }
+            await respondLocalApproval(info: info, approve: action == "approve", isPush: response.notification.request.trigger is UNPushNotificationTrigger,
+                                       category: response.notification.request.content.categoryIdentifier)
             return
         }
         let taskInfo = remote ?? info.reduce(into: [String: Any]()) { result, pair in
@@ -763,18 +848,25 @@ import UIKit
             if let otherGateway { otherGateway(account, chat) } else { pendingOther = (account, chat) }
             return
         }
-        if action == "approve" || action == "deny", let request = info["request"] as? String, !request.isEmpty {
-            // [#595] Await the local approval answer so background taps (including Apple Watch) complete before iOS
-            // finishes the notification response handler.
-            if let answerLocal {
-                await answerLocal(request, action == "approve")
-            } else {
-                pendingAnswer = (request, action == "approve")
-            }
+        if action == "approve" || action == "deny" {
+            if let target { open(target.session, profile: target.profile, account: account) }
             return
         }
         // No owner yet (a cold launch): the account goes with the waiting tap and is checked when the app is up.
         if let target { open(target.session, profile: target.profile, account: PushRegistrar.shared.owner == nil ? account : nil) }
+    }
+
+    func respondLocalApproval(info: [AnyHashable: Any], approve: Bool, isPush: Bool, category: String) async {
+        guard !isPush, category == Self.localApprovalCategory,
+              let identity = LocalApprovalIdentity(info: info),
+              accountIdForOwner?(identity.owner) == identity.accountId else {
+            if let target = NotificationRules.target(info) {
+                open(target.session, profile: target.profile, account: NotificationRules.account(info))
+            }
+            return
+        }
+        if let answerScopedLocal { await answerScopedLocal(info, approve) }
+        else { pendingScopedAnswer = (info, approve) }
     }
 
     func open(_ stored: String, profile: String?) { open(stored, profile: profile, account: nil) }

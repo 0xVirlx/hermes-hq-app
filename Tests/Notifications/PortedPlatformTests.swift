@@ -213,7 +213,7 @@ private enum Ported {
         ledger.registered("P", kinds: ["approval"])
         expect(ledger.owner == "P" && ledger.owed == ["O"], "P's PUT keeps O owed")
         for index in 0..<6 { ledger.owe("owner-\(index)") }
-        expect(ledger.owed == ["owner-2", "owner-3", "owner-4", "owner-5"], "four removal owners, oldest dropped")
+        expect(ledger.owed == ["O"] + (0..<6).map { "owner-\($0)" }, "removal debt retains every owner across added accounts")
         ledger = .decode(nil, legacy: true)
         expect(ledger.unknown && ledger.needsRemoval("O"), "old true flag migrates to unknown registration")
         ledger.removal("O", status: 0); ledger.clear()

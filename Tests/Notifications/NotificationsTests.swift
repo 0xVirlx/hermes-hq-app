@@ -38,7 +38,7 @@ private func environment(keys: [Data], face: Data? = nil, locked: Bool = false, 
 }
 
 @Suite struct NotificationExtensionTests {
-    @Test func opensASealedApprovalWithItsWordsThreadCategoryAndFields() {
+    @Test func opensALegacySealedApprovalForReviewWithoutActions() {
         let recorder = Recorder()
         let shown = NotificationOpener.process(Vectors.content("approval"), environment: environment(keys: [PushSeal.makeKey(), Vectors.key], recorder: recorder))
         #expect(shown.title == "Sam")
@@ -46,7 +46,7 @@ private func environment(keys: [Data], face: Data? = nil, locked: Bool = false, 
         let threadRemote = shown.userInfo["dispatch"] as? [String: Any] ?? [:]
         #expect(shown.threadIdentifier == PushSeal.thread(owner: threadRemote["account"] as? String ?? "",
                                                         profile: "sam", stored: "20261003_101500_ab12cd"))
-        #expect(shown.categoryIdentifier == NotificationHub.approvalCategory)
+        #expect(shown.categoryIdentifier.isEmpty, "legacy seal lacks digest, expiry, runtime and login generation: open for review only")
         #expect(shown.relevanceScore == 1.0)
         #expect(shown.userInfo["seal"] == nil)
         let remote = shown.userInfo["dispatch"] as? [String: Any]
