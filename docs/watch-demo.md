@@ -39,6 +39,11 @@ tap fails on movement, so it cannot claim a vertical drag. Snap targeting, early
 unchanged. DEBUG `-WatchNativePan` disables only this observer for an input-route control; it does not move the
 carousel programmatically. Unit tests cover returned drags and exactly-once stopping taps.
 
+**Acceptance is incomplete:** this stationary observer restores finger scrolling and snap on both watch sizes, but
+post-crown first-tap checks still lose taps (0/10 on 49 mm, 1/10 on 40 mm in the fixture run). Do not merge this
+candidate as a complete carousel fix. A zero-distance observer preserved those taps but blocked the native pan;
+replacing it with a stationary recognizer alone does not satisfy both requirements.
+
 ## Verification
 
 Generate with `xcodegen generate -q`. Build/test the `HermesWatch` scheme for a watchOS simulator. Keep DerivedData explicitly scoped. The `HermesWatchTests` target exercises formatting (including unclosed streaming markers), avatars and the environment name, thread isolation, read state, activity ordering, streaming-row replacement and local approval resolution, approval choice wording, the command summary and the approval sheet/dialog presentation transitions, the first screen (no gateway, SSH only, the plain and DEBUG launches), the tailnet rule (`*.ts.net`, the 100.64–100.127 range and its 100.63/100.128 edges, IPv6 and other hosts) and Try Again (one ask at a time, bots on an answer, the same screen otherwise).
