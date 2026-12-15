@@ -41,6 +41,25 @@ import Testing
         #expect(a.answers.isEmpty && b.answers.isEmpty)
     }
 
+    @Test func redeliveryBeforeOldWriteCompletionStillNeedsAFreshTap() async throws {
+        let client = PromptFakeClient()
+        client.setRespondDelay(.milliseconds(100))
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        deliver(center)
+        let oldTarget = try #require(center.approvalTarget("srq-live"))
+        let answer = Task { try await center.answerApproval("srq-live", .once) }
+        #expect(await waitUntil { center.entry("srq-live")?.state == .answering })
+        center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: "runtime", seq: nil,
+                                   payload: ["id": "srq-live", "method": "approval", "epoch": 2,
+                                             "params": ["command": "echo demo", "request_id": "pending", "choices": ["once", "deny"]]]))
+        #expect(center.entry("srq-live")?.state == .open)
+        #expect(try await answer.value == .unconfirmed)
+        #expect(center.entry("srq-live")?.state == .open, "the late completion cannot hide the redelivered card")
+        #expect(try await center.answerApproval(oldTarget, .once) == .gone)
+        #expect(client.answers.count == 1)
+    }
+
     @Test func unacknowledgedWriteDoesNotTombstoneAuthoritativeRedelivery() async throws {
         let client = PromptFakeClient()
         let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
@@ -173,6 +192,21 @@ import Testing
         #expect(center.entry("srq-live")?.immutableRequestId == "request-B")
         #expect(try await center.answerApproval(oldTarget, .once) == .gone)
         #expect(client.answers.isEmpty)
+    }
+
+    @Test func gatewayTimeoutHasOneExpiredReceiptAndNoDuplicateLocalNotice() {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        let chat = LiveChatSession(client: client, account: client.account, profile: "default", storedSessionId: "stored", title: "Demo",
+                                   head: nil, cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
+        chat.runtimeSessionId = "runtime"
+        chat.attachPrompts(center)
+        deliver(center)
+        center.receive(GatewayEvent(type: "request.cancel", sessionId: "runtime", seq: nil, payload: ["id": "srq-live", "reason": "timeout"]))
+        #expect(chat.prompts.timedOut.contains("srq-live"))
+        #expect(!chat.messages.contains { $0.id.hasPrefix("local-notice-approval") })
+        #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: false) == .expired)
     }
 
     @Test func repeatedOmissionsAndTurnEndKeepExactAnswerableRequest() async throws {

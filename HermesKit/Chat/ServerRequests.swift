@@ -183,7 +183,7 @@ import Synchronization
     /// [v0.23.4] `(sessionId:requestId)` keys for which `approval.received` has been sent so its timeout clock starts.
     private var approvalReceivedSent: Set<String> = []
     private var stackSize: [String: Int] = [:]
-    /// Approvals the gateway timed out, by session, newest last (a few each): their chat shows the notice, not a receipt.
+    /// Bounded expired-receipt history by runtime, newest last.
     private var timedOut: [String: [String]] = [:]
     private var timeoutOrder: [String] = []
     private func noteTimeout(_ entry: Entry) {
@@ -1248,12 +1248,15 @@ import Synchronization
     /// can't send again) and taken back if the send failed.
     private func respondOnce(_ id: String, _ result: JSONValue, offline: String, failed: String) async throws {
         guard let answerer else { throw PromptAnswerError(message: offline, offline: true) }
-        noteAnswered(id)
+        let displayed = entries.first(where: { $0.id == id })
+        noteAnswered(id, epoch: displayed?.epoch)
         do {
             let epoch = try await answerer.respond(serverRequest: id, result: result)
-            answeredOn(id, epoch: epoch)
+            if entries.first(where: { $0.id == id })?.incarnation == displayed?.incarnation {
+                answeredOn(id, epoch: epoch)
+            }
         } catch {
-            forgetAnswered(id)
+            if entries.first(where: { $0.id == id })?.incarnation == displayed?.incarnation { forgetAnswered(id) }
             if let rpc = error as? RPCError, rpc.isNotConnected { throw PromptAnswerError(message: offline, offline: true) }
             throw PromptAnswerError(message: failed, offline: false)
         }
@@ -1334,7 +1337,7 @@ import Synchronization
             }
         } catch {
             AppLog.note("chat", "approval \(AppLog.tag(id)) \(choice.rawValue) not sent (\((error as? PromptAnswerError)?.offline == true ? "offline" : "failed")); card open again")
-            if let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId }) {
+            if let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) {
                 entries[j].state = .open
                 entries[j].answering = nil
                 changed(entry.sessionId)
@@ -1346,8 +1349,8 @@ import Synchronization
         if outcome == .accepted || outcome == .gone || outcome == .expired {
             rememberSettlement(entry)
         }
-        if let current = entries.first(where: { $0.logicalId == entry.logicalId }) {
-            if outcome != .accepted, let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId }) { entries[j].answering = nil }
+        if let current = entries.first(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) {
+            if outcome != .accepted, let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) { entries[j].answering = nil }
             leave(current.id, session: entry.sessionId)
         }
         replayApprovals(entry.sessionId)
@@ -1371,7 +1374,6 @@ import Synchronization
         }
         guard matches.count == 1, let entry = matches.first,
               Self.approvalDigest(of: entry.params) == expectedDigest,
-              approvalDeadline(entry) == expiresAt,
               approvalDeadline(entry).map({ $0 > now() }) ?? true else { return .gone }
         return try await answerApproval(entry.id, choice, expectedDigest: expectedDigest)
     }
@@ -1399,7 +1401,6 @@ import Synchronization
         if let reason, !reason.isEmpty { params["reason"] = .string(reason) }
         var attempt = 0
         while true {
-            guard !shutDown, approvalDeadline(entry).map({ $0 > now() }) ?? true else { return .gone }
             attempt += 1
             do {
                 let result = try await client.call("approval.respond", .object(params), timeout: timing.approvalRespondTimeout)
@@ -1408,9 +1409,9 @@ import Synchronization
                 if (result["resolved"]?.int ?? 0) > 0 || result["accepted"]?.bool == true || result["applied"]?.bool == true { return .accepted }
                 forgetAnswered(entry.id)
                 return .unconfirmed
+            } catch let error as RPCError where error.isTimeout && attempt == 1 && choice == .deny {
+                continue
             } catch let error as RPCError {
-                // No autonomous retry: authentication or immutable identity may have changed
-                // while the first call was in flight. A fresh explicit review is required.
                 forgetAnswered(entry.id)
                 let message = error.message.lowercased()
                 if error.code == 404 || message.contains("approval not found") || message.contains("request not found") { return .gone }

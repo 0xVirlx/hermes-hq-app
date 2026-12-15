@@ -453,7 +453,7 @@ import UIKit
             do {
                 let outcome = try await self.prompting.answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)
                 if outcome == .accepted {
-                    self.receiptChoices[id] = choice
+                    // The leaving projection records the accepted choice. Do not retain a late receipt by transport id.
                     if choice != .deny { Haptics.play(.success) }
                 } else {
                     self.receiptChoices[id] = nil
