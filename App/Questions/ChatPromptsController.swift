@@ -192,12 +192,11 @@ import UIKit
         var lines = receipts
         for approval in prompts.approvals {
             let key = approval.logicalId.isEmpty ? approval.id : approval.logicalId
-            if receiptAnchors[key]?.anchor == nil || !(chat?.session.messages.contains { $0.id == receiptAnchors[key]?.anchor } ?? false) {
-                // Hydration can supply the historical row after the approval arrived. Prefer an older timestamp;
-                // with untimed history the first row is conservative and never pins a receipt below later turns.
+            if receiptAnchors[key] == nil {
+                // Freeze the known arrival position once. A missing/retired anchor stays before history;
+                // never attach to a future row merely because hydration supplied it first.
                 let messages = chat?.session.messages ?? []
                 let anchor = messages.last(where: { $0.timestamp.map { $0 <= approval.firstSeen } == true })?.id
-                    ?? messages.first?.id
                 receiptAnchors[key] = (anchor, approval.firstSeen)
             }
             if approval.leaving, let choice = approval.answering { receiptChoices[key] = choice }
@@ -213,7 +212,7 @@ import UIKit
             let place = receiptAnchors.removeValue(forKey: key)
             let choice = receiptChoices.removeValue(forKey: key) ?? (gone.leaving ? gone.answering : nil)
             // Gateway expiry leaves one expired transcript receipt, including in group rooms.
-            let timedOut = prompts.timedOut.contains(gone.id)
+            let timedOut = prompts.timedOut.contains(key)
             let noticed = timedOut
             guard let outcome = ApprovalReceipts.line(choice: timedOut ? nil : choice, expired: expired.contains(gone.id) || timedOut,
                                                       timedOut: noticed, turnRunning: chat?.session.isRunning ?? false) else {
@@ -353,8 +352,8 @@ import UIKit
             } else {
                 answer(id, .deny, expectedDigest: digest, expectedTarget: target, source: row.interactionSource)
             }
-        case .session: answer(id, .session, expectedDigest: digest, expectedTarget: target)
-        case .always: confirmAlways(id)
+        case .session: answer(id, .session, expectedDigest: digest, expectedTarget: target, source: row.interactionSource)
+        case .always: confirmAlways(id, source: row.interactionSource)
         case .dismiss: prompting.dismissExpiredApproval(id)
         case .more: break
         }
@@ -383,7 +382,7 @@ import UIKit
         chat.present(alert, animated: true)
     }
 
-    private func confirmAlways(_ id: String) {
+    private func confirmAlways(_ id: String, source: ApprovalAnswerSource) {
         guard let chat, let approval = prompts.approvals.first(where: { $0.id == id }) else { return }
         let digest = approval.digest
         let decisionTarget = prompting.approvalTarget(id)
@@ -414,7 +413,7 @@ import UIKit
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Always Allow", style: .destructive) { [weak self] _ in
-            self?.answer(id, .always, expectedDigest: digest, expectedTarget: decisionTarget)
+            self?.answer(id, .always, expectedDigest: digest, expectedTarget: decisionTarget, source: source)
         })
         alwaysConfirm = (id, digest, decisionTarget, alert)
         chat.present(alert, animated: true)
@@ -466,7 +465,6 @@ import UIKit
             do {
                 let outcome: ServerRequestCenter.AnswerOutcome
                 if let target {
-                    let source: ApprovalAnswerSource = choice == .session || choice == .always ? .menu : source
                     outcome = try await self.prompting.answerApprovalTarget(target, choice, reason: reason, source: source)
                 } else {
                     outcome = try await self.prompting.answerApprovalOutcome(id, choice, reason: reason, expectedDigest: expectedDigest)

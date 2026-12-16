@@ -1110,6 +1110,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
             }
             let choice = params["choice"]?.string ?? "deny"
             let decision = OpenClawTranslation.openClawApprovalDecision(from: choice)
+            let expectedEpoch = await connection.approvalEpoch()
             guard let pending = bridge.withLock({ $0.pendingApprovals[requestId] }) else {
                 return .object(["applied": false])
             }
@@ -1125,15 +1126,26 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
             if let days = params["grantExpiresInDays"]?.int, days >= 1, days <= 3650 {
                 resolveParams["grantExpiresInDays"] = .number(Double(days))
             }
+            let incarnation = pending.incarnation
+            let sessionKey = pending.sessionKey
+            let sendPrecondition: @Sendable () -> Bool = { [self] in
+                bridge.withLock { state in
+                    guard let current = state.pendingApprovals[requestId], current.incarnation == incarnation,
+                          current.sessionKey == sessionKey, current.kind == kind,
+                          ServerRequestCenter.offeredApprovalChoices(current.row).contains(choice) else { return false }
+                    return current.row["expires_at"]?.double.map { $0 > Date().timeIntervalSince1970 } ?? true
+                }
+            }
             let res: JSONValue
             do {
-                res = try await connection.request("approval.resolve", params: .object(resolveParams), timeout: timeout)
+                res = try await connection.request("approval.resolve", params: .object(resolveParams), timeout: timeout,
+                                                   expectedEpoch: expectedEpoch, sendPrecondition: sendPrecondition)
             } catch let err where OpenClawErrors.isUnknownMethod(err) && ["plugin", "exec"].contains(kind) {
                 let fallbackMethod = kind == "plugin" ? "plugin.approval.resolve" : "exec.approval.resolve"
                 res = try await connection.request(fallbackMethod, params: .object([
                     "id": .string(requestId),
                     "decision": .string(decision),
-                ]), timeout: timeout)
+                ]), timeout: timeout, expectedEpoch: expectedEpoch, sendPrecondition: sendPrecondition)
             }
             guard let applied = res["applied"]?.bool else { return .object(["ok": true]) }
             let removed = bridge.withLock { state -> PendingApproval? in
@@ -1906,7 +1918,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
             let old = state.pendingApprovals[mapped.requestId]
             let same = old?.sessionKey == mapped.sessionKey && old?.kind == mapped.kind
                 && ServerRequestCenter.approvalDigest(of: .object(cleanOld)) == ServerRequestCenter.approvalDigest(of: mapped.row)
-                && (payload["createdAtMs"] == nil || old?.createdAtMs == createdAtMs)
+                && (payload["createdAtMs"] == nil && payload["request"]?["createdAtMs"] == nil || old?.createdAtMs == createdAtMs)
             let incarnation = same ? (old?.incarnation ?? UUID().uuidString) : UUID().uuidString
             var fields = mapped.row.object ?? [:]
             fields["_hq_approval_kind"] = .string(mapped.kind)

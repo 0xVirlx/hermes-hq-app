@@ -705,6 +705,8 @@ nonisolated enum HostedRoomLog {
         if choice == .once, !action.isReviewableApproval {
             throw BotWriteError(title: "Couldn’t Answer Approval", reason: "Allow once requires a reviewable command or description.")
         }
+        guard ServerRequestCenter.claimApproval(client: client, runtime: "hosted:\(ref.roomId):\(action.taskId)",
+                                                request: requestId, generation: action.executionGeneration) else { return .gone }
         let params: JSONValue = [
             "profile": .string(ref.owner),
             "room_id": .string(ref.roomId),

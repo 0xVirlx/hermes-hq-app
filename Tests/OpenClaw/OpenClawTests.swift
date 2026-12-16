@@ -770,7 +770,13 @@ struct OpenClawTests {
                 if ev.sessionId == "agent:otto:main" {
                     seen.append(ev.type)
                     if ev.type == "approval.request" {
-                        _ = try? await client.call("approval.respond", .object(["request_id": .string("appr-1"), "choice": .string("once")]), timeout: .seconds(5))
+                        let result = try? await client.call("approval.respond", .object([
+                            "request_id": .string("appr-1"), "choice": .string("once"),
+                            "session_id": .string(ev.sessionId),
+                            "expected_kind": ev.payload["_hq_approval_kind"] ?? .null,
+                            "expected_incarnation": ev.payload["_hq_approval_incarnation"] ?? .null,
+                        ]), timeout: .seconds(5))
+                        #expect(result?["applied"]?.bool == true)
                     }
                     if ev.type == "message.complete" { break }
                 }

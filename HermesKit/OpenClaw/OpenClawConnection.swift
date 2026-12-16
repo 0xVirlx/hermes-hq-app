@@ -150,8 +150,12 @@ actor OpenClawConnection {
 
     // MARK: RPC
 
+    // A caller captures this before binding an approval; reconnect must never upgrade its authority.
+    func approvalEpoch() -> Int { socketEpoch }
+
     func request(_ method: String, params: JSONValue = .object([:]), timeout: Duration = .seconds(30),
-                 requestId: String? = nil) async throws -> JSONValue {
+                 requestId: String? = nil, expectedEpoch: Int? = nil,
+                 sendPrecondition: (@Sendable () -> Bool)? = nil) async throws -> JSONValue {
         if let blocked = OpenClawSafetyPolicy.denylistedReason(method: method, params: params) {
             throw RPCError(
                 code: -32601,
@@ -171,6 +175,9 @@ actor OpenClawConnection {
         guard let socket, ready else {
             throw RPCError.notSent(lastFailureValue ?? .socketDead)
         }
+        // No suspension from this fence through socket.send. Both primary and fallback answers use it.
+        guard expectedEpoch.map({ $0 == socketEpoch }) ?? true,
+              sendPrecondition?() ?? true else { throw RPCError.notSent(.connectionChanged) }
         nextReqSeq += 1
         let trimmedOverride = requestId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = (trimmedOverride?.isEmpty == false) ? trimmedOverride! : "hq-\(socketEpoch)-\(nextReqSeq)"

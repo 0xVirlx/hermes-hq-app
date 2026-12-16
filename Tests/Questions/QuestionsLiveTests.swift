@@ -212,7 +212,7 @@ final class QuestionsLiveTests {
         #expect(timeout == 20)
         #expect(ApprovalExpiry.label(seenAt: approval.firstSeen, timeout: timeout, now: approval.firstSeen) == "Expires within 0:20")
         #expect(await waitUntil(timeout: .seconds(26)) { self.chat.prompts.approvals.isEmpty })
-        #expect(chat.prompts.timedOut.contains(approval.id))
+        #expect(chat.prompts.timedOut.contains(approval.logicalId))
         #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: chat.isRunning) == .expired)
         #expect(!chat.messages.contains { $0.id.hasPrefix("local-notice-approval") })
         #expect(try await Fixtures.ledger("approval").last?["outcome"]?.string == "timeout")

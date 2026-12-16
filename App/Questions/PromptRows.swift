@@ -295,9 +295,9 @@ nonisolated enum PromptRows {
         guard !receipts.isEmpty, !messages.isEmpty else { return [:] }
         var out: [Int: [ApprovalReceiptRow]] = [:]
         for receipt in receipts {
-            guard let index = receipt.anchor.flatMap({ anchor in messages.firstIndex { $0.id == anchor } })
+            let index = receipt.anchor.flatMap({ anchor in messages.firstIndex { $0.id == anchor } })
                 ?? messages.lastIndex(where: { $0.timestamp.map { $0 <= receipt.seen } == true })
-                ?? (messages.allSatisfy { $0.timestamp == nil } ? -1 : nil) else { continue }
+                ?? -1
             out[index, default: []].append(receipt)
         }
         return out
