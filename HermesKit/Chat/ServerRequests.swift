@@ -603,7 +603,8 @@ import Synchronization
                               host: host?.isEmpty == false ? host : nil, label: label?.isEmpty == false ? label : nil,
                               risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p), expiresAt: approvalDeadline(entry),
                               unconfirmed: entry.approvalStale || entry.state == .unconfirmed || (entry.state == .open && approvalIsSpent(entry)),
-                              target: approvalTarget(entry.id), logicalId: entry.logicalId)
+                              target: approvalTarget(entry.id), logicalId: entry.logicalId,
+                              offeredChoices: Self.offeredApprovalChoices(p))
     }
 
     private func clockKey(_ entry: Entry) -> String {

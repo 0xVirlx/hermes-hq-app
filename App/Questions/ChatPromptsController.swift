@@ -176,7 +176,7 @@ import UIKit
             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
             leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
             kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
-            target: first.target, readOnly: first.unconfirmed)
+            target: first.target, readOnly: first.unconfirmed, offeredChoices: first.offeredChoices)
     }
 
     /// [openclaw-look] Shows, changes or takes away the docked card (nothing on a Hermes gateway).
