@@ -114,6 +114,8 @@ nonisolated struct ApprovalPrompt: Equatable, Sendable, Identifiable {
     /// Capability captured with the displayed projection, never looked up from a reused alias on tap.
     var target: ServerRequestCenter.ApprovalTarget? = nil
     var logicalId: String = ""
+    /// Retained independently of the actionable capability while an answer is in flight.
+    var offeredChoices: [String]? = nil
 
     var isSandbox: Bool { kind == .access || kind == .network }
 

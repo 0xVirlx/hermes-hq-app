@@ -74,12 +74,18 @@ import Testing
             payload: ["id": "x", "method": "approval", "epoch": 1,
                 "params": ["request_id": "A", "command": "echo demo", "choices": .array(choices.map(JSONValue.string))]]))
         let target = try #require(center.approvalTarget("x"))
+        #expect(center.prompts(for: ["runtime"]).approvals.first?.offeredChoices == choices)
         var row = ApprovalCardRow(id: "x", stackExpired: false, command: "echo demo", description: "", showsDescription: false,
             position: 1, total: 1, allowSession: true, allowAlways: true, expired: false, answering: nil, leaving: false,
             clockKey: "A", firstSeen: Date(), target: target)
         let expected: [ApprovalButton] = choices.compactMap { switch $0 {
             case "deny": .reject; case "once": .run; case "session": .session; case "always": .always; default: nil
         } }
+        #expect(PromptLayout.buttons(row) == expected)
+        // In-flight projections have no actionable target, but must keep the offered set.
+        row.offeredChoices = target.offeredChoices
+        row.target = nil
+        row.answering = .deny
         #expect(PromptLayout.buttons(row) == expected)
         row.readOnly = true
         #expect(PromptLayout.buttons(row).isEmpty)
