@@ -4,8 +4,7 @@
 //   - `prompt.submit` needs a request id (`submission_id`); the plain sidecar refuses that key as unknown (4000), so it
 //     goes out only here. A caller names its own (one per send, so a retry replays the same admission rather than adding
 //     a second turn); one is made here otherwise.
-//   - `session.redirect` / `session.interrupt` / `approval.respond` name the running turn (`execution_generation`, from
-//     the session's frames and snapshots); `approval.respond` names its prompt `prompt_id`, with no `request_id`/`all`.
+//   - Only turn controls use the session's tracked generation. Decisions bypass this adapter entirely.
 //   - `session.activate` isn't served: `session.resume` takes the same params and answers the same snapshot.
 //   - `session.create` takes the surface as `source: "gui"` (not "desktop"), a retry key as `request_id` (not
 //     `idempotency_key`), and a room member's `room_plumbing` as `follow_profile_config` (the Hermes desktop app's

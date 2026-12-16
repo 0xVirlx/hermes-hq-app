@@ -31,7 +31,7 @@ nonisolated enum OpenRequestsIntercept {
     /// One replayed `hq.server_request` per `open_requests` entry, then one `hq.open_requests`. `epoch` is the socket's.
     /// A result that isn't an object (an error answer never reaches here) yields nothing.
     static func events(method: String, params: JSONValue, result: JSONValue, epoch: Int) -> [GatewayEvent] {
-        guard methods.contains(method), result.object != nil else { return [] }
+        guard methods.contains(method) || (method == "session.create" && result["prompts"] != nil), result.object != nil else { return [] }
         let session = result["session_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             ?? params["session_id"]?.string ?? ""
         guard !session.isEmpty else { return [] }

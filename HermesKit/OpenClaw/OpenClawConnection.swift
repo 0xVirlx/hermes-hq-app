@@ -166,6 +166,7 @@ actor OpenClawConnection {
             )
         }
         if stopped { throw RPCError.notSent(.connectionChanged) }
+        if expectedEpoch != nil, !ready || Task.isCancelled { throw RPCError.notSent(.connectionChanged) }
         if !ready {
             let becameReady = await waitForReady(timeout: min(timeout, .seconds(15)))
             if !becameReady {

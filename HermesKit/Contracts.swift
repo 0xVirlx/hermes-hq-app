@@ -198,6 +198,9 @@ nonisolated struct GatewayEvent: Sendable {
     var generation: Int? = nil
     /// Authority events may settle a queued input while another turn is still running.
     var admissionId: String? = nil
+    // Provenance is local transport metadata, never a payload field chosen by a tool.
+    var socketEpoch: Int?
+    var route: ApprovalSocket.Route?
 }
 
 /// Structured OpenClaw Protocol v4 error metadata attached to `RPCError` without altering `data` or conforming

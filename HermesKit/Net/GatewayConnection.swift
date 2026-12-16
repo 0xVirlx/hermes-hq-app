@@ -65,6 +65,8 @@ actor GatewayConnection {
         let method: String
         /// [questions] The call's `session_id` param (the `open_requests` interception's fallback, spec 1x §2.4).
         var sessionParam: String? = nil
+        var profile: String?
+        var approval: ApprovalDecision?
         let timeout: Duration
         let continuation: CheckedContinuation<JSONValue, Error>
         var timer: Task<Void, Never>?
@@ -272,6 +274,7 @@ actor GatewayConnection {
 
     /// A JSON-RPC call. Waits for the socket (at most min(timeout, 60 s)), then gives the gateway `timeout` to answer.
     func call(_ method: String, _ params: JSONValue, timeout: Duration) async throws -> JSONValue {
+        guard method != "approval.respond", method != "groups.approve" else { throw RPCError.notSent(.connectionChanged) }
         try await waitPublished(until: .now + min(timeout, timing.maxReadyWait))
         let profile = params["profile"]?.string
         if let profile, let session = params["session_id"]?.string { noteProfile(profile, for: session) }
@@ -293,6 +296,52 @@ actor GatewayConnection {
     private func noteProfile(_ profile: String, for session: String) {
         guard !session.isEmpty else { return }
         sessionProfiles.set(profile, for: session)
+    }
+
+    /// Keep only proof of prompts on this socket. These fingerprints cannot supply
+    /// a generation or a choice to a caller; they can only reject an obsolete card.
+    private struct Evidence {
+        let session: String
+        let id: String
+        let generation: Int?
+        let digest: String
+    }
+    private var rawApprovals: [String: Evidence] = [:]
+    private var promptEvidence: [ApprovalSocket.Route: [String: Evidence]] = [:]
+
+    private func observeApproval(_ event: GatewayEvent) {
+        let payload = event.payload
+        if event.type == LocalEvent.serverRequest, let alias = payload["id"]?.string {
+            rawApprovals[alias] = nil
+            guard payload["method"] == "approval", let params = payload["params"], let id = params["request_id"]?.string else { return }
+            rawApprovals[alias] = Evidence(session: event.sessionId, id: id, generation: params["execution_generation"]?.int,
+                                           digest: ServerRequestCenter.approvalDigest(of: params))
+        } else if event.type == "request.cancel", let id = payload["id"]?.string {
+            rawApprovals[id] = nil
+        } else if let route = event.route, let id = payload["prompt_id"]?.string {
+            let generation = payload["execution_generation"]?.int ?? event.generation
+            if event.type == "approval.request" {
+                promptEvidence[route, default: [:]][id] = Evidence(session: route.session, id: id, generation: generation,
+                                                                  digest: ServerRequestCenter.approvalDigest(of: payload))
+            } else if event.type == "approval.settled", promptEvidence[route]?[id]?.generation == generation {
+                promptEvidence[route]?[id] = nil
+            }
+        }
+    }
+
+    private func allowsWrite(_ decision: ApprovalDecision) -> Bool {
+        guard published, decision.permits(approvalSocket) else { return false }
+        switch decision.path {
+        case .authority(let generation):
+            let route = ApprovalSocket.Route(session: decision.session, profile: decision.socket.profile)
+            guard let evidence = promptEvidence[route]?[decision.request] else { return false }
+            return evidence.generation == generation && evidence.digest == decision.digest
+        case .raw(let alias, _):
+            guard let evidence = rawApprovals[alias] else { return false }
+            return evidence.session == decision.session && evidence.id == decision.request && evidence.digest == decision.digest
+        case .exactSidecar, .hosted: return true
+        case .openClaw: return false
+        }
     }
 
     /// Never queue a decision behind readiness, reconnect or attachment. The epoch is
@@ -318,27 +367,23 @@ actor GatewayConnection {
             return RPCError.notSent(.connectionChanged)
         }
         guard let socket, socketReady, epoch == socketEpoch else { throw refused("socket not ready or epoch changed") }
-        if method == "approval.respond",
-           !Self.approvalTargetIsCurrent(params, authority: sessionAuthority, generation: nil) {
-            throw refused("missing exact approval target")
-        }
         let id = nextId
         nextId += 1
-        // [authority] The frame as this socket's server takes it; the caller (and `pending`) keep the app's own verb.
-        let wire = AuthorityWire.adapt(method, params, authority: sessionAuthority,
-                                       generation: params["session_id"]?.string.flatMap { generations.value(for: $0) })
-        if method == "approval.respond", sessionAuthority, wire.params["execution_generation"]?.int == nil {
-            throw refused("no card or tracked approval generation")
-        }
+        let wire = approval == nil ? AuthorityWire.adapt(method, params, authority: sessionAuthority,
+            generation: params["session_id"]?.string.flatMap { generations.value(for: $0) }) : (method: method, params: params)
         let text = RPCFrame.request(id: id, method: wire.method, params: wire.params)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
-                if Task.isCancelled { continuation.resume(throwing: refused("cancelled before write")); return }
+                if let approval {
+                    guard allowsWrite(approval) else { continuation.resume(throwing: refused("approval no longer current")); return }
+                    AppLog.note("rpc", "approval write rpc=\(id) epoch=\(epoch) profile=\(AppLog.tag(approval.socket.profile ?? "")) session=\(AppLog.tag(approval.session)) prompt=\(AppLog.tag(approval.request)) generation=\(params["execution_generation"]?.int ?? -1) choice=\(approval.choice.rawValue)")
+                } else if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
                 let timer = Task { [weak self] in
                     do { try await Task.sleep(for: timeout) } catch { return }
                     await self?.expire(id)
                 }
-                pending[id] = Pending(method: method, sessionParam: params["session_id"]?.string, timeout: timeout,
+                pending[id] = Pending(method: method, sessionParam: params["session_id"]?.string,
+                                      profile: params["profile"]?.string, approval: approval, timeout: timeout,
                                       continuation: continuation, timer: timer)
                 socket.send(.string(text)) { [weak self] error in
                     guard error != nil else { return }
@@ -381,10 +426,31 @@ actor GatewayConnection {
         }
         // [questions] A resume/activate/events.since result's still-open requests reach the event stream before its
         // caller sees the result (spec 1x §2.4).
-        if case .success(let value) = result, ServerRequestsSwitch.enabled {
-            let params: JSONValue = entry.sessionParam.map { ["session_id": .string($0)] } ?? [:]
-            OpenRequestsIntercept.events(method: entry.method, params: params, result: value, epoch: socketEpoch)
-                .forEach(out.events.yield)
+        if case .success(let value) = result {
+            if let decision = entry.approval {
+                AppLog.note("rpc", "approval reply rpc=\(id) prompt=\(AppLog.tag(value["prompt_id"]?.string ?? "")) outcome=\(decision.outcome(value))")
+            }
+            var params: [String: JSONValue] = [:]
+            params["session_id"] = entry.sessionParam.map(JSONValue.string)
+            params["profile"] = entry.profile.map(JSONValue.string)
+            if sessionAuthority, let session = value["session_id"]?.string, !session.isEmpty {
+                let route = ApprovalSocket.Route(session: session, profile: entry.profile)
+                if ["session.activate", "session.resume", "session.create"].contains(entry.method),
+                   let subscription = value["subscription_id"]?.string, !subscription.isEmpty {
+                    approvalState.mutate { $0?.subscriptions[route] = subscription }
+                    // A snapshot is evidence of what's currently actionable, not a receipt.
+                    if value["prompts"]?.array != nil { promptEvidence[route] = [:] }
+                } else if entry.method == "session.detach", value["detached"] == true {
+                    approvalState.mutate { $0?.subscriptions[route] = nil }
+                    promptEvidence[route] = nil
+                }
+            }
+            if ServerRequestsSwitch.enabled {
+                for event in OpenRequestsIntercept.events(method: entry.method, params: .object(params), result: value, epoch: socketEpoch) {
+                    observeApproval(event)
+                    out.events.yield(event)
+                }
+            }
         }
         entry.continuation.resume(with: result)
     }
@@ -797,7 +863,8 @@ actor GatewayConnection {
         guard epoch == socketEpoch, socket != nil else { return }
         lastInbound = .now
         switch frame {
-        case .event(let event):
+        case .event(var event):
+            event.socketEpoch = epoch
             if event.type == "gateway.ready" { return ready(event.payload, epoch: epoch) }
             if event.type == "skin" {
                 profileSkins.mutate { $0.applySkinEvent(event.payload, defaultProfile: socketProfile) }
@@ -805,6 +872,11 @@ actor GatewayConnection {
             if AppLog.detailed { traceEvent(event, size: size) }
             if let generation = event.generation { noteGeneration(generation, for: event.sessionId) }   // [authority]
             noteStreaming(event)
+            if event.type.hasPrefix("approval.") {
+                let matches = approvalSocket?.subscriptions.keys.filter { $0.session == event.sessionId } ?? []
+                if matches.count == 1 { event.route = matches.first }
+            }
+            observeApproval(event)
             deliverLive(event, size: size)
         case .result(let id, let value):
             if id == helloCallId { helloAnswered(value, epoch: epoch); return }   // [v1.0.0 client.hello]
@@ -820,9 +892,11 @@ actor GatewayConnection {
             heartbeatsOutstanding.remove(id)
         case .serverRequest(let id, let method, let params):
             // [questions] Answered by the account's ServerRequestCenter (spec 1x §3.2), exactly once.
-            out.events.yield(GatewayEvent(type: LocalEvent.serverRequest, sessionId: params["session_id"]?.string ?? "",
-                                          seq: nil, payload: ["id": .string(id), "method": .string(method), "params": params,
-                                                              "replayed": false, "epoch": .number(Double(epoch))]))
+            let request = GatewayEvent(type: LocalEvent.serverRequest, sessionId: params["session_id"]?.string ?? "",
+                                       seq: nil, payload: ["id": .string(id), "method": .string(method), "params": params,
+                                                           "replayed": false, "epoch": .number(Double(epoch))], socketEpoch: epoch)
+            observeApproval(request)
+            out.events.yield(request)
         case .orphanError(let error):
             AppLog.note("socket", "gateway refused a frame: \(error.code)")
         case .ignored:
@@ -895,7 +969,9 @@ actor GatewayConnection {
         socket = nil
         socketEpoch += 1
         socketReady = false
-        sessionAuthority = false
+        approvalState.set(nil)
+        rawApprovals.removeAll()
+        promptEvidence.removeAll()
         published = false
         openedAt = nil
         connectTimer?.cancel(); connectTimer = nil
@@ -936,7 +1012,7 @@ actor GatewayConnection {
         connectTimer?.cancel(); connectTimer = nil
         out.ready.set(payload)
         heartbeat = payload["heartbeat"]?.bool == true
-        sessionAuthority = payload["session_authority"]?.bool == true   // [authority]
+        approvalState.set(.negotiated(payload, epoch: epoch))
         if let etag = payload["skin_etag"]?.nonEmptyString { skinEtag.set(etag) }
         profileSkins.mutate { $0.reconcileReady(payload) }
         if sessionAuthority { AppLog.note("socket", "served by the gateway's session authority") }
@@ -1051,6 +1127,7 @@ actor GatewayConnection {
             for item in items {
                 guard var event = RPCFrame.event(from: item) else { continue }
                 if event.sessionId.isEmpty { event.sessionId = session }
+                event.socketEpoch = epoch
                 if let generation = event.generation { noteGeneration(generation, for: event.sessionId) }   // [authority]
                 if let fresh = book.acceptReplayed(event) { out.events.yield(fresh); delivered += 1 }   // [presence] marked replayed
             }
@@ -1560,6 +1637,7 @@ actor GatewayConnection {
             for item in window.events {
                 guard var event = RPCFrame.event(from: item) else { continue }
                 if event.sessionId.isEmpty { event.sessionId = window.sessionId }
+                event.socketEpoch = epoch
                 if let generation = event.generation { noteGeneration(generation, for: event.sessionId) }
                 if let fresh = book.acceptReplayed(event) { out.events.yield(fresh) }
             }
@@ -1635,7 +1713,8 @@ actor GatewayConnection {
 
     /// Writes one answer frame on the current socket and returns once it went out, with that socket's epoch. Throws
     /// `RPCError.notSent` when no socket is up (nothing is queued), `connectionLost` when the send failed.
-    @discardableResult func sendAnswer(_ text: String, expectedEpoch: Int? = nil) async throws -> Int {
+    @discardableResult func sendAnswer(_ text: String, expectedEpoch: Int? = nil, approval: ApprovalDecision? = nil) async throws -> Int {
+        if let approval, !allowsWrite(approval) { throw RPCError.notSent(.connectionChanged) }
         guard expectedEpoch == nil || expectedEpoch == socketEpoch else { throw RPCError.notSent(.connectionChanged) }
         guard let socket, socketReady, published else {
             let reason: GatewayFailure = signedOut ?? (shutDown ? .connectionChanged : !networkUp ? .offline
