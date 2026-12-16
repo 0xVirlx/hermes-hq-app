@@ -182,6 +182,36 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
     var connectionState: ConnectionState { stateHub.value }
     var isShutDown: Bool { closed.value }
     var latestReady: JSONValue? { readyPayload.value }
+    var approvalSocket: ApprovalSocket? {
+        guard connectionState == .ready else { return nil }
+        return ApprovalSocket(epoch: connection.approvalGeneration.value, dialect: .openClaw)
+    }
+
+    func writeApproval(_ decision: ApprovalDecision, timeout: Duration) async throws -> JSONValue {
+        guard decision.account == account.id, decision.permits(approvalSocket),
+              case .openClaw(let kind, let incarnation) = decision.path,
+              case .rpc(let method, let params) = decision.frame else { throw RPCError.notSent(.connectionChanged) }
+        let result = try await connection.request(method, params: params, timeout: timeout,
+                                                 expectedEpoch: decision.socket.epoch) { [self] in
+            guard decision.permits(approvalSocket) else { return false }
+            return bridge.withLock { state in
+                guard let current = state.pendingApprovals[decision.request], current.incarnation == incarnation,
+                      current.sessionKey == decision.session, current.kind == kind,
+                      ServerRequestCenter.approvalDigest(of: current.row) == decision.digest,
+                      ServerRequestCenter.offeredApprovalChoices(current.row).contains(decision.choice.rawValue) else { return false }
+                return current.row["expires_at"]?.double.map { $0 > Date().timeIntervalSince1970 } ?? true
+            }
+        }
+        // A terminal event may precede the reply. Never erase a replacement.
+        if decision.outcome(result) != .unconfirmed {
+            bridge.withLock { state in
+                if state.pendingApprovals[decision.request]?.incarnation == incarnation {
+                    state.pendingApprovals[decision.request] = nil
+                }
+            }
+        }
+        return result
+    }
     var lastFailure: GatewayFailure? { failure.value }
     var nextRetry: Date? { retryDue.value }
 

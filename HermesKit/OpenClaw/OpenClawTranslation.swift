@@ -711,9 +711,8 @@ nonisolated enum OpenClawTranslation {
         let warningLines = (reqObj["commandAnalysis"]?["warningLines"]?.array
             ?? payload["commandAnalysis"]?["warningLines"]?.array
             ?? []).compactMap(\.string).filter { !$0.isEmpty }
-        let allowed = (payload["allowedDecisions"]?.array ?? reqObj["allowedDecisions"]?.array)?.compactMap(\.string)
-
-        let decisions = allowed ?? ["allow-once", "allow-always", "deny"]
+        let allowed = presentation?["allowedDecisions"] ?? payload["allowedDecisions"] ?? reqObj["allowedDecisions"]
+        let decisions = allowed.map { $0.array?.compactMap(\.string) ?? [] } ?? ["allow-once", "deny"]
         let choices: [JSONValue] = decisions.compactMap { decision in
             switch decision {
             case "allow-once": return .string("once")

@@ -15,7 +15,7 @@ import Foundation
 
 nonisolated enum AuthorityWire {
     /// Verbs that name the running turn on an authority socket.
-    static let turnControls: Set<String> = ["session.redirect", "session.steer", "session.interrupt", "approval.respond"]
+    static let turnControls: Set<String> = ["session.redirect", "session.steer", "session.interrupt"]
 
     /// The frame as this socket takes it: `generation` is the session's latest known turn (nil when none was seen).
     static func adapt(_ method: String, _ params: JSONValue, authority: Bool, generation: Int? = nil) -> (method: String, params: JSONValue) {
@@ -37,20 +37,10 @@ nonisolated enum AuthorityWire {
             object["source"] = "gui"
             object["cols"] = nil   // a terminal width the create contract doesn't take
             // Anything else stays, so a create the owner can't do (a branch's copied `messages`) is refused, never made empty.
-        case "approval.respond":
-            if object["prompt_id"] == nil, let request = object["request_id"] { object["prompt_id"] = request }
-            // CanonicalApprovalParams requires four fields; optional profile routes in dispatch.
-            // Legacy all/request_id and app-only reason must never reach this closed contract.
-            object = object.filter { ["session_id", "execution_generation", "prompt_id", "choice", "profile"].contains($0.key) }
         default:
             break
         }
-        // Prefer the card's generation. Authority pending projections omit it;
-        // exact prompt_id plus the authority's stale-generation fence makes fallback safe.
         if turnControls.contains(method), object["execution_generation"]?.int == nil, let generation {
-            if method == "approval.respond" {
-                AppLog.note("rpc", "approval \(AppLog.tag(object["prompt_id"]?.string ?? "")) uses tracked generation fallback")
-            }
             object["execution_generation"] = .number(Double(generation))
         }
         return (method, .object(object))

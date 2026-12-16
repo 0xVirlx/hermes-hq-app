@@ -102,13 +102,9 @@ actor GatewayConnection {
     private var returned: (at: ContinuousClock.Instant, away: Duration)?
     private var everReady = false
     private var heartbeat = false
-    // One socket-owned value: preflight and wire adaptation read this same capability.
-    private nonisolated let authority = Locked(false)
-    nonisolated var approvalUsesAuthority: Bool { authority.value }
-    private var sessionAuthority: Bool {
-        get { authority.value }
-        set { authority.set(newValue) }
-    }
+    private nonisolated let approvalState = Locked<ApprovalSocket?>(nil)
+    nonisolated var approvalSocket: ApprovalSocket? { approvalState.value }
+    private var sessionAuthority: Bool { approvalSocket?.dialect == .authority }
     private var generations = BoundedLRU<String, Int>(limit: 256)   // [authority] session → its latest turn (`execution_generation`)
     private var lastInbound = ContinuousClock.now
     private var lastHeartbeatSent: ContinuousClock.Instant?
@@ -299,16 +295,23 @@ actor GatewayConnection {
         sessionProfiles.set(profile, for: session)
     }
 
-    /// The authority, not a possibly absent/stale local turn map, fences the card's generation.
-    /// Generation-less authority cards may use the tracked generation only for their exact prompt ID.
-    nonisolated static func approvalTargetIsCurrent(_ params: JSONValue, authority: Bool, generation: Int?) -> Bool {
-        guard authority else { return true }
-        return params["session_id"]?.string?.isEmpty == false
-            && params["request_id"]?.string?.isEmpty == false
+    /// Never queue a decision behind readiness, reconnect or attachment. The epoch is
+    /// the displayed one, not the epoch on entry to this actor.
+    func writeApproval(_ decision: ApprovalDecision, timeout: Duration) async throws -> JSONValue {
+        guard published, decision.permits(approvalSocket) else { throw RPCError.notSent(.connectionChanged) }
+        switch decision.frame {
+        case .response(let id, let result):
+            _ = try await sendAnswer(RPCFrame.response(id: id, result: result), expectedEpoch: decision.socket.epoch,
+                                     approval: decision)
+            return .null
+        case .rpc(let method, let params):
+            return try await send(method, params, timeout: timeout, epoch: decision.socket.epoch, approval: decision)
+        }
     }
 
     /// Sends on the current socket (published or, for the replay, merely ready).
-    private func send(_ method: String, _ params: JSONValue, timeout: Duration, epoch: Int) async throws -> JSONValue {
+    private func send(_ method: String, _ params: JSONValue, timeout: Duration, epoch: Int,
+                      approval: ApprovalDecision? = nil) async throws -> JSONValue {
         func refused(_ reason: String) -> RPCError {
             let tag = AppLog.tag(params["request_id"]?.string ?? params["session_id"]?.string ?? method)
             AppLog.note("rpc", "\(method) \(tag) pre-write refused: \(reason)")

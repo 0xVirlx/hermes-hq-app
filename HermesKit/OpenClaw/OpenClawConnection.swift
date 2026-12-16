@@ -44,7 +44,8 @@ actor OpenClawConnection {
 
     private let transport: HTTPTransport
     private var socket: URLSessionWebSocketTask?
-    private var socketEpoch = 0
+    nonisolated let approvalGeneration = Locked(0)
+    private var socketEpoch = 0 { didSet { approvalGeneration.set(socketEpoch) } }
     private var ready = false
     private var stopped = false
     private var paused = false

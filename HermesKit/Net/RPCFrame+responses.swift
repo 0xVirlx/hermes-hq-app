@@ -46,14 +46,23 @@ nonisolated enum OpenRequestsIntercept {
                                     payload: ["id": .string(id), "method": .string(requestMethod), "params": requestParams,
                                               "replayed": true, "epoch": .number(Double(epoch))]))
         }
-        // [authority] A session authority's snapshot lists its shared questions as `prompts`: each comes back as the
-        // `clarify.request` event that asked it, and their ids confirm or prune the ones on screen (approvals there are
-        // read from `approval.pending`, as everywhere).
+        // Resume carries the exact pending prompts. approval.pending lacks their generation,
+        // edit and timeout. Never turn a session generation into prompt evidence.
         var promptIds: [JSONValue]?
+        var approvals: [JSONValue] = []
         if let prompts = result["prompts"]?.array {
             promptIds = []
-            for prompt in prompts where prompt["kind"]?.string == "clarify" {
+            for prompt in prompts {
                 guard let id = prompt["prompt_id"]?.string, !id.isEmpty else { continue }
+                if prompt["kind"] == "approval" {
+                    guard let generation = prompt["execution_generation"]?.int,
+                          result["execution_generation"]?.int.map({ $0 == generation }) ?? true else { continue }
+                    approvals.append(.string(id))
+                    out.append(GatewayEvent(type: "approval.request", sessionId: session, seq: nil, payload: prompt,
+                                            generation: generation))
+                    continue
+                }
+                guard prompt["kind"] == "clarify" else { continue }
                 promptIds?.append(.string(id))
                 out.append(GatewayEvent(type: "clarify.request", sessionId: session, seq: nil, payload: prompt))
             }
@@ -61,8 +70,16 @@ nonisolated enum OpenRequestsIntercept {
         let pending = result["pending_approval"].flatMap { $0.object != nil ? $0 : nil } ?? .null
         var payload: JSONValue = ["session_id": .string(session), "ids": .array(ids), "pending_approval": pending,
                                   "method": .string(method), "epoch": .number(Double(epoch))]
-        if let promptIds, case .object(var o) = payload { o["prompt_ids"] = .array(promptIds); payload = .object(o) }
+        if let promptIds, case .object(var o) = payload {
+            o["prompt_ids"] = .array(promptIds)
+            o["approval_ids"] = .array(approvals)
+            payload = .object(o)
+        }
         out.append(GatewayEvent(type: LocalEvent.openRequests, sessionId: session, seq: nil, payload: payload))
+        for i in out.indices {
+            out[i].socketEpoch = epoch
+            out[i].route = ApprovalSocket.Route(session: out[i].sessionId, profile: params["profile"]?.string)
+        }
         return out
     }
 }

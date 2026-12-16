@@ -47,6 +47,7 @@ import Synchronization
         let expiresAt: Date?
         let epoch: Int
         let offeredChoices: [String]
+        let socket: ApprovalSocket.Context
     }
     private let approvalAuthority = UUID().uuidString
 
