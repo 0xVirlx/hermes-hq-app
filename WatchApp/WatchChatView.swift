@@ -175,6 +175,11 @@ struct WatchChatView: View {
         // items far out in the corners.
         .overlay {
             HStack(spacing: WatchBarMetrics.gap) { composer }
+                // One transform for all three controls: a TextFieldLink and a Button must not take separate
+                // hide/show paths. Use a whole display's height, including the bottom safe area and glass halo.
+                .offset(y: barLift)
+                .opacity(barFade)
+                .allowsHitTesting(stage.placed && !barsOut)
                 .padding(.bottom, WatchBarMetrics.bottomInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .ignoresSafeArea()
@@ -402,6 +407,7 @@ struct WatchChatView: View {
             if phase.hasBubble { requestEnd(explicit: true) }
         }
         .onDisappear {
+            chromeTask?.cancel()
             dictation.cancel(); store.close(route.conversation)
             WatchScrollGate.shared.setBusy(false)
             #if DEBUG
@@ -451,9 +457,14 @@ struct WatchChatView: View {
     /// Runs one event of the controls' state machine inside the slide animation (a fade with Reduce Motion), and
     /// schedules the end of a slide: the next step waits for it, so bar and arrow are never on screen together.
     private func chromeEvent(_ event: (inout WatchChromeVisibility) -> Void) {
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Self.chromeSpring) { event(&chrome) }
-        guard chrome.needsSettling else { return }
+        var next = chrome
+        event(&next)
+        // A geometry callback may report the same direction/end repeatedly. Do not write @State or restart a
+        // spring/task for a no-op: that invalidates the transcript while the native scroll view tracks the finger.
+        guard next != chrome else { return }
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Self.chromeSpring) { chrome = next }
         chromeTask?.cancel()
+        guard chrome.needsSettling else { return }
         chromeTask = Task {
             try? await Task.sleep(for: .milliseconds(reduceMotion ? 220 : 320))
             guard !Task.isCancelled else { return }
@@ -553,8 +564,11 @@ struct WatchChatView: View {
         var staged = stage
         let direct = stage.placed && !stage.holdsFace ? false : true
         staged.landing = { part, rect in
-            if direct { landing.direct(part, rect, send: stage.landing) }
-            else { landing.later(part, rect, send: stage.landing) }
+            // Once placed, the resting face has not moved: only its decorative hide/show transform has.
+            // Nothing in the carousel needs these animation frames, even debounced. Keeping the last flight
+            // measurement avoids scheduling/cancelling geometry-report tasks during a finger drag.
+            guard direct else { return }
+            landing.direct(part, rect, send: stage.landing)
         }
         return staged
     }
@@ -811,6 +825,14 @@ struct WatchChatView: View {
     }
 
     private func bubble(_ message: WatchMessage) -> some View {
+        WatchStableBubble(message: message, speaker: route.title,
+                          chat: store.openTarget(bot: route.bot, conversation: route.conversation, isThread: route.isThread),
+                          host: richHost) {
+            bubbleContent(message)
+        }.equatable()
+    }
+
+    private func bubbleContent(_ message: WatchMessage) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             // No author line: the bubble's side and tint say who wrote it; VoiceOver hears the name.
             // Markdown, tables, code and cards as the watch draws them (WatchRichView); what it can't is "Open on iPhone".
@@ -856,12 +878,12 @@ struct WatchChatView: View {
                 requestEnd(explicit: true)
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .barPart(.keyboard, reporting).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+            .offset(side(-1)).allowsHitTesting(!barsOut)
             .accessibilityLabel("Write").accessibilityIdentifier("watch.write")
         } else {
             Button { dictation.cancel() } label: { corner("xmark") }
                 .buttonStyle(.plain)
-                .barPart(.keyboard, reporting).offset(side(-1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+                .offset(side(-1)).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Cancel dictation").accessibilityIdentifier("watch.dictation.cancel")
         }
         Button { botMenu = true } label: {
@@ -882,8 +904,6 @@ struct WatchChatView: View {
             .contentShape(Circle().inset(by: -6))
         }
             .buttonStyle(.plain)
-            .opacity(barFade)
-            .offset(y: barLift)
             .allowsHitTesting(!barsOut)
             .accessibilityLabel("\(route.title) menu").accessibilityIdentifier("watch.chat.avatar")
         if dictation.phase.showsComposer && store.dictation == .device {
@@ -895,18 +915,18 @@ struct WatchChatView: View {
                 requestEnd(explicit: true)
             }
             .buttonStyle(.plain).disabled(inputDisabled)
-            .barPart(.microphone, reporting).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+            .offset(side(1)).allowsHitTesting(!barsOut)
             .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else if dictation.phase.showsComposer {
             // Hermes dictation: the watch records, Hermes transcribes, the words go as a message.
             Button { startDictation() } label: { corner("mic.fill") }
                 .buttonStyle(.plain).disabled(inputDisabled)
-                .barPart(.microphone, reporting).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+                .offset(side(1)).allowsHitTesting(!barsOut)
                 .accessibilityLabel("Dictate message").accessibilityIdentifier("watch.dictate")
         } else {
             Button { dictation.finish() } label: { corner("arrow.up", prominent: true) }
                 .buttonStyle(.plain)
-                .barPart(.microphone, reporting).offset(side(1)).opacity(cornerFade).allowsHitTesting(!barsOut)
+                .offset(side(1)).allowsHitTesting(!barsOut)
                 .overlay { WatchSilenceRing(dictation: dictation, autoSend: store.local.autoSend) }
                 .accessibilityLabel("Send dictation")
                 .modifier(WatchSilenceValue(dictation: dictation, autoSend: store.local.autoSend))
@@ -917,17 +937,15 @@ struct WatchChatView: View {
 
     /// Where a corner button waits while the chat is not placed: outside the screen on its own side (-1 left, 1 right).
     private func side(_ direction: CGFloat) -> CGSize {
-        CGSize(width: stage.placed ? 0 : direction * 150, height: barLift)
+        CGSize(width: stage.placed ? 0 : direction * (WatchScreen.bounds.width + face), height: 0)
     }
     private var barsOut: Bool { !chrome.barsVisible }
     /// How far the bar slides down while out (none with Reduce Motion: it fades).
-    private var barLift: CGFloat { barsOut && !reduceMotion ? 90 : 0 }
+    private var barLift: CGFloat { barsOut && !reduceMotion ? WatchScreen.bounds.height + face : 0 }
     /// Back goes out and returns with the bar (one flag in `WatchChromeVisibility`).
     private var backOut: Bool { !chrome.backVisible }
     /// With Reduce Motion the controls fade instead of sliding.
     private var barFade: Double { barsOut && reduceMotion ? 0 : 1 }
-    /// The keyboard and microphone are the flying layer's while the portrait flies (they are the same buttons).
-    private var cornerFade: Double { stage.holdsFace ? 0 : barFade }
 
     private func startDictation() {
         dictation.start(engine: store.dictationEngine(for: route.conversation, autoSend: store.local.autoSend),
@@ -941,6 +959,23 @@ struct WatchChatView: View {
         WatchCornerIcon(symbol: symbol, prominent: prominent)
     }
     private var inputDisabled: Bool { store.state(in: route.conversation) != .idle }
+}
+
+/// Freeze the complete bubble, not only its Markdown child, across chrome updates. The glass, attachment and
+/// thread layout otherwise rebuilds when the chat's bar animates. Message equality includes attachments/replies;
+/// the chat address and speaker fence gateway/route changes. Actions capture the chat's stable State locations.
+struct WatchStableBubble<Content: View>: View, Equatable {
+    let message: WatchMessage
+    let speaker: String
+    let chat: WatchOpenTarget
+    let host: WatchRichHost
+    @ViewBuilder var content: () -> Content
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.speaker == rhs.speaker && lhs.chat == rhs.chat && lhs.host === rhs.host
+    }
+
+    var body: some View { content() }
 }
 
 /// The transcript's height and how far it is scrolled, for keeping an older page from moving what is on screen.

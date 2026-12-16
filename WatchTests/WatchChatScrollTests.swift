@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import HermesWatch
 
@@ -83,6 +84,31 @@ import Testing
         intent.reset()
         #expect(intent.verdict == .undecided)
         #expect(feed(&intent, width: 30, height: 3, scrolling: false))
+    }
+
+    // MARK: stable complete bubbles
+
+    @MainActor @Test func bubbleEqualityIncludesAllVisibleMessageFieldsAndRouting() {
+        let host = WatchRichHost()
+        let message = WatchMessage(id: "row-1", isUser: false, text: "A reply")
+        let chat = WatchOpenTarget(gateway: "account-a", profile: "otto", session: nil, row: nil)
+        func bubble(_ value: WatchMessage, speaker: String = "Otto", target: WatchOpenTarget? = nil,
+                    presenter: WatchRichHost? = nil) -> WatchStableBubble<EmptyView> {
+            WatchStableBubble(message: value, speaker: speaker, chat: target ?? chat, host: presenter ?? host) { EmptyView() }
+        }
+        let original = bubble(message)
+        #expect(original == bubble(message))
+        var edited = message; edited.text = "Changed"
+        #expect(original != bubble(edited))
+        edited = message; edited.liveTail = "Still arriving"
+        #expect(original != bubble(edited))
+        edited = message; edited.attachments = [.file("notes.txt")]
+        #expect(original != bubble(edited))
+        edited = message; edited.threadID = "thread-1"; edited.replies = 2
+        #expect(original != bubble(edited))
+        #expect(original != bubble(message, speaker: "Wren"))
+        #expect(original != bubble(message, target: WatchOpenTarget(gateway: "account-b", profile: "otto", session: nil, row: nil)))
+        #expect(original != bubble(message, presenter: WatchRichHost()))
     }
 
     // MARK: rows' heights

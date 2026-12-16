@@ -178,11 +178,7 @@ struct WatchRootView: View {
         return CGRect(x: x, y: screen.maxY - side - WatchBarMetrics.bottomInset, width: side, height: side)
     }
 
-    /// The carousel's buttons wait exactly where the chat's bar has its own, in the bar's lower row.
-    private func carouselFrame(_ part: WatchBarPart) -> CGRect { barFrame(part) }
-
-    /// The tapped portrait and the two side buttons: each one view, moved and resized in one motion, in screen
-    /// coordinates, above everything else.
+    /// The tapped portrait crosses screens in screen coordinates above navigation. Input controls stay in the chat.
     @ViewBuilder private func flyingLayer(_ bots: [WatchBot]) -> some View {
         GeometryReader { proxy in
             let origin = proxy.frame(in: .global).origin
@@ -194,54 +190,12 @@ struct WatchRootView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                // Bots view List has no buttons; at the Settings item they stay out (waiting at the first bot's place).
-                if entry != .open || backDrag.revealsList, store.local.botsView == .carousel,
-                   let bot = centeredBot(in: bots) ?? openRoute.flatMap({ store.bot($0.bot) }) ?? bots.first {
-                    ForEach([WatchBarPart.keyboard, .microphone], id: \.self) { part in
-                        let rect = entry.isPlaced && !backDrag.revealsList ? barFrame(part) : carouselFrame(part)
-                        // Settings is pushed over the list: the carousel's buttons are not drawn above it.
-                        let away = entry == .list && (!carousel.showsSideButtons || !path.isEmpty)
-                        sideButton(part, bot: bot)
-                            .frame(width: side, height: side)
-                            .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
-                            .offset(x: away ? (part == .keyboard ? -170 : 170) : 0)
-                            .opacity(reduceMotion && away ? 0 : 1)
-                            .allowsHitTesting(entry == .list && carousel.showsSideButtons && path.isEmpty)
-                            // While a swipe slides the chat away, only the part the chat has uncovered (left of it).
-                            .mask(alignment: .leading) {
-                                Rectangle().frame(width: backDrag.revealsList ? max(0, backDrag.offset - origin.x) : proxy.size.width)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                    }
-                }
+                // Only the portrait crosses screens. Input controls belong to WatchChatView, never to the
+                // carousel or this overlay above the NavigationStack (including during a return flight).
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea()
-    }
-
-    /// The carousel's keyboard and microphone. The keyboard opens the system's text input (it cannot be opened from
-    /// code), and the chat opens once the words are in; the microphone opens the chat and starts dictating.
-    @ViewBuilder private func sideButton(_ part: WatchBarPart, bot: WatchBot) -> some View {
-        if part == .keyboard || store.dictation == .device {
-            TextFieldLink(prompt: Text(part == .keyboard ? "Message" : "Dictate")) {
-                WatchCornerIcon(symbol: part == .keyboard ? "keyboard" : "mic.fill")
-            } onSubmit: { text in
-                launch = .send(text)
-                openChat(bot)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(part == .keyboard ? "Write to \(bot.name)" : "Dictate to \(bot.name)")
-            .accessibilityIdentifier(part == .keyboard ? "watch.carousel.write" : "watch.carousel.dictate")
-        } else {
-            Button {
-                launch = .dictate
-                openChat(bot)
-            } label: { WatchCornerIcon(symbol: "mic.fill") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dictate to \(bot.name)")
-                .accessibilityIdentifier("watch.carousel.dictate")
-        }
     }
 
     // MARK: opening and closing
