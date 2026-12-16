@@ -223,6 +223,8 @@ nonisolated struct PromptAnswerError: Error, Sendable, Equatable, LocalizedError
     var message: String
     /// No socket: offer Reconnect.
     var offline: Bool
+    /// Proven refusal before a socket write. Only this permits releasing an approval claim.
+    var notSent: Bool = false
     var errorDescription: String? { message }
 }
 

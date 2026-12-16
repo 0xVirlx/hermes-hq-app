@@ -247,6 +247,8 @@ nonisolated protocol GatewayClient: AnyObject, Sendable {
     func connectionStates() -> AsyncStream<ConnectionState>
     /// Payload of the latest gateway.ready (replay_epoch, performance plugin info…), nil before the first.
     var latestReady: JSONValue? { get }
+    /// Approval routing reads the owning live socket's capability, not a published ready cache.
+    var approvalUsesAuthority: Bool { get }
     /// Returns once `session`'s (runtime id) missed events have been replayed after a reconnect — at once when nothing
     /// is held. A chat awaits this before re-reading that session's history so the read never races the replay
     /// (spec 01 §13.3). Held events are released by the client on its own; this only orders the caller's read.
@@ -292,6 +294,8 @@ nonisolated protocol GatewayClient: AnyObject, Sendable {
 }
 
 extension GatewayClient {
+    /// Compatibility for non-socket clients and fakes. LiveGatewayClient overrides with its socket-owned value.
+    nonisolated var approvalUsesAuthority: Bool { latestReady?["session_authority"]?.bool == true }
     nonisolated var capabilities: GatewayCapabilities { .allHermes }
     nonisolated var connectionState: ConnectionState { .ready }
     nonisolated var isShutDown: Bool { false }
