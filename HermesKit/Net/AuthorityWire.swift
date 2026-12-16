@@ -39,8 +39,9 @@ nonisolated enum AuthorityWire {
             // Anything else stays, so a create the owner can't do (a branch's copied `messages`) is refused, never made empty.
         case "approval.respond":
             if object["prompt_id"] == nil, let request = object["request_id"] { object["prompt_id"] = request }
-            // gateway/session_controls.py:1177 is a closed four-field set, not the sidecar model.
-            object = object.filter { ["session_id", "execution_generation", "prompt_id", "choice"].contains($0.key) }
+            // CanonicalApprovalParams requires four fields; optional profile routes in dispatch.
+            // Legacy all/request_id and app-only reason must never reach this closed contract.
+            object = object.filter { ["session_id", "execution_generation", "prompt_id", "choice", "profile"].contains($0.key) }
         default:
             break
         }
