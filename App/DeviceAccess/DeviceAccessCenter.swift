@@ -169,7 +169,9 @@ import UIKit
 
     /// The add-on's silent push: answer what waits, within iOS's short background time. Before the app's sign-in is
     /// back (a launch in the background), the saved sign-in makes the calls.
-    func woke() async {
+    func woke(owner: String? = nil) async {
+        guard let owner, owner == PushRegistrar.shared.owner,
+              PushRegistrar.shared.call != nil, PushRegistrar.shared.loginGeneration(owner) != nil else { return }
         AppLog.note("device", "woken")
         if !Self.appOpen, backgroundEnds == nil {
             backgroundEnds = .now + .seconds(Self.backgroundSeconds)

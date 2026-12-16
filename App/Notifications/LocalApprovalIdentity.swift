@@ -57,7 +57,8 @@ nonisolated struct LocalApprovalIdentity: Equatable, Sendable {
 
     /// This adapter remains fail-closed; local delivered alerts are review-only.
     @MainActor func answer(center: ServerRequestCenter, approve: Bool, valid: () -> Bool) async throws -> ServerRequestCenter.AnswerOutcome {
-        guard valid(), Date().timeIntervalSince1970 < expiresAt, matches(center: center) else { return .gone }
+        guard PushRegistrar.notificationApprovalAnswerCapabilityEnabled,
+              valid(), Date().timeIntervalSince1970 < expiresAt, matches(center: center) else { return .gone }
         return try await center.answerApprovalFromAlert(requestId: request, choice: approve ? .once : .deny,
             expectedDigest: digest, expiresAt: Date(timeIntervalSince1970: expiresAt),
             owner: accountId, runtime: runtime, generation: executionGeneration)

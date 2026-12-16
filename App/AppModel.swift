@@ -638,16 +638,19 @@ final class AppModel: AppServices {
         signingOut = true
         // The account being left, as it is now: if the gateway ends its session during the waits below (the app off
         // screen), it is torn down early and `account` reads nil, but its chats, drafts and memos still go.
-        let asked = (account: account, bots: botStore, sessions: sessionStore)
+        let asked = (account: account, client: client, bots: botStore, sessions: sessionStore)
         let departingStored = account.flatMap { signIn.store.stored($0) }
         let departingOwner = departingStored.map { PushPolicy.owner(url: $0.url, username: $0.username) }
         let departingCall = departingStored.map { Self.pushCall($0, vault: signIn.store.vault, persisted: false) }
-        let retirement = departingOwner.map { Self.retireNotificationOwner($0, accountId: asked.account?.id ?? "", call: departingCall) }
+        let retirement = departingOwner.map { Self.retireNotificationOwner($0, accountId: asked.account?.id ?? "", call: departingCall, incarnation: departingStored?.sessionIncarnation ?? "legacy") }
         Task { @MainActor in
             defer { signingOut = false }
             await screenLeaving()                 // [screen] control is handed back while the client can still ask
             await notificationsLeaving(signingOut: true, departingOwner: departingOwner, departingStored: departingStored, retirement: retirement)
-            switch Self.signOutDecision(asked: asked.account, current: account) {
+            guard let departingStored,
+                  asked.account.flatMap({ signIn.store.stored($0)?.sessionIncarnation ?? "legacy" }) == (departingStored.sessionIncarnation ?? "legacy") else { return }
+            if account?.id == asked.account?.id, client !== asked.client { return }
+            switch Self.signOutDecision(asked: asked.account, current: account ?? signIn.store.current) {
             case .fullSignOut(let resolved):
                 let bots = account == nil ? asked.bots : botStore
                 let sessions = account == nil ? asked.sessions : sessionStore
@@ -1011,9 +1014,11 @@ final class AppModel: AppServices {
         }
 
         let states = client.connectionStates()
-        statesTask = Task { [weak self] in
+        let watchedIncarnation = signIn.store.stored(account)?.sessionIncarnation ?? "legacy"
+        statesTask = Task { [weak self, weak client] in
             for await state in states {
-                guard let self else { return }
+                guard let self, let client, self.client === client,
+                      (self.signIn.store.stored(account)?.sessionIncarnation ?? "legacy") == watchedIncarnation else { return }
                 self.connectionChanged(state)
             }
         }
@@ -1413,7 +1418,8 @@ final class AppModel: AppServices {
             if let stored = signIn.store.stored(account) {
                 let owner = PushPolicy.owner(url: stored.url, username: stored.username)
                 let call = Self.pushCall(stored, vault: signIn.store.vault, persisted: false)
-                _ = Self.retireNotificationOwner(owner, accountId: account.id, call: call)
+                _ = Self.retireNotificationOwner(owner, accountId: account.id, call: call, incarnation: stored.sessionIncarnation ?? "legacy")
+                notificationsReconcileOwners()
             }
             // The saved session was refused for good: back to sign-in with the address (and username) filled in. The
             // Keychain entry stays; a new sign-in replaces its session.

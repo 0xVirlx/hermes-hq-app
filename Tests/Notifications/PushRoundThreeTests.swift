@@ -45,7 +45,7 @@ nonisolated private final class PushNotificationFixtureCoder: NSCoder {
         let push = registrar()
         var puts: [String] = []
         func call(_ owner: String) -> PushRegistrar.Call { { _, method, _ in
-            if method == "GET" { return (200, ["kinds": ["turnDone"], "seals": false]) }
+            if method == "GET" { return (200, ["kinds": ["turnDone"], "seal": true]) }
             if method == "PUT" { puts.append(owner) }
             return (200, [:])
         } }
@@ -146,7 +146,7 @@ nonisolated private final class PushNotificationFixtureCoder: NSCoder {
         #expect(!ledger.owed.contains("first-focused"))
     }
 
-    @Test func ambiguousAllowIsConsumedButDenyCanRetry() async {
+    @Test func notificationApprovalsNeverEnqueueEvenAmbiguousAllows() async {
         let push = registrar()
         var posts = 0
         push.setOwner("owner-a")
@@ -161,7 +161,8 @@ nonisolated private final class PushNotificationFixtureCoder: NSCoder {
         await push.answer(remote, choice: "once", authenticated: true)
         await push.flush()
         await push.answer(remote, choice: "once", authenticated: true)
-        #expect(posts == 1)
+        #expect(!PushRegistrar.notificationApprovalAnswerCapabilityEnabled)
+        #expect(posts == 0)
         #expect(push.debugState["pending"] == "0")
         var answers = PushAnswers()
         let deny = PushAnswers.Answer(request: "deny-1", sessionKey: "fixture", token: "fixture", session: stored,

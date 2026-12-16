@@ -109,7 +109,7 @@ import UserNotifications
         #expect(PushSeal.trustedOpened(opened, ownedKeys: owned).isEmpty)
     }
 
-    @Test func completeSealedApprovalOffersActionsButLegacyQueueIsNotReplayed() throws {
+    @Test func completeSealedApprovalIsReviewOnlyAndLegacyQueueIsNotReplayed() throws {
         let key = Data(repeating: 4, count: 32)
         let remote = info(params("approval-r1")).reduce(into: [String: Any]()) { if let k = $1.key as? String { $0[k] = $1.value } }
             .merging(["kind": "approval", "sessionKey": "fixture-session", "token": "fixture-token"]) { old, _ in old }
@@ -121,7 +121,7 @@ import UserNotifications
         content.userInfo = ["seal": ["v": 1, "kid": PushSeal.kid(key), "box": box.combined!.base64EncodedString()]]
         let env = NotificationOpener.Environment(keys: { [key] }, ownedKeys: { [.init(owner: "gateway-a", key: key)] }, face: { _, _ in nil }, locked: { false }, record: { _ in })
         let opened = NotificationOpener.process(content, environment: env)
-        #expect(opened.categoryIdentifier == NotificationHub.approvalCategory)
+        #expect(opened.categoryIdentifier.isEmpty)
         var queue = PushAnswers()
         let answer = PushAnswers.Answer(request: "legacy", sessionKey: "fixture", token: "fixture", session: stored, choice: "deny", owner: "gateway-a", tappedAt: Date())
         #expect(queue.enqueue(answer) == .queued)

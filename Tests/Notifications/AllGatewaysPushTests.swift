@@ -10,7 +10,7 @@ import Testing
             { [self] path, method, body in
                 calls.append((path, method, body))
                 if path.hasSuffix("/status") {
-                    return (200, ["ok": true, "kinds": ["turnDone", "approval"], "seal": false])
+                    return (200, ["ok": true, "kinds": ["turnDone", "approval"], "seal": true])
                 }
                 return (deviceStatus, ["ok": true, "resolved": 1])
             }
@@ -155,7 +155,7 @@ import Testing
         #expect(routed == ["a"])
     }
 
-    @Test func approvalUsesTheOwnersClientWithoutChangingFocus() async {
+    @Test func approvalNeverUsesAnyOwnersClientOrChangesFocus() async {
         let (push, _) = make()
         let a = Plugin(), b = Plugin()
         push.reconcileOwners(["gateway-a": a.call, "gateway-b": b.call])
@@ -165,7 +165,7 @@ import Testing
             "gatewayAccountId": "account-a", "runtime": "runtime", "stored": "20261003_101500_ab12cd", "profile": "default",
             "executionGeneration": 1, "approvalDigest": String(repeating: "a", count: 64),
             "loginGeneration": push.loginGeneration("gateway-a")!, "expiresAt": Date().addingTimeInterval(120).timeIntervalSince1970], choice: "deny", authenticated: true)
-        #expect(a.calls.contains { $0.0.contains("/approvals/") && $0.1 == "POST" })
+        #expect(!a.calls.contains { $0.0.contains("/approvals/") && $0.1 == "POST" })
         #expect(!b.calls.contains { $0.0.contains("/approvals/") })
         #expect(push.owner == "gateway-b")
     }

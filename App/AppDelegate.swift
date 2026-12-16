@@ -139,7 +139,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if let remote = opened["dispatch"] as? [String: Any], remote["kind"] as? String == "device" {
             let done = UnsafeTransfer(completionHandler)
             Task { @MainActor in
-                await DeviceAccessCenter.shared.woke()
+                await DeviceAccessCenter.shared.woke(owner: remote["account"] as? String)
                 done.value(.newData)
             }
             return

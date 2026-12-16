@@ -121,6 +121,31 @@ import Foundation
             self.botStore?.setNeedsInput(profile, center.prompts(for: runtimes).needsInput)
             self.onUpdate()
         }
+        let notificationOwner = NotificationHub.shared.ownerForAccountId?(account.id)
+        var noticeRequests = Dictionary(uniqueKeysWithValues: center.entries.map { ($0.id, $0.immutableRequestId ?? $0.id) })
+        center.onArrived = { [weak self, weak center] request, runtime in
+            guard let self, let center, let client = self.client, center.owns(client),
+                  let notificationOwner,
+                  NotificationHub.shared.ownerForAccountId?(self.account.id) == notificationOwner,
+                  let runtime, let stored = runtime.storedId else { return }
+            noticeRequests[request.id] = request.immutableRequestId ?? request.id
+            let bot = self.botStore?.bot(named: runtime.profile)
+            let entry = NotificationHub.Entry(who: NotificationWho(sender: bot?.name ?? "", bot: true),
+                stored: stored, profile: runtime.profile, badge: stored, accountId: self.account.id, owner: notificationOwner)
+            NotificationHub.shared.observeRequest(id: request.id, kind: request.kind, runtime: request.sessionId, params: request.params, entry: entry)
+        }
+        center.onRemoved = { [weak self, weak center] ids in
+            guard let self, let center, let client = self.client, center.owns(client), let notificationOwner else { return }
+            var settled = Set<String>()
+            for id in ids {
+                if let immutable = noticeRequests.removeValue(forKey: id),
+                   let alias = center.entries.first(where: { ($0.immutableRequestId ?? $0.id) == immutable }) {
+                    NotificationHub.shared.aliasLocalRequest(owner: notificationOwner, previous: id, current: alias.id)
+                    noticeRequests[alias.id] = immutable
+                } else { settled.insert(id) }
+            }
+            NotificationHub.shared.withdrawLocal(requests: settled, owner: notificationOwner)
+        }
         center.republishProjection()
     }
 
@@ -312,9 +337,9 @@ import Foundation
     private func watch(client: any GatewayClient) {
         statesTask?.cancel()
         let states = client.connectionStates()
-        statesTask = Task { [weak self] in
+        statesTask = Task { [weak self, weak client] in
             for await state in states {
-                guard let self else { return }
+                guard let self, let client, self.client === client else { return }
                 self.connectionChanged(state)
             }
         }
@@ -465,13 +490,13 @@ import Foundation
         observers.removeValue(forKey: id)
     }
 
-    private func retireRejected(_ id: String) {
+    private func retireRejected(_ id: String, stored: StoredAccount?) {
+        guard let stored, let account = signIn.store.accounts.first(where: { $0.id == id }),
+              (signIn.store.stored(account)?.sessionIncarnation ?? "legacy") == (stored.sessionIncarnation ?? "legacy") else { return }
         parkedAuthAccounts.insert(id)
-        if let account = signIn.store.accounts.first(where: { $0.id == id }), let stored = signIn.store.stored(account) {
-            let owner = PushPolicy.owner(url: stored.url, username: stored.username)
-            let call = AppModel.pushCall(stored, vault: signIn.store.vault, persisted: false)
-            _ = AppModel.retireNotificationOwner(owner, accountId: id, call: call)
-        }
+        let owner = PushPolicy.owner(url: stored.url, username: stored.username)
+        let call = AppModel.pushCall(stored, vault: signIn.store.vault, persisted: false)
+        _ = AppModel.retireNotificationOwner(owner, accountId: id, call: call, incarnation: stored.sessionIncarnation ?? "legacy")
         signIn.releasePooledClient(accountId: id)
     }
 
@@ -536,8 +561,8 @@ import Foundation
                     isParkedAuth: parkedAuth,
                     initialBots: shouldDial ? [] : nil,
                     onUpdate: { [weak self] in self?.notify() },
-                    onAuthParked: { [weak self] id in
-                        self?.retireRejected(id)
+                    onAuthParked: { [weak self, stored = signIn.store.stored(account)] id in
+                        self?.retireRejected(id, stored: stored)
                     },
                     onTurnEnd: { [weak self] account, event, profile, bot in
                         self?.onSecondaryTurnEnd?(account, event, profile, bot)
@@ -609,8 +634,8 @@ import Foundation
             isParkedAuth: false,
             initialBots: transfer.botStore.bots,
             onUpdate: { [weak self] in self?.notify() },
-            onAuthParked: { [weak self] id in
-                self?.retireRejected(id)
+            onAuthParked: { [weak self, stored = signIn.store.stored(account)] id in
+                self?.retireRejected(id, stored: stored)
             },
             onTurnEnd: { [weak self] account, event, profile, bot in
                 self?.onSecondaryTurnEnd?(account, event, profile, bot)

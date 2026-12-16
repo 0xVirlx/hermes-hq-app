@@ -178,16 +178,10 @@ enum UIImageForTests {
         #expect(NotificationRules.relevance(kind: "turnDone", session: "T", viewing: "S") == 0.6)
     }
 
-    @Test func categoriesOfferApproveOnceWithUnlockAndDeny() {
+    @Test func categoriesAreReviewOnly() {
         let categories = NotificationHub.categories()
         #expect(categories.map(\.identifier) == ["DISPATCH_APPROVAL", "DISPATCH_APPROVAL_LOCAL"])
-        for category in categories {
-            let actions = category.actions
-            #expect(actions.map(\.identifier) == ["approve", "deny"] && actions[0].title == "Approve Once")
-            #expect(actions[0].options.contains(.authenticationRequired) && actions[1].options.contains(.destructive))
-            #expect(actions.allSatisfy { !$0.options.contains(.foreground) },
-                    "both pushed and local approvals run without foreground launch so Apple Watch mirrors Approve Once / Deny")
-        }
+        #expect(categories.allSatisfy { $0.actions.isEmpty })
     }
 }
 
@@ -808,17 +802,14 @@ enum UIImageForTests {
             "executionGeneration": 1, "approvalDigest": String(repeating: "a", count: 64),
             "token": String(repeating: "f", count: 64), "account": owner]
         await push.answer(remote, choice: "once", authenticated: true)
-        let post = try #require(plugin.calls.first { $0.method == "POST" })
-        #expect(post.path == PushPolicy.route + "/approvals/req_42")
-        #expect(post.body?["choice"] as? String == "once" && post.body?["session_key"] as? String == "agent:main:desktop:dm:1"
-                && post.body?["token"] as? String == String(repeating: "f", count: 64))
+        #expect(!plugin.calls.contains { $0.method == "POST" })
         await push.answer(remote, choice: "deny", authenticated: true)
-        #expect(plugin.calls.filter { $0.method == "POST" }.count == 1, "only the first tap counts")
+        #expect(plugin.calls.filter { $0.method == "POST" }.isEmpty, "notification actions are review-only")
         var other = remote
         other["request"] = "req_43"
         other["account"] = String(repeating: "cd", count: 32)
         await push.answer(other, choice: "once", authenticated: true)
-        #expect(plugin.calls.filter { $0.method == "POST" }.count == 1, "another account's alert is never answered here")
+        #expect(plugin.calls.filter { $0.method == "POST" }.isEmpty, "another account's alert is never answered here")
         #expect(PushAnswers.decode(defaults.data(forKey: "hermes.push.answers")).pending.isEmpty)
     }
 
@@ -845,18 +836,14 @@ enum UIImageForTests {
             "executionGeneration": 1, "approvalDigest": String(repeating: "a", count: 64),
             "token": String(repeating: "a", count: 64), "account": owner]
         await cold.answer(remote, choice: "once", authenticated: true)
-        let post = try #require(watchPlugin.calls.first { $0.method == "POST" })
-        #expect(post.path == PushPolicy.route + "/approvals/req_watch_1")
-        #expect(post.body?["choice"] as? String == "once")
+        #expect(!watchPlugin.calls.contains { $0.method == "POST" })
         #expect(PushAnswers.decode(defaults.data(forKey: "hermes.push.answers")).pending.isEmpty)
 
         // Deny from Apple Watch on cold launch also goes through immediately.
         var denyRemote = remote
         denyRemote["request"] = "req_watch_2"
         await cold.answer(denyRemote, choice: "deny", authenticated: true)
-        let denyPost = try #require(watchPlugin.calls.last { $0.method == "POST" })
-        #expect(denyPost.path == PushPolicy.route + "/approvals/req_watch_2")
-        #expect(denyPost.body?["choice"] as? String == "deny")
+        #expect(!watchPlugin.calls.contains { $0.method == "POST" })
     }
 }
 

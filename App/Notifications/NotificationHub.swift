@@ -32,9 +32,8 @@ import UIKit
     var openChat: ((_ stored: String, _ profile: String?) -> Void)? { didSet { deliverPending() } }
     /// [all-gateways] Opens a chat on a specific gateway account (promoting it seamlessly when needed).
     var openScopedChat: ((_ accountId: String, _ stored: String, _ profile: String?) -> Void)? { didSet { deliverPending() } }
-    /// Answers an approval the app holds (a local alert's Approve/Deny): entry id, choice.
-    var answerScopedLocal: (([AnyHashable: Any], Bool) async -> Void)? { didSet { deliverPending() } }
-    private var pendingScopedAnswer: ([AnyHashable: Any], Bool)?
+    /// Compatibility observer for old tests/callers; notification actions never invoke it.
+    var answerScopedLocal: (([AnyHashable: Any], Bool) async -> Void)?
     /// The bot's face for a profile (for the peek and Communication Notifications), and whether it is the bot's photo
     /// ([photoheads] the peek draws a photo as an app-icon tile and cuts only a head round).
     var face: ((_ profile: String) -> BotFaces.Face?)?
@@ -97,16 +96,10 @@ import UIKit
     }
 
     static func categories() -> [UNNotificationCategory] {
-        // Approving runs a command on the gateway computer, so it requires device/wrist authentication; Deny doesn't.
-        // [#595] Neither category uses `.foreground` so both pushed and local approval alerts mirror their Approve Once
-        // and Deny buttons directly onto a paired Apple Watch and run in the background without opening the iPhone app.
-        // UX study #147: title case, as iOS's own action buttons are.
-        let approve = UNNotificationAction(identifier: "approve", title: "Approve Once", options: [.authenticationRequired])
-        let deny = UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])
-        let approveLocal = UNNotificationAction(identifier: "approve", title: "Approve Once", options: [.authenticationRequired])
-        let denyLocal = UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])
-        return [UNNotificationCategory(identifier: approvalCategory, actions: [approve, deny], intentIdentifiers: [], options: []),
-                UNNotificationCategory(identifier: localApprovalCategory, actions: [approveLocal, denyLocal], intentIdentifiers: [], options: [])]
+        // No notification transport has a one-use answer capability bound to the exact
+        // owner, request incarnation, command digest and expiry. All alerts are review-only.
+        return [UNNotificationCategory(identifier: approvalCategory, actions: [], intentIdentifiers: [], options: []),
+                UNNotificationCategory(identifier: localApprovalCategory, actions: [], intentIdentifiers: [], options: [])]
     }
 
     /// [tasks] A task push reached the app: the Tasks list reads again.
@@ -144,10 +137,6 @@ import UIKit
                 openScopedChat(accountId, stored, profile)
             }
         case nil: break
-        }
-        if let pendingScopedAnswer, let answerScopedLocal {
-            self.pendingScopedAnswer = nil
-            Task { await answerScopedLocal(pendingScopedAnswer.0, pendingScopedAnswer.1) }
         }
         if let pendingOther, let otherGateway { self.pendingOther = nil; otherGateway(pendingOther.account, pendingOther.chat) }
         if let pendingDraft, let openDraft { self.pendingDraft = nil; openDraft(pendingDraft) }
@@ -279,8 +268,25 @@ import UIKit
     }
 
     private var fallbackTasks: [String: Task<Void, Never>] = [:]
+    private var fallbackReplies: [String: String] = [:]
+    private var recentReplies: [String: Date] = [:]
+    private func replyKey(owner: String, profile: String, stored: String, body: String) -> String {
+        NotificationScope.thread(owner: owner, profile: profile, stored: stored) + ":" + NotificationText.preview(body)
+    }
+    /// A bounded correlation window; only a matching reply (not another same-chat kind)
+    /// cancels a waiting socket peek. Payloads without event IDs use normalized preview.
+    func observedReply(owner: String, profile: String, stored: String, body: String) -> Bool {
+        recentReplies = recentReplies.filter { Date().timeIntervalSince($0.value) < 60 }
+        let key = replyKey(owner: owner, profile: profile, stored: stored, body: body)
+        let duplicate = recentReplies[key] != nil
+        if recentReplies.count >= 256 { recentReplies.removeAll() }
+        recentReplies[key] = Date()
+        let scope = NotificationScope.thread(owner: owner, profile: profile, stored: stored)
+        if fallbackReplies[scope] == key { cancelFallback(owner: owner, profile: profile, stored: stored) }
+        return duplicate
+    }
     var fallbackDelay: Duration = .seconds(20)
-    var foreground: () -> Bool = { UIApplication.shared.applicationState == .active }
+    var foreground: () -> Bool = { ViewingBeat.inFront }
     var fallbackPeek: ((Entry, String) -> Void)?
     private var fallbackBackgroundObserver: NSObjectProtocol?
 
@@ -302,7 +308,12 @@ import UIKit
                 }
             }
         }
+        guard !GroupPrompt.isRoomPass(text),
+              !(directoryClient?.account.id == accountId && isRoomMemberSession?(entry.stored) == true) else { return }
         let scope = NotificationScope.thread(owner: owner, profile: entry.profile, stored: entry.stored)
+        let reply = replyKey(owner: owner, profile: entry.profile, stored: entry.stored, body: text)
+        guard recentReplies[reply].map({ Date().timeIntervalSince($0) < 60 }) != true else { return }
+        fallbackReplies[scope] = reply
         fallbackTasks.removeValue(forKey: scope)?.cancel()
         let deadline = Date().addingTimeInterval(60)
         let admitted = epoch
@@ -313,13 +324,15 @@ import UIKit
                   self.accountIdForOwner?(owner) == accountId,
                   PushRegistrar.shared.loginGeneration(owner) == generation else { return }
             self.fallbackTasks[scope] = nil
+            self.recentReplies[reply] = Date()
             let prefs = NotificationPrefs.load()
             guard prefs.enabled, prefs.kinds["turnDone"] != false, NotificationPrefs.banners(),
                   !(self.directoryClient?.account.id == accountId && (self.viewing == runtime || self.viewingStored == entry.stored)),
                   BotMutes.allows(kind: "message.complete", account: owner, profile: entry.profile, mutes: BotMutes.stored()),
                   ProjectMutes.allows(kind: "message.complete", account: owner, session: entry.stored, levels: ProjectMutes.stored()) else { return }
-            if let fallbackPeek = self.fallbackPeek { fallbackPeek(entry, text) }
-            else { self.showPeek(name: entry.who.sender, body: text, entry: entry) }
+            let copy = Self.peekCopy(entry: entry, body: text, previews: prefs.previews)
+            if let fallbackPeek = self.fallbackPeek { fallbackPeek(entry, copy.body) }
+            else { self.showPeek(name: copy.title, body: text, entry: entry) }
         }
     }
 
@@ -444,6 +457,11 @@ import UIKit
                                    request: immutable, entry: entry, approvalInfo: approvalInfo, epoch: current) }
     }
 
+    private func withdrawalKey(_ id: String, owner: String?, generation: String? = nil) -> String {
+        guard let owner else { return "epoch:\(epoch)\n" + id }
+        return owner + "\n" + (generation ?? PushRegistrar.shared.loginGeneration(owner) ?? "retired") + "\n" + id
+    }
+
     private func remember(_ key: String) -> Bool {
         guard !seen.contains(key) else { return false }
         seen.insert(key); order.append(key)
@@ -533,11 +551,11 @@ import UIKit
         }
         donateConversation(kind: kind, entry: entry, subtitle: copy.subtitle, stored: stored, face: png)   // [intents] not waited for
         do {
-            guard !withdrawnNotices.contains(id) else { return false }
+            guard !withdrawnNotices.contains(withdrawalKey(id, owner: postingOwner, generation: postingGeneration)) else { return false }
             let notification = UNNotificationRequest(identifier: id, content: final, trigger: nil)
             if let delivery { try await delivery(notification) }
             else { try await center.add(notification) }
-            guard !withdrawnNotices.contains(id), postingOwner == nil || (postingGeneration != nil && postingGeneration == postingOwner.flatMap({ PushRegistrar.shared.loginGeneration($0) })) else {
+            guard !withdrawnNotices.contains(withdrawalKey(id, owner: postingOwner, generation: postingGeneration)), postingOwner == nil || (postingGeneration != nil && postingGeneration == postingOwner.flatMap({ PushRegistrar.shared.loginGeneration($0) })) else {
                 center.removePendingNotificationRequests(withIdentifiers: [id])
                 removeDeliveredRequests([id])
                 return false
@@ -552,12 +570,15 @@ import UIKit
 
     // MARK: Peek
 
+    static func peekCopy(entry: Entry, body: String, previews: Bool) -> NotificationCopy {
+        NotificationText.notification(kind: "message.complete", who: entry.who, text: body, previews: previews)
+    }
+
     private func showPeek(name: String, body: String, entry: Entry) {
         guard NotificationPrefs.banners(), let window = window?() else { return }
-        // The same words the system's banner would carry: the reply as plain text (masked, clipped) and the chat's title.
-        let copy = NotificationText.notification(kind: "message.complete", who: entry.who, text: body)
+        let copy = Self.peekCopy(entry: entry, body: body, previews: NotificationPrefs.load().previews)
         let resolvedFace = entry.accountId == nil ? face?(entry.profile) : entry.accountId.flatMap { scopedFace?($0, entry.profile) }
-        let alert = PeekAlert(name: name.isEmpty ? "New reply" : name, body: body.isEmpty ? "" : copy.body, chat: copy.subtitle,
+        let alert = PeekAlert(name: copy.title, body: copy.body, chat: copy.subtitle,
                               session: entry.stored, profile: entry.profile, accountId: entry.accountId, face: resolvedFace)
         PresenceNotice.shared.dismiss(up: true)   // [presence] one banner at the banner spot: the newer one wins
         showRoutePeek(alert, in: window)
@@ -567,14 +588,17 @@ import UIKit
     private func showRoutePeek(_ alert: PeekAlert, in window: UIWindow) {
         let client = directoryClient
         ReplyPeek.shared.show(alert, in: window) { [weak self, weak client] alert in
-            guard let self else { return }
-            if let accountId = alert.accountId {
-                guard self.accountIdForOwner != nil else { return }
-                self.openScoped(accountId: accountId, stored: alert.session, profile: alert.profile)
-            } else {
-                guard let client, self.directoryClient === client else { return }
-                self.open(alert.session, profile: alert.profile)
-            }
+            self?.tappedPeek(alert, originatingClient: client)
+        }
+    }
+
+    func tappedPeek(_ alert: PeekAlert, originatingClient: (any GatewayClient)?) {
+        if let accountId = alert.accountId {
+            guard accountIdForOwner != nil else { return }
+            openScoped(accountId: accountId, stored: alert.session, profile: alert.profile)
+        } else {
+            guard let originatingClient, directoryClient === originatingClient else { return }
+            open(alert.session, profile: alert.profile)
         }
     }
 
@@ -594,15 +618,14 @@ import UIKit
         center.removePendingNotificationRequests(withIdentifiers: pendingRequests.filter { belongs($0.content.userInfo) }.map(\.identifier))
         directory = directory.filter { $0.value.owner != owner }
         directoryOrder.removeAll { directory[$0] == nil }
-        if pendingScopedAnswer.map({ NotificationRules.account($0.0) == owner }) == true { pendingScopedAnswer = nil }
         localRequestNotices[owner] = nil
+        withdrawnNotices = withdrawnNotices.filter { !$0.hasPrefix(owner + "\n") }
         // Do not reset another owner's badge, viewing state, donation or notification inventory.
     }
 
     func clear() {
         epoch += 1
         directoryClient = nil
-        pendingScopedAnswer = nil
         seen.removeAll(); order.removeAll(); directory.removeAll(); directoryOrder.removeAll(); savedFaces.removeAll()
         badge = NotificationBadge(); badgeCount = 0; pending = nil; pendingOther = nil; pendingDraft = nil; viewing = nil; viewingStored = nil
         ReplyPeek.shared.dismiss(up: true)
@@ -616,7 +639,8 @@ import UIKit
     func settle(request: String, owner: String? = nil) async {
         guard let owner = owner ?? unambiguousLegacyOwner?() else { return }
         PushRegistrar.shared.withdraw(request, owner: owner)
-        withdrawnNotices.insert("request-" + owner + ":" + request)
+        withdrawnNotices.insert(withdrawalKey("request-" + owner + ":" + request, owner: owner))
+        if withdrawnNotices.count > 512 { withdrawnNotices = Set(withdrawnNotices.sorted().suffix(256)) }
         let center = UNUserNotificationCenter.current()
         let ids = await center.deliveredNotifications().filter {
             let info = PushSeal.trustedOpened($0.request.content.userInfo, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
@@ -628,10 +652,17 @@ import UIKit
 
     /// UX study #257: requests the app held that went (answered here or elsewhere, withdrawn, expired): their local
     /// alerts (`request-<id>`) leave Notification Center, so no stale Approve is left to tap.
+    func aliasLocalRequest(owner: String, previous: String, current: String) {
+        if let notice = localRequestNotices[owner]?.removeValue(forKey: previous) {
+            localRequestNotices[owner, default: [:]][current] = notice
+        }
+    }
+
     func withdrawLocal(requests: Set<String>, owner: String? = nil) {
         guard !requests.isEmpty, let owner = owner ?? unambiguousLegacyOwner?() else { return }
         let ids = requests.compactMap { localRequestNotices[owner]?.removeValue(forKey: $0) }
-        withdrawnNotices.formUnion(ids)
+        withdrawnNotices.formUnion(ids.map { withdrawalKey($0, owner: owner) })
+        if withdrawnNotices.count > 512 { withdrawnNotices = Set(withdrawnNotices.sorted().suffix(256)) }
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
     }
 
@@ -693,14 +724,15 @@ import UIKit
         let kind: String
         let muteKind: String
         if let remote = info["dispatch"] as? [String: Any] {
-            if let owner = remote["account"] as? String, let profile = remote["profile"] as? String,
+            if ["turnDone", "message.complete"].contains(remote["kind"] as? String ?? ""),
+               let owner = remote["account"] as? String, let profile = remote["profile"] as? String,
                let stored = remote["session"] as? String {
-                cancelFallback(owner: owner, profile: profile, stored: stored)
+                if observedReply(owner: owner, profile: profile, stored: stored, body: content.body) { return [.list, .badge] }
             }
             // [device-access] A bot's request reached the app on screen as a presented push (the add-on sends it silent;
             // a simulator only delivers it with words): answered, never shown.
             if remote["kind"] as? String == "device" {
-                Task { await DeviceAccessCenter.shared.woke() }
+                Task { await DeviceAccessCenter.shared.woke(owner: remote["account"] as? String) }
                 return []
             }
             // Issue 784: a chat read on another device reached the app on screen as a presented push (silent from the
@@ -777,7 +809,7 @@ import UIKit
                 return face?(p)
             }
             let alert = PeekAlert(name: name, body: content.body, chat: content.subtitle, session: target.session, profile: profile,
-                                  accountId: gatewayAccountId, face: resolvedFace)
+                                  accountId: resolvedAccountId, face: resolvedFace)
             PresenceNotice.shared.dismiss(up: true)   // [presence] one banner at the banner spot
             showRoutePeek(alert, in: window)
             AppLog.note("notify", "peek")
@@ -824,42 +856,9 @@ import UIKit
         let actionSession = (remote?["session"] as? String) ?? (info["kind"] != nil ? NotificationRules.target(info)?.session : nil)
         AppLog.note("notify", "response \(action == UNNotificationDefaultActionIdentifier ? "open" : action) \(AppLog.tag(actionSession))")
         if action == "approve" || action == "deny" {
-            let request = response.notification.request
-            if remote != nil {
-                guard request.trigger is UNPushNotificationTrigger,
-                      request.content.categoryIdentifier == Self.approvalCategory else { return }
-            } else {
-                // Also fence actions on previously delivered local notifications.
-                if !(request.trigger is UNPushNotificationTrigger) { await reviewApproval(info) }
-                return
-            }
-        }
-        if action == "approve" || action == "deny", let remote {
-            guard let identity = LocalApprovalIdentity(info: remote.reduce(into: [:]) { $0[$1.key] = $1.value }),
-                  accountIdForOwner?(identity.owner) == identity.accountId,
-                  PushSeal.approvalFieldsComplete(remote),
-                  PushRegistrar.shared.loginGeneration(identity.owner) == identity.generation else {
-                await reviewApproval(info)
-                return
-            }
-            // UX study #260: a follow-up about this answer names the bot and the command the alert showed.
-            let shown = response.notification.request.content
-            let session = remote["session"] as? String ?? "", profile = remote["profile"] as? String ?? ""
-            let known = self.entry(session, profile: profile, stored: session)?.who.sender ?? ""
-            let about = PushRegistrar.About(who: known.isEmpty && delivered["seal"] == nil ? shown.title : known,
-                                            command: NotificationText.shownCommand(shown.body), profile: profile,
-                                            owner: remote["account"] as? String)
-            if action == "approve", !PushPolicy.mayAnswer(action, delivered: delivered) {
-                await PushRegistrar.shared.unseenApproval(remote["request"] as? String ?? "", session: session, about: about)
-                return
-            }
-            await PushRegistrar.shared.answer(remote, choice: action == "approve" ? "once" : "deny", about: about, authenticated: true)
-            return
-        }
-        if action == "approve" || action == "deny", remote == nil,
-           NotificationRules.account(info) != nil {
-            await respondLocalApproval(info: info, approve: action == "approve", isPush: response.notification.request.trigger is UNPushNotificationTrigger,
-                                       category: response.notification.request.content.categoryIdentifier)
+            // Includes old local, remote, watch-mirrored and background actions.
+            // Authentication of a dispatch is not a one-use answer capability.
+            await reviewApproval(info)
             return
         }
         let taskInfo = remote ?? info.reduce(into: [String: Any]()) { result, pair in
@@ -904,17 +903,45 @@ import UIKit
     }
 
     var reviewOnlyFeedback: ((String) -> Void)?
-    private func reviewApproval(_ info: [AnyHashable: Any]) async {
+    private static let reviewRoutesKey = "hq.notifications.reviewRoutes.v1"
+
+    /// Called only when the owning chat actually arrives, not when a routing attempt starts.
+    func reviewArrived(owner: String, profile: String, stored: String) {
+        let key = NotificationScope.thread(owner: owner, profile: profile, stored: stored)
+        var routes = UserDefaults.standard.dictionary(forKey: Self.reviewRoutesKey) as? [String: String] ?? [:]
+        guard let generation = routes[key] else { return }
+        if generation != PushRegistrar.shared.loginGeneration(owner) {
+            routes[key] = nil
+            UserDefaults.standard.set(routes, forKey: Self.reviewRoutesKey)
+            return
+        }
+        guard reviewOnlyFeedback != nil || window?() != nil else { return }
+        routes[key] = nil
+        UserDefaults.standard.set(routes, forKey: Self.reviewRoutesKey)
+        let words = "Not sent. Open the chat to review."
+        if let reviewOnlyFeedback { reviewOnlyFeedback(words) }
+        else if let window = window?() { MenusHUD.show(words, in: window) }
+    }
+
+    private func reviewApproval(_ deliveredInfo: [AnyHashable: Any]) async {
+        let info: [AnyHashable: Any] = (deliveredInfo["dispatch"] as? [String: Any])?.reduce(into: [:]) { $0[$1.key] = $1.value } ?? deliveredInfo
         let words = "Not sent. Open the chat to review."
         if let target = NotificationRules.target(info) {
-            open(target.session, profile: target.profile, account: NotificationRules.account(info))
+            let owner = NotificationRules.account(info) ?? (info["gatewayAccountId"] as? String).flatMap { ownerForAccountId?($0) }
+            if let owner, let generation = PushRegistrar.shared.loginGeneration(owner) {
+                let key = NotificationScope.thread(owner: owner, profile: target.profile ?? "", stored: target.session)
+                var routes = UserDefaults.standard.dictionary(forKey: Self.reviewRoutesKey) as? [String: String] ?? [:]
+                if routes.count >= 64 { routes.removeAll() }
+                routes[key] = generation
+                UserDefaults.standard.set(routes, forKey: Self.reviewRoutesKey)
+            }
+            if let accountId = info["gatewayAccountId"] as? String,
+               owner == nil || accountIdForOwner?(owner!) == accountId {
+                openScoped(accountId: accountId, stored: target.session, profile: target.profile)
+            } else { open(target.session, profile: target.profile, account: owner) }
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
         }
         if let reviewOnlyFeedback { reviewOnlyFeedback(words) }
-        else {
-            let remote = info["dispatch"] as? [String: Any]
-            await PushRegistrar.shared.postLocalApprovalFeedback(request: (remote?["request"] as? String) ?? (info["request"] as? String) ?? "",
-                title: "Approval needs review", body: words, info: info)
-        }
     }
 
     func respondLocalApproval(info: [AnyHashable: Any], approve: Bool, isPush: Bool, category: String) async {

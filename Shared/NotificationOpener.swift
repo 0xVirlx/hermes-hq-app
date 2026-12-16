@@ -40,7 +40,10 @@ nonisolated enum NotificationOpener {
                 return untrustedUnsealed(content)
             }
             env.record("plain")
-            return content
+            // Legacy unsealed channels may display, but never offer an answer action.
+            guard let plain = content.mutableCopy() as? UNMutableNotificationContent else { return content }
+            plain.categoryIdentifier = ""
+            return plain
         }
         guard let openedSeal = PushSeal.openWithKey(content.userInfo, keys: keys),
               let alert = PushSeal.alert(openedSeal.inner),
@@ -67,7 +70,7 @@ nonisolated enum NotificationOpener {
         info[PushSeal.openedProofKey] = nil
         for (key, value) in inner { info[key] = value }
         let remote = inner["dispatch"] as? [String: Any] ?? [:]
-        if ["approval", "approval.request"].contains(remote["kind"] as? String ?? ""), !PushSeal.approvalFieldsComplete(remote) {
+        if ["approval", "approval.request"].contains(remote["kind"] as? String ?? "") {
             opened.categoryIdentifier = "" // Legacy alerts remain readable/openable, never answerable.
         }
         info[PushSeal.openedProofKey] = PushSeal.proof(dispatch: remote, key: openedSeal.key)

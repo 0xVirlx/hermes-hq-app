@@ -254,9 +254,12 @@ import UIKit
         do {
             // [notifications] Its seal key, faces and saved answers go, and an owed DELETE is sent with its own session first
             // (its sign-out below ends that session).
-            await model?.notificationsForget(account, stored: signIn.store.stored(account))
-            try await signIn.remove(account)
+            let stored = signIn.store.stored(account)
+            await model?.notificationsForget(account, stored: stored)
+            try await signIn.remove(account, expectedIncarnation: stored?.sessionIncarnation ?? "legacy")
             Self.purge(account)
+            model?.notificationsReconcileOwners()
+            PushRegistrar.shared.sync()
             switcher.accountsChanged()
             model?.reconcileGatewayPool()
             AppLog.note("settings", "gateway \(tag) removed in \(AppLog.ms(since: start)) ms")
