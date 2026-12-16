@@ -16,7 +16,7 @@ final class AllGatewaysSessionsUITests: XCTestCase {
         for owner in ["Mac Studio", "Cloud", "Home Server"] {
             XCTAssertTrue(list.staticTexts[owner].firstMatch.waitForExistence(timeout: 15), "Missing owner \(owner): \(app.debugDescription)")
         }
-        XCTAssertEqual(list.cells.count, 3, app.debugDescription)
+        XCTAssertEqual(list.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'")).count, 3, app.debugDescription)
         let merged = XCTAttachment(screenshot: app.screenshot())
         merged.name = "sessions-merged-three-gateways"
         merged.lifetime = .keepAlways
@@ -30,7 +30,7 @@ final class AllGatewaysSessionsUITests: XCTestCase {
         XCTAssertTrue(list.staticTexts["Home Server"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(list.staticTexts["Cloud"].exists, app.debugDescription)
         XCTAssertFalse(list.staticTexts["Mac Studio"].exists, app.debugDescription)
-        XCTAssertEqual(list.cells.count, 1, app.debugDescription)
+        XCTAssertEqual(list.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'")).count, 1, app.debugDescription)
         let filtered = XCTAttachment(screenshot: app.screenshot())
         filtered.name = "sessions-merged-filter-home-server"
         filtered.lifetime = .keepAlways
