@@ -317,7 +317,7 @@ final class ApprovalDockCard: UIView {
         }
         ApprovalTapGuard.shown(key)
         let ready = ApprovalTapGuard.ready(key)
-        for button in buttons.values { button.isEnabled = ready && a.answering == nil && !a.leaving }
+        for button in buttons.values { button.isEnabled = ready && !a.readOnly && a.answering == nil && !a.leaving }
         if !ready {
             approvalSafetyTask?.cancel()
             approvalSafetyTask = Task { [weak self] in

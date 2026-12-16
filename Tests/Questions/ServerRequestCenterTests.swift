@@ -11,6 +11,7 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
     struct Answer: Sendable, Equatable { var id: String; var result: JSONValue?; var code: Int?; var message: String? }
     struct Call: Sendable { var method: String; var params: JSONValue }
     private struct State {
+        var connection: ConnectionState = .ready
         var answers: [Answer] = []
         var calls: [Call] = []
         var declines = true
@@ -83,6 +84,8 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
         AsyncStream { $0.yield(.ready) }
     }
 
+    var connectionState: ConnectionState { state.withLock { $0.connection } }
+    func setConnection(_ connection: ConnectionState) { state.withLock { $0.connection = connection } }
     var latestReady: JSONValue? { state.withLock { $0.ready } }
     func setReady(_ ready: JSONValue) { state.withLock { $0.ready = ready } }
     func appDidBecomeActive() {}

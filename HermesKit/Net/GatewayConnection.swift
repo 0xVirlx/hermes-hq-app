@@ -296,7 +296,7 @@ actor GatewayConnection {
     /// Sends on the current socket (published or, for the replay, merely ready).
     private func send(_ method: String, _ params: JSONValue, timeout: Duration, epoch: Int) async throws -> JSONValue {
         guard let socket, socketReady, epoch == socketEpoch else { throw RPCError.notSent(.socketDead) }
-        if method == "approval.respond", params["choice"]?.string != "deny" {
+        if method == "approval.respond" {
             guard sessionAuthority, let session = params["session_id"]?.string,
                   let generation = params["execution_generation"]?.int,
                   generations.value(for: session) == generation,
