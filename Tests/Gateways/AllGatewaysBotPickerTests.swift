@@ -75,7 +75,7 @@ struct AllGatewaysBotPickerTests {
         #expect(app.account?.id == initialOwner)
         #expect(sessions.mergedBot == secondary.key)
         #expect(app.sessionStore?.botFilter == nil)
-        #expect(sessions.titleSwitcher?.subtitleText == "All Gateways")
+        #expect(sessions.titleSwitcher?.subtitleText == "All Hermes Gateways")
         #expect(app.isAllGatewaysActive)
     }
 }

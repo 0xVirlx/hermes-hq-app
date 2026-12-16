@@ -32,7 +32,7 @@ import UIKit
         #expect(Set(all.map(\.gatewayTitle)) == ["Mac Studio", "Cloud", "Home Server"])
         #expect(Set(list.paneOrder).count == all.count)
         #expect(all.filter { $0.session.id == "demo-chat-default" }.count == 2)
-        #expect(list.titleSwitcher?.subtitleText == "All Gateways")
+        #expect(list.titleSwitcher?.subtitleText == "All Hermes Gateways")
         let secondary = try #require(all.first { $0.gatewayTitle == "Cloud" && $0.session.profile == "default" })
         list.pickBot(secondary.owner.wireKey)
         #expect(list.mergedProjectionRows.map(\.accountId) == [secondary.accountId])

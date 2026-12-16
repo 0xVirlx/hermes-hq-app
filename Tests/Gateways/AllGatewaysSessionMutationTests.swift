@@ -13,6 +13,7 @@ import Testing
             return Data("{}".utf8)
         }
         let store = SessionStore(client: client, account: account, cacheDirectory: directory, timing: .fast, autoStart: false)
+        store.start()
         await store.refresh()
         try #require(store.sessions.count == 1)
         return (store, client)

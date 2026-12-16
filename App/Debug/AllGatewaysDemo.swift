@@ -73,7 +73,7 @@ import UIKit
         for id in [studioAccount.id, cloudAccount.id, homeAccount.id] {
             GatewayGroupPrefs.setCollapsed(id, false)
         }
-        AllGatewaysMode.isOn = true
+        AllGatewaysMode.isOn = !UserDefaults.standard.bool(forKey: "HQDemoSingleGateway")
         BotsView.chatsUnder = BotChatsChoice(mode: .pinned, count: 2)
         // [all-gateways] Tasks and Files as places in the shared layout (D5), for the tour's selector shots; marked as
         // started so the first focus doesn't replace it with the gateway in use's.

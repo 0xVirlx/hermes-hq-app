@@ -37,6 +37,27 @@ final class AllGatewaysSessionsUITests: XCTestCase {
         add(filtered)
     }
 
+    @MainActor func testSingleGatewaySessionsKeepsFocusedRows() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-HQDemoAllGateways", "YES", "-HQDemoMergedSessions", "YES", "-HQDemoSingleGateway", "YES",
+                               "-HQDebugNoDrag", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let sessions = app.tabBars.buttons["tab-sessions"]
+        XCTAssertTrue(sessions.waitForExistence(timeout: 20), app.debugDescription)
+        sessions.tap()
+        let list = app.collectionViews["sessions.list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(list.cells.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(list.staticTexts["Cloud"].exists, app.debugDescription)
+        XCTAssertFalse(list.staticTexts["Home Server"].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["gateway-switcher"].firstMatch.label.contains("Mac Studio"), app.debugDescription)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "sessions-single-gateway"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     @MainActor func testSessionsFilterShowsBotsFromTwoGateways() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
