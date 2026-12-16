@@ -67,8 +67,8 @@ import Testing
         #expect(Set(values.map(ServerRequestCenter.approvalDigest)).count == values.count)
     }
 
-    @Test(arguments: ["pattern_key", "pattern_keys"], [false, true])
-    func matcherDriftRevokesLiveAndPending(_ field: String, pending: Bool) async throws {
+    @Test(arguments: ["pattern_key", "pattern_keys"], [0, 1, 2])
+    func matcherDriftRevokesLiveAndPending(_ field: String, source: Int) async throws {
         let client = PromptFakeClient()
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -81,9 +81,14 @@ import Testing
         center.receive(event(params))
         let frozen = try #require(center.approvalTarget("srq-live"))
         params[field] = field == "pattern_keys" ? ["different"] : "different"
-        if pending {
+        if source == 1 {
             center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
                                        payload: ["ids": ["srq-live"], "pending_approval": .object(params)]))
+        } else if source == 2 {
+            let drifted = JSONValue.object(params)
+            client.onCall { _, _ in ["approvals": .array([drifted])] }
+            center.replayApprovals("runtime")
+            #expect(await waitUntil { center.entry("srq-live") == nil })
         } else { center.receive(event(params)) }
         #expect(try await center.answerApproval(frozen, .always) == .gone)
         #expect(center.entry("srq-live") == nil)
