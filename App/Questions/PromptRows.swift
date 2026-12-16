@@ -83,6 +83,7 @@ nonisolated struct ApprovalCardRow: Sendable, Equatable, Hashable {
     var target: ServerRequestCenter.ApprovalTarget? = nil
     var interactionSource: ApprovalAnswerSource = .button
     var readOnly = false
+    var offeredChoices: [String]? = nil
 }
 
 /// [receipts] Owner 2026-12-05 (Grok Bot design study, step 4): an answered approval card is not wiped away. It folds
@@ -656,7 +657,7 @@ nonisolated enum PromptLayout {
     static func buttons(_ a: ApprovalCardRow) -> [ApprovalButton] {
         if a.readOnly { return [] }
         if a.expired { return [.dismiss] }
-        let offered = a.target?.offeredChoices
+        let offered = a.offeredChoices ?? a.target?.offeredChoices
         var out: [ApprovalButton] = offered?.contains("deny") != false ? [.reject] : []
         let session = a.allowSession && offered?.contains("session") != false
         let always = a.allowAlways && offered?.contains("always") != false
