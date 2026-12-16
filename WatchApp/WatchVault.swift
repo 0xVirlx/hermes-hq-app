@@ -64,17 +64,20 @@ nonisolated enum WatchFaces {
         return folder(gateway: gateway).appendingPathComponent(safe + ".png")
     }
 
-    /// The gateway's own face; a flat file from an iPhone that didn't name the gateway stands in.
+    /// Never borrow a flat legacy face for a named gateway: its owner is unknown.
     static func url(ifPresent profile: String, gateway: String? = nil) -> URL? {
-        for url in [url(profile: profile, gateway: gateway), url(profile: profile)] where FileManager.default.fileExists(atPath: url.path) {
-            return url
-        }
-        return nil
+        let target = url(profile: profile, gateway: gateway)
+        return FileManager.default.fileExists(atPath: target.path) ? target : nil
     }
 
-    /// Where a bot's face is or will be: the file that is there (the gateway's own, else the flat one), else the gateway's
-    /// own place. Never nil: a bot whose face hasn't arrived yet still has an address, so its portrait view asks again
-    /// (`WatchAvatarLoader`) and shows the picture once the file lands, instead of the initial for good.
+    static func matches(profile: String, gateway: String, faceKey: String) -> Bool {
+        let target = url(profile: profile, gateway: gateway)
+        return FileManager.default.fileExists(atPath: target.path)
+            && (try? String(contentsOf: target.appendingPathExtension("version"), encoding: .utf8)) == faceKey
+    }
+
+    /// Where this gateway's own face is or will be. Never nil: a bot whose face hasn't arrived
+    /// still has an address, so its portrait view asks again when the file lands.
     static func expected(profile: String, gateway: String? = nil) -> URL {
         url(ifPresent: profile, gateway: gateway) ?? url(profile: profile, gateway: gateway)
     }
@@ -89,11 +92,16 @@ nonisolated enum WatchFaces {
         }
     }
 
-    static func store(_ file: URL, profile: String, gateway: String? = nil) {
+    @discardableResult static func store(_ file: URL, profile: String, gateway: String? = nil, faceKey: String? = nil) -> Bool {
         let target = url(profile: profile, gateway: gateway)
-        try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: target)
-        try? FileManager.default.copyItem(at: file, to: target)
+        do {
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contentsOf: file).write(to: target, options: .atomic)
+            let version = target.appendingPathExtension("version")
+            if let faceKey { try faceKey.write(to: version, atomically: true, encoding: .utf8) }
+            else { try? FileManager.default.removeItem(at: version) }
+            return true
+        } catch { return false }
     }
 
     static func removeAll() { try? FileManager.default.removeItem(at: folder) }

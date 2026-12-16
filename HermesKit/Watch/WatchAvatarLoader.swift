@@ -118,7 +118,17 @@ import Observation
 
     /// One try. A failed one frees its place at once; the retry waits its pause on the side, then queues again.
     private func load(_ url: URL) async {
-        if let data = try? await read(url), let value = await decodedOffMain(data) {
+        let version = slot(url).version
+        let data = try? await read(url)
+        let decoded = if let data { await decodedOffMain(data) } else { nil as Value? }
+        // A file transfer may replace the PNG while a previous read/decoding is suspended.
+        // Do not publish those old bytes under the new version or consume its retry budget.
+        guard slot(url).version == version else {
+            active[url] = nil
+            waiting.append(url)
+            return
+        }
+        if let value = decoded {
             slot(url).value = value
             stale.remove(url)
             failures[url] = nil

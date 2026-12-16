@@ -21,8 +21,9 @@ enum WatchDemoGateways {
     @MainActor static func source(for account: WatchAccount) -> any WatchConversationSource {
         guard account.id != "demo" else { return DemoWatchConversationSource() }
         return DemoWatchConversationSource(gateway: account.label, bots: account.bots.enumerated().map { index, bot in
-            WatchBot(id: bot.profile, name: bot.name, unread: index == 0 ? 1 : 0, activity: account.bots.count - index,
-                     preview: bot.preview)
+            WatchBot(id: bot.profile, name: bot.name,
+                     avatar: account.id.hasPrefix("fixture-") ? .remote(WatchFaces.expected(profile: bot.profile, gateway: account.id)) : nil,
+                     unread: index == 0 ? 1 : 0, activity: account.bots.count - index, preview: bot.preview)
         })
     }
 
@@ -37,6 +38,25 @@ enum WatchDemoGateways {
     }
 
     @MainActor static func store(screen: WatchDemoScreen, defaults: UserDefaults) -> WatchStore {
+        if ProcessInfo.processInfo.arguments.contains("-WatchGatewayAvatarDemo") {
+            let accounts = ["a", "b"].map { id in
+                WatchAccount(id: "fixture-\(id)", label: "Gateway \(id.uppercased())", url: "https://\(id).example.com", bearer: "fixture-token",
+                             bots: [WatchRosterBot(profile: "default", name: "Demo \(id.uppercased())", session: "fixture-\(id)", faceKey: id)], rosterKnown: true)
+            }
+            for (index, account) in accounts.enumerated() {
+                let file = Bundle.main.url(forResource: index == 0 ? "gateway-a" : "gateway-b", withExtension: "png")
+                if let file {
+                    WatchFaces.store(file, profile: "default", gateway: account.id, faceKey: index == 0 ? "a" : "b")
+                    WatchAvatarImages.shared.invalidate(WatchFaces.expected(profile: "default", gateway: account.id))
+                }
+            }
+            let store = WatchStore(source: DemoWatchConversationSource(), appState: .bots, defaults: defaults,
+                                   handoff: WatchHandoff(current: accounts[0].id, accounts: accounts),
+                                   live: { source(for: $0) },
+                                   faces: { account, bot in .remote(WatchFaces.expected(profile: bot.profile, gateway: account.id)) })
+            store.setAllGateways(true)
+            return store
+        }
         let store = WatchStore(source: DemoWatchConversationSource(), appState: .bots, defaults: defaults, handoff: handoff,
                                live: { source(for: $0) }, faces: face)
         if screen == .gatewaySwitched { store.selectGateway("studio") }

@@ -61,6 +61,27 @@ names, so a parked gateway's faces (All Gateways) stay.
 The watch stores the handoff in its own Keychain item (`WatchVault`, service `ai.hermes.hqnative.watch.handoff`,
 `kSecAttrAccessibleAfterFirstUnlock`) and the faces in its Application Support folder.
 
+## Account-qualified photo versions
+
+Every gateway's face uses its own `GatewayAccount.id` when asking `BotFaces.sharePhoto`; the wire identity remains
+`StoredAccount.key`. Both current and parked gateways send photos, not just generated heads. The application context's
+`faceKey` and the PNG transfer's metadata name the same head-plus-photo fingerprint. `BotFaces.didChange` schedules a
+new handoff for a photo update on any registered store, including a non-focused store. A known photo that cannot be
+read is retried rather than delivering a generated head under that photo's version.
+
+On the watch, a named gateway never borrows an unqualified legacy file. Each PNG has a per-file `.version` sidecar;
+a file missing the advertised version is requested again, even if an old PNG exists. A successful atomic file write
+invalidates that URL only, retaining the old decoded image until its replacement loads. There is no whole-cache clear.
+An older phone without photo versions still works, but cannot advertise an unseen secondary photo change.
+
+The phone's multi-gateway pool must register each secondary `BotStore.photos` with `BotFaces` and continue refreshing
+those stores. The pool in this base already calls `registerSecondary` on start and adoption. No edits to the pool or
+its feature branch are required for registered stores. A gateway that is not running in the pool still has only its
+parked roster/head: to keep its photos live while the pool is disabled, the phone-side owner must register and refresh
+that gateway's photo store too, and schedule `WatchSync` after its roster cache is persisted. This patch does not open
+new gateway connections merely for the watch. DEBUG `-WatchDemoScreen allGateways -WatchGatewayAvatarDemo` uses two
+fixture gateways with the same profile `default` and different synthetic PNGs through the real file loader.
+
 ## What the watch reads (HTTP only)
 
 A normal watch app can't open a WebSocket on a real watch (Apple TN3135: `URLSessionWebSocketTask` is low-level

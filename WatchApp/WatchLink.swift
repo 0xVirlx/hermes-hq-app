@@ -58,7 +58,7 @@ import WatchKit
             for round in 0..<5 {
                 try? await Task.sleep(for: round == 0 ? wait : again)
                 guard !Task.isCancelled, let self else { return }
-                let missing = WatchFaceRequest.missing(in: handoff) { WatchFaces.url(ifPresent: $1, gateway: $0) != nil }
+                let missing = WatchFaceRequest.missing(in: handoff, matches: { WatchFaces.matches(profile: $1, gateway: $0, faceKey: $2) })
                 if missing.isEmpty { return }
                 self.sendFaceRequest(missing)
             }
@@ -97,7 +97,7 @@ extension WatchLink: WCSessionDelegate {
         // `face` for the iPhone's current gateway (as before), `gatewayFace` for the others', `gateway` says whose.
         guard let profile = (file.metadata?["face"] ?? file.metadata?["gatewayFace"]) as? String, !profile.isEmpty else { return }
         let gateway = file.metadata?["gateway"] as? String
-        WatchFaces.store(file.fileURL, profile: profile, gateway: gateway)
+        guard WatchFaces.store(file.fileURL, profile: profile, gateway: gateway, faceKey: file.metadata?["faceKey"] as? String) else { return }
         let stored = WatchFaces.url(profile: profile, gateway: gateway)
         Task { @MainActor in WatchLink.shared.onFace?(stored) }
     }
