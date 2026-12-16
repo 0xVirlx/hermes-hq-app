@@ -219,7 +219,7 @@ import UIKit
             config.image = Self.chevron
             button.configuration = config
             button.accessibilityLabel = spoken
-            button.accessibilityHint = singleGatewayNotice && isAllGatewaysActive(in: rows)
+            button.accessibilityHint = singleGatewayNotice && isAllGatewaysActive(in: gateways.accounts)
                 ? "\(baseTitle) shows one gateway at a time. This menu changes the app’s gateway mode."
                 : "Shows your gateways."
             // While a switch runs the menu is not offered (`gateway-title.tsx:73-75`).

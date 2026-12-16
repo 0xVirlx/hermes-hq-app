@@ -67,8 +67,9 @@ final class PagesScope {
         self.key = key ?? Self.defaultsKey(account)
         value = UserDefaults.standard.string(forKey: self.key) ?? Self.all
         scopeWatch = NotificationCenter.default.addObserver(forName: Self.didChange, object: nil, queue: .main) { [weak self] note in
+            let changedKey = note.object as? String
             MainActor.assumeIsolated {
-                guard let self, note.object as? String == self.key else { return }
+                guard let self, changedKey == self.key else { return }
                 let next = UserDefaults.standard.string(forKey: self.key) ?? Self.all
                 guard next != self.value else { return }
                 self.value = next

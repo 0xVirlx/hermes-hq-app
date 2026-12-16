@@ -357,7 +357,8 @@ final class ScopeBarItem {
         let current = scope.effective(bots: bots)
         // Mac pass 2026-11-14: `compact` is in it, so Tasks' table (words) and column (glyph) each get their own; the
         // table kept the column's filter glyph, as the bots alone had not changed.
-        let signature = ([current, compact ? "glyph" : "words", scopeInMenuExtra ? "nested" : "inline"] + PagesNames.scopeChoices(bots).map { "\($0.id)\u{1F}\($0.name)" })
+        let scoped = GatewayBotPicker.app.map { GatewayBotPicker.choices(in: $0).map { "\($0.wireKey)|\($0.bot.name)|\($0.gatewayTitle)" } } ?? []
+        let signature = ([current, compact ? "glyph" : "words", scopeInMenuExtra ? "nested" : "inline"] + scoped + PagesNames.scopeChoices(bots).map { "\($0.id)\u{1F}\($0.name)" })
             .joined(separator: "\u{1E}")
         if signature != self.signature {
             self.signature = signature
@@ -370,9 +371,7 @@ final class ScopeBarItem {
                 item.title = title
                 item.image = nil
             }
-            let menu = UIMenu(children: [UIDeferredMenuElement.uncached { complete in
-                complete(ScopeMenu.make(scope: scope, bots: bots, me: me) { _ in }.children)
-            }])
+            let menu = ScopeMenu.make(scope: scope, bots: bots, me: me) { _ in }
             item.menu = menuExtra.map { extra in
                 if scopeInMenuExtra { return UIMenu(children: [extra]) }
                 return UIMenu(children: [UIMenu(options: [.displayInline, .singleSelection], children: menu.children),
@@ -432,7 +431,12 @@ enum ScopeMenu {
                 // scope instead; PagesTabs rebuilds those pages during the focus hop.
                 GatewayBotPicker.focus(choice, in: app, from: MainTabController.current) { [weak app] in
                     guard let owner = app?.account, owner.id == choice.accountId else { return }
-                    scope.forAccount(owner)?.set(choice.bot.id)
+                    if owner.id == scope.account.id {
+                        scope.set(choice.bot.id)
+                        changed(choice.bot.id)
+                    } else {
+                        scope.forAccount(owner)?.set(choice.bot.id)
+                    }
                 }
             }
         } else {

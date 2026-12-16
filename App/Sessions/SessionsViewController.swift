@@ -3701,7 +3701,8 @@ extension SessionsViewController {
         // [perf] The header is measured again only when what it draws changed, not on every roster tick.
         var headerChanged = false
         // [mac-switch] The same pills on the Mac (owner 2026-11-17, "B"; it had an "All Bots ⌄" pop-up since 2026-11-02 #20).
-        let chips = SessionChipBot.chips(from: bots)
+        let multipleOwners = (services as? AppModel).map { GatewayBotPicker.choices(in: $0).count > 1 } ?? false
+        let chips = SessionChipBot.chips(from: bots, keepSingle: multipleOwners)
         if headerModel.bots != chips { headerModel.bots = chips; headerChanged = true }
         if headerModel.picked != state.botFilter { headerModel.picked = state.botFilter; headerChanged = true }
         // [mac-switch] Owner 2026-11-17 (picked from three drawings, "B"): the Mac has the iPhone's own pill row under its

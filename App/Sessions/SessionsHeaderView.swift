@@ -16,8 +16,8 @@ struct SessionChipBot: Identifiable, Equatable {
     let isWorking: Bool
 
     /// The chips for a roster: none with fewer than two bots (no rail).
-    static func chips(from bots: [Bot]) -> [SessionChipBot] {
-        guard bots.count > 1 else { return [] }
+    static func chips(from bots: [Bot], keepSingle: Bool = false) -> [SessionChipBot] {
+        guard bots.count > 1 || keepSingle else { return [] }
         return bots.map { SessionChipBot(id: $0.id, name: $0.name, head: Head.resolve($0.head, profile: $0.id), isWorking: $0.isWorking) }
     }
 }

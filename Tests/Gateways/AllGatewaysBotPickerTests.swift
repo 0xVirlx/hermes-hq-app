@@ -51,13 +51,16 @@ struct AllGatewaysBotPickerTests {
         let tabs = AllGatewaysDemo.install(in: window, openInitialChat: false)
         defer { window.rootViewController = oldRoot }
         let app = try #require(tabs.services as? AppModel)
+        let initialOwner = try #require(app.account?.id)
         for _ in 0..<120 {
-            if GatewayBotPicker.choices(in: app).contains(where: { $0.bot.id == "juno" }) { break }
+            let loaded = GatewayBotPicker.choices(in: app)
+            if loaded.contains(where: { $0.bot.id == "juno" }),
+               loaded.contains(where: { $0.accountId == initialOwner && $0.bot.id == "default" }) { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         let choices = GatewayBotPicker.choices(in: app)
         let secondary = try #require(choices.first { $0.bot.id == "juno" })
-        let initialOwner = try #require(app.account?.id)
+        try #require(choices.contains { $0.accountId == initialOwner && $0.bot.id == "default" }, "both fixture rosters must finish loading")
         #expect(secondary.accountId != initialOwner)
         let sessions = tabs.sessionsViewController
         sessions.loadViewIfNeeded()

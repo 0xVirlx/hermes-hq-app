@@ -6,11 +6,20 @@ import UIKit
 
     static func choices(in app: AppModel) -> [ScopedBotItem] {
         guard app.isAllGatewaysActive else { return [] }
-        let signedIn = Set(app.settingsHub.accounts.filter { $0.hasSession && !$0.account.isOpenClaw }.map(\.id))
+        let signedInRows = app.settingsHub.accounts.filter { $0.hasSession && !$0.account.isOpenClaw }
+        let signedIn = Set(signedInRows.map(\.id))
+        let titles = Dictionary(signedInRows.map { row in
+            let twin = signedInRows.contains { $0.id != row.id && $0.title == row.title }
+            return (row.id, twin ? "\(row.title) (\(row.hostAndPort))" : row.title)
+        }, uniquingKeysWith: { first, _ in first })
         let roster = app.unifiedRoster()
         var seen = Set<ScopedBotKey>()
         return (roster.pinnedBots + roster.gateways.flatMap(\.bots)).filter {
             signedIn.contains($0.accountId) && !$0.bot.hidden && seen.insert($0.key).inserted
+        }.map { item in
+            var item = item
+            item.gatewayTitle = titles[item.accountId] ?? item.gatewayTitle
+            return item
         }
     }
 

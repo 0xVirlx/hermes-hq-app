@@ -75,6 +75,11 @@ Evidence references the branch base where indicated; new helper/selection code i
 | Job editor bot / delivery selectors | Focused model/group bots, **not fixed** | `App/Pages/Jobs/JobEditorView.swift:182,621` |
 | Connect Apps Choose Bots | Focused model bots, **not fixed** | `App/ConnectApps/ConnectAppsViews.swift:689` |
 | Group New / Add or Remove Bots | Deliberately gateway-local, **not fixed**; groups currently persist local profile names and cannot drive remote seats. Owner requirement needs contract/design work, not a roster substitution. | `App/Groups/GroupBotsPicker.swift:85-101,306`; spec `docs/spec/3x-groups.md:56` |
+| Plugin web-page Show For selector | Focused `otherBots`; **not fixed**; selecting another profile reconstructs only this gateway's plugin page | `App/Capabilities/PluginPages/PluginWebPage.swift:322-335` |
+| GBrain Show For selector | Focused `bots`; **not fixed**; saves a gateway-local MoreBotChoice | `App/Capabilities/PluginPages/GBrainHome.swift:237-252` |
+| Mac start-page bot selector | Focused `model.bots`; **not fixed** | `App/Root/MainTabController+LaunchChat.swift:338-363` |
+| Project drawer Default Bot selector | Owner-bound project bot profiles; **not fixed**, cross-owner project identity requires an explicit destination | `App/Chat/DrawerActions.swift:110-118` |
+| Mac workspace overflow Bots | This is an open-tab switcher rather than the full bot roster; tabs may be multi-owner, but labels look up the focused roster and lack gateway subtitles. **Not fixed** | `App/Mac/MacWorkspaceBar.swift:348-365` |
 | OpenClaw Skill Workshop / usage agent picker | OpenClaw explicitly outside All Gateways' effective Hermes mode, not a Hermes merged picker | `App/OpenClaw/OpenClawSkillWorkshopView.swift:773`; `App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift:1160`; `App/Settings/AppPreferences.swift:484-502` |
 
 ## Verification receipt so far
