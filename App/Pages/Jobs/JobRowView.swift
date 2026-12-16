@@ -370,7 +370,9 @@ final class ScopeBarItem {
                 item.title = title
                 item.image = nil
             }
-            let menu = ScopeMenu.make(scope: scope, bots: bots, me: me) { _ in }
+            let menu = UIMenu(children: [UIDeferredMenuElement.uncached { complete in
+                complete(ScopeMenu.make(scope: scope, bots: bots, me: me) { _ in }.children)
+            }])
             item.menu = menuExtra.map { extra in
                 if scopeInMenuExtra { return UIMenu(children: [extra]) }
                 return UIMenu(children: [UIMenu(options: [.displayInline, .singleSelection], children: menu.children),
@@ -422,12 +424,25 @@ enum ScopeMenu {
                 PagesHaptics.selection(); scope.set(PagesScope.me); changed(PagesScope.me)
             })
         }
-        let bots = PagesNames.scopeChoices(bots).map { bot in
-            UIAction(title: bot.name, state: current == bot.id ? .on : .off) { _ in
-                PagesHaptics.selection(); scope.set(bot.id); changed(bot.id)
+        let botItems: [UIMenuElement]
+        if let app = GatewayBotPicker.app, app.isAllGatewaysActive, scope.account.id == app.account?.id {
+            botItems = GatewayBotPicker.actions(GatewayBotPicker.choices(in: app), account: scope.account.id, profile: current) { [weak app] choice in
+                guard let app else { return }
+                // The old page's callback belongs to its old client. Notify the new owner's
+                // scope instead; PagesTabs rebuilds those pages during the focus hop.
+                GatewayBotPicker.focus(choice, in: app, from: MainTabController.current) { [weak app] in
+                    guard let owner = app?.account, owner.id == choice.accountId else { return }
+                    scope.forAccount(owner)?.set(choice.bot.id)
+                }
+            }
+        } else {
+            botItems = PagesNames.scopeChoices(bots).map { bot in
+                UIAction(title: bot.name, state: current == bot.id ? .on : .off) { _ in
+                    PagesHaptics.selection(); scope.set(bot.id); changed(bot.id)
+                }
             }
         }
-        items.append(UIMenu(options: .displayInline, children: bots))
+        items.append(UIMenu(options: .displayInline, children: botItems))
         return UIMenu(options: .singleSelection, children: items)
     }
 
@@ -441,7 +456,7 @@ enum ScopeMenu {
     }
 
     static func title(scope: PagesScope, bots: [Bot], me: Bool = false) -> String? {
-        guard bots.count >= 2 else { return nil }
+        guard bots.count >= 2 || (GatewayBotPicker.app.map { GatewayBotPicker.choices(in: $0).count > 1 } ?? false) else { return nil }
         let current = scope.effective(bots: bots)
         if me && current == PagesScope.me { return "Just Me" }
         return current == PagesScope.all ? "All Bots" : PagesNames.botName(current, bots: bots)

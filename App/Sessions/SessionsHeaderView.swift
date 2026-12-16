@@ -95,6 +95,7 @@ final class SessionsHeaderModel {
     /// [mac-scope-menu] A bot's face (its photo as a circle, or its head): profile, side, dark, scale.
     @ObservationIgnored var face: (String, CGFloat, Bool, CGFloat) -> UIImage? = { _, _, _, _ in nil }
     @ObservationIgnored var onPick: (String?) -> Void = { _ in }
+    @ObservationIgnored var scopedBotMenu: (() -> [UIMenuElement]?)?
     @ObservationIgnored var onPickProject: (String?) -> Void = { _ in }
     /// [project-pills] A project pill's hold: Archive Project / Unarchive Project.
     @ObservationIgnored var onArchiveProject: (String, Bool) -> Void = { _, _ in }
@@ -1706,6 +1707,7 @@ extension SessionsHeaderModel {
     /// Always builds the bots scope menu (used by iPhone Chats & Projects `[All Bots ⌄]` and Mac Queue `[All Bots ⌄]`),
     /// sorted by urgency (`Needs You -> Working -> New -> Quiet`) so active bots surface at the top.
     func botMenuElements(dark: Bool, scale: CGFloat) -> [UIMenuElement] {
+        if let scoped = scopedBotMenu?() { return scoped }
         let all = UIAction(title: "All Bots", image: UIImage(systemName: "person.2"), state: picked == nil ? .on : .off) { [weak self] _ in
             self?.onPick(nil)
         }

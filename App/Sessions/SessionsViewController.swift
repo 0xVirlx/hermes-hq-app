@@ -107,7 +107,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
     private let slowClock = SlowLoadClock()
     private var rolloverTimer: Timer?
     /// Settings stream (1x-settings §4.6): the gateway switcher on the title.
-    private var titleSwitcher: GatewayTitleSwitcher?
+    private(set) var titleSwitcher: GatewayTitleSwitcher?
     /// Row actions (nil without a sessions store: the M1 Open Chat menu).
     private(set) var organizer: SessionsOrganizer?
     /// The search field's text (trimmed) and the gateway's hits for it.
@@ -355,9 +355,10 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
         // Owner 2026-11-21: room under the last row (the Done link sat right on the tab bar), scrolled to the end.
         collectionView.contentInset.bottom = Self.bottomRoom
         ListBarAppearance.apply(to: navigationItem)        // the same bar as the Bots tab
-        if !DeviceWord.isMac, let settings = services as? SettingsServices {   // settings stream: the gateway switcher (1x-settings §4.6)
+        if let settings = services as? SettingsServices {   // Name the actual scope on iPhone, iPad and Mac.
             titleSwitcher = GatewayTitleSwitcher(host: self, services: services, settings: settings,
-                                                 baseTitle: services.account?.isOpenClaw == true ? "Chats" : "Sessions")
+                                                 baseTitle: services.account?.isOpenClaw == true ? "Chats" : "Sessions",
+                                                 singleGatewayNotice: true)
         }
         if let sessionsServices = services as? SessionsServices {
             organizer = SessionsOrganizer(host: self, services: services, sessionsServices: sessionsServices)
@@ -3156,6 +3157,24 @@ extension SessionsViewController {
         }
     }
 
+    /// Every signed-in owner's bots; a selection focuses its owner before changing that owner's filter.
+    func allGatewaysBotMenu() -> [UIMenuElement]? {
+        guard let app = services as? AppModel, app.isAllGatewaysActive else { return nil }
+        let all = UIAction(title: "All Bots", image: UIImage(systemName: "person.2"), state: pickedBot == nil ? .on : .off) { [weak self] _ in
+            self?.pickBot(nil)
+        }
+        all.subtitle = "\(services.account?.label ?? "Current gateway") only"
+        let rows = GatewayBotPicker.actions(GatewayBotPicker.choices(in: app), account: services.account?.id, profile: pickedBot) { [weak self, weak app] choice in
+            guard let self, let app else { return }
+            GatewayBotPicker.focus(choice, in: app, from: self) { [weak self, weak app] in
+                guard let self, let app, app.sessionStore?.account.id == choice.accountId else { return }
+                app.sessionStore?.setBotFilter(choice.bot.id)
+                self.reload(animated: false)
+            }
+        }
+        return [all, UIMenu(options: .displayInline, children: rows)]
+    }
+
     /// A chip: one bot's chats; the lit chip or All: every bot.
     func pickBot(_ profile: String?) {
         guard var state = filterStateNow(), state.botFilter != profile else { return }
@@ -4035,6 +4054,7 @@ extension SessionsViewController {
 
     private func installHeader() {
         guard store != nil else { return }
+        headerModel.scopedBotMenu = { [weak self] in self?.allGatewaysBotMenu() }
         headerModel.onPick = { [weak self] profile in self?.pickBot(profile) }
         // [mac-scope-menu] A bot's face for the Mac's bot menu and its button: its photo as a circle, or its head.
         headerModel.face = { [weak self] id, side, dark, scale in
