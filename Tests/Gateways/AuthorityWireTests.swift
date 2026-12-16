@@ -55,17 +55,17 @@ import Testing
     }
 
     @Test func approvalAnswerUsesTheAuthorityShape() {
-        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "all": false, "request_id": "p-9", "profile": "default", "execution_generation": 1]
-        let out = AuthorityWire.adapt("approval.respond", params, authority: true, generation: 2).params
+        let context = ApprovalSocket.Context(epoch: 1, dialect: .authority, profile: "default", subscription: "sub")
+        let decision = ApprovalDecision(account: "owner", socket: context, session: "rt-1", request: "p-9",
+                                        choice: .once, path: .authority(generation: 1))
+        guard case .rpc(let method, let out) = decision.frame else { Issue.record("Not an RPC"); return }
+        #expect(method == "approval.respond")
         #expect(out == ["session_id": "rt-1", "choice": "once", "prompt_id": "p-9", "profile": "default", "execution_generation": 1])
-        #expect(AuthorityWire.adapt("approval.respond", params, authority: false, generation: 1).params == params)
     }
 
-    @Test func approvalFallsBackOnlyWhenCardGenerationIsMissing() {
-        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "request_id": "p-9", "reason": "not on authority", "profile": "default"]
-        let out = AuthorityWire.adapt("approval.respond", params, authority: true, generation: 99).params
-        #expect(out == ["session_id": "rt-1", "choice": "once", "prompt_id": "p-9", "execution_generation": 99, "profile": "default"])
-        #expect(AuthorityWire.adapt("approval.respond", params, authority: true).params["execution_generation"] == nil)
+    @Test func approvalNeverBorrowsTurnGeneration() {
+        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "prompt_id": "p-9"]
+        #expect(AuthorityWire.adapt("approval.respond", params, authority: true, generation: 99).params["execution_generation"] == nil)
     }
 
     @Test func createUsesTheAuthorityShape() {

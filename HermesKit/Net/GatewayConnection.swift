@@ -1659,12 +1659,15 @@ actor GatewayConnection {
             guard let id = req["id"]?.nonEmptyString, let method = req["method"]?.nonEmptyString else { continue }
             let params = req["params"] ?? [:]
             let sid = params["session_id"]?.string ?? req["session_id"]?.string ?? ""
-            out.events.yield(GatewayEvent(
+            let request = GatewayEvent(
                 type: LocalEvent.serverRequest,
                 sessionId: sid,
                 seq: nil,
-                payload: ["id": .string(id), "method": .string(method), "params": params, "replayed": .bool(true), "epoch": .number(Double(epoch))]
-            ))
+                payload: ["id": .string(id), "method": .string(method), "params": params, "replayed": .bool(true), "epoch": .number(Double(epoch))],
+                socketEpoch: epoch
+            )
+            observeApproval(request)
+            out.events.yield(request)
         }
     }
 

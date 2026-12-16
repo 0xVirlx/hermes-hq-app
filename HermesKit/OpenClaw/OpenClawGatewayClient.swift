@@ -1796,7 +1796,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
         async let qRes: JSONValue? = try? await connection.request("question.list", params: .object([:]), timeout: .seconds(10))
 
         let (execList, pluginList, sysList, questionsList) = await (execRes, pluginRes, sysRes, qRes)
-        guard !closed.value else { return }
+        guard !closed.value, connection.approvalGeneration.value == epoch else { return }
 
         func extractArray(_ v: JSONValue?, keys: [String]) -> [JSONValue] {
             guard let v else { return [] }

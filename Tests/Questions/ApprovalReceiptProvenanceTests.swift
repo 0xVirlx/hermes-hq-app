@@ -10,7 +10,10 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     init(_ inner: LiveGatewayClient) { self.inner = inner }
     var account: GatewayAccount { inner.account }
     var latestReady: JSONValue? { nil }
-    var approvalUsesAuthority: Bool { inner.approvalUsesAuthority }
+    var approvalSocket: ApprovalSocket? { inner.approvalSocket }
+    func writeApproval(_ decision: ApprovalDecision, timeout: Duration) async throws -> JSONValue {
+        try await inner.writeApproval(decision, timeout: timeout)
+    }
     var connectionState: ConnectionState { inner.connectionState }
     func rest(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
         try await inner.rest(method, path, query: query, body: body)
@@ -37,9 +40,17 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     // dispatch strips profile before the handler's exact-set check at session_controls.py:1143.
     nonisolated static let upstreamRespondFields: Set<String> = ["session_id", "execution_generation", "prompt_id", "choice"]
 
-    @Test(arguments: [0, 1, 2])
+    // session_controls.resume (750c82d8c6:849-862 and e84079c395): the relevant fields,
+    // with PendingControls.snapshot returning the same unmodified prompt as register().
+    nonisolated static func upstreamResume(withPrompt: Bool) -> JSONValue {
+        guard case .event(let event) = RPCFrame.parse(upstreamApprovalEvent) else { preconditionFailure() }
+        return ["session_id": "runtime", "stored_session_id": "runtime", "subscription_id": "sub",
+                "execution_generation": 7, "prompts": .array(withPrompt ? [event.payload] : []), "open_requests": []]
+    }
+
+    @Test(arguments: [0, 1, 2, 3])
     func upstreamApprovalAfterGatewayRestartValidatesActualAuthorityContract(shape: Int) async throws {
-        // 0: exact upstream event; 1: envelope-only compatibility; 2: pending-only recovery.
+        // 0: exact event; 1: envelope-only compatibility; 2: resume only; 3: absent after restart.
         let pending = try JSONDecoder().decode(JSONValue.self, from: Data(Self.upstreamApprovalPending.utf8))
         let frames = Locked<[JSONValue]>([])
         let server = try LoopbackWebSocketServer(onOpen: { peer in
@@ -47,7 +58,9 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         }, onRPC: { peer, json in
             guard let id = json["id"]?.int else { return }
             var result: JSONValue = [:]
-            if json["method"]?.string == "fixture.emit" {
+            if json["method"]?.string == "session.resume" {
+                result = Self.upstreamResume(withPrompt: shape == 2)
+            } else if json["method"]?.string == "fixture.emit" {
                 peer.sendText(Self.upstreamApprovalEvent)
             } else if json["method"]?.string == "approval.pending" {
                 result = pending
@@ -77,13 +90,23 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         defer { center.shutdown() }
         // A restart drops replay cursor 705 and resets per-socket generation evidence.
         center.receive(GatewayEvent(type: "gateway.ready", sessionId: "", seq: nil, payload: [:]))
-        _ = try await client.call("fixture.emit", [:], timeout: .seconds(2))
+        let snapshot = try await client.call("session.resume", ["session_id": "runtime"], timeout: .seconds(2))
+        if shape < 2 { _ = try await client.call("fixture.emit", [:], timeout: .seconds(2)) }
         guard case .event(let captured) = RPCFrame.parse(Self.upstreamApprovalEvent) else {
             Issue.record("upstream fixture did not parse"); return
         }
-        if shape == 2 {
-            center.receive(GatewayEvent(type: "message.start", sessionId: "runtime", seq: 1, payload: [:], generation: 7))
-            center.replayApprovals("runtime")
+        if shape >= 2 {
+            center.receive(GatewayEvent(type: "message.start", sessionId: "runtime", seq: 1, payload: [:], generation: 8))
+            for event in OpenRequestsIntercept.events(method: "session.resume", params: [:], result: snapshot,
+                                                       epoch: try #require(client.approvalSocket?.epoch)) { center.receive(event) }
+            if shape == 3 {
+                center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                           payload: ["pending_approval": pending["approvals"]!.array!.first!]))
+                #expect(center.approvalTarget("queue:approval-A") == nil)
+                #expect(try await center.answerApproval("queue:approval-A", .once) == .gone)
+                #expect(frames.value.isEmpty)
+                return
+            }
         } else if shape == 1 {
             var payload = captured.payload.object!
             payload["execution_generation"] = nil
@@ -108,9 +131,9 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         client.onCall { _, _ in ["status": .string(status), "prompt_id": "different"] }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-            payload: ["ids": [], "pending_approval": ["request_id": "A", "execution_generation": 7]]))
-        #expect(try await center.answerApproval("queue:A", .once) == (status == "already_resolved" ? .gone : .unconfirmed))
+        center.receive(GatewayEvent(type: "approval.request", sessionId: "runtime", seq: nil,
+            payload: ["kind": "approval", "prompt_id": "A", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]))
+        #expect(try await center.answerApproval("queue:A", .once) == .unconfirmed)
     }
 
     func deliver(_ center: ServerRequestCenter, id: String = "srq-live", request: String = "pending", session: String = "runtime", expires: Double? = nil, generation: Int? = nil) {
@@ -121,16 +144,18 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
                                    payload: ["id": .string(id), "method": "approval", "epoch": 1, "params": .object(params)]))
     }
 
-    @Test func socketFenceLeavesGenerationValidationToAuthority() {
-        let legacy: JSONValue = ["session_id": "runtime", "request_id": "A", "choice": "once", "all": false]
-        #expect(GatewayConnection.approvalTargetIsCurrent(legacy, authority: false, generation: nil))
-        #expect(GatewayConnection.approvalTargetIsCurrent(legacy, authority: true, generation: 7))
-        let exact: JSONValue = ["session_id": "runtime", "request_id": "A", "execution_generation": 7]
-        #expect(GatewayConnection.approvalTargetIsCurrent(exact, authority: true, generation: 7))
-        #expect(GatewayConnection.approvalTargetIsCurrent(exact, authority: true, generation: 8))
-        #expect(GatewayConnection.approvalTargetIsCurrent(exact, authority: true, generation: nil))
-        #expect(!GatewayConnection.approvalTargetIsCurrent(["session_id": "runtime", "execution_generation": 7], authority: true, generation: 7))
-        #expect(AuthorityWire.adapt("approval.respond", legacy, authority: false).params == legacy)
+    @Test func approvalDoesNotCrossEpochOrDialect() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                    payload: ["pending_approval": ["request_id": "A", "command": "echo demo"]]))
+        let target = try #require(center.approvalTarget("queue:A"))
+        client.setEpoch(2)
+        #expect(try await center.answerApproval(target, .once) == .gone)
+        client.setReady(["session_authority": true])
+        #expect(try await center.answerApproval(target, .deny) == .gone)
+        #expect(client.calls("approval.respond").isEmpty)
     }
 
     @Test(arguments: [0, 1, 2, 3])
@@ -146,10 +171,14 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         }, onRPC: { peer, json in
             guard let id = json["id"]?.int else { return }
             if json["method"]?.string == "approval.respond" { frames.mutate { $0.append(json) } }
-            // ready can publish before onOpen's message.start has been consumed. A snapshot
-            // acknowledgement is a deterministic barrier for the tracked-generation scenarios.
-            let result = json["method"]?.string == "session.info"
-                ? #"{"session_id":"runtime","execution_generation":8}"# : #"{"accepted":true}"#
+            if json["method"] == "fixture.emit" { peer.sendText(Self.upstreamApprovalEvent) }
+            let result: String
+            switch json["method"]?.string {
+            case "session.info": result = #"{"session_id":"runtime","execution_generation":8}"#
+            case "session.resume": result = #"{"session_id":"runtime","subscription_id":"sub","prompts":[]}"#
+            case "approval.respond": result = #"{"status":"resolved","prompt_id":"approval-A"}"#
+            default: result = "{}"
+            }
             peer.sendText("{\"jsonrpc\":\"2.0\",\"id\":\(id),\"result\":\(result)}")
         })
         let port = try await server.start()
@@ -165,26 +194,25 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         let owner: any GatewayClient = scenario == 2 ? ApprovalSocketClient(client) : client
         if scenario == 2 {
             #expect(owner.latestReady == nil)
-            #expect(owner.approvalUsesAuthority)
+            #expect(owner.approvalSocket?.dialect == .authority)
         }
         let center = ServerRequestCenter(client: owner, autoStart: false, enabled: true)
         defer { center.shutdown() }
-        var card: [String: JSONValue] = ["request_id": "A", "command": "echo demo"]
-        if scenario != 3 { card["execution_generation"] = 7 }
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-            payload: ["ids": [], "pending_approval": .object(card)]))
-        if scenario == 2 {
-            // Make A the newer/non-head card: a cache-based legacy preflight would reject it.
-            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-                payload: ["ids": [], "pending_approval": ["request_id": "B", "command": "echo demo", "execution_generation": 7]]))
+        guard case .event(let event) = RPCFrame.parse(Self.upstreamApprovalEvent) else { Issue.record("bad fixture"); return }
+        if scenario == 3 {
+            center.receive(event)
+            #expect(center.approvalTarget("queue:approval-A") == nil)
+            #expect(frames.value.isEmpty)
+            return
         }
-        do { #expect(try await center.answerApproval("queue:A", .once) == .accepted) }
-        catch { Issue.record("Displayed generation must reach authority: \(error)") }
+        _ = try await owner.call("session.resume", ["session_id": "runtime"], timeout: .seconds(2))
+        _ = try await owner.call("fixture.emit", [:], timeout: .seconds(2))
+        center.receive(event)
+        #expect(try await center.answerApproval("queue:approval-A", .once) == .accepted)
         #expect(frames.value.count == 1)
-        #expect(frames.value.first?["params"]?["execution_generation"] == .number(scenario == 3 ? 8 : 7))
-        #expect(frames.value.first?["params"]?["prompt_id"] == "A")
-        #expect(try await center.answerApproval("queue:A", .once) == .gone)
-        #expect(frames.value.count == 1)
+        #expect(frames.value.first?["params"]?["execution_generation"] == 7)
+        #expect(frames.value.first?["params"]?["prompt_id"] == "approval-A")
+        #expect(try await center.answerApproval("queue:approval-A", .once) == .gone)
         do {
             _ = try await client.call("approval.respond", ["session_id": "runtime", "execution_generation": 7], timeout: .seconds(2))
             Issue.record("An unaddressed approval must be refused")
@@ -202,8 +230,8 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
             deliver(center, request: "A", generation: 7)
             client.failNextAnswer(.notSent(.connectionChanged))
         } else {
-            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-                payload: ["ids": [], "pending_approval": ["request_id": "A", "command": "echo demo", "execution_generation": 7]]))
+            center.receive(GatewayEvent(type: "approval.request", sessionId: "runtime", seq: nil,
+            payload: ["kind": "approval", "prompt_id": "A", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]))
             client.onCall { _, _ in throw RPCError.notSent(.connectionChanged) }
         }
         let id = liveSRQ ? "srq-live" : "queue:A"
@@ -213,7 +241,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         #expect(center.entry(id)?.approvalStale == false)
         #expect(center.entry(id)?.answering == nil)
         #expect(center.approvalTarget(id) == target)
-        client.onCall { _, _ in ["accepted": true] }
+        client.onCall { _, _ in ["status": "resolved", "prompt_id": "A"] }
         #expect(try await center.answerApproval(target, .once) == (liveSRQ ? .unconfirmed : .accepted))
         #expect(liveSRQ ? client.answers.count == 1 : client.calls("approval.respond").count == 2)
     }
@@ -224,15 +252,15 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         oldClient.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
         let oldCenter = ServerRequestCenter(client: oldClient, autoStart: false, enabled: true)
         defer { oldCenter.shutdown() }
-        let replay = GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-            payload: ["ids": [], "pending_approval": ["request_id": "A", "command": "echo demo", "execution_generation": 7]])
+        let replay = GatewayEvent(type: "approval.request", sessionId: "runtime", seq: nil,
+            payload: ["kind": "approval", "prompt_id": "A", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7])
         oldCenter.receive(replay)
         await #expect(throws: PromptAnswerError.self) { try await oldCenter.answerApproval("queue:A", .once) }
         #expect(oldCenter.entry("queue:A")?.state == .unconfirmed)
         // Relaunch constructs a new owning client/center. No claim or stale card is persisted.
         let freshClient = PromptFakeClient(accountId: "same-account")
         freshClient.setReady(["session_authority": true])
-        freshClient.onCall { _, _ in ["accepted": true] }
+        freshClient.onCall { _, _ in ["status": "resolved", "prompt_id": "A"] }
         let freshCenter = ServerRequestCenter(client: freshClient, autoStart: false, enabled: true)
         defer { freshCenter.shutdown() }
         freshCenter.receive(replay)
@@ -246,7 +274,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     @Test(arguments: [ApprovalChoice.once, .deny])
     func legacySingleApprovalSendsExactlyOnce(_ choice: ApprovalChoice) async throws {
         let client = PromptFakeClient()
-        client.setReady(["version": "legacy"])
+        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in ["resolved": 1] }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -261,10 +289,10 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     }
 
     @Test(arguments: [ApprovalChoice.once, .deny], [0, 1])
-    func legacyNewerApprovalRefusedAndOldestCanBeAnswered(_ choice: ApprovalChoice, scenario: Int) async throws {
+    func exactSidecarCanAnswerSecondRegardlessOfOrder(_ choice: ApprovalChoice, scenario: Int) async throws {
         let reversedArrival = scenario == 1
         let client = PromptFakeClient()
-        client.setReady(["version": "legacy"])
+        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in ["resolved": 1] }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -272,21 +300,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
             center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
                 payload: ["ids": [], "pending_approval": ["request_id": .string(request), "command": "echo demo", "choices": ["once", "deny"]]]))
         }
-        // The gateway's singular snapshot, not local arrival order, proves the queue head.
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-            payload: ["ids": [], "pending_approval": ["request_id": "oldest"]]))
         let target = try #require(center.approvalTarget("queue:newer"))
-        do {
-            _ = try await center.answerApproval(target, choice)
-            Issue.record("Newer legacy approval must not answer the oldest queue item")
-        } catch let error as PromptAnswerError {
-            #expect(error.message == "This gateway can only answer the oldest approval first.")
-            #expect(error.message != ServerRequestCenter.approvalChanged)
-        }
-        #expect(client.calls("approval.respond").isEmpty)
-        #expect(center.entry("queue:newer")?.state == .open)
-        #expect(center.entry("queue:newer")?.answering == nil)
-        #expect(center.approvalTarget("queue:newer") == target)
         let live = LiveChatSession(client: client, account: client.account, profile: "default", storedSessionId: "stored", title: "Demo",
                                    head: nil, cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
         live.runtimeSessionId = "runtime"
@@ -297,14 +311,16 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         let firstSeen = try #require(center.entry("queue:newer")?.firstSeen)
         #expect(controller.expiryLabel(firstSeen: firstSeen) == "Waiting for your answer")
         #expect(controller.liveApproval?.answering == nil)
-        #expect(try await center.answerApproval("queue:oldest", choice) == .accepted)
+        #expect(try await center.answerApproval(target, choice) == .accepted)
+        #expect(client.calls("approval.respond").first?.params["request_id"] == "newer")
+        #expect(center.entry("queue:oldest")?.state == .open)
         #expect(client.calls("approval.respond").count == 1)
     }
 
     @Test(arguments: [ApprovalChoice.once, .deny])
     func legacyLostAcknowledgementNeverRetries(_ choice: ApprovalChoice) async throws {
         let client = PromptFakeClient()
-        client.setReady(["version": "legacy"])
+        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -320,7 +336,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     @Test(arguments: [false, true])
     func legacyProjectionDoesNotChangeDisplayedDigest(pendingList: Bool) async throws {
         let client = PromptFakeClient()
-        client.setReady(["version": "legacy"])
+        client.setReady(["resumed_handshake": false])
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
         deliver(center, request: "legacy-A")
@@ -343,7 +359,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
 
     @Test func legacyDigestMismatchStillRefusesWithoutSending() async throws {
         let client = PromptFakeClient()
-        client.setReady(["version": "legacy"])
+        client.setReady(["resumed_handshake": false])
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
         center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
@@ -358,9 +374,9 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         #expect(center.entry("queue:legacy-A")?.state == .open)
     }
 
-    @Test func legacyUnconfirmedOldestBlocksNewerAndOtherSessionsDoNot() async throws {
+    @Test func unrelatedUnconfirmedWriteDoesNotBlockExactSidecar() async throws {
         let client = PromptFakeClient()
-        client.setReady(["version": "legacy"])
+        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -371,15 +387,10 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
             payload: ["ids": [], "pending_approval": ["request_id": "oldest"]]))
         await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:oldest", .once) }
-        #expect(client.calls("approval.respond").count == 1)
-        do {
-            _ = try await center.answerApproval("queue:newer", .deny)
-            Issue.record("Unconfirmed queue head must block another send")
-        } catch let error as PromptAnswerError {
-            #expect(error.message == ServerRequestCenter.approvalPreviousUnconfirmed)
-        }
-        #expect(client.calls("approval.respond").count == 1)
-        #expect(center.entry("queue:newer")?.state == .open)
+        client.onCall { _, _ in ["resolved": 1] }
+        #expect(try await center.answerApproval("queue:newer", .deny) == .accepted)
+        #expect(client.calls("approval.respond").count == 2)
+        #expect(client.calls("approval.respond").last?.params["request_id"] == "newer")
     }
 
     @Test(arguments: [false, true]) func crossedAliasRevokesBeforeDedupOrSettlement(settled: Bool) async throws {
@@ -402,16 +413,16 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     @Test(arguments: [ApprovalChoice.once, .deny]) func authorityQueueCanTargetNewerApproval(_ choice: ApprovalChoice) async throws {
         let client = PromptFakeClient()
         client.setReady(["session_authority": true])
-        client.onCall { _, _ in ["resolved": 1] }
+        client.onCall { _, _ in ["status": "resolved", "prompt_id": "pending"] }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
         for request in ["oldest", "pending"] {
-            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-                payload: ["ids": [], "pending_approval": ["request_id": .string(request), "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]]))
+            center.receive(GatewayEvent(type: "approval.request", sessionId: "runtime", seq: nil,
+            payload: ["kind": "approval", "prompt_id": .string(request), "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]))
         }
         #expect(try await center.answerApproval("queue:pending", choice) == .accepted)
         #expect(client.calls("approval.respond").count == 1)
-        #expect(client.calls("approval.respond").first?.params["request_id"] == "pending")
+        #expect(client.calls("approval.respond").first?.params["prompt_id"] == "pending")
         #expect(client.calls("approval.respond").first?.params["execution_generation"] == 7)
         #expect(center.entry("queue:oldest")?.state == .open)
     }
@@ -422,8 +433,8 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-            payload: ["ids": [], "pending_approval": ["request_id": "A", "command": "echo demo", "execution_generation": 7]]))
+        center.receive(GatewayEvent(type: "approval.request", sessionId: "runtime", seq: nil,
+            payload: ["kind": "approval", "prompt_id": "A", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]))
         await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:A", .deny) }
         #expect(client.calls("approval.respond").count == 1)
         #expect(center.prompts(for: ["runtime"]).approvals.first?.unconfirmed == true)
@@ -737,8 +748,8 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         let center = ServerRequestCenter(client: client, enabled: true)
         defer { center.shutdown() }
         client.setReady(["session_authority": true])
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-                                   payload: ["ids": [], "pending_approval": ["request_id": "exact", "command": "echo demo", "execution_generation": 7]]))
+        center.receive(GatewayEvent(type: "approval.request", sessionId: "runtime", seq: nil,
+            payload: ["kind": "approval", "prompt_id": "exact", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]))
         client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
         await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:exact", .once) }
         #expect(client.calls("approval.respond").count == 1)
@@ -747,7 +758,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
 
     @Test(arguments: [false, true]) func zeroAndNotFoundCloseWithoutAChoice(notFound: Bool) async throws {
         let client = PromptFakeClient()
-        client.setReady(["session_authority": true])
+        client.setReady(["resumed_handshake": false])
         let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
         defer { center.shutdown() }
         client.onCall { method, _ in
@@ -799,11 +810,11 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
         defer { center.shutdown() }
         client.onCall { method, _ in
-            if method == "approval.respond" { try await Task.sleep(for: .milliseconds(100)); return ["resolved": 1] }
+            if method == "approval.respond" { try await Task.sleep(for: .milliseconds(100)); return ["status": "resolved", "prompt_id": "pending"] }
             return ["approvals": []]
         }
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-                                   payload: ["ids": [], "pending_approval": ["request_id": "pending", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]]))
+        center.receive(GatewayEvent(type: "approval.request", sessionId: "runtime", seq: nil,
+            payload: ["kind": "approval", "prompt_id": "pending", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]))
         let logicalId = try #require(center.entry("queue:pending")?.logicalId)
         let answer = Task { try await center.answerApproval("queue:pending", .deny) }
         #expect(await waitUntil { center.entry("queue:pending")?.state == .answering })

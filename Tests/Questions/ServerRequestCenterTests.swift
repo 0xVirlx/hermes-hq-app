@@ -87,6 +87,23 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
     var connectionState: ConnectionState { state.withLock { $0.connection } }
     func setConnection(_ connection: ConnectionState) { state.withLock { $0.connection = connection } }
     var latestReady: JSONValue? { state.withLock { $0.ready } }
+    let attachments = Locked<[ApprovalSocket.Route: String]>([.init(session: "runtime", profile: nil): "test-sub"])
+    var approvalSocket: ApprovalSocket? {
+        state.withLock { s in
+            var socket = ApprovalSocket.negotiated(s.ready ?? ["resumed_handshake": false], epoch: s.epoch)
+            if socket.dialect == .authority { socket.subscriptions = attachments.value }
+            return socket
+        }
+    }
+    func writeApproval(_ decision: ApprovalDecision, timeout: Duration) async throws -> JSONValue {
+        guard account.id == decision.account, decision.permits(approvalSocket) else { throw RPCError.notSent(.connectionChanged) }
+        switch decision.frame {
+        case .response(let alias, let result):
+            _ = try await respond(serverRequest: alias, result: result, expectedEpoch: decision.socket.epoch)
+            return .null
+        case .rpc(let method, let params): return try await call(method, params, timeout: timeout)
+        }
+    }
     func setReady(_ ready: JSONValue) { state.withLock { $0.ready = ready } }
     func appDidBecomeActive() {}
     func appDidEnterBackground() {}
@@ -345,12 +362,12 @@ final class ServerRequestCenterTests {
     }
 
     @Test func queueOnlyApprovalsAnswerThroughApprovalRespond() async throws {
-        client.setReady(["session_authority": true])
+        client.setReady(["resumed_handshake": false])
         client.onCall { method, _ in method == "approval.respond" ? ["resolved": 1] : ["approvals": []] }
         openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list", "execution_generation": 7, "choices": ["once", "session", "deny"]])
         #expect(try await center.answerApproval("queue:abc", .session) == .accepted)
         let respond = try #require(client.calls("approval.respond").first)
-        #expect(respond.params == ["session_id": .string(session), "choice": "session", "all": false, "request_id": "abc", "execution_generation": 7])
+        #expect(respond.params == ["session_id": .string(session), "choice": "session", "all": false, "request_id": "abc"])
         #expect(await waitUntil { self.prompts.approvals.isEmpty })
     }
 

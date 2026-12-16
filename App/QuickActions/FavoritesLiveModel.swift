@@ -102,7 +102,7 @@ final class FavoritesLiveModel {
     /// Live reply state per Inline Ask card.
     private(set) var inlineAskByTile: [String: InlineAskState] = [:]
     /// Approvals currently being answered inline.
-    private(set) var answeringApprovals: Set<String> = []
+    private(set) var answeringApprovals: Set<ServerRequestCenter.ApprovalTarget> = []
 
     // Lazy remote snapshots (only loaded when a visible tile asks for them)
     private(set) var gatewayStatus: GatewayStatusReport?
@@ -328,7 +328,7 @@ final class FavoritesLiveModel {
                     detail: name,
                     isApproval: true,
                     allowSession: approval.allowSession,
-                    answering: answeringApprovals.contains(approval.id) || approval.answering != nil,
+                    answering: approval.target.map(answeringApprovals.contains) == true || approval.answering != nil,
                     approvalDigest: approval.digest,
                     approvalTarget: center.approvalTarget(approval.id)
                 )
@@ -357,15 +357,14 @@ final class FavoritesLiveModel {
         guard let target,
               let center = (MainTabController.current?.services as? AppModel)?.serverRequests,
               center.client.account.id == target.account,
-              !answeringApprovals.contains(target.id) else {
+              !answeringApprovals.contains(target) else {
             approvalFeedback = "This approval is no longer available. Open chat to review it."
             bump()
             return
         }
         approvalFeedback = nil
-        let id = target.id
         PagesHaptics.selection()
-        answeringApprovals.insert(id)
+        answeringApprovals.insert(target)
         bump()
         Task { [weak self] in
             let res = await Result.of { try await center.answerApproval(target, choice, source: .favorites) }
@@ -378,7 +377,7 @@ final class FavoritesLiveModel {
             case .success(.unconfirmed): self.approvalFeedback = "Answer sent, but not confirmed. Open chat to review its status."
             default: self.approvalFeedback = "Couldn’t confirm your answer. Open chat to review it."
             }
-            self.answeringApprovals.remove(id)
+            self.answeringApprovals.remove(target)
             self.bump()
         }
     }

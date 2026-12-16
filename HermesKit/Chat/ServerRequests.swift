@@ -847,7 +847,7 @@ import Synchronization
         if kind == .approval, isSettled(session, id, generation: params["execution_generation"]?.int, kind: "transport", profile: route?.profile)
             || queueRequest.map({ isSettled(session, $0, generation: params["execution_generation"]?.int, profile: route?.profile) }) == true { return }
         if kind == .approval, replayed, let queueRequest {
-            approvalReceivedSent.remove("\(session):\(queueRequest)")
+            approvalReceivedSent.remove("\(route?.profile ?? ""):\(session):\(queueRequest):\(epoch)")
         }
         AppLog.trace("chat", "server request \(kind.rawValue) \(AppLog.tag(id)) for \(AppLog.tag(session)): \(entries.contains(where: { $0.id == id }) ? "again, params refreshed" : "shown"), replayed=\(replayed), epoch \(epoch)")
         if let queueRequest, let alias = entries.first(where: {
@@ -1525,7 +1525,7 @@ import Synchronization
     func markApprovalDisplayed(_ id: String) {
         guard !shutDown, let entry = entries.first(where: { $0.id == id && $0.kind == .approval && $0.state == .open }) else { return }
         guard let requestId = entry.queueRequestId, !requestId.isEmpty, !entry.sessionId.isEmpty else { return }
-        let key = "\(entry.sessionId):\(requestId)"
+        let key = "\(entry.approvalProfile ?? ""):\(entry.sessionId):\(requestId):\(entry.epoch)"
         guard approvalReceivedSent.insert(key).inserted else { return }
         if approvalReceivedSent.count > 256 { approvalReceivedSent.removeAll(); approvalReceivedSent.insert(key) }
         var params: [String: JSONValue] = [
@@ -1600,6 +1600,7 @@ import Synchronization
             } else if let rpc, rpc.code == 404 || rpc.message.lowercased().contains("not found") {
                 rememberSettlement(entry)
                 if let current = entries.first(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) {
+                    if let j = entries.firstIndex(where: { $0.logicalId == current.logicalId }) { entries[j].answering = nil }
                     leave(current.id, session: entry.sessionId)
                 }
                 return .gone
@@ -2043,7 +2044,7 @@ import Synchronization
         }
         scheduleExpiry()
         for link in links(for: session) { link.promptsChanged() }
-        let state = prompts(for: [session])
+        let state = prompts(for: [session], profiles: [session: runtimes[session]?.profileParam ?? ""])
         let waiting = waitingCards[session]
         let needs = state.needsInput ?? (waiting != nil ? .reply : nil)
         if let runtime = runtimes[session] {
