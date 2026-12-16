@@ -128,6 +128,29 @@ final class QuestionsScreenTests {
         await close(window)
     }
 
+    @Test func resurfacingTheSameDockIncarnationRestartsItsVisibleGuard() async throws {
+        let (chat, window, _) = try onScreen(PromptSheetStore())
+        defer { center.shutdown() }
+        #expect(await waitUntil(timeout: .seconds(5)) { chat.promptsUI != nil })
+        deliver("dock-resurface", "approval", ["request_id": "dock", "command": "echo demo", "choices": ["once", "deny"]])
+        let row = try #require(chat.promptsUI?.liveApproval)
+        let dock = ApprovalDockCard(frame: CGRect(x: 0, y: 80, width: 330, height: 240))
+        chat.view.addSubview(dock)
+        func buttons(_ view: UIView) -> [UIButton] {
+            (view as? UIButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+        }
+        dock.update(row)
+        dock.layoutIfNeeded()
+        #expect(await waitUntil(timeout: .seconds(3)) { buttons(dock).contains { $0.isEnabled } })
+        dock.update(nil)
+        dock.update(row)
+        dock.layoutIfNeeded()
+        #expect(buttons(dock).allSatisfy { !$0.isEnabled })
+        #expect(await waitUntil(timeout: .seconds(3)) { buttons(dock).contains { $0.isEnabled } })
+        dock.removeFromSuperview()
+        await close(window)
+    }
+
     // A demo launch argument must never operate a real request center.
     @Test func demoLaunchHookCannotApproveARealCenterRequestWithoutATap() async throws {
         let spy = PromptSpyChat(center: center, runtime: runtime)

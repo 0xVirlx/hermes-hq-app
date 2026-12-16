@@ -201,6 +201,9 @@ final class ChatPromptCell: ChatBaseCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        safetyPresentation = UUID().uuidString
+        interactionApproval = nil
+        approvalSafetyTask?.cancel()
         card.layer.removeAllAnimations()
         contentView.alpha = 1
         approval = nil
