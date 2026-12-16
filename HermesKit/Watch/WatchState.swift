@@ -602,10 +602,8 @@ nonisolated struct WatchCarousel: Equatable, Sendable {
     }
 }
 
-/// A touch on a carousel row that may have been only the "stop" of a deceleration. The scroll view takes a touch that lands
-/// while the list still moves to halt it and sends no tap (on the 49 mm simulator 8 of 10 first taps right after a Digital
-/// Crown stop never reached the row's tap gesture), so the row also watches its own touch: one that began while the list
-/// moved, or within `grace` of its stopping, and stayed put, is the tap. Taps are counted once (`acceptsTap`).
+/// The moving carousel catches a second touch over its centre. Freeze the row at touch-down and
+/// remember the whole excursion: a drag returning to its origin must not open a chat.
 nonisolated struct WatchRowTouch: Equatable, Sendable {
     /// How long after the list stopped a touch still counts as having landed on the moving list.
     static let grace: TimeInterval = 0.35
@@ -620,6 +618,17 @@ nonisolated struct WatchRowTouch: Equatable, Sendable {
     private(set) var beganInMotion = false
     private(set) var lastTap: Date?
     private var farthest: Double = 0
+    private(set) var row: String?
+
+    /// A second flick landed during deceleration, so the scroll view never saw the pan.
+    /// Project from the row under the finger at touch-down, not where the old snap ended.
+    func flickTarget(in order: [String], pitch: Double, translation: CGSize, predicted: CGSize) -> String? {
+        guard let row, let start = order.firstIndex(of: row), pitch > 0,
+              abs(translation.height) > max(Self.slop, abs(translation.width)) else { return nil }
+        let steps = Int((predicted.height / pitch).rounded())
+        let index = min(order.count - 1, max(0, start - steps))
+        return order[index]
+    }
 
     mutating func scrollPhaseChanged(moving now: Bool, at date: Date) {
         if moving && !now { stoppedAt = date }
@@ -627,11 +636,18 @@ nonisolated struct WatchRowTouch: Equatable, Sendable {
     }
 
     /// The finger went down (called for every change of the touch; only the first counts).
-    mutating func began(at date: Date, distance: Double = 0) {
+    mutating func began(at date: Date, distance: Double = 0, row: String? = nil) {
         farthest = max(touching ? farthest : 0, distance)
         guard !touching else { return }
+        self.row = row
         touching = true
         beganInMotion = moving || stoppedAt.map { date.timeIntervalSince($0) <= Self.grace } ?? false
+    }
+
+    mutating func cancel() {
+        touching = false
+        beganInMotion = false
+        row = nil
     }
 
     /// The finger lifted: true when this touch should count as a tap (it began in the motion and barely moved).

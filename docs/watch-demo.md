@@ -32,17 +32,20 @@ Existing `Bot` and `ChatMessage` in `HermesKit/Contracts.swift` are Foundation/S
 
 ## Carousel finger-scroll regression
 
-A stationary `SpatialTapGesture` observes the **ScrollView**, simultaneous with its native pan, rather than a
-zero-distance drag on individual descendant tiles. Rows keep their ordinary tap and accessibility actions. The
-observer handles only the centred tile's band, and `WatchRowTouch` debounces it against the ordinary tap. A spatial
-tap fails on movement, so it cannot claim a vertical drag. Snap targeting, early portrait growth and crown focus are
-unchanged. DEBUG `-WatchNativePan` disables only this observer for an input-route control; it does not move the
-carousel programmatically. Unit tests cover returned drags and exactly-once stopping taps.
+At rest the native scroll view owns the pan, and rows keep their tap and accessibility actions. A zero-distance
+row drag used to claim every pan, even with `simultaneousGesture`. A plain spatial tap lets the list scroll but
+watchOS consumes the first touch during deceleration to stop the scroll, without delivering a tap.
 
-**Acceptance is incomplete:** this stationary observer restores finger scrolling and snap on both watch sizes, but
-post-crown first-tap checks still lose taps (0/10 on 49 mm, 1/10 on 40 mm in the fixture run). Do not merge this
-candidate as a complete carousel fix. A zero-distance observer preserved those taps but blocked the native pan;
-replacing it with a stationary recognizer alone does not satisfy both requirements.
+The centre of the moving viewport now catches that touch separately. Hit testing turns off at idle, except for a
+touch already in progress. A stationary touch opens the row nearest the centre at touch-down, not the one the
+old snap might reach by lift. A second vertical flick projects a new destination from that same row and scrolls
+there once the old snap is idle. No scroll-phase transition by itself is treated as a tap.
+
+On both watch sizes verify slow drags and swipes up and down, then tap once during the final snap after both a
+Digital Crown turn and a finger flick. Compare the chat avatar’s accessibility label to the original centre, not
+just the presence of a back button. With `-WatchPerfLog -WatchScrollLog`, the carousel reports phase, touch-down
+offset and pitch, and lift distance without logging bot names or identifiers. A re-flick should move the carousel
+without opening a chat.
 
 ## Verification
 
