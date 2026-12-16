@@ -219,8 +219,14 @@ final class ApprovalDockCard: UIView {
     @discardableResult
     func update(_ approval: ApprovalCardRow?) -> Bool {
         guard approval != self.approval else { return false }
+        if self.approval == nil || approval == nil {
+            safetyPresentation = UUID().uuidString
+            interactionApproval = nil
+            for button in buttons.values { button.cancelTracking(with: nil) }
+        }
         self.approval = approval
         rebuild()
+        updateApprovalSafety()
         syncTicker()
         return true
     }
