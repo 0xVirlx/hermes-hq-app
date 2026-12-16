@@ -1,6 +1,6 @@
 # All Gateways Sessions and bot-picker audit
 
-## Status: partial implementation, NOT verified or ready to ship
+## Status: verified subset, expanded picker requirement still incomplete
 
 Branch: `fix/all-gateways-sessions`, base `feat/all-gateways-phase1` (`801b68ba`).
 Model: `gpt-6.1-sol`.
@@ -43,7 +43,7 @@ Evidence references the branch base where indicated; new helper/selection code i
 
 ## Every bot-filter/picker family found
 
-“Candidate” below means code written, NOT a passing verification result.
+“Candidate” below identifies implemented code. Sessions' owner-routing and the shared scope model are covered by the final green runs below; rows marked **not fixed** remain acceptance gaps.
 
 | Picker / filter | All-owner support and remaining work | Evidence |
 |---|---|---|
@@ -87,16 +87,22 @@ Evidence references the branch base where indicated; new helper/selection code i
 Evidence directory (outside worktree): `build/evidence-ag-sessions`.
 
 - Baseline build-for-testing completed after correcting one test-fixture compile error (`account.label` is nonoptional).
-- Baseline RED `red.xcresult` / `red.log`: 3 tests, 2 failed, 1 passed, 7 issues. Six issues concern the missing explicit scope notice. One was a fixture assertion using an unqualified snapshot key; corrected to inspect `list.groups` session IDs, not yet rerun.
-- Candidate build/test command did NOT run: wrapper refused below its 25 GB disk gate (15 GB free). Gate-waiting process was stopped, not bypassed. My derived data is about 5.3 GB; removing only my files cannot reach 25 GB. No other worktree or Time Machine snapshot was removed.
-- `python3 .github/scripts/leak_check.py origin/main` and `git diff --check` passed before staging; final staged checks and merge-tree receipts should be read alongside this document.
-- Required full Suites, candidate UI screenshot, merge checks and cleanup remain outstanding until explicit receipts exist. No screenshot has been fabricated; no simulator capture has yet been inspected.
+- Baseline RED `red.xcresult` / `red.log`: 3 tests, 2 failed, 1 passed, 7 issues. Six issues concern the missing explicit scope notice. One was a fixture assertion using an unqualified snapshot key; corrected to inspect `list.groups` session IDs for the subsequent green runs.
+- A candidate build initially waited at the 25 GB gate (15 GB free). The wait was stopped, not bypassed. Space later recovered to 98 GB and verification resumed. No other worktree or Time Machine snapshot was removed.
+- Final native `build-for-testing`: PASS (`verified-build.log`). Two candidate compilation errors were corrected before this run: the subtitle hint's undefined `rows` local, and a Swift 6 non-Sendable Notification capture.
+- Final focused run: `focused-final.xcresult` / `focused-final-summary.json`: 6 passed, 0 failed, 0 skipped.
+- Final existing suites: `existing-final.xcresult` / `existing-final-summary.json`: 136 test methods, 158 parameter-expanded executions, 0 failed, 0 skipped. The suite selection covers Sessions*, AllGateways*, ChatsUnderBots, PaneSameProfileGateways, TasksScopeMenu and SessionListPipeline. `SameProfileFollowUpsTests` is not present on this branch's base; that separate branch's suite was not run. Catalyst-only sidebar suites are not counted as iOS tests.
+- Combined unit coverage: 142 methods / 164 executions. The earlier failed regression receipts are retained: the deferred-menu structural regression was corrected, and the fixture now waits for BOTH rosters rather than only the secondary before asserting the primary's menu rows.
+- UI `build-for-testing`: PASS. `ui.xcresult` / `ui-summary.json`: 1 passed, 0 failed, 0 skipped. Real Sessions scope menu, `-HQDemoAllGateways YES`, in `Q Sessions AG` (iPhone 17 Pro, iOS 27.2).
+- Exported and personally inspected `screenshots/BACE4C21-0EFC-4525-99D6-D1FBC2BCE2E6.png`. It shows `Sessions / Mac Studio only`, `All Bots / Mac Studio only`, Hermes and Otto under Mac Studio, another Hermes and Wren under Cloud, Juno and Ivy under Home Server. Duplicate Hermes entries have different gateway subtitles; the full menu fits without clipped bottom rows. This is only public in-memory demo data, no private accounts.
+- `python3 .github/scripts/leak_check.py origin/main` and `git diff --check`: PASS at checkpoint. Both requested `git merge-tree --write-tree` checks returned exit 0 at the first checkpoint; final receipts are rerun before handoff.
+- Catalyst is NOT verified: plain `build` rejected the required `-testLanguage` flag (exit 64, not a source diagnostic). Retried with compile-only `build-for-testing`, but a Release archive held both slots; the gate-waiting helper was stopped without launching the Mac app. The supported next command is the same slot-wrapped Catalyst `build-for-testing`, English/US flags, `CODE_SIGNING_ALLOWED=NO`.
+- Final merge-tree checks against both requested branches returned exit 0 on code checkpoint `0442eb46`; subsequent changes are this audit only. Final cleanup and final WIP SHA are recorded at handoff. No normal-subject release commit is justified while the expanded picker scope remains incomplete.
 
 ## Next safe steps
 
-1. Free enough space through owner-approved cleanup of other artifacts; never lower the gate or thin Time Machine snapshots without consent.
-2. Compile candidate; run new `AllGatewaysSessionsScopeTests` and `AllGatewaysBotPickerTests`; fix any actual compile/test findings.
-3. Finish the expanded picker scope (table above), including owner-qualified destination values, not just larger arrays. Add same-name owner-A/owner-B, sign-out/stale menu, failed-focus and one-gateway parity tests.
-4. Exercise actual Sessions scope menu on `Q Sessions AG`, inspect screenshot, then run all Sessions/AllGateways/ChatsUnder/SameProfile suites. Merge chats-under in a disposable combination for its additional suites without duplicating SessionStore ownership.
-5. Run Catalyst compile-only because Sessions' gateway line now exists on Mac; use the slot wrapper and English/US flags for every xcodebuild.
-6. Re-run leak/diff and merge-tree against push-every-gateway and chats-under; retain only report/screenshots, clean own derived data and simulator, no push.
+1. Finish the expanded picker scope (table above), including owner-qualified destination values, not just larger arrays. Add same-name owner-A/owner-B, sign-out/stale menu, failed-focus and one-gateway parity tests.
+2. Add full gateway-qualified Sessions data aggregation if required after the honest phase-1 fallback: pool session stores alone do not namespace projects, mutations or search.
+3. Run combination tests on top of chats-under and same-profile-followups; this branch verifies the suites present on its own base, not unmerged suites from other branches.
+4. Keep every checkpoint subject prefixed `WIP`. Only after the whole expanded acceptance scope is implemented, reviewed, and green should a normal-subject commit admit this branch to the private nightly.
+5. Re-run the affected suites and UI capture after further code changes; preserve the verified screenshot and audit, clean only own build data/simulators, and never push.
