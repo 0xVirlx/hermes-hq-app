@@ -293,16 +293,23 @@ actor GatewayConnection {
         sessionProfiles.set(profile, for: session)
     }
 
+    /// Generation targeting is an authority-only contract. Legacy queue ordering is fenced
+    /// by ServerRequestCenter before its one-use send, not by an unavailable wire capability.
+    nonisolated static func approvalTargetIsCurrent(_ params: JSONValue, authority: Bool, generation: Int?) -> Bool {
+        guard authority else { return true }
+        guard params["session_id"]?.string != nil,
+              let expected = params["execution_generation"]?.int,
+              params["request_id"]?.string?.isEmpty == false else { return false }
+        return generation == expected
+    }
+
     /// Sends on the current socket (published or, for the replay, merely ready).
     private func send(_ method: String, _ params: JSONValue, timeout: Duration, epoch: Int) async throws -> JSONValue {
         guard let socket, socketReady, epoch == socketEpoch else { throw RPCError.notSent(.socketDead) }
-        if method == "approval.respond" {
-            guard sessionAuthority, let session = params["session_id"]?.string,
-                  let generation = params["execution_generation"]?.int,
-                  generations.value(for: session) == generation,
-                  params["request_id"]?.string?.isEmpty == false else {
-                throw RPCError(code: -32602, message: "Approval targeting changed; review it again.")
-            }
+        if method == "approval.respond",
+           !Self.approvalTargetIsCurrent(params, authority: sessionAuthority,
+               generation: params["session_id"]?.string.flatMap { generations.value(for: $0) }) {
+            throw RPCError(code: -32602, message: "Approval targeting changed; review it again.")
         }
         let id = nextId
         nextId += 1

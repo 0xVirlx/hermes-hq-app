@@ -195,6 +195,9 @@ import Synchronization
     var onArrived: ((Entry, Runtime?) -> Void)?
 
     private(set) var entries: [Entry] = []
+    /// A snapshot's singular pending_approval identifies the gateway's queue head.
+    /// Local arrival times (replays, reconnects) cannot prove server queue order.
+    private var legacyQueueHeads: [String: String] = [:]
     private(set) var runtimes: [String: Runtime] = [:]
     /// `runtimes`' keys, least recently bound first.
     private var runtimeOrder: [String] = []
@@ -927,6 +930,8 @@ import Synchronization
         let ids = Set((p["ids"]?.array ?? []).compactMap(\.string))
         let method = p["method"]?.string ?? ""
         let pending = p["pending_approval"].flatMap { $0.object != nil ? $0 : nil }
+        if legacyQueueHeads.count >= 512 { legacyQueueHeads.removeAll() }
+        legacyQueueHeads[session] = pending?["request_id"]?.string
         // [authority] A snapshot's `prompts` (resume only; `session.events.since` has none) names the shared questions.
         let promptIds = p["prompt_ids"]?.array.map { Set($0.compactMap(\.string)) }
         var changedAny = false
@@ -1014,6 +1019,7 @@ import Synchronization
     // Rule 7: a new socket. Older entries stay on screen until a resume/activate/replay confirms or prunes them; those
     // none names within 15 s go (they come back on that chat's next resume).
     private func socketReady() {
+        legacyQueueHeads.removeAll()
         readyGeneration += 1
         let generation = readyGeneration
         for i in entries.indices where entries[i].unconfirmedSince == nil && !entries[i].late { entries[i].unconfirmedSince = generation }
@@ -1411,6 +1417,8 @@ import Synchronization
     static let approvalOffline = "Hermes is offline right now. The command is still waiting for your answer (until the approval timeout). Reconnect, then send it again."
     static let approvalFailed = "Couldn’t send your answer."
     static let approvalChanged = "This approval changed before it was sent. Review it again."
+    static let approvalOldestFirst = "This gateway can only answer the oldest approval first."
+    static let approvalPreviousUnconfirmed = "A previous approval answer is still unconfirmed. Wait for the gateway before answering another approval."
     static let offline = "Hermes is offline right now. Reconnect, then send it again."
     static let clarifyFailed = "Couldn’t send your answers."
 
@@ -1538,16 +1546,32 @@ import Synchronization
     }
 
     private func preflightApproval(_ entry: Entry) throws {
+        func refuse(_ reason: String, _ message: String, offline: Bool = false) throws -> Never {
+            AppLog.note("chat", "approval \(AppLog.tag(entry.id)) preflight refused: \(reason)")
+            throw PromptAnswerError(message: message, offline: offline)
+        }
         guard connection == .ready, client.connectionState == .ready else {
-            throw PromptAnswerError(message: Self.approvalOffline, offline: true)
+            try refuse("offline", Self.approvalOffline, offline: true)
         }
         if entry.srqOpen {
-            guard answerer != nil else { throw PromptAnswerError(message: Self.approvalFailed, offline: false) }
+            guard answerer != nil else { try refuse("no server-request answerer", Self.approvalFailed) }
         } else if !client.account.isOpenClaw {
-            // Legacy gateways may ignore request_id and answer the oldest item, even for deny.
-            guard client.latestReady?["session_authority"]?.bool == true,
-                  entry.queueRequestId?.isEmpty == false, entry.params["execution_generation"]?.int != nil else {
-                throw PromptAnswerError(message: Self.approvalChanged, offline: false)
+            if client.latestReady?["session_authority"]?.bool == true,
+               entry.queueRequestId?.isEmpty == false, entry.params["execution_generation"]?.int != nil {
+                return // Exact request + generation targeting: keep authority behavior unchanged.
+            }
+            // Legacy approval.respond may ignore request_id, even for deny. Do not send for
+            // a newer card, or while an earlier write could still consume the queue head.
+            // Include live srqs too: they can represent another item in this same queue.
+            let pending = entries.filter {
+                $0.kind == .approval && $0.sessionId == entry.sessionId && $0.state != .leaving
+                    && $0.queueRequestId?.isEmpty == false
+            }
+            guard !pending.contains(where: { $0.state != .open || approvalIsSpent($0) }) else {
+                try refuse("legacy queue has an unconfirmed answer", Self.approvalPreviousUnconfirmed)
+            }
+            guard pending.count == 1 || legacyQueueHeads[entry.sessionId] == entry.queueRequestId else {
+                try refuse("legacy queue requires confirmed oldest approval first", Self.approvalOldestFirst)
             }
         }
     }

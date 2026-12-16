@@ -330,7 +330,7 @@ import UIKit
 
     func expiryLabel(firstSeen: Date) -> String {
         if prompting is LiveChatSession || prompting is GroupRoomSession {
-            guard let deadline = prompts.approvals.first(where: { $0.firstSeen == firstSeen })?.expiresAt else { return "Checking with gateway" }
+            guard let deadline = prompts.approvals.first(where: { $0.firstSeen == firstSeen })?.expiresAt else { return "Waiting for your answer" }
             return ApprovalExpiry.label(seenAt: deadline, timeout: 0)
         }
         guard let timeout else { return "" }
