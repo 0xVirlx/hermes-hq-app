@@ -57,14 +57,15 @@ import Testing
     @Test func approvalAnswerUsesTheAuthorityShape() {
         let params: JSONValue = ["session_id": "rt-1", "choice": "once", "all": false, "request_id": "p-9", "profile": "default", "execution_generation": 1]
         let out = AuthorityWire.adapt("approval.respond", params, authority: true, generation: 2).params
-        #expect(out == ["session_id": "rt-1", "choice": "once", "prompt_id": "p-9", "profile": "default", "execution_generation": 1])
+        #expect(out == ["session_id": "rt-1", "choice": "once", "prompt_id": "p-9", "execution_generation": 1])
         #expect(AuthorityWire.adapt("approval.respond", params, authority: false, generation: 1).params == params)
     }
 
-    @Test func approvalNeverBorrowsTheLatestGeneration() {
-        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "request_id": "p-9"]
+    @Test func approvalFallsBackOnlyWhenCardGenerationIsMissing() {
+        let params: JSONValue = ["session_id": "rt-1", "choice": "once", "request_id": "p-9", "reason": "not on authority", "profile": "default"]
         let out = AuthorityWire.adapt("approval.respond", params, authority: true, generation: 99).params
-        #expect(out["execution_generation"] == nil)
+        #expect(out == ["session_id": "rt-1", "choice": "once", "prompt_id": "p-9", "execution_generation": 99])
+        #expect(AuthorityWire.adapt("approval.respond", params, authority: true).params["execution_generation"] == nil)
     }
 
     @Test func createUsesTheAuthorityShape() {

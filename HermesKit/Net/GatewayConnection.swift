@@ -300,7 +300,7 @@ actor GatewayConnection {
     }
 
     /// The authority, not a possibly absent/stale local turn map, fences the card's generation.
-    /// A generation-less card is admitted only by the center's oldest-or-only queue fence.
+    /// Generation-less authority cards may use the tracked generation only for their exact prompt ID.
     nonisolated static func approvalTargetIsCurrent(_ params: JSONValue, authority: Bool, generation: Int?) -> Bool {
         guard authority else { return true }
         return params["session_id"]?.string?.isEmpty == false
@@ -324,6 +324,9 @@ actor GatewayConnection {
         // [authority] The frame as this socket's server takes it; the caller (and `pending`) keep the app's own verb.
         let wire = AuthorityWire.adapt(method, params, authority: sessionAuthority,
                                        generation: params["session_id"]?.string.flatMap { generations.value(for: $0) })
+        if method == "approval.respond", sessionAuthority, wire.params["execution_generation"]?.int == nil {
+            throw refused("no card or tracked approval generation")
+        }
         let text = RPCFrame.request(id: id, method: wire.method, params: wire.params)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
