@@ -381,10 +381,11 @@ struct ApprovalOutcomeTests {
     }
 
     @Test func aNewCardIgnoresTapsForAMoment() {
-        let now = Date()
+        let now = Date(timeIntervalSince1970: 1000)
         ApprovalTapGuard.shown("srq-guard", now: now)
-        #expect(!ApprovalTapGuard.ready("srq-guard", now: now.addingTimeInterval(0.2)))
-        #expect(ApprovalTapGuard.ready("srq-guard", now: now.addingTimeInterval(0.6)))
+        #expect(!ApprovalTapGuard.ready("srq-guard", now: now.addingTimeInterval(0.59)))
+        // Test either side of the threshold, not a rounded Date exactly on the 600 ms boundary.
+        #expect(ApprovalTapGuard.ready("srq-guard", now: now.addingTimeInterval(0.61)))
         ApprovalTapGuard.shown("srq-guard", now: now.addingTimeInterval(5))   // seen again: its first moment stands
         #expect(ApprovalTapGuard.ready("srq-guard", now: now.addingTimeInterval(5.1)))
     }
