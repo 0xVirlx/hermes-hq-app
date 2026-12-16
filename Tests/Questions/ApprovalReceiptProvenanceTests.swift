@@ -146,7 +146,11 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         }, onRPC: { peer, json in
             guard let id = json["id"]?.int else { return }
             if json["method"]?.string == "approval.respond" { frames.mutate { $0.append(json) } }
-            peer.sendText("{\"jsonrpc\":\"2.0\",\"id\":\(id),\"result\":{\"accepted\":true}}")
+            // ready can publish before onOpen's message.start has been consumed. A snapshot
+            // acknowledgement is a deterministic barrier for the tracked-generation scenarios.
+            let result = json["method"]?.string == "session.info"
+                ? #"{"session_id":"runtime","execution_generation":8}"# : #"{"accepted":true}"#
+            peer.sendText("{\"jsonrpc\":\"2.0\",\"id\":\(id),\"result\":\(result)}")
         })
         let port = try await server.start()
         defer { server.stop() }
@@ -157,6 +161,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         let client = LiveGatewayClient(stored: stored, transport: HTTPTransport(), vault: vault, verified: true, watchNetwork: false)
         defer { client.shutdown() }
         try await waitFor(client, .ready, within: 8)
+        if tracked { _ = try await client.call("session.info", ["session_id": "runtime"], timeout: .seconds(2)) }
         let owner: any GatewayClient = scenario == 2 ? ApprovalSocketClient(client) : client
         if scenario == 2 {
             #expect(owner.latestReady == nil)
