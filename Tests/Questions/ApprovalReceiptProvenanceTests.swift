@@ -13,6 +13,157 @@ import Testing
                                    payload: ["id": .string(id), "method": "approval", "epoch": 1, "params": .object(params)]))
     }
 
+    @Test func socketFenceAllowsLegacyAndKeepsAuthorityGenerationChecks() {
+        let legacy: JSONValue = ["session_id": "runtime", "request_id": "A", "choice": "once", "all": false]
+        #expect(GatewayConnection.approvalTargetIsCurrent(legacy, authority: false, generation: nil))
+        #expect(!GatewayConnection.approvalTargetIsCurrent(legacy, authority: true, generation: 7))
+        let exact: JSONValue = ["session_id": "runtime", "request_id": "A", "execution_generation": 7]
+        #expect(GatewayConnection.approvalTargetIsCurrent(exact, authority: true, generation: 7))
+        #expect(!GatewayConnection.approvalTargetIsCurrent(exact, authority: true, generation: 8))
+        #expect(!GatewayConnection.approvalTargetIsCurrent(exact, authority: true, generation: nil))
+        #expect(!GatewayConnection.approvalTargetIsCurrent(["session_id": "runtime", "execution_generation": 7], authority: true, generation: 7))
+        #expect(AuthorityWire.adapt("approval.respond", legacy, authority: false).params == legacy)
+    }
+
+    // A real legacy ready payload has neither session_authority nor execution_generation.
+    @Test(arguments: [ApprovalChoice.once, .deny])
+    func legacySingleApprovalSendsExactlyOnce(_ choice: ApprovalChoice) async throws {
+        let client = PromptFakeClient()
+        client.setReady(["version": "legacy"])
+        client.onCall { _, _ in ["resolved": 1] }
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+            payload: ["ids": [], "pending_approval": ["request_id": "legacy-A", "command": "echo demo", "choices": ["once", "deny"]]]))
+        let target = try #require(center.approvalTarget("queue:legacy-A"))
+        #expect(try await center.answerApproval(target, choice) == .accepted)
+        #expect(client.calls("approval.respond").count == 1)
+        #expect(client.calls("approval.respond").first?.params["execution_generation"] == nil)
+        #expect(try await center.answerApproval(target, choice) == .gone)
+        #expect(client.calls("approval.respond").count == 1)
+    }
+
+    @Test(arguments: [ApprovalChoice.once, .deny], [false, true])
+    func legacyNewerApprovalRefusedAndOldestCanBeAnswered(_ choice: ApprovalChoice, reversedArrival: Bool) async throws {
+        let client = PromptFakeClient()
+        client.setReady(["version": "legacy"])
+        client.onCall { _, _ in ["resolved": 1] }
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        for request in (reversedArrival ? ["newer", "oldest"] : ["oldest", "newer"]) {
+            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                payload: ["ids": [], "pending_approval": ["request_id": .string(request), "command": "echo demo", "choices": ["once", "deny"]]]))
+        }
+        // The gateway's singular snapshot, not local arrival order, proves the queue head.
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+            payload: ["ids": [], "pending_approval": ["request_id": "oldest"]]))
+        let target = try #require(center.approvalTarget("queue:newer"))
+        do {
+            _ = try await center.answerApproval(target, choice)
+            Issue.record("Newer legacy approval must not answer the oldest queue item")
+        } catch let error as PromptAnswerError {
+            #expect(error.message == "This gateway can only answer the oldest approval first.")
+            #expect(error.message != ServerRequestCenter.approvalChanged)
+        }
+        #expect(client.calls("approval.respond").isEmpty)
+        #expect(center.entry("queue:newer")?.state == .open)
+        #expect(center.entry("queue:newer")?.answering == nil)
+        #expect(center.approvalTarget("queue:newer") == target)
+        let live = LiveChatSession(client: client, account: client.account, profile: "default", storedSessionId: "stored", title: "Demo",
+                                   head: nil, cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
+        live.runtimeSessionId = "runtime"
+        live.attachPrompts(center)
+        let chat = ChatViewController(session: live)
+        let controller = ChatPromptsController(chat: chat, prompting: live)
+        controller.refresh()
+        let firstSeen = try #require(center.entry("queue:newer")?.firstSeen)
+        #expect(controller.expiryLabel(firstSeen: firstSeen) == "Waiting for your answer")
+        #expect(controller.liveApproval?.answering == nil)
+        #expect(try await center.answerApproval("queue:oldest", choice) == .accepted)
+        #expect(client.calls("approval.respond").count == 1)
+    }
+
+    @Test(arguments: [ApprovalChoice.once, .deny])
+    func legacyLostAcknowledgementNeverRetries(_ choice: ApprovalChoice) async throws {
+        let client = PromptFakeClient()
+        client.setReady(["version": "legacy"])
+        client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+            payload: ["ids": [], "pending_approval": ["request_id": "legacy-A", "command": "echo demo", "choices": ["once", "deny"]]]))
+        await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:legacy-A", choice) }
+        #expect(client.calls("approval.respond").count == 1)
+        #expect(center.entry("queue:legacy-A")?.state == .unconfirmed)
+        #expect(try await center.answerApproval("queue:legacy-A", choice) == .gone)
+        #expect(client.calls("approval.respond").count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func legacyProjectionDoesNotChangeDisplayedDigest(pendingList: Bool) async throws {
+        let client = PromptFakeClient()
+        client.setReady(["version": "legacy"])
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        deliver(center, request: "legacy-A")
+        let target = try #require(center.approvalTarget("srq-live"))
+        // Older pending projections omit live-only display fields; merge must preserve them.
+        let projection: JSONValue = ["request_id": "legacy-A", "session_id": "runtime"]
+        if pendingList {
+            client.onCall { _, _ in ["approvals": .array([projection])] }
+            center.replayApprovals("runtime")
+            #expect(await waitUntil { !client.calls("approval.pending").isEmpty })
+            await Task.yield()
+        } else {
+            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                payload: ["ids": ["srq-live"], "pending_approval": projection]))
+        }
+        #expect(center.approvalTarget("srq-live") == target)
+        #expect(try await center.answerApproval(target, .once) == .unconfirmed)
+        #expect(client.answers.count == 1)
+    }
+
+    @Test func legacyDigestMismatchStillRefusesWithoutSending() async throws {
+        let client = PromptFakeClient()
+        client.setReady(["version": "legacy"])
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+            payload: ["ids": [], "pending_approval": ["request_id": "legacy-A", "command": "echo demo"]]))
+        do {
+            _ = try await center.answerApproval("queue:legacy-A", .once, expectedDigest: "stale-digest")
+            Issue.record("Digest mismatch must still fail closed")
+        } catch let error as PromptAnswerError {
+            #expect(error.message == ServerRequestCenter.approvalChanged)
+        }
+        #expect(client.calls("approval.respond").isEmpty)
+        #expect(center.entry("queue:legacy-A")?.state == .open)
+    }
+
+    @Test func legacyUnconfirmedOldestBlocksNewerAndOtherSessionsDoNot() async throws {
+        let client = PromptFakeClient()
+        client.setReady(["version": "legacy"])
+        client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        for (session, request) in [("other", "other-oldest"), ("runtime", "oldest"), ("runtime", "newer")] {
+            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: session, seq: nil,
+                payload: ["ids": [], "pending_approval": ["request_id": .string(request), "command": "echo demo"]]))
+        }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+            payload: ["ids": [], "pending_approval": ["request_id": "oldest"]]))
+        await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:oldest", .once) }
+        #expect(client.calls("approval.respond").count == 1)
+        do {
+            _ = try await center.answerApproval("queue:newer", .deny)
+            Issue.record("Unconfirmed queue head must block another send")
+        } catch let error as PromptAnswerError {
+            #expect(error.message == ServerRequestCenter.approvalPreviousUnconfirmed)
+        }
+        #expect(client.calls("approval.respond").count == 1)
+        #expect(center.entry("queue:newer")?.state == .open)
+    }
+
     @Test(arguments: [false, true]) func crossedAliasRevokesBeforeDedupOrSettlement(settled: Bool) async throws {
         let client = PromptFakeClient()
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
@@ -30,24 +181,21 @@ import Testing
         #expect(client.answers.isEmpty)
     }
 
-    @Test(arguments: [ApprovalChoice.once, .deny]) func untargetableQueueRefusesVisiblyWithoutSpendingClaim(_ choice: ApprovalChoice) async throws {
+    @Test(arguments: [ApprovalChoice.once, .deny]) func authorityQueueCanTargetNewerApproval(_ choice: ApprovalChoice) async throws {
         let client = PromptFakeClient()
-        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
-        defer { center.shutdown() }
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-            payload: ["ids": [], "pending_approval": ["request_id": "pending", "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]]))
-        do {
-            _ = try await center.answerApproval("queue:pending", choice)
-            Issue.record("Untargetable decision was not refused")
-        } catch let error as PromptAnswerError {
-            #expect(error.message == ServerRequestCenter.approvalChanged)
-        }
-        #expect(center.entry("queue:pending")?.state == .open)
-        #expect(client.calls("approval.respond").isEmpty)
         client.setReady(["session_authority": true])
         client.onCall { _, _ in ["resolved": 1] }
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        for request in ["oldest", "pending"] {
+            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                payload: ["ids": [], "pending_approval": ["request_id": .string(request), "command": "echo demo", "choices": ["once", "deny"], "execution_generation": 7]]))
+        }
         #expect(try await center.answerApproval("queue:pending", choice) == .accepted)
         #expect(client.calls("approval.respond").count == 1)
+        #expect(client.calls("approval.respond").first?.params["request_id"] == "pending")
+        #expect(client.calls("approval.respond").first?.params["execution_generation"] == 7)
+        #expect(center.entry("queue:oldest")?.state == .open)
     }
 
     @Test func denyLostAcknowledgementNeverSendsASecondFrame() async throws {
@@ -366,14 +514,10 @@ import Testing
         #expect(client.answers.count == 1)
     }
 
-    @Test func legacyQueueCannotAllowAndAnAllowTimeoutIsNeverRetried() async throws {
+    @Test func authorityAllowTimeoutIsNeverRetried() async throws {
         let client = PromptFakeClient()
         let center = ServerRequestCenter(client: client, enabled: true)
         defer { center.shutdown() }
-        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
-                                   payload: ["ids": [], "pending_approval": ["request_id": "legacy", "command": "echo demo"]]))
-        await #expect(throws: PromptAnswerError.self) { try await center.answerApproval("queue:legacy", .once) }
-        #expect(client.calls("approval.respond").isEmpty)
         client.setReady(["session_authority": true])
         center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
                                    payload: ["ids": [], "pending_approval": ["request_id": "exact", "command": "echo demo", "execution_generation": 7]]))
