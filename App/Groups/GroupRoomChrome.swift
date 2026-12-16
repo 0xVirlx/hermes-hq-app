@@ -309,6 +309,11 @@ import UIKit
             do {
                 let outcome = try await self.room.approveHostedOutcome(action, choice: choice)
                 if outcome == .accepted { Haptics.play(.success) }
+                else {
+                    self.chat?.showNotice(outcome == .unconfirmed
+                        ? "Answer unconfirmed. Review this approval’s status before trying again."
+                        : "This approval changed or is no longer available.", action: nil)
+                }
             } catch {
                 if let chat = self.chat {
                     FailureAlert.present(error, fallbackTitle: "Couldn’t Answer Approval", from: chat)
@@ -773,7 +778,7 @@ final class RoomHostedApprovalCard: UIView {
 
     func set(action: HostedPendingAction, botName: String, busy: Bool) -> Bool {
         let key = "\(action.id)|\(botName)|\(busy)|\(action.command ?? "")|\(action.description ?? "")"
-        guard key != lastKey else { return false }
+        guard key != lastKey || currentAction != action else { return false }
         lastKey = key
         currentAction = action
         titleLabel.text = "\(botName) needs approval"

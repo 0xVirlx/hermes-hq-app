@@ -24,31 +24,42 @@ private nonisolated enum ApprovalDockFill {
     /// Ids remembered; past it the oldest half goes (only a card shown again after a thousand others would wait once
     /// more).
     static let kept = 1024
-    private static var firstShown: [String: Date] = [:]
+    private static var firstShown: [String: TimeInterval] = [:]
+    private static var firstMovement: [String: TimeInterval] = [:]
+    private static var lastMovement: [String: TimeInterval] = [:]
     private static var geometry: [String: CGRect] = [:]
+    private static func instant(_ date: Date?) -> TimeInterval { date?.timeIntervalSince1970 ?? ProcessInfo.processInfo.systemUptime }
 
-    static func observe(_ id: String, rect: CGRect, now: Date = Date()) {
-        if geometry[id] != rect { moved(id, now: now); geometry[id] = rect }
+    @discardableResult
+    static func observe(_ id: String, rect: CGRect, now: Date? = nil) -> Bool {
+        guard geometry[id] != rect else { return false }
+        moved(id, now: now)
+        geometry[id] = rect
+        return true
     }
 
-    static func shown(_ id: String, now: Date = Date()) {
+    static func shown(_ id: String, now: Date? = nil) {
         guard firstShown[id] == nil else { return }
         if firstShown.count >= kept {
             let oldest = firstShown.sorted { $0.value < $1.value }.prefix(kept / 2).map(\.key)
-            for key in oldest { firstShown[key] = nil; geometry[key] = nil }
+            for key in oldest { firstShown[key] = nil; firstMovement[key] = nil; lastMovement[key] = nil; geometry[key] = nil }
         }
-        firstShown[id] = now
+        firstShown[id] = instant(now)
     }
 
-    static func moved(_ id: String, now: Date = Date()) {
+    static func moved(_ id: String, now: Date? = nil) {
+        let at = instant(now)
+        if let previous = lastMovement[id], at - previous >= settle { firstMovement[id] = nil }
+        lastMovement[id] = at
+        if firstMovement[id] == nil { firstMovement[id] = at }
         shown(id, now: now)
-        firstShown[id] = now
+        firstShown[id] = min(at, (firstMovement[id] ?? at) + 1.5 - settle)
     }
 
-    static func ready(_ id: String, now: Date = Date()) -> Bool {
+    static func ready(_ id: String, now: Date? = nil) -> Bool {
         if UIAccessibility.isVoiceOverRunning { return true }
-        guard let at = firstShown[id] else { return true }
-        return now.timeIntervalSince(at) >= settle
+        guard let at = firstShown[id] else { return false }
+        return instant(now) - at >= settle
     }
 }
 
@@ -208,8 +219,14 @@ final class ApprovalDockCard: UIView {
     @discardableResult
     func update(_ approval: ApprovalCardRow?) -> Bool {
         guard approval != self.approval else { return false }
+        if self.approval == nil || approval == nil {
+            safetyPresentation = UUID().uuidString
+            interactionApproval = nil
+            for button in buttons.values { button.cancelTracking(with: nil) }
+        }
         self.approval = approval
         rebuild()
+        updateApprovalSafety()
         syncTicker()
         return true
     }
@@ -283,11 +300,22 @@ final class ApprovalDockCard: UIView {
     }
 
     private var approvalSafetyTask: Task<Void, Never>?
+    private var safetyPresentation = UUID().uuidString
+    private var safetyKey: String { safetyPresentation + ":" + (approval?.target?.incarnation ?? approval?.id ?? "none") }
 
     private func updateApprovalSafety() {
         guard let a = approval, window != nil else { return }
-        let key = (a.target?.incarnation ?? a.id) + ":dock"
-        ApprovalTapGuard.observe(key, rect: convert(bounds, to: nil))
+        let key = safetyKey
+        var moved = false
+        for (kind, button) in buttons {
+            moved = ApprovalTapGuard.observe(key + ":" + String(describing: kind), rect: button.convert(button.bounds, to: nil)) || moved
+        }
+        if moved {
+            ApprovalTapGuard.moved(key)
+            interactionApproval = nil
+            for button in buttons.values { button.cancelTracking(with: nil) }
+        }
+        ApprovalTapGuard.shown(key)
         let ready = ApprovalTapGuard.ready(key)
         for button in buttons.values { button.isEnabled = ready && a.answering == nil && !a.leaving }
         if !ready {
@@ -472,8 +500,7 @@ final class ApprovalDockCard: UIView {
     private func tapped(_ displayed: ApprovalCardRow, _ kind: ApprovalButton) {
         updateApprovalSafety()
         guard let a = approval, a.id == displayed.id, a.target == displayed.target,
-              a.answering == nil, !a.leaving, ApprovalTapGuard.ready(displayed.target?.incarnation ?? a.id),
-              ApprovalTapGuard.ready((displayed.target?.incarnation ?? a.id) + ":dock") else { return }
+              a.answering == nil, !a.leaving, ApprovalTapGuard.ready(safetyKey) else { return }
         onButton?(displayed, kind)
     }
 
@@ -498,6 +525,9 @@ final class ApprovalDockCard: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        safetyPresentation = UUID().uuidString
+        interactionApproval = nil
+        updateApprovalSafety()
         syncTicker()
     }
 

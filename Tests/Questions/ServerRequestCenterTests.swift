@@ -212,13 +212,16 @@ final class ServerRequestCenterTests {
         async let second = center.answerApproval("srq-a", .deny)
         _ = try await (first, second)
         #expect(client.answers == [PromptFakeClient.Answer(id: "srq-a", result: ["choice": "once"])])
-        #expect(await waitUntil { self.prompts.approvals.isEmpty })
+        #expect(center.entry("srq-a")?.state == .unconfirmed)
+        #expect(prompts.approvals.first?.answering == nil)
+        #expect(prompts.needsInput == nil)
         // approval.pending runs after the answer, with session_id only (no profile bound in this test).
         #expect(await waitUntil { !self.client.calls("approval.pending").isEmpty })
         #expect(client.calls("approval.pending").last?.params == ["session_id": .string(session)])
-        // A late re-delivery of the answered id is ignored.
+        // A redelivery can be reviewed, but cannot spend the same immutable claim twice.
         deliver("srq-a", "approval", Self.approval, replayed: true)
-        #expect(prompts.approvals.isEmpty)
+        #expect(try await center.answerApproval("srq-a", .once) == .gone)
+        #expect(client.answers.count == 1)
     }
 
     /// #256: a local alert's answer waits for its request (a cold launch replays it late), and one that never comes,
@@ -237,10 +240,11 @@ final class ServerRequestCenterTests {
         await #expect(throws: PromptAnswerError.self) { try await self.center.answerApproval("srq-a", .once) }
         #expect(prompts.approvals.first?.answering == nil)
         #expect(!(center.debugRecentlyAnswered.contains("srq-a")))
-        // Its re-delivery shows again, and a second try goes out once.
+        // A lost completion must not release the immutable claim even when the request is redelivered.
+        #expect(center.entry("srq-a")?.state == .unconfirmed)
         deliver("srq-a", "approval", Self.approval, replayed: true)
-        try? await center.answerApproval("srq-a", .session)
-        #expect(client.answers == [PromptFakeClient.Answer(id: "srq-a", result: ["choice": "session"])])
+        #expect((try? await center.answerApproval("srq-a", .session)) == .gone)
+        #expect(client.answers.isEmpty)
     }
 
     @Test func notConnectedIsTheOfflineCopy() async {
