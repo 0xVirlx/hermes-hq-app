@@ -32,8 +32,9 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     // session_ancillary.py:203–225. v1.0.5 has the same approval contract.
     nonisolated static let upstreamApprovalEvent = #"{"jsonrpc":"2.0","method":"event","params":{"authority_epoch":"gateway-restarted","execution_generation":7,"admission_id":"turn-7","type":"approval.request","session_id":"runtime","payload":{"kind":"approval","prompt_id":"approval-A","execution_generation":7,"command":"echo demo","description":"fixture","choices":["once","deny"]},"replay_epoch":"new-replay-epoch","seq":819}}"#
     nonisolated static let upstreamApprovalPending = #"{"approvals":[{"request_id":"approval-A","command":"echo demo","description":"fixture","choices":["once","deny"],"allow_permanent":false}]}"#
-    // AuthorityConnection.respond at session_controls.py:1142–1146 is NOT the
-    // sidecar pydantic model. This exact closed field set is its validation schema.
+    // CanonicalApprovalParams (tui_gateway/contracts/canonical_sessions.py:18,316,347)
+    // requires these four fields (str/int/str/str), with optional profile from ProfileParams.
+    // dispatch strips profile before the handler's exact-set check at session_controls.py:1143.
     nonisolated static let upstreamRespondFields: Set<String> = ["session_id", "execution_generation", "prompt_id", "choice"]
 
     @Test(arguments: [0, 1, 2])
