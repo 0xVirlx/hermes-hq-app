@@ -331,11 +331,12 @@ struct ApprovalOutcomeTests {
             "params": ["session_id": .string(session), "command": "make deploy", "description": "deploy"],
         ]))
         #expect(center.prompts(for: [session]).approvals.count == 1)
+        let logicalId = center.entry("srq-a")?.logicalId
         center.receive(GatewayEvent(type: "request.cancel", sessionId: session, seq: nil,
                                     payload: ["id": "srq-a", "method": "approval", "reason": "timeout"]))
         let prompts = center.prompts(for: [session])
         #expect(prompts.approvals.isEmpty)
-        #expect(prompts.timedOut == ["srq-a"])
+        #expect(logicalId.map(prompts.timedOut.contains) == true)
     }
 
     @Test func answeredElsewhereIsNeverATick() {

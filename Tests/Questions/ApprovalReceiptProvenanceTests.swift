@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import UIKit
 import Testing
 @testable import HermesHQNative
 
@@ -51,12 +52,123 @@ import Testing
         #expect(client.answers.isEmpty)
     }
 
-    @Test(arguments: ["description", "pattern", "label", "risk"])
+    @Test(arguments: ["description", "pattern_key", "label", "risk"])
     func digestBindsEveryDisplayedSecurityField(_ field: String) {
         let original: JSONValue = ["command": "echo demo", "choices": ["once", "deny"]]
         var fields = original.object ?? [:]
         fields[field] = "Changed"
         #expect(ServerRequestCenter.approvalDigest(of: original) != ServerRequestCenter.approvalDigest(of: .object(fields)))
+    }
+
+    @Test func matcherArraysEncodePresenceAndBoundaries() {
+        let values: [JSONValue] = [[:], ["pattern_key": ""], ["pattern_keys": []],
+                                   ["pattern_keys": ["ab", "c"]], ["pattern_keys": ["a", "bc"]],
+                                   ["pattern_keys": ["c", "ab"]]]
+        #expect(Set(values.map(ServerRequestCenter.approvalDigest)).count == values.count)
+    }
+
+    @Test(arguments: ["pattern_key", "pattern_keys"], [false, true])
+    func matcherDriftRevokesLiveAndPending(_ field: String, pending: Bool) async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        var params: [String: JSONValue] = ["request_id": "pending", "command": "echo demo", "choices": ["once", "always", "deny"]]
+        params[field] = field == "pattern_keys" ? ["demo"] : "demo"
+        func event(_ p: [String: JSONValue]) -> GatewayEvent {
+            GatewayEvent(type: LocalEvent.serverRequest, sessionId: "runtime", seq: nil,
+                         payload: ["id": "srq-live", "method": "approval", "epoch": 1, "params": .object(p)])
+        }
+        center.receive(event(params))
+        let frozen = try #require(center.approvalTarget("srq-live"))
+        params[field] = field == "pattern_keys" ? ["different"] : "different"
+        if pending {
+            center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                       payload: ["ids": ["srq-live"], "pending_approval": .object(params)]))
+        } else { center.receive(event(params)) }
+        #expect(try await center.answerApproval(frozen, .always) == .gone)
+        #expect(center.entry("srq-live") == nil)
+        #expect(client.answers.isEmpty)
+    }
+
+    @Test func aliasesAndControllersShareOneImmutableClaim() async throws {
+        let client = PromptFakeClient()
+        client.setRespondDelay(.milliseconds(150))
+        let first = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        let second = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { first.shutdown(); second.shutdown() }
+        deliver(first, id: "alias-A", generation: 7)
+        deliver(first, id: "alias-B", generation: 7)
+        #expect(first.prompts(for: ["runtime"]).approvals.count == 1)
+        deliver(second, id: "alias-B", generation: 7)
+        let answer = Task { try await first.answerApproval("alias-A", .once) }
+        #expect(await waitUntil { first.entry("alias-A")?.state == .answering })
+        #expect(try await second.answerApproval("alias-B", .once) == .gone)
+        #expect(try await answer.value == .unconfirmed)
+        deliver(second, id: "alias-B", generation: 7)
+        #expect(try await second.answerApproval("alias-B", .once) == .gone)
+        #expect(client.answers.count == 1)
+    }
+
+    @Test func reconnectMakesAnInterruptedWriteNonBlockingAndUnconfirmed() async throws {
+        let client = PromptFakeClient()
+        client.setRespondDelay(.milliseconds(150))
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        deliver(center)
+        let answer = Task { try await center.answerApproval("srq-live", .once) }
+        #expect(await waitUntil { center.entry("srq-live")?.state == .answering })
+        center.receive(GatewayEvent(type: "gateway.ready", sessionId: "", seq: nil, payload: [:]))
+        #expect(center.entry("srq-live")?.state == .unconfirmed)
+        #expect(center.prompts(for: ["runtime"]).needsInput == nil)
+        #expect(center.prompts(for: ["runtime"]).approvals.first?.answering == nil)
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+                                   payload: ["ids": [], "pending_approval": ["request_id": "pending"]]))
+        #expect(center.prompts(for: ["runtime"]).approvals.first?.unconfirmed == true)
+        _ = try await answer.value
+        #expect(center.entry("srq-live")?.state == .unconfirmed)
+    }
+
+    @Test func favoritesReplacementCancelsPressAndRequiresAFreshSettledTap() async throws {
+        let client = PromptFakeClient()
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        deliver(center)
+        let a = try #require(center.approvalTarget("srq-live"))
+        deliver(center, id: "second", request: "replacement")
+        let b = try #require(center.approvalTarget("second"))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let controls = FavoriteApprovalButtons(frame: CGRect(x: 0, y: 0, width: 260, height: 40))
+        host.view.addSubview(controls)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var taps: [ServerRequestCenter.ApprovalTarget?] = []
+        controls.configure(target: a, busy: false) { target, _ in taps.append(target) }
+        controls.layoutIfNeeded()
+        #expect(await waitUntil(timeout: .seconds(3)) { controls.allow.isEnabled })
+        controls.began()
+        controls.configure(target: b, busy: false) { target, _ in taps.append(target) }
+        controls.activate(.once)
+        #expect(taps.isEmpty)
+        #expect(!controls.allow.isEnabled)
+        controls.began(); controls.activate(.once)
+        #expect(taps.isEmpty, "a rapid second tap must not answer the replacement")
+        #expect(await waitUntil(timeout: .seconds(3)) { controls.allow.isEnabled })
+        controls.began(); controls.activate(.once); controls.activate(.once)
+        #expect(taps == [b])
+    }
+
+    @Test func movingContinuouslyCannotStarveTheGuardAndPresentationsAreIsolated() {
+        let start = Date(timeIntervalSince1970: 2000)
+        for step in 0...20 {
+            ApprovalTapGuard.observe("continuous", rect: CGRect(x: CGFloat(step), y: 0, width: 100, height: 40),
+                                     now: start.addingTimeInterval(Double(step) / 10))
+        }
+        #expect(ApprovalTapGuard.ready("continuous", now: start.addingTimeInterval(2)))
+        ApprovalTapGuard.observe("second-window", rect: .zero, now: start.addingTimeInterval(2))
+        #expect(!ApprovalTapGuard.ready("second-window", now: start.addingTimeInterval(2)))
     }
 
     @Test func expiredAlertCannotAnswerANewRequestInTheSameSessionEvenWithAReusedId() async throws {
@@ -167,7 +279,7 @@ import Testing
         client.onCall { _, _ in ["approvals": [["request_id": "pending", "command": "echo demo", "expires_at": .number(deadline)]]] }
         center.replayApprovals("runtime")
         #expect(await waitUntil { center.entry("srq-live") == nil })
-        #expect(center.prompts(for: ["runtime"]).timedOut.contains("srq-live"))
+        #expect(center.prompts(for: ["runtime"]).timedOut.count == 1)
         #expect(client.answers.isEmpty)
     }
 
@@ -251,8 +363,9 @@ import Testing
         chat.runtimeSessionId = "runtime"
         chat.attachPrompts(center)
         deliver(center)
+        let logicalId = center.entry("srq-live")?.logicalId
         center.receive(GatewayEvent(type: "request.cancel", sessionId: "runtime", seq: nil, payload: ["id": "srq-live", "reason": "timeout"]))
-        #expect(chat.prompts.timedOut.contains("srq-live"))
+        #expect(logicalId.map(chat.prompts.timedOut.contains) == true)
         #expect(!chat.messages.contains { $0.id.hasPrefix("local-notice-approval") })
         #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: false) == .expired)
     }
@@ -310,11 +423,12 @@ import Testing
         #expect(center.prompts(for: ["runtime"]).approvals.count == 1)
         center.dismissExpiredApproval("srq-live")
         #expect(center.prompts(for: ["runtime"]).approvals.count == 1, "local estimate cannot dismiss a live card")
+        let logicalId = try #require(center.entry("srq-live")?.logicalId)
         center.now = { Date(timeIntervalSince1970: 1101) }
         center.expireApprovals()
         let prompts = center.prompts(for: ["runtime"])
         #expect(prompts.approvals.isEmpty)
-        #expect(prompts.timedOut == ["srq-live"])
+        #expect(prompts.timedOut == [logicalId])
         #expect(ApprovalReceipts.line(choice: nil, expired: false, timedOut: true, turnRunning: true) == .expired)
         deliver(center, expires: 1100)
         #expect(center.prompts(for: ["runtime"]).approvals.isEmpty)

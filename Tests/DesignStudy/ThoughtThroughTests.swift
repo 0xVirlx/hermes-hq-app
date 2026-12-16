@@ -82,6 +82,13 @@ import UIKit
         #expect(ChatRowBuilder.build(input).contains { $0.id == "approval-message|receipt|lost" })
     }
 
+    @Test func lostReceiptPrecedesEntirelyNewerTimedHistory() {
+        let seen = Date(timeIntervalSince1970: 1000)
+        let newer = ChatMessage(id: "new", role: .assistant, parts: [.text("Later")], timestamp: seen.addingTimeInterval(10), rowId: nil)
+        let receipt = ApprovalReceiptRow(id: "lost", outcome: .once, subject: "echo demo", anchor: "retired", seen: seen)
+        #expect(PromptRows.receiptPlaces([receipt], messages: [newer])[-1]?.map(\.id) == ["lost"])
+    }
+
     // MARK: One command table
 
     @Test func tooltipsReadTheTable() {

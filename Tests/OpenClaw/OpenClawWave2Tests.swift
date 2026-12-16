@@ -12,6 +12,16 @@ struct OpenClawWave2Tests {
 
     // MARK: - Unified Approvals & Questions
 
+    @Test(arguments: [["deny"], [], ["allow-always"]])
+    func restrictedDecisionSetsNeverManufactureOnce(_ decisions: [String]) throws {
+        let row = try #require(OpenClawTranslation.pendingApprovalRow(from: [
+            "id": "restricted", "sessionKey": "demo", "command": "echo demo",
+            "allowedDecisions": .array(decisions.map(JSONValue.string)),
+        ]))
+        #expect(row.row["choices"]?.array?.contains(.string("once")) == false)
+        #expect(row.row["choices"]?.array?.count == decisions.count)
+    }
+
     @Test("pendingApprovalRow never offers session choice and filters allow-always by allowedDecisions & system-agent")
     func approvalRowChoiceFiltering() throws {
         let execRestricted: JSONValue = .object([

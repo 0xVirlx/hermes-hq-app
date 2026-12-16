@@ -603,8 +603,7 @@ final class ChatPromptCell: ChatBaseCell {
     private func approvalTap(_ displayed: ApprovalCardRow, _ kind: ApprovalButton) {
         updateApprovalSafety()
         guard let a = approval, a.id == displayed.id, a.target == displayed.target,
-              a.answering == nil, !a.leaving, ApprovalTapGuard.ready(displayed.target?.incarnation ?? a.id),
-              ApprovalTapGuard.ready((displayed.target?.incarnation ?? a.id) + ":transcript") else { return }
+              a.answering == nil, !a.leaving, ApprovalTapGuard.ready(safetyKey) else { return }
         handler?.promptCard(displayed, tapped: kind)
     }
 
@@ -770,6 +769,8 @@ final class ChatPromptCell: ChatBaseCell {
     // MARK: Countdown (in place, no re-measure)
 
     private var approvalSafetyTask: Task<Void, Never>?
+    private var safetyPresentation = UUID().uuidString
+    private var safetyKey: String { safetyPresentation + ":" + (approval?.target?.incarnation ?? approval?.id ?? "none") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -778,9 +779,18 @@ final class ChatPromptCell: ChatBaseCell {
 
     private func updateApprovalSafety() {
         guard let a = approval, window != nil else { return }
-        let key = a.target?.incarnation ?? a.id
-        ApprovalTapGuard.observe(key + ":transcript", rect: convert(bounds, to: nil))
-        let ready = ApprovalTapGuard.ready(key) && ApprovalTapGuard.ready(key + ":transcript")
+        let key = safetyKey
+        var moved = false
+        for (kind, button) in buttons {
+            moved = ApprovalTapGuard.observe(key + ":" + String(describing: kind), rect: button.convert(button.bounds, to: nil)) || moved
+        }
+        if moved {
+            ApprovalTapGuard.moved(key)
+            interactionApproval = nil
+            for button in buttons.values { button.cancelTracking(with: nil) }
+        }
+        ApprovalTapGuard.shown(key)
+        let ready = ApprovalTapGuard.ready(key)
         for button in buttons.values { button.isEnabled = ready && a.answering == nil && !a.leaving }
         if !ready {
             approvalSafetyTask?.cancel()
@@ -794,6 +804,8 @@ final class ChatPromptCell: ChatBaseCell {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        safetyPresentation = UUID().uuidString
+        interactionApproval = nil
         updateApprovalSafety()
         if window != nil, approval != nil { startTicking() } else { stopTicking() }
     }

@@ -713,16 +713,16 @@ nonisolated enum OpenClawTranslation {
             ?? []).compactMap(\.string).filter { !$0.isEmpty }
         let allowed = (payload["allowedDecisions"]?.array ?? reqObj["allowedDecisions"]?.array)?.compactMap(\.string)
 
-        let allowAlways: Bool = {
-            if kind == "system-agent" { return false }
-            if let allowed, !allowed.isEmpty {
-                return allowed.contains("allow-always")
+        let decisions = allowed ?? ["allow-once", "allow-always", "deny"]
+        let choices: [JSONValue] = decisions.compactMap { decision in
+            switch decision {
+            case "allow-once": return .string("once")
+            case "allow-always" where kind != "system-agent": return .string("always")
+            case "deny": return .string("deny")
+            default: return nil
             }
-            return true
-        }()
-        let choices: [JSONValue] = allowAlways
-            ? [.string("once"), .string("always"), .string("deny")]
-            : [.string("once"), .string("deny")]
+        }
+        let allowAlways = choices.contains(.string("always"))
 
         var row: [String: JSONValue] = [
             "request_id": .string(id),

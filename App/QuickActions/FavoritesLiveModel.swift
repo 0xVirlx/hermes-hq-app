@@ -351,11 +351,18 @@ final class FavoritesLiveModel {
         }
     }
 
+    private(set) var approvalFeedback: String?
+
     func answerApproval(_ target: ServerRequestCenter.ApprovalTarget?, choice: ApprovalChoice) {
         guard let target,
               let center = (MainTabController.current?.services as? AppModel)?.serverRequests,
               center.client.account.id == target.account,
-              !answeringApprovals.contains(target.id) else { return }
+              !answeringApprovals.contains(target.id) else {
+            approvalFeedback = "This approval is no longer available. Open chat to review it."
+            bump()
+            return
+        }
+        approvalFeedback = nil
         let id = target.id
         PagesHaptics.selection()
         answeringApprovals.insert(id)
@@ -364,6 +371,13 @@ final class FavoritesLiveModel {
             let res = await Result.of { try await center.answerApproval(target, choice, source: .favorites) }
             if case .success(.accepted) = res { PagesHaptics.success() } else { PagesHaptics.error() }
             guard let self else { return }
+            switch res {
+            case .success(.accepted): self.approvalFeedback = "Answer accepted."
+            case .success(.gone): self.approvalFeedback = "This approval changed or is no longer available. Open chat to review it."
+            case .success(.expired): self.approvalFeedback = "This approval expired."
+            case .success(.unconfirmed): self.approvalFeedback = "Answer sent, but not confirmed. Open chat to review its status."
+            default: self.approvalFeedback = "Couldn’t confirm your answer. Open chat to review it."
+            }
             self.answeringApprovals.remove(id)
             self.bump()
         }
