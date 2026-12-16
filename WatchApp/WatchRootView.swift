@@ -67,6 +67,8 @@ struct WatchRootView: View {
     @State private var settleTask: Task<Void, Never>?
     /// The carousel's touch bookkeeping (`WatchRowTouch`): a tap that only stopped the deceleration is still a tap.
     @State private var rowTouch = WatchRowTouch()
+    @GestureState private var catchingTouch = false
+    @State private var pendingFlick: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A plain fade instead of the portrait's flight: Reduce Motion, and the list (its tiles scroll, so a flight has no fixed start).
     private var simpleTransition: Bool { reduceMotion || store.local.botsView == .list }
@@ -378,6 +380,13 @@ struct WatchRootView: View {
             // The snap has stopped: rest on its target at once (normally the portrait has been growing for a while).
             // The scroll view also reports a brief idle between the finger's lift and the deceleration; that one has
             // the row still off the middle, so it waits a moment for the next phase before it counts.
+            if let target = pendingFlick {
+                pendingFlick = nil
+                if entry == .list, path.isEmpty, tracker.order.contains(target) {
+                    finishFlick(to: target)
+                    return
+                }
+            }
             guard carousel.phase != .opening else { return }
             let nearest = tracker.centeredID()
             let off = nearest.flatMap { tracker.offset(of: $0) }.map { abs($0) } ?? 0
@@ -391,6 +400,7 @@ struct WatchRootView: View {
                 }
             }
         case .tracking, .interacting:
+            pendingFlick = nil
             // A finger (or the crown) is back: small at once, even in the middle of arriving.
             if carousel.phase == .settled { withAnimation(restAnimation) { carousel.scrollingBegan() } }
         case .decelerating, .animating:
@@ -476,16 +486,45 @@ struct WatchRootView: View {
 
     private static let settingsItem = WatchBot(id: WatchCarousel.settingsID, name: "Settings", unread: 0, activity: 0)
 
-    /// The touch that lands while the list still decelerates: the scroll view takes it to stop the list and sends no tap, so
-    /// the row's own touch is watched too; if it was a short touch that began in (or just after) the motion, it counts as the
-    /// tap it was meant to be (`WatchRowTouch`; the tap gesture, when it does fire, and this one are counted once).
-    private func stoppingTap(_ id: String, open: @escaping () -> Void) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { _ in rowTouch.began(at: Date()) }
-            .onEnded { value in
-                guard rowTouch.endedAsStoppingTap(distance: Double(hypot(value.translation.width, value.translation.height))) else { return }
-                rowTapped(id, isCentered: carousel.centered == id, open: open)
+    /// A native scroll takes the first touch during deceleration to stop, without delivering a tap.
+    /// Intercept only a new touch on the moving viewport, never the pan that started it.
+    private func stoppingTouch(_ bots: [WatchBot]) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($catchingTouch) { _, catching, _ in catching = true }
+            .onChanged { value in
+                #if DEBUG
+                if !rowTouch.touching { WatchPerfMonitor.scroll("carousel.down offset=\(tracker.scrolled) pitch=\(pitch)") }
+                #endif
+                if pendingFlick != nil { pendingFlick = nil }
+                // The old snap can continue under a stationary finger. Keep the centre at touch-down.
+                let distance = hypot(value.translation.width, value.translation.height)
+                rowTouch.began(at: value.time, distance: distance, row: tracker.centeredID())
             }
+            .onEnded { value in
+                let distance = hypot(value.translation.width, value.translation.height)
+                let tap = rowTouch.endedAsStoppingTap(distance: distance)
+                #if DEBUG
+                WatchPerfMonitor.scroll("carousel.lift distance=\(distance) dy=\(value.translation.height) predicted=\(value.predictedEndTranslation.height) tap=\(tap)")
+                #endif
+                guard entry == .list, path.isEmpty, let id = rowTouch.row else { return }
+                if tap {
+                    guard rowTouch.acceptsTap(at: value.time) else { return }
+                    settleTask?.cancel()
+                    if id == WatchCarousel.settingsID { path.append(.settings) }
+                    else if let bot = bots.first(where: { $0.id == id }) { openChat(bot) }
+                } else if let target = rowTouch.flickTarget(in: tracker.order, pitch: pitch, translation: value.translation,
+                                                           predicted: value.predictedEndTranslation) {
+                    // watchOS can discard scrollTo while the original snap is still decelerating.
+                    if rowTouch.moving { pendingFlick = target }
+                    else { finishFlick(to: target) }
+                }
+            }
+    }
+
+    private func finishFlick(to target: String) {
+        settleTask?.cancel()
+        carousel.settle(on: target)
+        withAnimation(restAnimation) { carouselPosition.scrollTo(id: target, anchor: .center) }
     }
 
     /// A tap on a carousel row (`WatchCarousel.rowTap`): the row in the middle opens at once, also in the last moments of
@@ -527,7 +566,6 @@ struct WatchRootView: View {
                         .onTapGesture {
                             rowTapped(bot.id, isCentered: carousel.centered == bot.id) { openChat(bot) }
                         }
-                        .simultaneousGesture(stoppingTap(bot.id) { openChat(bot) })
                         .accessibilityAction { if entry == .list { openChat(bot) } }
                         .accessibilityIdentifier("watch.bot.\(bot.id)")
                     }
@@ -546,7 +584,6 @@ struct WatchRootView: View {
                     .onTapGesture {
                         rowTapped(WatchCarousel.settingsID, isCentered: carousel.centeredIsSettings) { path.append(.settings) }
                     }
-                    .simultaneousGesture(stoppingTap(WatchCarousel.settingsID) { path.append(.settings) })
                     .accessibilityAction { if entry == .list { path.append(.settings) } }
                     .accessibilityIdentifier("watch.carousel.settings")
                 }
@@ -562,7 +599,12 @@ struct WatchRootView: View {
                 snapTargetKnown(row: row)
             })
             .contentMargins(.vertical, max(0, (proxy.size.height - pitch) / 2), for: .scrollContent)
-            .onScrollPhaseChange { _, phase in scrollPhaseChanged(phase) }
+            .onScrollPhaseChange { _, phase in
+                #if DEBUG
+                WatchPerfMonitor.scroll("carousel.\(phase) offset=\(tracker.scrolled) pitch=\(pitch)")
+                #endif
+                scrollPhaseChanged(phase)
+            }
             // The one place the carousel looks at its rows: how far the content has scrolled (0: the first row is in
             // the middle). The rows are `pitch` apart, so the row in the middle and each row's distance from it follow.
             .onScrollGeometryChange(for: Double.self) { Double($0.contentOffset.y + $0.contentInsets.top) } action: { _, offset in
@@ -617,6 +659,19 @@ struct WatchRootView: View {
                 if let first = ids.first { carouselPosition.scrollTo(id: first, anchor: .center) }
             }
             .coordinateSpace(name: "carousel")
+            .overlay {
+                // Idle: the scroll view owns the entire surface. Keep a touch that began during
+                // motion until lift (or cancellation), even if the snap reaches idle underneath it.
+                Color.clear
+                    .frame(height: max(pitch, settledPortrait.diameter + nameHeight))
+                    .contentShape(Rectangle())
+                    .gesture(stoppingTouch(bots))
+                    .allowsHitTesting(rowTouch.moving || catchingTouch)
+                    .onChange(of: catchingTouch) { _, active in
+                        if !active && rowTouch.touching { rowTouch.cancel() }
+                    }
+                    .accessibilityHidden(true)
+            }
         }
         .ignoresSafeArea()
         .opacity(entry.isPlaced && !backDrag.revealsList ? 0 : 1)

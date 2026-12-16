@@ -30,6 +30,23 @@ Existing `Bot` and `ChatMessage` in `HermesKit/Contracts.swift` are Foundation/S
 - **Gateway didn't answer** (`.unreachableTailscale` / `.unreachable`): when a read of the chosen gateway gets no answer, the bots list gives way to a full screen headed "Can't reach this gateway" with one glass Try Again button in the bottom toolbar. If the address is on a tailnet (`WatchTailnet.isTailnetHost`: a `*.ts.net` name or an IPv4 address in 100.64.0.0/10), the screen shows `iphone.radiowaves.left.and.right` and "It's only reachable through your iPhone (Tailscale). Keep your iPhone nearby."; otherwise "Check your connection and try again." Try Again shows a spinner while it asks again, ignores a second tap, and brings the bots back when the gateway answers. On the 40 mm watch the Tailscale sentence takes four lines, so the symbol is left out there rather than hide text behind the button. There is no gateway switcher yet, so there is no switch button. No live source reports a failure yet, so only the DEBUG seam shows these screens.
 - Streaming text goes through `WatchMessageFormatter.displayMarkdown`, which hides unclosed `**`, `*`, `_`, `~~` and backticks until the pair is complete.
 
+## Carousel finger-scroll regression
+
+At rest the native scroll view owns the pan, and rows keep their tap and accessibility actions. A zero-distance
+row drag used to claim every pan, even with `simultaneousGesture`. A plain spatial tap lets the list scroll but
+watchOS consumes the first touch during deceleration to stop the scroll, without delivering a tap.
+
+The centre of the moving viewport now catches that touch separately. Hit testing turns off at idle, except for a
+touch already in progress. A stationary touch opens the row nearest the centre at touch-down, not the one the
+old snap might reach by lift. A second vertical flick projects a new destination from that same row and scrolls
+there once the old snap is idle. No scroll-phase transition by itself is treated as a tap.
+
+On both watch sizes verify slow drags and swipes up and down, then tap once during the final snap after both a
+Digital Crown turn and a finger flick. Compare the chat avatar’s accessibility label to the original centre, not
+just the presence of a back button. With `-WatchPerfLog -WatchScrollLog`, the carousel reports phase, touch-down
+offset and pitch, and lift distance without logging bot names or identifiers. A re-flick should move the carousel
+without opening a chat.
+
 ## Verification
 
 Generate with `xcodegen generate -q`. Build/test the `HermesWatch` scheme for a watchOS simulator. Keep DerivedData explicitly scoped. The `HermesWatchTests` target exercises formatting (including unclosed streaming markers), avatars and the environment name, thread isolation, read state, activity ordering, streaming-row replacement and local approval resolution, approval choice wording, the command summary and the approval sheet/dialog presentation transitions, the first screen (no gateway, SSH only, the plain and DEBUG launches), the tailnet rule (`*.ts.net`, the 100.64–100.127 range and its 100.63/100.128 edges, IPv6 and other hosts) and Try Again (one ask at a time, bots on an answer, the same screen otherwise).
