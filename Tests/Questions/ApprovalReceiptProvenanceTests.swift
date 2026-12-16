@@ -89,7 +89,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         do { #expect(try await center.answerApproval("queue:A", .once) == .accepted) }
         catch { Issue.record("Displayed generation must reach authority: \(error)") }
         #expect(frames.value.count == 1)
-        #expect(frames.value.first?["params"]?["execution_generation"] == (scenario == 3 ? nil : JSONValue.number(7)))
+        #expect(frames.value.first?["params"]?["execution_generation"] == (scenario == 3 ? JSONValue?.none : JSONValue?.some(.number(7))))
         #expect(frames.value.first?["params"]?["prompt_id"] == "A")
         #expect(try await center.answerApproval("queue:A", .once) == .gone)
         #expect(frames.value.count == 1)
