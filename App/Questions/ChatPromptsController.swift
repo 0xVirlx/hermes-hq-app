@@ -176,7 +176,7 @@ import UIKit
             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
             leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
             kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
-            target: first.target)
+            target: first.target, readOnly: first.unconfirmed)
     }
 
     /// [openclaw-look] Shows, changes or takes away the docked card (nothing on a Hermes gateway).
@@ -338,6 +338,7 @@ import UIKit
     }
 
     func cardTapped(_ row: ApprovalCardRow, _ button: ApprovalButton) {
+        guard !row.readOnly else { return }
         let id = row.id
         let target = row.target
         if prompting is LiveChatSession || prompting is GroupRoomSession {
@@ -450,7 +451,7 @@ import UIKit
     /// Whether an approval still waits for this phone's answer (not answered elsewhere, not already being answered).
     private func isOpen(_ id: String, digest: String? = nil) -> Bool {
         prompts.approvals.contains {
-            $0.id == id && $0.answering == nil && !$0.leaving && (digest == nil || $0.digest == digest)
+            $0.id == id && !$0.unconfirmed && $0.answering == nil && !$0.leaving && (digest == nil || $0.digest == digest)
         }
     }
 
@@ -474,7 +475,7 @@ import UIKit
                     if choice != .deny { Haptics.play(.success) }
                 } else {
                     self.receiptChoices[id] = nil
-                    self.chat?.showNotice(outcome == .unconfirmed ? "Answer unconfirmed. Review a redelivered request before answering again." : "Approval Closed", action: nil)
+                    self.chat?.showNotice(outcome == .unconfirmed ? "Answer sent — waiting for confirmation. This request is read only." : "Approval Closed", action: nil)
                 }
             } catch {
                 self.receiptChoices[id] = nil   // [receipts] not sent: the card is open again

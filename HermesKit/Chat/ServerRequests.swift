@@ -52,6 +52,7 @@ import Synchronization
 
     func approvalTarget(_ id: String) -> ApprovalTarget? {
         guard !shutDown, let entry = entries.first(where: { $0.id == id && $0.kind == .approval && $0.state == .open }),
+              !entry.approvalStale, !approvalIsSpent(entry),
               let requestId = entry.immutableRequestId, !requestId.isEmpty else { return nil }
         return ApprovalTarget(account: client.account.id, center: approvalAuthority, incarnation: entry.incarnation,
                               runtime: entry.sessionId, id: entry.id, requestId: requestId,
@@ -156,6 +157,12 @@ import Synchronization
         else { claims = ApprovalClaims(client); approvalClaims.append(claims) }
         return claims.identities.insert(ApprovalIdentity(session: runtime, id: request, generation: generation)).inserted
     }
+    private func approvalIsSpent(_ entry: Entry) -> Bool {
+        guard let request = entry.immutableRequestId else { return false }
+        return Self.approvalClaims.first(where: { $0.client === client })?.identities.contains(
+            ApprovalIdentity(session: entry.sessionId, id: request, generation: entry.params["execution_generation"]?.int)) == true
+    }
+
     private var settledApprovals: Set<ApprovalIdentity> = []
     private var settlementOrder: [ApprovalIdentity] = []
     private func rememberSettlementIdentity(_ identity: ApprovalIdentity) {
@@ -595,7 +602,8 @@ import Synchronization
                               kind: kind, path: path?.isEmpty == false ? path : nil, access: access,
                               host: host?.isEmpty == false ? host : nil, label: label?.isEmpty == false ? label : nil,
                               risk: risk?.isEmpty == false ? risk : nil, digest: Self.approvalDigest(of: p), expiresAt: approvalDeadline(entry),
-                              unconfirmed: entry.approvalStale, target: approvalTarget(entry.id), logicalId: entry.logicalId)
+                              unconfirmed: entry.approvalStale || entry.state == .unconfirmed || (entry.state == .open && approvalIsSpent(entry)),
+                              target: approvalTarget(entry.id), logicalId: entry.logicalId)
     }
 
     private func clockKey(_ entry: Entry) -> String {
@@ -671,6 +679,16 @@ import Synchronization
         let session = event.sessionId.isEmpty ? (params["session_id"]?.string ?? "") : event.sessionId
         let epoch = p["epoch"]?.int ?? 0
         let replayed = p["replayed"]?.bool == true
+        // Revoke incoming transport rebinding before *any* replay/dedup/settlement shortcut.
+        if let i = entries.firstIndex(where: { $0.id == id }), entries[i].kind == .approval,
+           (method != PromptKind.approval.rawValue || entries[i].sessionId != session
+            || entries[i].immutableRequestId != params["request_id"]?.string
+            || entries[i].params["execution_generation"]?.int != params["execution_generation"]?.int) {
+            let old = entries.remove(at: i)
+            leavingTasks.removeValue(forKey: old.id)?.cancel()
+            changed(old.sessionId)
+            return
+        }
         guard !alreadyAnswered(id, deliveredOn: epoch) else { return }
         if method == "preview.read", let previewReader {
             // [preview-tab] The bot reads the Browser tab it opened in this chat (`desktop_preview` action=read): the
@@ -789,19 +807,17 @@ import Synchronization
                     return
                 }
             }
-            // An authoritative redelivery after an unacknowledged write requires a fresh tap.
-            if kind == .approval, entries[i].state != .open {
-                leavingTasks.removeValue(forKey: id)?.cancel()
-                entries[i].state = .open
+            // Redelivery confirms existence, not permission to spend an ambiguous write again.
+            if kind == .approval, entries[i].state == .unconfirmed || (entries[i].state == .answering && entries[i].epoch != epoch) {
+                entries[i].state = .unconfirmed
                 entries[i].answering = nil
-                entries[i].incarnation = UUID().uuidString
             }
             // Same request again: take the new params (a replay may add clarify `answers`).
             entries[i].params = Self.preservingDeadline(params, from: entries[i].params)
             if kind == .approval, entries[i].epoch != epoch {
                 entries[i].incarnation = UUID().uuidString
             }
-            entries[i].approvalStale = false
+            entries[i].approvalStale = entries[i].state == .unconfirmed
             entries[i].lastConfirmed = now()
             entries[i].epoch = epoch
             entries[i].srqOpen = true
@@ -826,7 +842,7 @@ import Synchronization
             }
             entries[i] = Entry(id: id, incarnation: old.incarnation, kind: kind, sessionId: session, params: Self.preservingDeadline(params, from: old.params), srqOpen: true, queueRequestId: queueRequest,
                                deliveredSeq: seq, epoch: epoch, firstSeen: old.firstSeen, state: old.state, answering: old.answering,
-                               approvalStale: false, lastConfirmed: now(), logicalId: old.logicalId)
+                               approvalStale: old.state == .unconfirmed, lastConfirmed: now(), logicalId: old.logicalId)
         } else {
             var entry = Entry(id: id, kind: kind, sessionId: session, params: params, srqOpen: true, queueRequestId: queueRequest,
                               deliveredSeq: seq, epoch: epoch, firstSeen: now())
@@ -1433,6 +1449,10 @@ import Synchronization
               entries[i].unconfirmedSince == nil else { return .gone }
         (client as? ClientActivityReporting)?.noteActivityInput()
         let entry = entries[i]
+        // Deterministic non-sends must not spend the one-use claim. Once we await a write,
+        // however, its completion is ambiguous and the claim is retained.
+        try preflightApproval(entry)
+        let sourceTarget = approvalTarget(id)
         guard let request = entry.immutableRequestId,
               Self.claimApproval(client: client, runtime: entry.sessionId, request: request,
                   generation: entry.params["execution_generation"]?.int) else { return .gone }
@@ -1440,7 +1460,7 @@ import Synchronization
         let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let denyReason: String? = (choice == .deny && isSandbox && trimmedReason?.isEmpty == false)
             ? trimmedReason.map { String($0.prefix(500)) } : nil
-        if let sourceTarget = approvalTarget(id) {
+        if let sourceTarget {
             let source = source.rawValue
             let surface = ["favorites", "group", "alert"].contains(source) ? source : "chat"
             let interaction = ["favorites", "group"].contains(source) ? "button" : source
@@ -1516,48 +1536,50 @@ import Synchronization
         return .gone
     }
 
-    /// Queue-backed answers pin the exact request and generation. Only a deny may retry one timeout.
+    private func preflightApproval(_ entry: Entry) throws {
+        guard connection == .ready, client.connectionState == .ready else {
+            throw PromptAnswerError(message: Self.approvalOffline, offline: true)
+        }
+        if entry.srqOpen {
+            guard answerer != nil else { throw PromptAnswerError(message: Self.approvalFailed, offline: false) }
+        } else if !client.account.isOpenClaw {
+            // Legacy gateways may ignore request_id and answer the oldest item, even for deny.
+            guard client.latestReady?["session_authority"]?.bool == true,
+                  entry.queueRequestId?.isEmpty == false, entry.params["execution_generation"]?.int != nil else {
+                throw PromptAnswerError(message: Self.approvalChanged, offline: false)
+            }
+        }
+    }
+
+    /// Queue-backed answers pin the exact request and generation, without automatic retries.
     private func approvalRespond(_ entry: Entry, _ choice: ApprovalChoice, reason: String? = nil) async throws -> AnswerOutcome {
         guard connection == .ready else { throw PromptAnswerError(message: Self.approvalOffline, offline: true) }
         var params: [String: JSONValue] = ["session_id": .string(entry.sessionId), "choice": .string(choice.rawValue),
                                            "all": false]
         if let request = entry.queueRequestId { params["request_id"] = .string(request) }
         if let generation = entry.params["execution_generation"] { params["execution_generation"] = generation }
-        // Old gateways can ignore request_id and answer their oldest queue item. Fail closed for an allow.
-        if choice != .deny, !client.account.isOpenClaw {
-            guard client.latestReady?["session_authority"]?.bool == true,
-                  entry.queueRequestId != nil, entry.params["execution_generation"]?.int != nil else {
-                throw PromptAnswerError(message: Self.approvalChanged, offline: false)
-            }
-        }
         if let profile = runtimes[entry.sessionId]?.profileParam { params["profile"] = .string(profile) }
         if client.account.isOpenClaw {
             params["expected_kind"] = entry.params["_hq_approval_kind"]
             params["expected_incarnation"] = entry.params["_hq_approval_incarnation"]
         }
         if let reason, !reason.isEmpty { params["reason"] = .string(reason) }
-        var attempt = 0
-        while true {
-            attempt += 1
-            do {
-                let result = try await client.call("approval.respond", .object(params), timeout: timing.approvalRespondTimeout)
-                if result["resolved"]?.int == 0 || result["applied"]?.bool == false || result["status"]?.string == "not_found" { return .gone }
-                if result["status"]?.string == "expired" { return .expired }
-                if (result["resolved"]?.int ?? 0) > 0 || result["accepted"]?.bool == true || result["applied"]?.bool == true { return .accepted }
-                forgetAnswered(entry.id)
-                return .unconfirmed
-            } catch let error as RPCError where error.isTimeout && attempt == 1 && choice == .deny {
-                continue
-            } catch let error as RPCError {
-                forgetAnswered(entry.id)
-                let message = error.message.lowercased()
-                if error.code == 404 || message.contains("approval not found") || message.contains("request not found") || message.contains("session not found") { return .gone }
-                throw PromptAnswerError(message: error.isNotConnected ? Self.approvalOffline : Self.approvalFailed,
-                                        offline: error.isNotConnected)
-            } catch {
-                forgetAnswered(entry.id)
-                throw PromptAnswerError(message: Self.approvalFailed, offline: false)
-            }
+        do {
+            let result = try await client.call("approval.respond", .object(params), timeout: timing.approvalRespondTimeout)
+            if result["resolved"]?.int == 0 || result["applied"]?.bool == false || result["status"]?.string == "not_found" { return .gone }
+            if result["status"]?.string == "expired" { return .expired }
+            if (result["resolved"]?.int ?? 0) > 0 || result["accepted"]?.bool == true || result["applied"]?.bool == true { return .accepted }
+            forgetAnswered(entry.id)
+            return .unconfirmed
+        } catch let error as RPCError {
+            forgetAnswered(entry.id)
+            let message = error.message.lowercased()
+            if error.code == 404 || message.contains("approval not found") || message.contains("request not found") || message.contains("session not found") { return .gone }
+            throw PromptAnswerError(message: error.isNotConnected ? Self.approvalOffline : Self.approvalFailed,
+                                    offline: error.isNotConnected)
+        } catch {
+            forgetAnswered(entry.id)
+            throw PromptAnswerError(message: Self.approvalFailed, offline: false)
         }
     }
 
