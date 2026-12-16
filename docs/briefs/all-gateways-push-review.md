@@ -70,3 +70,7 @@ Unit/fake-client notification-center seams are not real APNs delivery or a two-g
 - `build/round3-catalyst-acceptance-tests.xcresult`: sidebar suite **6 passed, 1 failed, 0 skipped; 7 logical cases**. The failure was a sidebar rebuild-count assertion (`5` versus `4`). The unchanged-code repeat, `build/round3-catalyst-sidebar-repeat.xcresult`, **passed all 7 logical cases**, zero failed/skipped. Preserve both receipts; the repeat does not erase the first failure.
 - Earlier compile attempts caught a non-Sendable nil-fallback closure and a test coder override, both fixed before the acceptance run. An earlier Catalyst launch guard used the wrong product path and stopped before launch; the corrected guard reads `HQ.app/Contents/Info.plist`.
 - `xcodegen generate`, `git diff --check`, `python3 .github/scripts/leak_check.py origin/main` and the added-line privacy scan passed. Merge-tree checks against `wip/approval-receipt-provenance` and `feat/all-gateways-phase1` were clean. No push, plugin modification or production deployment was performed.
+
+### Round-four receipt
+
+See [the round-four item/status matrix and verification receipt](all-gateways-push-round4.md). Notification approvals are review-only on every transport. The final simulator acceptance run passed 340 logical cases and the correctly named Catalyst sidebar run passed seven. The complete brief remains open for Live Activity ownership, exact-event S5 producer correlation, a separate-owner FavoritesLiveModel merge conflict and independent review.
