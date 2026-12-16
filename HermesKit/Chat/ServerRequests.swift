@@ -203,6 +203,7 @@ import Synchronization
     /// A snapshot's singular pending_approval identifies the gateway's queue head.
     /// Local arrival times (replays, reconnects) cannot prove server queue order.
     private var legacyQueueHeads: [String: String] = [:]
+    private var approvalGenerations = BoundedLRU<String, Int>(limit: 256)
     private(set) var runtimes: [String: Runtime] = [:]
     /// `runtimes`' keys, least recently bound first.
     private var runtimeOrder: [String] = []
@@ -635,6 +636,9 @@ import Synchronization
         guard !shutDown else { return }
         seq += 1
         let session = event.sessionId
+        if let generation = event.generation ?? event.payload["execution_generation"]?.int, !session.isEmpty {
+            approvalGenerations.set(generation, for: session)
+        }
         switch event.type {
         case LocalEvent.serverRequest: if enabled { delivered(event) }
         case LocalEvent.openRequests: if enabled { authoritative(event) }
@@ -642,7 +646,14 @@ import Synchronization
         case "request.cancel": withdrawn(event)
         case "clarify.request": if enabled { promptAsked(event) }
         case "clarify.settled": promptSettled(event)
-        case "approval.request": if enabled { replayApprovals(session) }
+        case "approval.request":
+            if enabled {
+                // The live prompt owns its generation; approval.pending deliberately omits it.
+                if event.payload["prompt_id"]?.string != nil {
+                    reconcileApprovals(session, [approvalProjection(event.payload, session: session, generation: event.generation)])
+                }
+                replayApprovals(session)
+            }
         case "approval.cancelled": approvalsCancelled(event)
         case "approval.settled": approvalSettled(event)
         case "message.start":
@@ -684,7 +695,10 @@ import Synchronization
     private func delivered(_ event: GatewayEvent) {
         let p = event.payload
         guard let id = p["id"]?.string, let method = p["method"]?.string else { return }
-        let params = p["params"] ?? .object([:])
+        let rawParams = p["params"] ?? .object([:])
+        let params = method == PromptKind.approval.rawValue
+            ? approvalProjection(rawParams, session: event.sessionId.isEmpty ? (rawParams["session_id"]?.string ?? "") : event.sessionId,
+                                 generation: event.generation) : rawParams
         let session = event.sessionId.isEmpty ? (params["session_id"]?.string ?? "") : event.sessionId
         let epoch = p["epoch"]?.int ?? 0
         let replayed = p["replayed"]?.bool == true
@@ -934,7 +948,8 @@ import Synchronization
         guard !session.isEmpty else { return }
         let ids = Set((p["ids"]?.array ?? []).compactMap(\.string))
         let method = p["method"]?.string ?? ""
-        let pending = p["pending_approval"].flatMap { $0.object != nil ? $0 : nil }
+        let pending = p["pending_approval"].flatMap { $0.object != nil
+            ? approvalProjection($0, session: session, generation: event.generation) : nil }
         if legacyQueueHeads.count >= 512 { legacyQueueHeads.removeAll() }
         legacyQueueHeads[session] = pending?["request_id"]?.string
         // [authority] A snapshot's `prompts` (resume only; `session.events.since` has none) names the shared questions.
@@ -1025,6 +1040,7 @@ import Synchronization
     // none names within 15 s go (they come back on that chat's next resume).
     private func socketReady() {
         legacyQueueHeads.removeAll()
+        approvalGenerations = BoundedLRU<String, Int>(limit: 256)
         readyGeneration += 1
         let generation = readyGeneration
         for i in entries.indices where entries[i].unconfirmedSince == nil && !entries[i].late { entries[i].unconfirmedSince = generation }
@@ -1269,7 +1285,23 @@ import Synchronization
         }
     }
 
-    private func reconcileApprovals(_ session: String, _ listed: [JSONValue]) {
+    /// Normalize the authority's live prompt and deliberately sparse pending projection.
+    /// Existing cards keep their own generation rather than borrowing a newer turn.
+    private func approvalProjection(_ approval: JSONValue, session: String, generation: Int? = nil) -> JSONValue {
+        guard var row = approval.object else { return approval }
+        if row["request_id"] == nil { row["request_id"] = row["prompt_id"] }
+        if row["execution_generation"]?.int == nil {
+            let existing = entries.first { $0.sessionId == session && $0.queueRequestId == row["request_id"]?.string }
+            if let value = generation ?? existing?.params["execution_generation"]?.int
+                ?? (client.approvalUsesAuthority ? approvalGenerations.value(for: session) : nil) {
+                row["execution_generation"] = .number(Double(value))
+            }
+        }
+        return .object(row)
+    }
+
+    private func reconcileApprovals(_ session: String, _ rawListed: [JSONValue]) {
+        let listed = rawListed.map { approvalProjection($0, session: session) }
         let requests = Set(listed.compactMap { $0["request_id"]?.string })
         let absent = entries.filter { e in
             e.sessionId == session && e.kind == .approval && e.state == .open
@@ -1563,9 +1595,8 @@ import Synchronization
         if entry.srqOpen {
             guard answerer != nil else { try refuse("no server-request answerer", Self.approvalFailed) }
         } else if !client.account.isOpenClaw {
-            if client.approvalUsesAuthority,
-               entry.queueRequestId?.isEmpty == false, entry.params["execution_generation"]?.int != nil {
-                return // Exact request + generation targeting: keep authority behavior unchanged.
+            if client.approvalUsesAuthority, entry.queueRequestId?.isEmpty == false {
+                return // Exact prompt targeting; send-time fallback and the authority fence handle generation.
             }
             // Legacy approval.respond may ignore request_id, even for deny. Do not send for
             // a newer card, or while an earlier write could still consume the queue head.
@@ -1598,9 +1629,11 @@ import Synchronization
         if let reason, !reason.isEmpty { params["reason"] = .string(reason) }
         do {
             let result = try await client.call("approval.respond", .object(params), timeout: timing.approvalRespondTimeout)
-            if result["resolved"]?.int == 0 || result["applied"]?.bool == false || result["status"]?.string == "not_found" { return .gone }
+            if result["resolved"]?.int == 0 || result["applied"]?.bool == false
+                || ["not_found", "already_resolved"].contains(result["status"]?.string ?? "") { return .gone }
             if result["status"]?.string == "expired" { return .expired }
-            if (result["resolved"]?.int ?? 0) > 0 || result["accepted"]?.bool == true || result["applied"]?.bool == true { return .accepted }
+            if (result["resolved"]?.int ?? 0) > 0 || result["accepted"]?.bool == true || result["applied"]?.bool == true
+                || (result["status"]?.string == "resolved" && result["prompt_id"]?.string == entry.queueRequestId) { return .accepted }
             forgetAnswered(entry.id)
             return .unconfirmed
         } catch let error as RPCError {

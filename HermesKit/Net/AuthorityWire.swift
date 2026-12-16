@@ -39,15 +39,17 @@ nonisolated enum AuthorityWire {
             // Anything else stays, so a create the owner can't do (a branch's copied `messages`) is refused, never made empty.
         case "approval.respond":
             if object["prompt_id"] == nil, let request = object["request_id"] { object["prompt_id"] = request }
-            object["request_id"] = nil
-            object["all"] = nil
+            // gateway/session_controls.py:1177 is a closed four-field set, not the sidecar model.
+            object = object.filter { ["session_id", "execution_generation", "prompt_id", "choice"].contains($0.key) }
         default:
             break
         }
-        // Approval generations belong to the displayed card. Preserve that explicit value,
-        // even when the map differs; if absent, never borrow a later turn's generation.
-        // The authority fences a stale card; the center fences generation-less legacy cards.
-        if turnControls.contains(method), method != "approval.respond", object["execution_generation"] == nil, let generation {
+        // Prefer the card's generation. Authority pending projections omit it;
+        // exact prompt_id plus the authority's stale-generation fence makes fallback safe.
+        if turnControls.contains(method), object["execution_generation"]?.int == nil, let generation {
+            if method == "approval.respond" {
+                AppLog.note("rpc", "approval \(AppLog.tag(object["prompt_id"]?.string ?? "")) uses tracked generation fallback")
+            }
             object["execution_generation"] = .number(Double(generation))
         }
         return (method, .object(object))
