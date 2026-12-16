@@ -6,7 +6,7 @@ import UIKit
 
     static func choices(in app: AppModel) -> [ScopedBotItem] {
         guard app.isAllGatewaysActive else { return [] }
-        let signedInRows = app.settingsHub.accounts.filter { $0.hasSession && !$0.account.isOpenClaw }
+        let signedInRows = app.signedInHermesGateways
         let signedIn = Set(signedInRows.map(\.id))
         let titles = Dictionary(signedInRows.map { row in
             let twin = signedInRows.contains { $0.id != row.id && $0.title == row.title }

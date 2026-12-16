@@ -42,7 +42,7 @@ struct AllGatewaysBotPickerTests {
         #expect(newChanges == 1)
     }
 
-    @Test func sessionsMenuIncludesSecondaryBotsAndFocusesTheirSessionStore() async throws {
+    @Test func sessionsMenuIncludesSecondaryBotsAndFiltersWithoutChangingFocus() async throws {
         let wasOn = AllGatewaysMode.isOn
         defer { AllGatewaysMode.isOn = wasOn }
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -72,13 +72,10 @@ struct AllGatewaysBotPickerTests {
         let button = UIButton()
         button.addAction(action, for: .primaryActionTriggered)
         button.sendActions(for: .primaryActionTriggered)
-        for _ in 0..<120 {
-            if app.account?.id == secondary.accountId && app.sessionStore?.botFilter == "juno" { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(app.account?.id == secondary.accountId)
-        #expect(app.sessionStore?.account.id == secondary.accountId)
-        #expect(app.sessionStore?.botFilter == "juno")
+        #expect(app.account?.id == initialOwner)
+        #expect(sessions.mergedBot == secondary.key)
+        #expect(app.sessionStore?.botFilter == nil)
+        #expect(sessions.titleSwitcher?.subtitleText == "All Gateways")
         #expect(app.isAllGatewaysActive)
     }
 }

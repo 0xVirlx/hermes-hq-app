@@ -12,7 +12,7 @@ import UIKit
     /// Holds the active demo `AppModel` for the lifetime of the launch.
     private static var activeModel: AppModel?
 
-    static func install(in window: UIWindow, openInitialChat: Bool = true) -> MainTabController {
+    static func install(in window: UIWindow, openInitialChat: Bool = true, mergedSessions: Bool = false) -> MainTabController {
         var vault = AccountVault(
             service: "hqn.demo.allgateways.\(UUID().uuidString)",
             signedOutKey: "hqn.demo.allgateways.signedOut.\(UUID().uuidString)"
@@ -84,7 +84,9 @@ import UIKit
 
         // Mark the Cloud gateway as sleeping so we demonstrate the no-auto-wake guardrail with cached bots.
         CloudSleepTracker.shared.reset()
-        CloudSleepTracker.shared.markSleeping(cloudAccount.baseURL)
+        if !mergedSessions && !UserDefaults.standard.bool(forKey: "HQDemoMergedSessions") {
+            CloudSleepTracker.shared.markSleeping(cloudAccount.baseURL)
+        }
 
         let now = Date().timeIntervalSince1970
         let fixtures: [String: DemoGatewayFixture] = [
@@ -573,7 +575,9 @@ private nonisolated final class DemoMultiGatewayClient: GatewayClient, Sendable 
 
     func rest(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
         if path.hasSuffix("/sidebar") {
-            let rows: [JSONValue] = fixture.profiles.map { profile in
+            let profiles = ProcessInfo.processInfo.arguments.contains("-HQDemoMergedSessionsCompact")
+                ? Array(fixture.profiles.prefix(1)) : fixture.profiles
+            let rows: [JSONValue] = profiles.map { profile in
                 let name = profile["name"]?.string ?? "default"
                 return ["id": .string("demo-chat-" + name), "profile": .string(name),
                         "title": .string("Plan with " + (profile["display_name"]?.string ?? name)),

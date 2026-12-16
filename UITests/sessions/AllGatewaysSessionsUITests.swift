@@ -2,6 +2,41 @@ import XCTest
 
 /// Real UIKit scope menu over the in-memory multi-gateway AppModel, no private accounts or network fixture.
 final class AllGatewaysSessionsUITests: XCTestCase {
+    @MainActor func testMergedSessionsShowsThreeOwnersAndOwnerQualifiedFilter() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-HQDemoAllGateways", "YES", "-HQDemoMergedSessions", "YES", "-HQDemoMergedSessionsCompact", "YES",
+                               "-HQDebugNoDrag", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let sessions = app.tabBars.buttons["tab-sessions"]
+        XCTAssertTrue(sessions.waitForExistence(timeout: 20), app.debugDescription)
+        sessions.tap()
+        let list = app.collectionViews["sessions.list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 15), app.debugDescription)
+        for owner in ["Mac Studio", "Cloud", "Home Server"] {
+            XCTAssertTrue(list.staticTexts[owner].firstMatch.waitForExistence(timeout: 15), "Missing owner \(owner): \(app.debugDescription)")
+        }
+        XCTAssertEqual(list.cells.count, 3, app.debugDescription)
+        let merged = XCTAttachment(screenshot: app.screenshot())
+        merged.name = "sessions-merged-three-gateways"
+        merged.lifetime = .keepAlways
+        add(merged)
+        let scope = app.buttons["pages.scope"].firstMatch
+        XCTAssertTrue(scope.waitForExistence(timeout: 10), app.debugDescription)
+        scope.tap()
+        let juno = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Juno'")).firstMatch
+        XCTAssertTrue(juno.waitForExistence(timeout: 10), app.debugDescription)
+        juno.tap()
+        XCTAssertTrue(list.staticTexts["Home Server"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(list.staticTexts["Cloud"].exists, app.debugDescription)
+        XCTAssertFalse(list.staticTexts["Mac Studio"].exists, app.debugDescription)
+        XCTAssertEqual(list.cells.count, 1, app.debugDescription)
+        let filtered = XCTAttachment(screenshot: app.screenshot())
+        filtered.name = "sessions-merged-filter-home-server"
+        filtered.lifetime = .keepAlways
+        add(filtered)
+    }
+
     @MainActor func testSessionsFilterShowsBotsFromTwoGateways() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

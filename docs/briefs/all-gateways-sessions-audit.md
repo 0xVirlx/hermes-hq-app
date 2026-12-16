@@ -1,6 +1,18 @@
 # All Gateways Sessions and bot-picker audit
 
-## Status: verified subset, expanded picker requirement still incomplete
+## Current continuation: Step 1 candidate, NOT verified
+
+- Continued from `fd540205` in `build/wt-ag-sessions`; merged `fix/chats-under-all-gateways` as WIP commit `33766139` to reuse its per-owner session stores/runtime transfer rather than duplicate their lifecycle.
+- Added `AllGatewaysSessions` read-only projection: account + profile + session identity, recency ordering, Active/Pinned/date sections, independent complete-store snapshot merging, owner bot filter and in-list search. Added a routed mutation adapter for Pin/Archive/Rename/Delete that captures and validates the owner's store before any suspension. No fallback to the focused store.
+- Production Sessions now uses the projection under All Gateways, its page-specific gateway selector and subtitle, owner-labelled rows, owner-qualified bot choices, and per-owner latest-message prioritization. File drops/manual row order are disabled for the merged surface until their destination contracts are owner-qualified. Single-gateway list pipeline remains unchanged.
+- Sessions' chip payloads carry optional gateway subtitles through the shared rail. This is rendering support needed for Step 1, **not completion of Step 2**: Task plain filters and the other shared-rail callers still need the expanded rosters and destination review.
+- Step 3 has NOT been started. All creation-picker gaps in the historical table below remain open, including New Chat / Tile / Task / goal team/lead. No New Chat acceptance screenshot exists for this continuation.
+- Auth-parked/signed-out gateways are excluded by a common signed-in-owner projection. The demo can keep all three in-memory Hermes gateways awake with `-HQDemoMergedSessions YES`; `-HQDemoMergedSessionsCompact YES` limits its sidebar rows to one per gateway for the Sessions acceptance capture (the full bot roster is untouched).
+- Authored projection, owner-client mutation, real AppModel merged/filter/search/removal/open routing tests, and a UI capture test. These are **authored, not passing receipts** until the queued native build and actual executions finish. The older evidence below applies only to `fd540205`, not to this candidate.
+- Parent priority hold: no new xcodebuild was started during 17:44–18:59 CET. First candidate build was queued after that window and initially waited for slots. Its exact log is `build/evidence-ag-sessions/merged-build-1.log` outside this worktree. No successful new test count or screenshots are claimed.
+- Keep the branch tip WIP. Do not admit it to the private nightly before the required runtime suites, inspected screenshots, Catalyst gate, leak check, diff check and four merge checks are complete.
+
+## Historical checkpoint: verified subset at fd540205, expanded picker requirement incomplete
 
 Branch: `fix/all-gateways-sessions`, base `feat/all-gateways-phase1` (`801b68ba`).
 Model: `gpt-6.1-sol`.
