@@ -163,13 +163,11 @@ Opening a chat on another gateway used to rebuild the whole sidebar (`MainTabCon
 **Phase 1** (this branch): §5; the building block (§3); the selectors (§2) on Bots, Sessions, Jobs, More, Kanban and
 every page tab; Sessions' line fixed; D5; D10 on Bots and the stable section order (§3a); D11 modelled (§3b); this spec.
 
-Also left for phase 2 (D10): **chats under bots are listed only under the bots of the gateway in use.** The page's
-Chats Under Bots setting is shared and stays put, but the chats come from the one `SessionStore` the app has, so on a
-focus change they move to the newly focused gateway's bots. Listing them under every gateway's bots needs each
-gateway's session list (the pool keeps bots and group chats, not sessions; a secondary's sessions are only on disk),
-chat rows keyed by gateway as well as bot (today `bot + session id`, so two gateways' bots with one name would share
-"N more"), and a chat open that focuses the chat's gateway first (`focusGatewayForUnifiedOpen`). That is the same
-per-gateway session work as Sessions' sections.
+Chats under bots use a `SessionStore` per warm gateway in `MultiGatewayPool`, transferred with the live runtime on
+focus hops. The Mac sidebar and Bots list group those cached lists by gateway and profile, honour gateway-scoped
+choices and shortcuts, and focus the owning gateway before opening a chat or its “N more” list. Redraws do no network
+work; the pool starts/refreshes each store once, using SessionStore's existing single-flight reads and lifecycle.
+Offline contexts keep their settled chats; a cold context without a session list shows bots only.
 
 Left from phase 1 for phase 2: **the pages gateway does not yet stay put when a chat on another gateway opens.** The
 pages are still rebuilt for the focused gateway on a focus hop (now without the sidebar rebuilding or moving), so D4

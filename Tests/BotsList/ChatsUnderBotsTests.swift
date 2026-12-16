@@ -389,37 +389,36 @@ struct ChatsUnderBotsTests {
         }
     }
 
-    /// The same Pinned Only fixture, in each mode: All Gateways lists, under the bots of the gateway it is on, what
-    /// the single-gateway list lists; the other gateway's bots get nothing.
+    /// Same rows as one gateway, now with a scoped owner key on each attached row.
     @Test(arguments: BotChatsMode.allCases)
     func allGatewaysListsWhatTheSingleGatewayListDoes(mode: BotChatsMode) throws {
         let ids = ["bot1", "bot2", "bot3", "bot4"]
         let roster = roster(ids.map { bot($0) }, [bot("bot1"), bot("other")])
         let choice = BotChatsChoice(mode: mode, count: 2)
         let all = BotChatsUnder.entries(for: roster.gateways[0], roster: roster, primaryId: "gw-a", opensMore: true) {
-            BotChatsUnder.pick(self.gatewayA, bot: $0, choice: choice)
+            BotChatsUnder.pick(self.gatewayA, bot: ScopedBotKey(wireKey: $0)!.profile, choice: choice)
         }
         let wire = Dictionary(uniqueKeysWithValues: roster.gateways[0].bots.map { ($0.bot.id, $0.wireKey) })
-        let want = single(ids, choice) { wire[$0]! }
+        let want = ids.flatMap { id -> [String] in
+            let picked = BotChatsUnder.pick(gatewayA, bot: id, choice: choice)
+            return [wire[id]!] + BotChatsUnder.entries(for: wire[id]!, picked: picked, opensMore: true).map(Self.label)
+        }
         #expect(all.map(Self.label) == want, "in \(mode)")
-        if mode == .pinned {
-            #expect(want == [wire["bot1"]!, "chat:bot1:pin", "more:bot1:1", wire["bot2"]!, wire["bot3"]!, wire["bot4"]!])
-        }
-        let other = BotChatsUnder.entries(for: roster.gateways[1], roster: roster, primaryId: "gw-a", opensMore: true) { _ in
-            Issue.record("the other gateway's chats are not loaded")
-            return ([], 0)
-        }
-        #expect(other.allSatisfy { if case .scopedBot = $0 { true } else { false } }, "gateway B has no chat items in \(mode)")
+        let other = BotChatsUnder.entries(for: roster.gateways[1], roster: roster, primaryId: "gw-a", opensMore: true) { _ in ([], 0) }
+        #expect(other.allSatisfy { if case .scopedBot = $0 { true } else { false } }, "a cold gateway has no chat items")
     }
 
     /// Pinned bots (their own block in All Gateways) list their chats too, as the single-gateway Pinned rows do.
     @Test func pinnedBotsInAllGatewaysListTheirChats() {
         let roster = roster([bot("bot1", pinned: true), bot("bot2")], [bot("far", pinned: true)])
         let choice = BotChatsChoice(mode: .pinned, count: 2)
-        let pick: (String) -> (shown: [SessionSummary], more: Int) = { BotChatsUnder.pick(self.gatewayA, bot: $0, choice: choice) }
+        let pick: (String) -> (shown: [SessionSummary], more: Int) = {
+            let key = ScopedBotKey(wireKey: $0)!
+            return BotChatsUnder.pick(key.accountId == "gw-a" ? self.gatewayA : [], bot: key.profile, choice: choice)
+        }
         let rows = roster.pinnedBots.flatMap { BotChatsUnder.entries(for: $0, primaryId: "gw-a", opensMore: true, pick: pick) }
         let keys = Dictionary(uniqueKeysWithValues: roster.pinnedBots.map { ($0.bot.id, $0.wireKey) })
-        #expect(rows.map(Self.label) == [keys["bot1"]!, "chat:bot1:pin", "more:bot1:1", keys["far"]!])
+        #expect(rows.map(Self.label) == [keys["bot1"]!, "chat:\(keys["bot1"]!):pin", "more:\(keys["bot1"]!):1", keys["far"]!])
     }
 
     /// A hidden bot lists no chats.

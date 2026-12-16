@@ -867,8 +867,7 @@ final class AppModel: AppServices {
             self?.onLaunchReadinessChange?()
         }
         bots.onChange = { [weak self] in self?.botsChanged() }
-        let sessions = SessionStore(client: client, account: account, cacheDirectory: directory,
-            autoStart: false, snapshot: seed, configure: { [bots, attachments] sessions in
+        let configureSessions: (SessionStore) -> Void = { [bots, attachments] sessions in
             sessions.readOnlyGateway = self.readOnlyGateway
             // [own-folder] A bot's own chat, whose folder New Chat leaves out of its projects.
             sessions.botChatId = { [weak bots] profile in bots?.profile(named: profile)?.canonicalSession?.openId }
@@ -878,7 +877,10 @@ final class AppModel: AppServices {
                 let lost = LostSends.shared.first(accountId: accountId, profile: profile, chatId: storedId)?.text
                 return SessionPending.pending(lost: lost, draft: attachments?.draft("\(accountId)|\(profile)|\(storedId)").text)
             }
-        }, label: { ModelNames.displayModelName($0) })
+        }
+        let sessions = promoted?.sessionStore ?? SessionStore(client: client, account: account, cacheDirectory: directory,
+            autoStart: false, snapshot: seed, configure: configureSessions, label: { ModelNames.displayModelName($0) })
+        if promoted?.sessionStore != nil { configureSessions(sessions) }
         LostSends.shared.onChange = { [weak self] in
             self?.sessionStore?.refreshPending()
             self?.botStore?.refreshDrafts()           // [botslist] the Bots row's "Not Delivered:" line follows too
@@ -1052,7 +1054,7 @@ final class AppModel: AppServices {
         if let prevAccount = self.account, prevAccount.id != account.id,
            let prevClient = self.client, !prevClient.isShutDown,
            let prevBots = self.botStore {
-            outgoing = GatewayRuntimeTransfer(account: prevAccount, client: prevClient, botStore: prevBots, liveStatus: self.liveStatus)
+            outgoing = GatewayRuntimeTransfer(account: prevAccount, client: prevClient, botStore: prevBots, liveStatus: self.liveStatus, sessionStore: self.sessionStore)
         }
         tearDown(shutdownClient: false, keepingPool: outgoing != nil)
         if let outgoing {
@@ -1080,7 +1082,7 @@ final class AppModel: AppServices {
         botStore?.onChange = nil
         sessionStore?.onChange = nil
         if !keepingPool { botStore?.stop() }
-        sessionStore?.stop()
+        if !keepingPool { sessionStore?.stop() }
         if !keepingPool {
             faces.use(nil)       // [photoheads] nothing of this account's pictures is drawn after it
             moods.primaryAccountId = nil
