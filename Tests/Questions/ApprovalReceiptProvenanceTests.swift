@@ -26,6 +26,92 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
 }
 
 @MainActor struct ApprovalReceiptProvenanceTests {
+    // Captured by executing register(), publish(), approvals() from hermes-agent
+    // 750c82d8c6ea29fe0d431cd71d4baef86692eb64 (v1.0.2), not from our fake client.
+    // gateway/session_pending_controls.py:19–39; session_events.py:159–188;
+    // session_ancillary.py:203–225. v1.0.5 has the same approval contract.
+    nonisolated static let upstreamApprovalEvent = #"{"jsonrpc":"2.0","method":"event","params":{"authority_epoch":"gateway-restarted","execution_generation":7,"admission_id":"turn-7","type":"approval.request","session_id":"runtime","payload":{"kind":"approval","prompt_id":"approval-A","execution_generation":7,"command":"echo demo","description":"fixture","choices":["once","deny"]},"replay_epoch":"new-replay-epoch","seq":819}}"#
+    nonisolated static let upstreamApprovalPending = #"{"approvals":[{"request_id":"approval-A","command":"echo demo","description":"fixture","choices":["once","deny"],"allow_permanent":false}]}"#
+    // AuthorityConnection.respond at session_controls.py:1142–1146 is NOT the
+    // sidecar pydantic model. This exact closed field set is its validation schema.
+    nonisolated static let upstreamRespondFields: Set<String> = ["session_id", "execution_generation", "prompt_id", "choice"]
+
+    @Test(arguments: [0, 1, 2])
+    func upstreamApprovalAfterGatewayRestartValidatesActualAuthorityContract(shape: Int) async throws {
+        // 0: exact upstream event; 1: envelope-only compatibility; 2: pending-only recovery.
+        let pending = try JSONDecoder().decode(JSONValue.self, from: Data(Self.upstreamApprovalPending.utf8))
+        let frames = Locked<[JSONValue]>([])
+        let server = try LoopbackWebSocketServer(onOpen: { peer in
+            peer.sendText(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"#)
+        }, onRPC: { peer, json in
+            guard let id = json["id"]?.int else { return }
+            var result: JSONValue = [:]
+            if json["method"]?.string == "fixture.emit" {
+                peer.sendText(Self.upstreamApprovalEvent)
+            } else if json["method"]?.string == "approval.pending" {
+                result = pending
+            } else if json["method"]?.string == "approval.respond" {
+                frames.mutate { $0.append(json) }
+                let p = json["params"] ?? .null
+                guard Set(p.object?.keys.map { $0 } ?? []) == Self.upstreamRespondFields,
+                      p["execution_generation"]?.int == 7, p["prompt_id"] == "approval-A", p["choice"] == "once" else {
+                    peer.sendText("{\"jsonrpc\":\"2.0\",\"id\":\(id),\"error\":{\"code\":4001,\"message\":\"invalid_params\"}}")
+                    return
+                }
+                result = ["status": "resolved", "prompt_id": "approval-A"]
+            }
+            let encoded = String(decoding: try! JSONEncoder().encode(result), as: UTF8.self)
+            peer.sendText("{\"jsonrpc\":\"2.0\",\"id\":\(id),\"result\":\(encoded)}")
+        })
+        let port = try await server.start()
+        defer { server.stop() }
+        let vault = Fixtures.testVault("approval-hotfix3-\(UUID().uuidString)")
+        defer { vault.removeAll() }
+        let stored = StoredAccount(url: "http://127.0.0.1:\(port)", username: "tester",
+            cookies: [SavedCookie(name: "s", value: "1", domain: "127.0.0.1")])
+        let client = LiveGatewayClient(stored: stored, transport: HTTPTransport(), vault: vault, verified: true, watchNetwork: false)
+        defer { client.shutdown() }
+        try await waitFor(client, .ready, within: 8)
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        // A restart drops replay cursor 705 and resets per-socket generation evidence.
+        center.receive(GatewayEvent(type: "gateway.ready", sessionId: "", seq: nil, payload: [:]))
+        _ = try await client.call("fixture.emit", [:], timeout: .seconds(2))
+        guard case .event(let captured) = RPCFrame.parse(Self.upstreamApprovalEvent) else {
+            Issue.record("upstream fixture did not parse"); return
+        }
+        if shape == 2 {
+            center.receive(GatewayEvent(type: "message.start", sessionId: "runtime", seq: 1, payload: [:], generation: 7))
+            center.replayApprovals("runtime")
+        } else if shape == 1 {
+            var payload = captured.payload.object!
+            payload["execution_generation"] = nil
+            center.receive(GatewayEvent(type: captured.type, sessionId: captured.sessionId, seq: captured.seq,
+                                       payload: .object(payload), generation: captured.generation))
+        } else { center.receive(captured) }
+        #expect(await waitUntil { center.entry("queue:approval-A") != nil })
+        let card = try #require(center.entry("queue:approval-A"))
+        #expect(card.params["execution_generation"] == 7)
+        // A later turn map must not rewrite this displayed card's generation.
+        center.receive(GatewayEvent(type: "message.start", sessionId: "runtime", seq: 820, payload: [:], generation: 8))
+        #expect(try await center.answerApproval("queue:approval-A", .once) == .accepted)
+        #expect(frames.value.count == 1)
+        #expect(frames.value.first?["params"] == ["session_id": "runtime", "execution_generation": 7,
+                                                 "prompt_id": "approval-A", "choice": "once"])
+    }
+
+    @Test(arguments: ["already_resolved", "resolved"])
+    func authorityStatusReplyRequiresExactAcceptedPrompt(status: String) async throws {
+        let client = PromptFakeClient()
+        client.setReady(["session_authority": true])
+        client.onCall { _, _ in ["status": .string(status), "prompt_id": "different"] }
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
+            payload: ["ids": [], "pending_approval": ["request_id": "A", "execution_generation": 7]]))
+        #expect(try await center.answerApproval("queue:A", .once) == (status == "already_resolved" ? .gone : .unconfirmed))
+    }
+
     func deliver(_ center: ServerRequestCenter, id: String = "srq-live", request: String = "pending", session: String = "runtime", expires: Double? = nil, generation: Int? = nil) {
         var params: [String: JSONValue] = ["command": "echo demo", "request_id": .string(request), "choices": ["once", "deny"]]
         if let generation { params["execution_generation"] = .number(Double(generation)) }
@@ -89,7 +175,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         do { #expect(try await center.answerApproval("queue:A", .once) == .accepted) }
         catch { Issue.record("Displayed generation must reach authority: \(error)") }
         #expect(frames.value.count == 1)
-        #expect(frames.value.first?["params"]?["execution_generation"] == (scenario == 3 ? JSONValue?.none : JSONValue?.some(.number(7))))
+        #expect(frames.value.first?["params"]?["execution_generation"] == .number(scenario == 3 ? 8 : 7))
         #expect(frames.value.first?["params"]?["prompt_id"] == "A")
         #expect(try await center.answerApproval("queue:A", .once) == .gone)
         #expect(frames.value.count == 1)
@@ -168,12 +254,11 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         #expect(client.calls("approval.respond").count == 1)
     }
 
-    @Test(arguments: [ApprovalChoice.once, .deny], [0, 1, 2, 3])
+    @Test(arguments: [ApprovalChoice.once, .deny], [0, 1])
     func legacyNewerApprovalRefusedAndOldestCanBeAnswered(_ choice: ApprovalChoice, scenario: Int) async throws {
-        let reversedArrival = scenario == 1 || scenario == 3
-        let authorityWithoutGeneration = scenario >= 2
+        let reversedArrival = scenario == 1
         let client = PromptFakeClient()
-        client.setReady(authorityWithoutGeneration ? ["session_authority": true] : ["version": "legacy"])
+        client.setReady(["version": "legacy"])
         client.onCall { _, _ in ["resolved": 1] }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
