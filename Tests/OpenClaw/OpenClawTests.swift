@@ -12,6 +12,24 @@ import UIKit
 @Suite("OpenClaw Gateway")
 struct OpenClawTests {
 
+    @Test("Unbound native approval page answers fail closed before readiness")
+    func nativeApprovalPagesRequireBoundChatCard() async {
+        let stored = StoredAccount(url: "http://127.0.0.1:1", username: StoredAccount.openClawUsername,
+                                   label: "Fixture", engine: .openclaw,
+                                   openclaw: OpenClawCredentials(devicePrivateKey: OpenClawDeviceIdentity.generatePrivateKey(), clientId: "openclaw-ios"))
+        let client = OpenClawGatewayClient(stored: stored, vault: AccountVault(service: "test.approval.binding.\(UUID().uuidString)", signedOutKey: "test.approval.binding"))
+        defer { client.shutdown() }
+        for method in ["approval.resolve", "exec.approval.resolve", "plugin.approval.resolve"] {
+            do {
+                _ = try await client.openClawRequest(method, params: ["id": "demo", "decision": "allow-once"], timeout: .seconds(1))
+                Issue.record("unbound approval answer was not blocked")
+            } catch let error as RPCError {
+                #expect(error.code == -32601)
+                #expect(error.message.contains("disabled for safety"))
+            } catch { Issue.record("unexpected failure: \(error)") }
+        }
+    }
+
     // MARK: - Device identity & v3 challenge signing
 
     @Test("Ed25519 device id, base64url encoding, and v3 challenge signature verify cleanly")
