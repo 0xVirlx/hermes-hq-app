@@ -82,6 +82,7 @@ nonisolated struct ApprovalCardRow: Sendable, Equatable, Hashable {
     var risk: String? = nil
     var target: ServerRequestCenter.ApprovalTarget? = nil
     var interactionSource: ApprovalAnswerSource = .button
+    var readOnly = false
 }
 
 /// [receipts] Owner 2026-12-05 (Grok Bot design study, step 4): an answered approval card is not wiped away. It folds
@@ -565,6 +566,7 @@ nonisolated enum PromptLayout {
     // MARK: Approval card (§4.2)
 
     static func approvalTitle(_ a: ApprovalCardRow) -> String {
+        if a.readOnly { return "Status unconfirmed — read only" }
         if a.expired { return "Approval expired" }   // this card's own time, as its note and Dismiss (the dock's title too)
         switch a.kind {
         case .access:
@@ -652,12 +654,16 @@ nonisolated enum PromptLayout {
     }
 
     static func buttons(_ a: ApprovalCardRow) -> [ApprovalButton] {
+        if a.readOnly { return [] }
         if a.expired { return [.dismiss] }
-        var out: [ApprovalButton] = [.reject]
-        if a.allowSession && a.allowAlways { out.append(.more) }
-        else if a.allowSession { out.append(.session) }
-        else if a.allowAlways { out.append(.always) }
-        out.append(.run)
+        let offered = a.target?.offeredChoices
+        var out: [ApprovalButton] = offered?.contains("deny") != false ? [.reject] : []
+        let session = a.allowSession && offered?.contains("session") != false
+        let always = a.allowAlways && offered?.contains("always") != false
+        if session && always { out.append(.more) }
+        else if session { out.append(.session) }
+        else if always { out.append(.always) }
+        if offered?.contains("once") != false { out.append(.run) }
         return out
     }
 
