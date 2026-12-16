@@ -359,7 +359,7 @@ private final class UsagePlan: UIControl {
             ])
             lines.addArrangedSubview(line)
         }
-        if row.gauges.isEmpty, let note = row.note {
+        if let note = row.note {
             let label = UILabel()
             label.text = note
             label.font = nameFont

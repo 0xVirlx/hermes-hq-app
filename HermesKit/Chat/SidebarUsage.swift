@@ -247,6 +247,9 @@ nonisolated enum SidebarUsage {
     static func hasPendingUsage(_ row: ModelProviderRow) -> Bool {
         guard row.authenticated != false, !row.models.isEmpty else { return false }
         if row.limit?.account == true { return false }
+        // A successful explicit empty OpenRouter reading means there is no spending cap. Never resurrect
+        // a previous key's quota (or another profile's) just because there are no windows to draw.
+        if row.slug == "openrouter", let usage = row.usage, usage.windows.isEmpty, usage.accounts?.isEmpty != false { return false }
         if row.plan != nil { return false }
         if let accounts = row.usage?.accounts, !accounts.isEmpty {
             return accounts.contains { $0.state == .unknown && $0.windows.isEmpty }
@@ -260,7 +263,7 @@ nonisolated enum SidebarUsage {
         guard let known else { return false }
         let knownSlugs = Set(known.providers.filter(hasReportedUsage).map(\.slug))
         guard !knownSlugs.isEmpty else { return false }
-        return incoming.providers.contains { knownSlugs.contains($0.slug) && hasPendingUsage($0) }
+        return incoming.providers.contains { knownSlugs.contains($0.slug) && hasPendingUsage($0) && UsageLimitsModel.canWarmUsage($0) }
     }
 
     /// Carries forward previously known allowance gauges for providers that are STILL signed in on `incoming` yet
@@ -275,11 +278,17 @@ nonisolated enum SidebarUsage {
         incoming: ModelOptions,
         sameProfile: ModelOptions?,
         displayed: ModelOptions?,
-        isProvisional: Bool
+        isProvisional: Bool,
+        now: Date = Date()
     ) -> ModelOptions {
         var result = incoming
         for index in result.providers.indices {
             var row = result.providers[index]
+            if var usage = row.usage, hasReportedUsage(row), !usage.isStale {
+                usage.observedAt = usage.observedAt ?? now
+                row.usage = usage
+                result.providers[index] = row
+            }
             guard hasPendingUsage(row) else { continue }
             let own = sameProfile?.providers.first { $0.slug == row.slug && hasReportedUsage($0) }
             let cross = isProvisional ? displayed?.providers.first { $0.slug == row.slug && hasReportedUsage($0) } : nil
@@ -310,6 +319,11 @@ nonisolated enum SidebarUsage {
                 } else if let usage = fallback.usage {
                     row.usage = usage
                 }
+            }
+            if var usage = row.usage {
+                usage.isStale = true
+                usage.observedAt = fallback.usage?.observedAt ?? now
+                row.usage = usage
             }
             result.providers[index] = row
         }
@@ -463,7 +477,8 @@ final class SidebarUsageEngine {
             incoming: loaded,
             sameProfile: existingOwn,
             displayed: displayed,
-            isProvisional: needsFollowUp
+            isProvisional: needsFollowUp,
+            now: ts
         )
 
         if !needsFollowUp {
@@ -613,7 +628,8 @@ final class SidebarUsageEngine {
             incoming: incoming,
             sameProfile: existingOwn,
             displayed: settled ? nil : options,
-            isProvisional: !settled
+            isProvisional: !settled,
+            now: ts
         )
         if settled {
             cacheByProfile[key] = ProfileSnapshot(options: merged, askedAt: ts, updatedAt: ts)
