@@ -44,6 +44,9 @@ nonisolated enum AuthorityWire {
         default:
             break
         }
+        // Approval generations belong to the displayed card. Preserve that explicit value,
+        // even when the map differs; if absent, never borrow a later turn's generation.
+        // The authority fences a stale card; the center fences generation-less legacy cards.
         if turnControls.contains(method), method != "approval.respond", object["execution_generation"] == nil, let generation {
             object["execution_generation"] = .number(Double(generation))
         }

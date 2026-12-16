@@ -102,7 +102,13 @@ actor GatewayConnection {
     private var returned: (at: ContinuousClock.Instant, away: Duration)?
     private var everReady = false
     private var heartbeat = false
-    private var sessionAuthority = false   // [authority] this socket's `gateway.ready` named the session authority
+    // One socket-owned value: preflight and wire adaptation read this same capability.
+    private nonisolated let authority = Locked(false)
+    nonisolated var approvalUsesAuthority: Bool { authority.value }
+    private var sessionAuthority: Bool {
+        get { authority.value }
+        set { authority.set(newValue) }
+    }
     private var generations = BoundedLRU<String, Int>(limit: 256)   // [authority] session → its latest turn (`execution_generation`)
     private var lastInbound = ContinuousClock.now
     private var lastHeartbeatSent: ContinuousClock.Instant?
@@ -293,23 +299,25 @@ actor GatewayConnection {
         sessionProfiles.set(profile, for: session)
     }
 
-    /// Generation targeting is an authority-only contract. Legacy queue ordering is fenced
-    /// by ServerRequestCenter before its one-use send, not by an unavailable wire capability.
+    /// The authority, not a possibly absent/stale local turn map, fences the card's generation.
+    /// A generation-less card is admitted only by the center's oldest-or-only queue fence.
     nonisolated static func approvalTargetIsCurrent(_ params: JSONValue, authority: Bool, generation: Int?) -> Bool {
         guard authority else { return true }
-        guard params["session_id"]?.string != nil,
-              let expected = params["execution_generation"]?.int,
-              params["request_id"]?.string?.isEmpty == false else { return false }
-        return generation == expected
+        return params["session_id"]?.string?.isEmpty == false
+            && params["request_id"]?.string?.isEmpty == false
     }
 
     /// Sends on the current socket (published or, for the replay, merely ready).
     private func send(_ method: String, _ params: JSONValue, timeout: Duration, epoch: Int) async throws -> JSONValue {
-        guard let socket, socketReady, epoch == socketEpoch else { throw RPCError.notSent(.socketDead) }
+        func refused(_ reason: String) -> RPCError {
+            let tag = AppLog.tag(params["request_id"]?.string ?? params["session_id"]?.string ?? method)
+            AppLog.note("rpc", "\(method) \(tag) pre-write refused: \(reason)")
+            return RPCError.notSent(.connectionChanged)
+        }
+        guard let socket, socketReady, epoch == socketEpoch else { throw refused("socket not ready or epoch changed") }
         if method == "approval.respond",
-           !Self.approvalTargetIsCurrent(params, authority: sessionAuthority,
-               generation: params["session_id"]?.string.flatMap { generations.value(for: $0) }) {
-            throw RPCError(code: -32602, message: "Approval targeting changed; review it again.")
+           !Self.approvalTargetIsCurrent(params, authority: sessionAuthority, generation: nil) {
+            throw refused("missing exact approval target")
         }
         let id = nextId
         nextId += 1
@@ -319,7 +327,7 @@ actor GatewayConnection {
         let text = RPCFrame.request(id: id, method: wire.method, params: wire.params)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
-                if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
+                if Task.isCancelled { continuation.resume(throwing: refused("cancelled before write")); return }
                 let timer = Task { [weak self] in
                     do { try await Task.sleep(for: timeout) } catch { return }
                     await self?.expire(id)
@@ -881,6 +889,7 @@ actor GatewayConnection {
         socket = nil
         socketEpoch += 1
         socketReady = false
+        sessionAuthority = false
         published = false
         openedAt = nil
         connectTimer?.cancel(); connectTimer = nil

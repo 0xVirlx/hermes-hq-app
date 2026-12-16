@@ -157,6 +157,11 @@ import Synchronization
         else { claims = ApprovalClaims(client); approvalClaims.append(claims) }
         return claims.identities.insert(ApprovalIdentity(session: runtime, id: request, generation: generation)).inserted
     }
+    private static func releaseUnsentApproval(client: any GatewayClient, entry: Entry) {
+        guard let request = entry.immutableRequestId else { return }
+        approvalClaims.first(where: { $0.client === client })?.identities.remove(
+            ApprovalIdentity(session: entry.sessionId, id: request, generation: entry.params["execution_generation"]?.int))
+    }
     private func approvalIsSpent(_ entry: Entry) -> Bool {
         guard let request = entry.immutableRequestId else { return false }
         return Self.approvalClaims.first(where: { $0.client === client })?.identities.contains(
@@ -1393,7 +1398,7 @@ import Synchronization
             }
         } catch {
             if entries.first(where: { $0.id == id })?.incarnation == displayed?.incarnation { forgetAnswered(id) }
-            if let rpc = error as? RPCError, rpc.isNotConnected { throw PromptAnswerError(message: offline, offline: true) }
+            if let rpc = error as? RPCError, rpc.isNotConnected { throw PromptAnswerError(message: offline, offline: true, notSent: true) }
             throw PromptAnswerError(message: failed, offline: false)
         }
     }
@@ -1489,10 +1494,12 @@ import Synchronization
                 outcome = try await approvalRespond(entry, choice, reason: denyReason)
             }
         } catch {
-            AppLog.note("chat", "approval \(AppLog.tag(id)) \(choice.rawValue) not confirmed (\((error as? PromptAnswerError)?.offline == true ? "offline" : "failed")); card unconfirmed")
+            let notSent = (error as? PromptAnswerError)?.notSent == true
+            if notSent { Self.releaseUnsentApproval(client: client, entry: entry) }
+            AppLog.note("chat", "approval \(AppLog.tag(id)) \(choice.rawValue) \(notSent ? "not sent; card open" : "not confirmed; card unconfirmed")")
             if let j = entries.firstIndex(where: { $0.logicalId == entry.logicalId && $0.incarnation == entry.incarnation }) {
-                entries[j].state = .unconfirmed
-                entries[j].approvalStale = true
+                entries[j].state = notSent ? .open : .unconfirmed
+                entries[j].approvalStale = !notSent
                 entries[j].answering = nil
                 changed(entry.sessionId)
             }
@@ -1556,7 +1563,7 @@ import Synchronization
         if entry.srqOpen {
             guard answerer != nil else { try refuse("no server-request answerer", Self.approvalFailed) }
         } else if !client.account.isOpenClaw {
-            if client.latestReady?["session_authority"]?.bool == true,
+            if client.approvalUsesAuthority,
                entry.queueRequestId?.isEmpty == false, entry.params["execution_generation"]?.int != nil {
                 return // Exact request + generation targeting: keep authority behavior unchanged.
             }
@@ -1578,7 +1585,7 @@ import Synchronization
 
     /// Queue-backed answers pin the exact request and generation, without automatic retries.
     private func approvalRespond(_ entry: Entry, _ choice: ApprovalChoice, reason: String? = nil) async throws -> AnswerOutcome {
-        guard connection == .ready else { throw PromptAnswerError(message: Self.approvalOffline, offline: true) }
+        guard connection == .ready else { throw PromptAnswerError(message: Self.approvalOffline, offline: true, notSent: true) }
         var params: [String: JSONValue] = ["session_id": .string(entry.sessionId), "choice": .string(choice.rawValue),
                                            "all": false]
         if let request = entry.queueRequestId { params["request_id"] = .string(request) }
@@ -1601,7 +1608,7 @@ import Synchronization
             let message = error.message.lowercased()
             if error.code == 404 || message.contains("approval not found") || message.contains("request not found") || message.contains("session not found") { return .gone }
             throw PromptAnswerError(message: error.isNotConnected ? Self.approvalOffline : Self.approvalFailed,
-                                    offline: error.isNotConnected)
+                                    offline: error.isNotConnected, notSent: error.isNotConnected)
         } catch {
             forgetAnswered(entry.id)
             throw PromptAnswerError(message: Self.approvalFailed, offline: false)
