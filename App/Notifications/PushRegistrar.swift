@@ -63,6 +63,8 @@ import UserNotifications
     private(set) var registrations: [String: PushRegistrar] = [:]
     private var retiring = false
     private var socketOnly = false
+    /// A legacy ledger alone does not prove that the current channel can authenticate delivery.
+    private var authenticatedDelivery = false
     private var retiringOwners = Set<String>()
     private var finishedRetirements = Set<String>()
     private var reactivationRequested = Set<String>()
@@ -336,7 +338,7 @@ import UserNotifications
     /// Registered with this account's gateway for at least one kind: local copies of those kinds would duplicate pushes.
     var active: Bool {
         if let owner, let worker = registrations[owner] { return worker.active && !retiringOwners.contains(owner) }
-        return !socketOnly && !retiring && owner != nil && ledger.owner == owner && !ledger.kinds.isEmpty && !retryValue
+        return authenticatedDelivery && !socketOnly && !retiring && owner != nil && ledger.owner == owner && !ledger.kinds.isEmpty && !retryValue
     }
     func delivers(_ kind: String) -> Bool {
         if let owner, let worker = registrations[owner] { return worker.delivers(kind) }
@@ -551,6 +553,7 @@ import UserNotifications
         guard epoch == admitted else { return }
         let prefs = NotificationPrefs.load(defaults)
         let sealKey = PushPolicy.seals(status.body) ? PushSealKeys.key(for: owner) : nil
+        if sealKey == nil { authenticatedDelivery = false }
         let kinds = sealKey == nil ? Set<String>() : PushPolicy.enabledKinds(status.body, preferences: prefs.kinds)
         var asked = Dictionary(uniqueKeysWithValues: ["turnDone", "approval"].map { ($0, kinds.contains($0)) })
         asked["outside"] = outsideChats() && prefs.kinds["outside"] != false
@@ -574,7 +577,10 @@ import UserNotifications
             let waiters = putWaiters; putWaiters.removeAll(); waiters.forEach { $0.resume() }
         }
         guard epoch == admitted else { return }
-        if result.status == 200 { ledger.registered(owner, kinds: kinds); save() }
+        if result.status == 200 {
+            authenticatedDelivery = sealKey != nil
+            ledger.registered(owner, kinds: kinds); save()
+        }
         retry = result.status != 200
         AppLog.note("push", result.status == 200 ? "registered" : "registration failed (\(result.status))")
         onStateChange?()

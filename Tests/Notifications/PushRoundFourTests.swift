@@ -82,13 +82,21 @@ import UserNotifications
     }
 
     @Test func unsealedRegistrationKeepsSocketFallback() async {
-        let push = registrar()
+        let defaults = UserDefaults(suiteName: "hq.tests.round4.unsealed." + UUID().uuidString)!
+        var legacy = PushLedger()
+        legacy.registered("owner", kinds: ["turnDone", "approval"])
+        defaults.set(try? JSONEncoder().encode(["owner": legacy]), forKey: "hermes.push.ownerLedgers.v2")
+        let push = PushRegistrar(defaults: defaults)
+        push.availableOverride = true
+        push.isAuthorized = { true }
+        push.received(token: Data([1]))
         var asked: [String: Bool] = [:]
         push.reconcileOwners(["owner": { _, method, body in
             if method == "GET" { return (200, ["seal": false, "kinds": ["turnDone", "approval"]]) }
             if method == "PUT" { asked = body?["kinds"] as? [String: Bool] ?? [:] }
             return (200, [:])
         }])
+        #expect(!push.delivers("message.complete", owner: "owner"), "an upgraded ledger must not authenticate an unverified channel")
         await push.register()
         #expect(!push.delivers("message.complete", owner: "owner"))
         #expect(asked["turnDone"] == false && asked["approval"] == false)
