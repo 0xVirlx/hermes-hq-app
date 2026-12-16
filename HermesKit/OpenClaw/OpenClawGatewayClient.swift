@@ -261,6 +261,13 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
     func openClawRequest(_ method: String, params: JSONValue = .object([:]),
                          timeout: Duration = .seconds(30), requestId: String? = nil) async throws -> JSONValue {
         if closed.value { throw RPCError.notSent(.connectionChanged) }
+        // Native approval pages do not carry the displayed bridge incarnation. Do not let their
+        // unbound RPC wait for a new connection and authorize whichever request now owns this id.
+        // The current chat card uses approval.respond and its post-readiness bound send fence.
+        if ["approval.resolve", "exec.approval.resolve", "plugin.approval.resolve"].contains(method) {
+            throw RPCError(code: -32601, message: "Answering approvals from this page is disabled for safety. Open the current approval in chat to review it.",
+                           data: nil, openClaw: OpenClawErrorMeta(code: "CLIENT_BLOCKED", detailCode: "APPROVAL_BINDING_REQUIRED"))
+        }
         return try await connection.request(method, params: params, timeout: timeout, requestId: requestId)
     }
 
@@ -1406,7 +1413,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
 
         default:
             if Self.isNativeOpenClawMethod(method) {
-                return try await connection.request(method, params: params, timeout: timeout)
+                return try await openClawRequest(method, params: params, timeout: timeout)
             }
             throw RPCError(code: -32601, message: "method not supported on OpenClaw: \(method)", data: nil)
         }
