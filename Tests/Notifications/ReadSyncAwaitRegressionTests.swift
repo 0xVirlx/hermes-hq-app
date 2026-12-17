@@ -84,7 +84,9 @@ extension AllGatewaysReadSyncTests {
         let chat = round2Chat(b, profile: "sam")
         let push = PushRegistrar.shared
         let oldCall = push.call
-        defer { push.call = oldCall }
+        let oldOwner = push.owner
+        defer { push.call = oldCall; push.setOwner(oldOwner) }
+        push.setOwner(a.account.id)
         push.call = { path, method, body in await AppModel.pushCall(a, path: path, method: method, body: body) }
         model.viewingBeat.active = { true }
         model.focusedChat = chat
