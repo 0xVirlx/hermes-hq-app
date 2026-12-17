@@ -82,7 +82,12 @@ struct PreviewSuggestionSettingTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         root.loadViewIfNeeded()
+        #if targetEnvironment(macCatalyst)
+        navigation.pushViewController(ChatSettingsPage.make(model: root.model, router: root.router,
+            actions: SettingsFileActions(router: root.router), reveal: ChatSettingsRows.suggestPreviews), animated: false)
+        #else
         root.open(target: .root(ChatSettingsRows.suggestPreviews))
+        #endif
         try await Task.sleep(for: .seconds(2))
         window.layoutIfNeeded()
         try screenshot(window, name: "settings")
