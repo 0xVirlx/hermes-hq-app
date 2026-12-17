@@ -207,14 +207,14 @@ struct ChatSections: View {
     private var previewSuggestionsSection: some View {
         Section {
             Toggle(isOn: Binding(get: { suggestPreviews }, set: { PreviewSuggestionsPreference.isEnabled = $0 })) {
-                SettingsRowLabel(title: "Suggest previews", systemImage: "globe")
+                SettingsRowLabel(title: "Suggest Previews", systemImage: "globe")
             }
             .accessibilityIdentifier("settings.suggest-previews")
             .revealRow(ChatSettingsRows.suggestPreviews, revealed)
         } footer: {
             Text("Show links to pages mentioned in the chat above the message field.")
         }
-        .hqFormGroup([("Suggest previews", nil)])
+        .hqFormGroup([("Suggest Previews", nil)])
     }
 
     // MARK: 2. Toolbar & Navigation

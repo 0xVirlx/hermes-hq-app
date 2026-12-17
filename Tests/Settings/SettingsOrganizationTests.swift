@@ -190,7 +190,7 @@ import UIKit
     #endif
 
     @Test func previewSuggestionsAreSearchableInChatAndStayDeviceLocal() throws {
-        let entry = try #require(SettingsSearch.results("Suggest previews", in: SettingsSearch.index()).first)
+        let entry = try #require(SettingsSearch.results("Suggest Previews", in: SettingsSearch.index()).first)
         #expect(entry.target == .root(ChatSettingsRows.suggestPreviews))
         #expect(SettingsRootModel.category(ofRow: ChatSettingsRows.suggestPreviews) == .chat)
         #expect(MacSettingsSection.section(forRowID: ChatSettingsRows.suggestPreviews) == .chat)
