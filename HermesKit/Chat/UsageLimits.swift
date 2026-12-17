@@ -378,7 +378,12 @@ nonisolated enum UsageLimitsModel {
 
     /// The catalog has no upstream error/Retry-After field. Do not amplify missing Claude usage with
     /// the warm-up retry; the ordinary event-driven refresh cadence can recover it later.
-    static func canWarmUsage(_ row: ModelProviderRow) -> Bool { !isClaude(row) }
+    static func canWarmUsage(_ row: ModelProviderRow) -> Bool {
+        guard !isClaude(row) else { return false }
+        // A missing usage key on an arbitrary API provider is a complete catalog answer, not an endless
+        // pending quota. These subscription backends alone use inventory's omitted-usage warm-up contract.
+        return row.usage != nil || ["nous", "nous-portal", "openai-codex", "codex"].contains(row.slug.lowercased())
+    }
 
     private static func passed(_ date: Date?, _ now: Date) -> Bool { date.map { $0 <= now } ?? false }
 

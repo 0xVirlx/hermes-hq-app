@@ -146,7 +146,8 @@ nonisolated enum SidebarUsage {
             return UsageGauge(id: "\(id).pool.\(idx)", title: label, left: avg,
                               reset: resetText[label], resetsAt: resets[label])
         }
-        let note = gauges.isEmpty ? items.compactMap(\.note).first : nil
+        let note = gauges.isEmpty ? items.compactMap(\.note).first
+            : items.compactMap(\.note).first { $0.hasPrefix("Limits unavailable · as of ") }
         return SidebarUsageRow(id: id, title: title, accountCount: items.count,
                                gauges: tightest(gauges), note: note, all: gauges)
     }
@@ -247,8 +248,9 @@ nonisolated enum SidebarUsage {
     static func hasPendingUsage(_ row: ModelProviderRow) -> Bool {
         guard row.authenticated != false, !row.models.isEmpty else { return false }
         if row.limit?.account == true { return false }
-        // A successful explicit empty OpenRouter reading means there is no spending cap. Never resurrect
-        // a previous key's quota (or another profile's) just because there are no windows to draw.
+        // Missing usage is not evidence that an API-key quota is loading. Only known subscription providers
+        // have a bounded warm-up when inventory omits usage; an omitted OpenRouter usage clears its old cap too.
+        if row.usage == nil, !UsageLimitsModel.canWarmUsage(row) { return false }
         if row.slug == "openrouter", let usage = row.usage, usage.windows.isEmpty, usage.accounts?.isEmpty != false { return false }
         if row.plan != nil { return false }
         if let accounts = row.usage?.accounts, !accounts.isEmpty {
@@ -289,9 +291,13 @@ nonisolated enum SidebarUsage {
                 row.usage = usage
                 result.providers[index] = row
             }
-            guard hasPendingUsage(row) else { continue }
+            // An unavailable Claude reading is settled, not pending. Its own previous subscription windows
+            // may still be shown with their original stale timestamp, never another profile's reading.
+            let staleClaude = UsageLimitsModel.isClaude(row) && row.authenticated != false
+                && !row.models.isEmpty && row.usage == nil && row.plan == nil && row.limit?.account != true
+            guard hasPendingUsage(row) || staleClaude else { continue }
             let own = sameProfile?.providers.first { $0.slug == row.slug && hasReportedUsage($0) }
-            let cross = isProvisional ? displayed?.providers.first { $0.slug == row.slug && hasReportedUsage($0) } : nil
+            let cross = isProvisional && !staleClaude ? displayed?.providers.first { $0.slug == row.slug && hasReportedUsage($0) } : nil
             guard let fallback = own ?? cross else { continue }
 
             if var usage = row.usage, var accounts = usage.accounts, !accounts.isEmpty {

@@ -11,6 +11,98 @@ struct UsageAvailabilityTests {
         return ModelOptions(json: try! JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)))
     }
 
+    /// Production wire shapes: no usage/plan/limit keys on the key provider; two unknown OAuth logins.
+    /// Model names are stand-ins; their counts and every usage field match the catalog.
+    private func productionCatalog(cachedQuota: Bool = false) -> ModelOptions {
+        var key: [String: JSONValue] = ["slug": "openrouter", "name": "OpenRouter", "authenticated": true,
+                                       "models": .array((1...46).map { .string("example-key-\($0)") })]
+        if cachedQuota { key["usage"] = ["windows": [["label": "API key quota", "used_percent": 100]]] }
+        return ModelOptions(json: ["providers": [
+            ["slug": "nous", "name": "Nous", "authenticated": true, "models": ["example-model"],
+             "plan_usage": ["gauges": [["label": "week", "left_fraction": 0.75]]]],
+            .object(key),
+            ["slug": "anthropic", "name": "Anthropic", "authenticated": true,
+             "models": .array((1...17).map { .string("example-oauth-\($0)") }),
+             "usage": ["accounts": [
+                ["id": "fp:e3b18ea224528f94", "label": "anthropic-oauth-1", "windows": [], "state": "unknown", "resets_at": .null],
+                ["id": "fp:ce80c92f8355456d", "label": "claude_code", "windows": [], "state": "unknown", "resets_at": .null]
+             ]]],
+            ["slug": "openai-codex", "name": "Codex", "authenticated": true, "models": ["example-model"],
+             "usage": ["windows": [["label": "Weekly", "used_percent": 68]]]],
+            ["slug": "xai-oauth", "name": "Grok", "authenticated": true, "models": ["example-model"]],
+            ["slug": "typesafe", "name": "Typesafe", "authenticated": true, "models": ["example-model"]]
+        ]])
+    }
+
+    @Test(arguments: [false, true]) func productionRowsDoNotRestoreQuotaOrHideClaude(provisional: Bool) throws {
+        let incoming = productionCatalog()
+        let old = productionCatalog(cachedQuota: true)
+        #expect(incoming.providers[1].usage == nil)
+        #expect(!SidebarUsage.hasPendingUsage(incoming.providers[1]))
+        let merged = SidebarUsage.stabilized(incoming: incoming, sameProfile: old, displayed: old, isProvisional: provisional)
+        let blocks = UsageLimitsModel.blocks(merged, currentProvider: "")
+        #expect(!blocks.contains { $0.provider == "openrouter" })
+        let claude = blocks.filter { $0.provider == "anthropic" }
+        #expect(claude.count == 2)
+        #expect(claude.allSatisfy { $0.gauges.isEmpty && $0.notes == ["Limits unavailable"] })
+        let listed = SidebarUsage.rows(blocks)
+        #expect(listed.rows.map(\.title) == ["Nous", "Codex", "Claude"])
+        #expect(listed.more == 0)
+        let pool = try #require(listed.rows.first { $0.id == "anthropic" })
+        #expect(pool.accountCount == 2)
+        #expect(pool.gauges.isEmpty)
+        #expect(pool.note == "Limits unavailable")
+        #expect(listed.rows.first { $0.id == "openai-codex" }?.gauges.map(SidebarUsage.figure) == ["32%"])
+    }
+
+    @Test func productionUnknownClaudePoolAlreadyRollsUpWithoutStabilization() {
+        let blocks = UsageLimitsModel.blocks(productionCatalog(), currentProvider: "")
+        let pool = SidebarUsage.rows(blocks).rows.first { $0.id == "anthropic" }
+        #expect(pool?.accountCount == 2)
+        #expect(pool?.note == "Limits unavailable")
+        #expect(pool?.gauges.isEmpty == true)
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @MainActor @Test func macRailDoesNotSilentlyDropTheUnknownPool() {
+        let blocks = UsageLimitsModel.blocks(productionCatalog(), currentProvider: "")
+        let rows = SidebarUsage.rows(blocks)
+        #expect(MacSidebar.usageRings >= rows.rows.count)
+    }
+    #endif
+
+    @Test func demoCatalogMatchesRegressionWireShapes() {
+        #expect(UsageCatalogDemo.catalog() == productionCatalog())
+        #expect(UsageCatalogDemo.catalog(cachedQuota: true) == productionCatalog(cachedQuota: true))
+        let incoming = productionCatalog()
+        let apiOnly = ModelOptions(providers: incoming.providers.filter { ["openrouter", "xai-oauth", "typesafe"].contains($0.slug) })
+        #expect(!UsageLimitsModel.worthAskingAgain(apiOnly))
+        #expect(apiOnly.providers.allSatisfy { !SidebarUsage.hasPendingUsage($0) })
+    }
+
+    @MainActor @Test func productionRowsSurviveCatalogEventsAndProfileBounce() async {
+        let engine = SidebarUsageEngine()
+        engine.currentAccount = { "demo-gateway" }
+        engine.sleep = { _ in await Task.yield() }
+        var reads = 0
+        engine.fetchCatalog = { _ in reads += 1; return productionCatalog(cachedQuota: reads == 1) }
+        engine.refresh(reason: .initial)
+        await engine.waitForIdle()
+        #expect(engine.rows.rows.map(\.title) == ["Nous", "OpenRouter", "Codex"])
+        engine.catalogStored(account: "demo-gateway", profile: nil, loaded: productionCatalog())
+        await engine.waitForIdle()
+        #expect(engine.rows.rows.map(\.title) == ["Nous", "Codex", "Claude"])
+        #expect(engine.rows.more == 0)
+        engine.setProfile("otto")
+        await engine.waitForIdle()
+        #expect(engine.rows.rows.map(\.title) == ["Nous", "Codex", "Claude"])
+        engine.setProfile(nil)
+        await engine.waitForIdle()
+        #expect(engine.rows.rows.map(\.title) == ["Nous", "Codex", "Claude"])
+        #expect(reads == 2)
+        engine.forget()
+    }
+
     @Test func unlimitedKeyNeverInheritsAnOldQuota() {
         // A catalog can previously have a key cap; a later successful /usage has no cap.
         let old = catalog("openrouter", usage: #"{"windows":[{"label":"API key quota","used_percent":0}]}"#)
