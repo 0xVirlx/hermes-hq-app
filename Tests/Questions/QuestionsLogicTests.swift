@@ -88,10 +88,12 @@ struct QuestionsFrameTests {
             ["kind": "clarify", "prompt_id": "c-1", "execution_generation": 4, "question": "Which?", "choices": ["A", "B"]],
         ]]
         let events = OpenRequestsIntercept.events(method: "session.activate", params: ["session_id": "s1"], result: result, epoch: 2)
-        #expect(events.map(\.type) == ["clarify.request", LocalEvent.openRequests])
+        #expect(events.map(\.type) == ["approval.request", "clarify.request", LocalEvent.openRequests])
         #expect(events[0].sessionId == "s1")
-        #expect(events[0].payload["prompt_id"]?.string == "c-1")
-        #expect(events[1].payload["prompt_ids"] == ["c-1"])
+        #expect(events[0].payload["prompt_id"] == "a-1" && events[0].generation == 4)
+        #expect(events[1].payload["prompt_id"] == "c-1")
+        #expect(events[2].payload["prompt_ids"] == ["c-1"])
+        #expect(events[2].payload["approval_ids"] == ["a-1"])
         // A plain sidecar's snapshot has no `prompts`: no `prompt_ids`, so shared questions are left alone.
         let plain = OpenRequestsIntercept.events(method: "session.activate", params: ["session_id": "s1"],
                                                  result: ["session_id": "s1", "open_requests": []], epoch: 2)

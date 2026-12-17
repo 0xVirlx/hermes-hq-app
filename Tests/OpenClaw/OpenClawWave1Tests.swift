@@ -479,22 +479,21 @@ struct OpenClawWave1Tests {
                              onState: { _ in }, onFailure: { _ in }, onRetryDue: { _ in }, onDeviceToken: { _ in }))
         defer { Task { await conn.shutdown() } }
         let beforeDial = await conn.approvalEpoch()
-        // Request starts offline, then readiness wakes it on a different socket epoch.
+        // An offline decision must not wait for the next socket.
         let waiting = Task { try await conn.request("approval.resolve", params: ["id": "demo"], timeout: .seconds(5),
                                                     expectedEpoch: beforeDial, sendPrecondition: { true }) }
         await Task.yield()
         await conn.start()
         await #expect(throws: RPCError.self) { _ = try await waiting.value }
-        #expect(readyCount.value == 1)
+        #expect(await waitUntil { readyCount.value == 1 })
         let displayedEpoch = await conn.approvalEpoch()
-        // Dial a second real socket after the card's original connection was ready. The answer
-        // waits for that handshake, then must fail at the post-readiness send boundary.
+        // Dial a second real socket after the card's original connection was ready. The old epoch must fail immediately.
         await conn.start()
         await #expect(throws: RPCError.self) {
             _ = try await conn.request("approval.resolve", params: ["id": "demo"], timeout: .seconds(5),
                                        expectedEpoch: displayedEpoch, sendPrecondition: { true })
         }
-        #expect(readyCount.value == 2)
+        #expect(await waitUntil { readyCount.value == 2 })
         let current = await conn.approvalEpoch()
         #expect(current != displayedEpoch)
         for method in ["approval.resolve", "exec.approval.resolve", "plugin.approval.resolve"] {
