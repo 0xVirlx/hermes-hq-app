@@ -137,6 +137,9 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     }
 
     func deliver(_ center: ServerRequestCenter, id: String = "srq-live", request: String = "pending", session: String = "runtime", expires: Double? = nil, generation: Int? = nil) {
+        if center.runtimes[session] == nil && center.client.approvalSocket?.dialect != .authority {
+            center.bound(runtime: session, previous: nil, profile: "default", profileParam: nil, storedId: session)
+        }
         var params: [String: JSONValue] = ["command": "echo demo", "request_id": .string(request), "choices": ["once", "deny"]]
         if let generation { params["execution_generation"] = .number(Double(generation)) }
         if let expires { params["expires_at"] = .number(expires) }
@@ -274,7 +277,6 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     @Test(arguments: [ApprovalChoice.once, .deny])
     func legacySingleApprovalSendsExactlyOnce(_ choice: ApprovalChoice) async throws {
         let client = PromptFakeClient()
-        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in ["resolved": 1] }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -292,7 +294,6 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     func exactSidecarCanAnswerSecondRegardlessOfOrder(_ choice: ApprovalChoice, scenario: Int) async throws {
         let reversedArrival = scenario == 1
         let client = PromptFakeClient()
-        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in ["resolved": 1] }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -320,7 +321,6 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     @Test(arguments: [ApprovalChoice.once, .deny])
     func legacyLostAcknowledgementNeverRetries(_ choice: ApprovalChoice) async throws {
         let client = PromptFakeClient()
-        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -336,7 +336,6 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
     @Test(arguments: [false, true])
     func legacyProjectionDoesNotChangeDisplayedDigest(pendingList: Bool) async throws {
         let client = PromptFakeClient()
-        client.setReady(["resumed_handshake": false])
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
         deliver(center, request: "legacy-A")
@@ -359,7 +358,6 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
 
     @Test func legacyDigestMismatchStillRefusesWithoutSending() async throws {
         let client = PromptFakeClient()
-        client.setReady(["resumed_handshake": false])
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
         center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime", seq: nil,
@@ -376,7 +374,6 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
 
     @Test func unrelatedUnconfirmedWriteDoesNotBlockExactSidecar() async throws {
         let client = PromptFakeClient()
-        client.setReady(["resumed_handshake": false])
         client.onCall { _, _ in throw RPCError.timedOut("approval.respond", after: .milliseconds(10)) }
         let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
         defer { center.shutdown() }
@@ -450,17 +447,19 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: "runtime", seq: nil,
             payload: ["id": "x", "method": "approval", "epoch": 1,
                 "params": ["request_id": "A", "command": "echo demo", "choices": .array(choices.map(JSONValue.string))]]))
-        let target = try #require(center.approvalTarget("x"))
+        center.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: nil, storedId: nil)
+        let target = center.approvalTarget("x")
+        #expect((target == nil) == choices.isEmpty)
         #expect(center.prompts(for: ["runtime"]).approvals.first?.offeredChoices == choices)
         var row = ApprovalCardRow(id: "x", stackExpired: false, command: "echo demo", description: "", showsDescription: false,
             position: 1, total: 1, allowSession: true, allowAlways: true, expired: false, answering: nil, leaving: false,
-            clockKey: "A", firstSeen: Date(), target: target)
+            clockKey: "A", firstSeen: Date(), target: target, offeredChoices: choices)
         let expected: [ApprovalButton] = choices.compactMap { switch $0 {
             case "deny": .reject; case "once": .run; case "session": .session; case "always": .always; default: nil
         } }
         #expect(PromptLayout.buttons(row) == expected)
         // In-flight projections have no actionable target, but must keep the offered set.
-        row.offeredChoices = target.offeredChoices
+        row.offeredChoices = choices
         row.target = nil
         row.answering = .deny
         #expect(PromptLayout.buttons(row) == expected)
@@ -581,6 +580,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
             GatewayEvent(type: LocalEvent.serverRequest, sessionId: "runtime", seq: nil,
                          payload: ["id": "srq-live", "method": "approval", "epoch": 1, "params": .object(p)])
         }
+        center.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: nil, storedId: nil)
         center.receive(event(params))
         let frozen = try #require(center.approvalTarget("srq-live"))
         params[field] = field == "pattern_keys" ? ["different"] : "different"
@@ -758,7 +758,6 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
 
     @Test(arguments: [false, true]) func zeroAndNotFoundCloseWithoutAChoice(notFound: Bool) async throws {
         let client = PromptFakeClient()
-        client.setReady(["resumed_handshake": false])
         let center = ServerRequestCenter(client: client, timing: ServerRequestCenterTests.timing, enabled: true)
         defer { center.shutdown() }
         client.onCall { method, _ in

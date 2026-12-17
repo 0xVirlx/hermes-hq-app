@@ -14,6 +14,72 @@ import Testing
         }
     }
 
+    @Test func preBindAliasAcquiresExactlyOneClaim() async throws {
+        let client = PromptFakeClient()
+        client.setReady(["resumed_handshake": false])
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        func deliver(_ alias: String) {
+            center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: "runtime", seq: nil,
+                payload: ["id": .string(alias), "method": "approval", "epoch": 1,
+                          "params": ["request_id": "A", "command": "demo", "execution_generation": 7]]))
+        }
+        deliver("first")
+        #expect(center.approvalTarget("first") == nil)
+        center.bound(runtime: "runtime", previous: nil, profile: "one", profileParam: "one", storedId: nil)
+        let target = try #require(center.approvalTarget("first"))
+        #expect(target.socket.profile == "one")
+        deliver("second")
+        #expect(center.entries.count == 1)
+        #expect(try await center.answerApproval(target, .once) == .unconfirmed)
+        deliver("third")
+        #expect(center.entries.compactMap { center.approvalTarget($0.id) }.isEmpty)
+        #expect(client.answers.map(\.id) == ["first"])
+    }
+
+    @Test func rawAuthorityRequiresCurrentAttachment() async throws {
+        let client = PromptFakeClient()
+        client.setReady(["session_authority": true])
+        client.attachments.set([:])
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        center.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: nil, storedId: nil)
+        let fixture = ApprovalReceiptProvenanceTests()
+        fixture.deliver(center)
+        #expect(center.approvalTarget("srq-live") == nil)
+        client.attachments.set([.init(session: "runtime", profile: nil): "attached"])
+        fixture.deliver(center)
+        let target = try #require(center.approvalTarget("srq-live"))
+        client.attachments.set([:])
+        #expect(try await center.answerApproval(target, .deny) == .gone)
+        #expect(client.answers.isEmpty)
+    }
+
+    @Test func earlySettlementWaitsForExactReceipt() async throws {
+        let client = PromptFakeClient()
+        client.setReady(["session_authority": true])
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        client.onCall { method, _ in
+            guard method == "approval.respond" else { return [:] }
+            await center.receive(GatewayEvent(type: "approval.settled", sessionId: "runtime", seq: nil,
+                payload: ["prompt_id": "approval-A", "execution_generation": 7]))
+            return ["status": "resolved", "prompt_id": "approval-A"]
+        }
+        resume(center, open: true)
+        let target = try #require(center.approvalTarget("queue:approval-A"))
+        #expect(try await center.answerApproval(target, .once) == .accepted)
+        #expect(center.entries.first?.state == .leaving)
+        #expect(center.entries.first?.answering == .once)
+    }
+
+    @Test func olderSnapshotCannotClearNewerPrompt() {
+        let events = OpenRequestsIntercept.events(method: "session.resume", params: ["session_id": "runtime"],
+            result: ApprovalReceiptProvenanceTests.upstreamResume(withPrompt: true), epoch: 1, includeApprovals: false)
+        #expect(!events.contains { $0.type == "approval.request" })
+        #expect(events.last?.payload["approval_ids"] == nil)
+    }
+
     @Test func otherDeviceSettlementWithoutFanoutClosesNeutrally() async throws {
         let client = PromptFakeClient()
         client.setReady(["session_authority": true])
@@ -93,10 +159,47 @@ import Testing
         #expect(direct.outcome(ok) == .accepted)
     }
 
-    @Test func forcedDenyIsNotAnAllowReceipt() {
-        let claw = decision(.openClaw(kind: "exec", incarnation: "1"), .openClaw)
-        #expect(claw.outcome(["applied": true, "approval": ["id": "approval-A", "kind": "exec", "decision": "deny", "status": "denied"]]) == .unconfirmed)
-        #expect(claw.outcome(["applied": true, "approval": ["id": "approval-A", "kind": "exec", "decision": "allow-once", "status": "allowed"]]) == .accepted)
+    // openclaw/openclaw d15ad5efd6a3 packages/gateway-protocol/src/schema/approvals.ts:
+    // PendingSessionApprovalEventSchema → ApprovalResolveParamsSchema → ApprovalResolveResultSchema.
+    @Test(arguments: ["exec", "plugin", "system-agent"])
+    func unifiedOpenClawSnapshots(_ kind: String) throws {
+        var presentation: [String: JSONValue] = ["kind": .string(kind), "allowedDecisions": ["allow-once", "deny"]]
+        if kind == "exec" { presentation["commandText"] = "echo demo" }
+        else {
+            presentation["title"] = "Review"
+            presentation["description"] = "Review proposal"
+            if kind == "plugin" { presentation["severity"] = "warning" }
+            else { presentation["proposalHash"] = .string(String(repeating: "a", count: 64)) }
+        }
+        var snapshot: [String: JSONValue] = ["id": "approval-A", "urlPath": "/approval/approval-A", "createdAtMs": 1700000000000,
+            "expiresAtMs": 1900000000000, "status": "pending", "presentation": .object(presentation)]
+        let event: JSONValue = ["phase": "pending", "sessionKey": "runtime", "updatedAtMs": 1700000000000, "approval": .object(snapshot)]
+        let mapped = try #require(OpenClawTranslation.pendingApprovalRow(from: event))
+        #expect(mapped.kind == kind && mapped.sessionKey == "runtime")
+        #expect(ServerRequestCenter.offeredApprovalChoices(mapped.row) == ["once", "deny"])
+        let claw = decision(.openClaw(kind: mapped.kind, incarnation: "1"), .openClaw)
+        guard case .rpc("approval.resolve", let frame) = claw.frame else { Issue.record("expected resolve"); return }
+        #expect(frame == ["id": "approval-A", "kind": .string(kind), "decision": "allow-once"])
+        snapshot["canDecide"] = false
+        let disabled = try #require(OpenClawTranslation.pendingApprovalRow(from: .object(snapshot)))
+        #expect(ServerRequestCenter.offeredApprovalChoices(disabled.row).isEmpty)
+        snapshot["canDecide"] = nil
+        snapshot["kind"] = kind == "exec" ? "plugin" : "exec"
+        #expect(OpenClawTranslation.pendingApprovalRow(from: .object(snapshot)) == nil)
+        snapshot["kind"] = nil
+        snapshot["resolvedAtMs"] = 1700000001000
+        snapshot["status"] = "allowed"; snapshot["decision"] = "allow-once"; snapshot["reason"] = "user"
+        #expect(claw.outcome(["applied": true, "approval": .object(snapshot)]) == .accepted)
+        snapshot["kind"] = kind == "exec" ? "plugin" : "exec"
+        #expect(claw.outcome(["applied": true, "approval": .object(snapshot)]) == .unconfirmed)
+        snapshot["kind"] = nil
+        snapshot["status"] = "denied"; snapshot["decision"] = "deny"; snapshot["reason"] = "malformed-verdict"
+        #expect(claw.outcome(["applied": true, "approval": .object(snapshot)]) == .unconfirmed)
+    }
+
+    @Test func handshakeDoesNotProveExactTargeting() {
+        #expect(ApprovalSocket.negotiated(["resumed_handshake": false], epoch: 1).dialect == .rawOnly)
+        #expect(!RPCError(code: -33003, message: "remote", data: ["reason": "offline"]).isNotConnected)
     }
 
     @Test func diagnosticsExcludeAnswersAndErrorText() {

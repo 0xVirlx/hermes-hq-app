@@ -1701,7 +1701,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
                 enriched["sessionKey"] = .string(sk)
             }
             if phase == "pending" {
-                handleApprovalRequested(.object(enriched), defaultKind: enriched["kind"]?.string ?? "exec")
+                handleApprovalRequested(payload, defaultKind: nil)
             } else if phase == "terminal" {
                 handleApprovalResolved(.object(enriched))
             }
@@ -1889,8 +1889,13 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
         ))
     }
 
-    private func handleApprovalRequested(_ payload: JSONValue, defaultKind: String) {
-        guard let mapped = OpenClawTranslation.pendingApprovalRow(from: payload, defaultKind: defaultKind) else { return }
+    private func handleApprovalRequested(_ envelope: JSONValue, defaultKind: String?) {
+        let payload = envelope["approval"] ?? envelope
+        guard let mapped = OpenClawTranslation.pendingApprovalRow(from: envelope, defaultKind: defaultKind) else {
+            // A contradictory update must also revoke the earlier bridge authorization.
+            handleApprovalResolved(payload)
+            return
+        }
         let createdAtMs = payload["createdAtMs"]?.double
             ?? payload["request"]?["createdAtMs"]?.double
             ?? (Date().timeIntervalSince1970 * 1000.0)

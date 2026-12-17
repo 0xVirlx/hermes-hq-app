@@ -15,7 +15,11 @@ import Foundation
     private var lastName: String
     private var observing = false
     private var revisions: [String: Int] = [:]
-    private var chromeSignature = ""
+    private var chromeSignature: ChromeSignature?
+    private struct ChromeSignature: Equatable {
+        let header: String
+        let approvals: [HostedPendingAction]
+    }
     private var gone = false
     /// What `messages` was last built from: a store change that touched none of it (another room's round, this room's
     /// Activity line or typing state) does not build the rows again.
@@ -312,13 +316,12 @@ import Foundation
         messages = out
     }
 
-    private func signature(_ room: GroupRoom, seats: [GroupSeat]) -> String {
+    private func signature(_ room: GroupRoom, seats: [GroupSeat]) -> ChromeSignature {
         let turn = room.turn.map { "\($0.name)|\($0.thread)|\($0.waitingOnUser)" } ?? "-"
-        let approvals = room.pendingActions.map(\.id).joined(separator: ",")
         let pause = room.pausedDiscussion?.discussionEventId ?? "-"
-        return "\(room.name)|\(room.running)|\(turn)|\(room.holds.keys.sorted().joined(separator: ","))|\(seats.map(\.display).joined(separator: ","))"
-            + "|\(room.undelivered.keys.sorted().joined(separator: ","))|\(engine.allRetrying.sorted().joined(separator: ","))"
-            + "|\(approvals)|\(pause)"
+        let header = "\(room.name)|\(room.running)|\(turn)|\(room.holds.keys.sorted().joined(separator: ","))|\(seats.map(\.display).joined(separator: ","))"
+            + "|\(room.undelivered.keys.sorted().joined(separator: ","))|\(engine.allRetrying.sorted().joined(separator: ","))|\(pause)"
+        return ChromeSignature(header: header, approvals: room.pendingActions)
     }
 
     private func emit(_ change: ChatChange) { onChange?(change) }

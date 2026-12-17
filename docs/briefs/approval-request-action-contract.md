@@ -1,35 +1,15 @@
-# Approval follow-up: request-side alert contract (#1279)
+# Approval request and notification contract (#1279)
 
-The notification-layer follow-up owns posting, dispatch, trigger provenance, owner routing and registration. This branch deliberately leaves `NotificationHub`, `AppModel+Notifications`, `PushRegistrar` and `PushSeal` unchanged.
+## Notifications open a review, not a decision
 
-## Required action entry point
+Register no approval buttons. Route default taps and previously posted Approve/Deny actions to review only. Never resolve a prefetched request from a notification, wait for an alias to arrive, or enqueue a decision for a future connection. Discard legacy answer queues at startup; neither relaunch nor a headless wake may POST them. The scoped `answerApprovalFromAlert` compatibility helper is not authorization for a notification handler to decide.
 
-```swift
-func answerApprovalFromAlert(
-    requestId: String,
-    choice: ApprovalChoice,
-    expectedDigest: String,
-    expiresAt: Date?,
-    owner: String,
-    runtime: String,
-    generation: Int?
-) async throws -> ServerRequestCenter.AnswerOutcome
-```
+## Live decisions
 
-Call this on the owning center, never the focused center. `owner` is the gateway account ID (`center.client.account.id`). `runtime` is the original gateway runtime session ID. `generation` is the displayed `execution_generation`, or nil only for a legacy request that also has no generation. `requestId` is the immutable `params.request_id` / approval UUID, **not** `Entry.id`, a socket srq ID, a session ID, or `queue:<session>`. `Entry.id` remains the transport/projection alias; `Entry.immutableRequestId` exposes the separate immutable ID.
+A reviewed card captures the owning gateway client, runtime, profile, immutable request, generation, security digest, offered choices, deadline, socket epoch and attachment. `Entry.id` is a projection or transport alias, not a request ID. A raw srq without an unambiguous owner stays read-only. Reconcile aliases before claiming the immutable request. A raw response uses the current socket only; a write alone is not acceptance.
 
-The method does no waiting or polling. Empty/incorrect ownership, runtime, request ID or digest, mismatched generation, an expired displayed deadline, an expired gateway deadline, a missing request or an ambiguous match returns `.gone` without sending anything. The digest is revalidated by the normal answer path immediately before sending. An unscoped legacy overload remains source-compatible but always returns `.gone`; previously posted alerts must be opened and reviewed again. The notification branch must adopt the new signature to restore actionable alerts.
+An authority requires a scoped subscription and a live or resumed prompt with its own generation. `approval.pending` is not that evidence. Refresh stale cards with a scoped resume; never replace newer events with an older snapshot. `resumed_handshake: false` is not exact-ID negotiation. No pinned legacy handshake advertises exact targeting; without positive support only a bound raw request can be answered. Never probe with a decision.
 
-Outcomes are `.accepted`, `.gone`, `.expired`, `.unconfirmed`, `.failed`. Transport failures still throw `PromptAnswerError`. A socket response write alone is `.unconfirmed`, not acceptance. Only an acknowledged positive queue result records a local choice and permits a success haptic. Zero/not-found closes neutrally. Unknown RPC result shapes are unconfirmed. Queue allows are never automatically retried; legacy non-authority queue allows are rejected. The displayed generation is pinned and checked again at the actual socket send boundary.
+OpenClaw uses `approval.presentation.kind`, `canDecide` and `allowedDecisions`. Reject conflicts and require an applied terminal snapshot with matching ID, kind, status and decision. Hosted approvals require the displayed member, room, task, generation, offered choice and nested receipt. Explicitly empty choices do not mean default choices.
 
-## Incident investigation (source evidence, not a reconstruction of the owner's phone)
-
-* A local alert uses the exact center entry ID: `NotificationHub.observeRequest` passes `id` to `post`; it does not manufacture an approval ID from a session. Queue-only entries use `queue:<request_id>` in `ServerRequests.addQueueOnly`, not `queue:<session>`.
-* `GatewayConnection` passes incoming srq IDs through unchanged; `OpenRequestsIntercept` also preserves `open_requests[].id`. Native code does not generate or guarantee global uniqueness of the server's srq ID.
-* The repository's protocol evidence (`docs/spec/1x-questions.md`, “Where the fields come from”) says the immutable queue `request_id` is `uuid4().hex`; the local fixture independently uses `uuid.uuid4().hex` for each `QueueEntry`. That is not a reusable session queue ID. Actual historical gateway/server logs were not available, so reuse of a legacy srq ID in that incident is not proven or excluded.
-* The old local action path looked up only an entry ID on the focused center and waited up to six seconds. It could answer a later request **if that later entry had the same ID** (including a cross-gateway collision). A different request ID in the same session did not match. Timing inside the six-second window alone is not proof of this cause.
-* `NotificationHub.respond` only calls `answerLocal` for explicit `approve`/`deny` actions. A default banner tap goes through navigation, not this answer path. The code explicitly supports background/Apple Watch notification action callbacks. No separate Siri approval intent calling this method was found.
-* The DEBUG auto-answer helper is restricted to `FakeChatSession` on the supplied baseline; it cannot answer a production chat through that helper.
-
-* The old same-srq upsert refreshed `params` but retained the entry's original `queueRequestId`. If a gateway reused an srq alias for another immutable request in the same runtime, this could leave the old decision attached to the new transport. The follow-up revokes that old entry on immutable-ID, runtime or generation drift, and requires a fresh authoritative delivery/review. A regression explicitly reuses one srq alias for A and B with different immutable IDs and sends no answer from A's action.
-* The new immutable-ID action API removes the six-second lookup window rather than attempting to make it safer. Regression coverage includes an expired A with B still open in the same runtime, cross-gateway collisions, a lost socket write, zero/not-found results, later deadline merge and a real scheduled expiry, bounded eventless status, legacy queue refusal and queue-to-live completion.
+Only an exact positive receipt records the local choice. A settlement broadcast may arrive first and cannot identify the answering device. A missing or ambiguous receipt leaves the claim spent; only a proven local non-send releases it. A remote error code, including `-33003`, is not such proof. Hash transport aliases in diagnostics.

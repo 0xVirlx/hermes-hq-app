@@ -55,7 +55,11 @@ import Synchronization
         guard !shutDown, let entry = entries.first(where: { $0.id == id && $0.kind == .approval && $0.state == .open }),
               !entry.approvalStale, !approvalIsSpent(entry), let socket = entry.approvalContext,
               socket == client.approvalSocket?.context(entry.sessionId, profile: socket.profile),
-              entry.srqOpen || (socket.dialect != .rawOnly && (socket.dialect != .authority || socket.subscription != nil)),
+              entry.srqOpen || socket.dialect != .rawOnly,
+              socket.dialect != .authority || socket.subscription != nil,
+              !entry.srqOpen || (entry.epoch == socket.epoch && answerer != nil),
+              !entry.inferredOwner || routes(entry.sessionId) == [Route(session: entry.sessionId, profile: socket.profile)],
+              !Self.offeredApprovalChoices(entry.params).isEmpty,
               let requestId = entry.immutableRequestId, !requestId.isEmpty else { return nil }
         return ApprovalTarget(account: client.account.id, center: approvalAuthority, incarnation: entry.incarnation,
                               runtime: entry.sessionId, id: entry.id, requestId: requestId,
@@ -88,6 +92,7 @@ import Synchronization
         var state: EntryState = .open
         var answering: ApprovalChoice?
         var approvalStale = false
+        var inferredOwner = false
         var approvalContext: ApprovalSocket.Context?
         var approvalProfile: String? { approvalContext?.profile }
         var lastConfirmed: Date? = nil
@@ -214,6 +219,7 @@ import Synchronization
         var known = Set(approvalOwners.keys.filter { $0.session == session })
         if let socket = client.approvalSocket {
             known.formUnion(socket.subscriptions.keys.filter { $0.session == session })
+            known.formUnion(socket.bindings.value.filter { $0.session == session })
         }
         return known
     }
@@ -413,7 +419,18 @@ import Synchronization
     /// A chat bound a runtime id (rule 8: entries under its previous runtime for the same stored id go).
     func bound(runtime: String, previous: String?, profile: String, profileParam: String?, storedId: String?) {
         let binding = Runtime(profileParam: profileParam, profile: profile, storedId: storedId)
-        approvalOwners[Route(session: runtime, profile: profileParam)] = binding
+        let route = Route(session: runtime, profile: profileParam)
+        approvalOwners[route] = binding
+        client.approvalSocket?.bindings.mutate { $0.insert(route) }
+        // Pre-bind srqs have no authority. Adopt once, before projecting or claiming;
+        // never retarget an already scoped incarnation to a different owner.
+        if routes(runtime) == [route], let socket = client.approvalSocket {
+            for i in entries.indices where entries[i].kind == .approval && entries[i].srqOpen
+                && entries[i].sessionId == runtime && entries[i].epoch == socket.epoch && entries[i].approvalContext == nil {
+                entries[i].approvalContext = socket.context(runtime, profile: profileParam)
+                entries[i].incarnation = UUID().uuidString
+            }
+        }
         runtimes[runtime] = binding
         runtimeOrder.removeAll { $0 == runtime }
         runtimeOrder.append(runtime)
@@ -468,13 +485,7 @@ import Synchronization
         for entry in entries where set.contains(entry.sessionId) {
             switch entry.kind {
             case .approval:
-                if let profiles, profiles[entry.sessionId] != (entry.approvalProfile ?? "") {
-                    // A legacy srq can arrive before its chat is bound. It is addressed only
-                    // by its socket alias, never rebound to a profile or exposed to two chats.
-                    let owners = routes(entry.sessionId)
-                    guard entry.srqOpen, entry.approvalProfile == nil, owners.count == 1,
-                          owners.first?.profile == profiles[entry.sessionId] else { continue }
-                }
+                if let profiles, profiles[entry.sessionId] != (entry.approvalProfile ?? "") { continue }
                 out.approvals.append(approvalPrompt(entry))
             case .clarify:
                 let questions = ClarifyText.normalize(entry.params["questions"])
@@ -764,9 +775,13 @@ import Synchronization
         guard let id = p["id"]?.string, let method = p["method"]?.string else { return }
         let params = p["params"] ?? .object([:])
         let session = event.sessionId.isEmpty ? (params["session_id"]?.string ?? "") : event.sessionId
-        let route = owner(session, event: event)
-        let context = client.approvalSocket?.context(session, profile: route?.profile)
-        if method == PromptKind.approval.rawValue, route == nil || params["session_id"]?.string.map({ $0 != session }) == true {
+        let explicit = event.route ?? params["profile"]?.string.map { Route(session: session, profile: $0) }
+        let route = explicit ?? owner(session, event: event)
+        let known = routes(session)
+        let context = explicit == nil && known.isEmpty ? nil : client.approvalSocket?.context(session, profile: route?.profile)
+        if method == PromptKind.approval.rawValue, route == nil || route?.session != session
+            || params["profile"]?.string.map({ $0.isEmpty || $0 != route?.profile }) == true
+            || params["session_id"]?.string.map({ $0 != session }) == true {
             entries.removeAll { $0.id == id && $0.kind == .approval }
             changed(session)
             return
@@ -915,7 +930,10 @@ import Synchronization
             entries[i].approvalStale = entries[i].state == .unconfirmed
             entries[i].lastConfirmed = now()
             entries[i].epoch = epoch
-            if kind == .approval { entries[i].approvalContext = context }
+            if kind == .approval {
+                entries[i].approvalContext = context
+                entries[i].inferredOwner = explicit == nil
+            }
             entries[i].srqOpen = true
             entries[i].late = false
             entries[i].unconfirmedSince = nil
@@ -938,11 +956,12 @@ import Synchronization
             }
             entries[i] = Entry(id: id, incarnation: old.incarnation, kind: kind, sessionId: session, params: Self.preservingDeadline(params, from: old.params), srqOpen: true, queueRequestId: queueRequest,
                                deliveredSeq: seq, epoch: epoch, firstSeen: old.firstSeen, state: old.state, answering: old.answering,
-                               approvalStale: old.state == .unconfirmed, approvalContext: context, lastConfirmed: now(), logicalId: old.logicalId)
+                               approvalStale: old.state == .unconfirmed, inferredOwner: explicit == nil, approvalContext: context, lastConfirmed: now(), logicalId: old.logicalId)
         } else {
             var entry = Entry(id: id, kind: kind, sessionId: session, params: params, srqOpen: true, queueRequestId: queueRequest,
                               deliveredSeq: seq, epoch: epoch, firstSeen: now())
             if kind == .approval {
+                entry.inferredOwner = explicit == nil
                 entry.approvalContext = context
                 entry.firstSeen = seenAt(clockKey(entry))
                 stackSize[session, default: 0] += 1
@@ -1104,6 +1123,7 @@ import Synchronization
     // Rule 7: a new socket. Older entries stay on screen until a resume/activate/replay confirms or prunes them; those
     // none names within 15 s go (they come back on that chat's next resume).
     private func socketReady() {
+        client.approvalSocket?.bindings.mutate { $0.formUnion(approvalOwners.keys) }
         for entry in entries where entry.kind == .approval && !entry.srqOpen && entry.state == .open {
             refreshApproval(Route(session: entry.sessionId, profile: entry.approvalProfile))
         }
@@ -1197,6 +1217,22 @@ import Synchronization
 
     /// An exact canonical settlement is scoped to this client's gateway and its session.
     /// Tombstones survive reconnects so late pending snapshots cannot resurrect a closed request.
+    // A broadcast can overtake our RPC receipt. Revoke a not-yet-written frame now,
+    // but let an in-flight reply establish whose answer it was before folding the card.
+    private func settledWhileWriting(_ target: ApprovalTarget) -> Bool {
+        isSettled(target.runtime, target.requestId, generation: target.generation, profile: target.socket.profile)
+    }
+
+    private func retireSettled(_ gone: [Entry]) {
+        for entry in gone {
+            if entry.state == .answering, let (_, decision) = writing[entry.logicalId] {
+                decision.valid.set(false)
+            } else if entry.state != .leaving {
+                entries.removeAll { $0.logicalId == entry.logicalId }
+            }
+        }
+    }
+
     private func approvalSettled(_ event: GatewayEvent) {
         let session = event.payload["session_id"]?.string ?? event.sessionId
         let ids = Set([event.payload["prompt_id"]?.string, event.payload["request_id"]?.string,
@@ -1220,7 +1256,7 @@ import Synchronization
                 noteTimeout(entry)
             }
         }
-        entries.removeAll { e in gone.contains { $0.id == e.id } }
+        retireSettled(gone)
         bumpApprovals(session, on: route)
         changed(session)
     }
@@ -1241,7 +1277,7 @@ import Synchronization
         }
         guard !gone.isEmpty else { return }
         AppLog.trace("chat", "approvals cancelled by the gateway: \(gone.count)")
-        entries.removeAll { e in gone.contains { $0.id == e.id } }
+        retireSettled(gone)
         for session in Set(gone.map(\.sessionId)) {
             bumpApprovals(session)
             changed(session)
@@ -1617,8 +1653,14 @@ import Synchronization
         let outcome: AnswerOutcome
         do {
             let receipt = try await client.writeApproval(decision, timeout: timing.approvalRespondTimeout)
-            outcome = decision.outcome(receipt)
+            let result = decision.outcome(receipt)
+            outcome = result == .unconfirmed && settledWhileWriting(sourceTarget) ? .gone : result
         } catch {
+            if settledWhileWriting(sourceTarget) {
+                entries.removeAll { $0.logicalId == entry.logicalId }
+                changed(entry.sessionId)
+                return .gone
+            }
             let rpc = error as? RPCError
             let notSent = rpc?.isNotConnected == true
             if notSent {
@@ -1712,7 +1754,7 @@ import Synchronization
         }
         return ApprovalDecision(account: target.account, socket: target.socket, session: target.runtime,
                                 request: target.requestId, choice: choice, path: path,
-                                deadline: target.expiresAt, digest: target.digest)
+                                rawGeneration: target.generation, deadline: target.expiresAt, digest: target.digest)
     }
 
     func dismissExpiredApproval(_ id: String) {
@@ -2014,7 +2056,7 @@ import Synchronization
         return .object(fields)
     }
 
-    nonisolated private static func deadline(_ params: JSONValue) -> Date? {
+    nonisolated static func deadline(_ params: JSONValue) -> Date? {
         if let seconds = params["expires_at"]?.double, seconds.isFinite, seconds > 0 { return Date(timeIntervalSince1970: seconds) }
         return params["expires_at"]?.string.flatMap { ISO8601DateFormatter().date(from: $0) }
     }
@@ -2048,6 +2090,7 @@ import Synchronization
                 && !self.entries[i].approvalStale && self.approvalDeadline(self.entries[i]) == nil
                 && self.now().timeIntervalSince(self.entries[i].lastConfirmed ?? self.entries[i].firstSeen) >= self.timing.approvalUnconfirmedAfter {
                 self.entries[i].approvalStale = true
+                self.refreshApproval(Route(session: self.entries[i].sessionId, profile: self.entries[i].approvalProfile))
                 staleSessions.insert(self.entries[i].sessionId)
             }
             for session in staleSessions {
@@ -2064,6 +2107,8 @@ import Synchronization
             guard !shutDown, let current = entries.first(where: { $0.logicalId == logicalId }),
                   current.incarnation == target.incarnation, current.state == .answering,
                   current.approvalContext == target.socket, current.immutableRequestId == target.requestId,
+                  current.params["execution_generation"]?.int == target.generation,
+                  !current.inferredOwner || routes(session) == [Route(session: session, profile: current.approvalProfile)],
                   approvalDeadline(current) == target.expiresAt, Self.approvalDigest(of: current.params) == target.digest else {
                 decision.valid.set(false)
                 continue

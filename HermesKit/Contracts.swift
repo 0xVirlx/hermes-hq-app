@@ -217,6 +217,8 @@ nonisolated struct RPCError: Error, Sendable, CustomStringConvertible {
     var message: String
     var data: JSONValue?
     var openClaw: OpenClawErrorMeta? = nil
+    /// Local transport provenance, never populated by JSON-RPC decoding.
+    var localRefusal: GatewayFailure? = nil
     var description: String { "RPC \(code): \(message)" }
 }
 

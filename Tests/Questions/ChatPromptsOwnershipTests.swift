@@ -12,8 +12,8 @@ import Testing
         chat.runtimeSessionId = "runtime"
         let fixture = ApprovalReceiptProvenanceTests()
         fixture.deliver(ca)
-        fixture.deliver(cb)
         chat.attachPrompts(cb)
+        fixture.deliver(cb)
         chat.attachPrompts(ca) // AppModel focus is A: it cannot replace B's authority.
         #expect(chat.promptLink?.center === cb)
         chat.promptsCameOnScreen()

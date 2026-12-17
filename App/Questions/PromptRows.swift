@@ -70,6 +70,7 @@ nonisolated struct ApprovalCardRow: Sendable, Equatable, Hashable {
     var clockKey: String
     var firstSeen: Date
     /// [groups] In a room: the member whose turn asks ("Ivy wants to run: …" over the card).
+    var canPage = false
     var asker: String? = nil
     /// The chat's bot, for "Ask Ivy to try again" (nil: "the bot").
     var botName: String? = nil
