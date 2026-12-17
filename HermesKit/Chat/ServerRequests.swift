@@ -468,7 +468,13 @@ import Synchronization
         for entry in entries where set.contains(entry.sessionId) {
             switch entry.kind {
             case .approval:
-                if let profiles, profiles[entry.sessionId] != (entry.approvalProfile ?? "") { continue }
+                if let profiles, profiles[entry.sessionId] != (entry.approvalProfile ?? "") {
+                    // A legacy srq can arrive before its chat is bound. It is addressed only
+                    // by its socket alias, never rebound to a profile or exposed to two chats.
+                    let owners = routes(entry.sessionId)
+                    guard entry.srqOpen, entry.approvalProfile == nil, owners.count == 1,
+                          owners.first?.profile == profiles[entry.sessionId] else { continue }
+                }
                 out.approvals.append(approvalPrompt(entry))
             case .clarify:
                 let questions = ClarifyText.normalize(entry.params["questions"])
@@ -1363,6 +1369,9 @@ import Synchronization
         let session = route.session
         guard let context = client.approvalSocket?.context(session, profile: route.profile) else { return }
         let sparse = context.dialect == .authority && !canonical
+        if !canonical, listed.isEmpty, entries.contains(where: {
+            $0.sessionId == session && $0.approvalProfile == route.profile && $0.kind == .approval && $0.srqOpen
+        }) { probeSoon(session) }
         var any = false
         for row in listed {
             guard let request = row["request_id"]?.string, !request.isEmpty else { continue }

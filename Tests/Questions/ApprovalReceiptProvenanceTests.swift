@@ -538,7 +538,7 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
         #expect(client.answers.isEmpty)
         let replacement = try #require(center.approvalTarget("srq-live"))
         client.setEpoch(2)
-        await #expect(throws: PromptAnswerError.self) { try await center.answerApproval(replacement, .once) }
+        #expect(try await center.answerApproval(replacement, .once) == .gone)
         #expect(client.answers.isEmpty)
     }
 

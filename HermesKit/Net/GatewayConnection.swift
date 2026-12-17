@@ -395,6 +395,9 @@ actor GatewayConnection {
                 pending[id] = Pending(method: method, sessionParam: params["session_id"]?.string,
                                       profile: params["profile"]?.string, trace: trace, timeout: timeout,
                                       continuation: continuation, timer: timer)
+                // A hard kill after send cannot produce a completion. Preserve the RPC id
+                // separately so an external audit can distinguish a lost ACK from a non-send.
+                if let trace { AppLog.note("rpc", "dispatch \(trace.fields) result=pending") }
                 socket.send(.string(text)) { [weak self] error in
                     guard error != nil else { return }
                     Task { await self?.sendFailed(id, epoch: epoch) }
