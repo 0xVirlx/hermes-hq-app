@@ -919,7 +919,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
                 time = ListTime.string(session.lastActive)
             }
             var onMore: (() -> Void)?
-            if DeviceWord.isMac, let organizer = self.organizer {
+            if scoped == nil, DeviceWord.isMac, let organizer = self.organizer {
                 onMore = { [weak organizer] in organizer?.openMenu(key: id) }
             }
             let nested = self.nestedKeys.contains(id)

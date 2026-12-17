@@ -19,8 +19,9 @@ final class AllGatewaysSessionsUITests: XCTestCase {
         XCTAssertTrue((list.buttons.matching(NSPredicate(format: "label == 'Pinned'")).firstMatch.value as? String)?.contains("3 chats") == true, "Pinned includes its count: \(app.debugDescription)")
         let rows = list.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'"))
         XCTAssertEqual(rows.count, 3, app.debugDescription)
-        for row in rows.allElementsBoundByIndex {
-            XCTAssertLessThanOrEqual(row.frame.height, 44, "No stacked gateway line: \(row.frame)")
+        let mergedHeights = rows.allElementsBoundByIndex.map { $0.frame.height }
+        for height in mergedHeights {
+            XCTAssertEqual(height, 40, accuracy: 0.5, "Pinned rows keep the single-gateway height")
         }
         let merged = XCTAttachment(screenshot: app.screenshot())
         merged.name = "sessions-merged-three-gateways"
@@ -55,6 +56,9 @@ final class AllGatewaysSessionsUITests: XCTestCase {
         let list = app.collectionViews["sessions.list"]
         XCTAssertTrue(list.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(list.cells.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        for row in list.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'")).allElementsBoundByIndex {
+            XCTAssertEqual(row.frame.height, 40, accuracy: 0.5, "Single-gateway baseline height")
+        }
         XCTAssertFalse(list.staticTexts["Cloud"].exists, app.debugDescription)
         XCTAssertFalse(list.staticTexts["Home Server"].exists, app.debugDescription)
         XCTAssertTrue(app.buttons["gateway-switcher"].firstMatch.label.contains("Mac Studio"), app.debugDescription)

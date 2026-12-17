@@ -378,7 +378,9 @@ struct SessionRowView: View {
                     .frame(width: faceSize, height: line)
                     .padding(.trailing, dp(10))
             }
-            VStack(alignment: .leading, spacing: 2) {
+            // Gateway attribution occupies the existing subtitle, not another row. Tighten only the
+            // inter-line gap so a quiet pinned row keeps the same 40 pt height as single-gateway Pinned.
+            VStack(alignment: .leading, spacing: gatewayTag == nil ? 2 : 0) {
                 SessionTitleLine(spacing: ProjectCard.titleGap) {
                     HStack(alignment: .firstTextBaseline, spacing: dp(6)) {
                         if let origin {
