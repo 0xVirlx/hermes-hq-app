@@ -194,7 +194,12 @@ nonisolated final class LiveGatewayClient: GatewayClient, GatewayTransfers, Gate
     func connectionStates() -> AsyncStream<ConnectionState> { stateHub.subscribe() }
 
     var latestReady: JSONValue? { ready.value }
-    var approvalUsesAuthority: Bool { connection.approvalUsesAuthority }
+    var approvalSocket: ApprovalSocket? { connection.approvalSocket }
+
+    func writeApproval(_ decision: ApprovalDecision, timeout: Duration) async throws -> JSONValue {
+        guard decision.account == account.id else { throw RPCError.notSent(.connectionChanged) }
+        return try await connection.writeApproval(decision, timeout: timeout)
+    }
     var connectionState: ConnectionState { state }
 
     func appDidBecomeActive() {
