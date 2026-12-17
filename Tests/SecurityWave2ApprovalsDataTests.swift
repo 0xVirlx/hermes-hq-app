@@ -101,6 +101,7 @@ struct SecurityWave2ApprovalsDataTests {
 
     @Test func approvalFromAlertFailsClosedOnDigestMismatch() async throws {
         let (center, client) = makeCenter()
+        center.bound(runtime: "s-sec-1", previous: nil, profile: "default", profileParam: nil, storedId: nil)
         deliver(center, id: "srq-alert-1", params: [
             "request_id": "approval-alert-1",
             "command": "echo hello",

@@ -1288,7 +1288,7 @@ struct FavoriteApprovalsCard: View {
                         }
                         .frame(height: dp(34))
                         .id(first.approvalTarget?.incarnation ?? first.id)
-                        if let feedback = model.approvalFeedback ?? (first.approvalTarget == nil ? "Status unconfirmed. Open chat to review." : nil) {
+                        if let feedback = model.feedback(for: first.approvalTarget) ?? (first.approvalTarget == nil ? "Status unconfirmed. Open chat to review." : nil) {
                             Text(feedback).font(Font.hq(.caption2)).foregroundStyle(Color.hqLabel2)
                         }
                     } else if let profile = first.profile {

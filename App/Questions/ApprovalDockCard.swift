@@ -81,7 +81,17 @@ final class ApprovalDockCard: UIView {
     private let headRow = UIStackView()
     private let icon = UIImageView()
     private let titleLabel = UILabel()
+    var onNext: (() -> Void)?
     private let countLabel = UILabel()
+    private lazy var nextButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "chevron.forward.circle"), for: .normal)
+        button.accessibilityIdentifier = "approval.next"
+        button.accessibilityLabel = "Next approval"
+        button.addAction(UIAction { [weak self] _ in self?.onNext?() }, for: .touchUpInside)
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        return button
+    }()
     private let expiry = UILabel()
     private let lineLabel = UILabel()
     private let paper = UIControl()
@@ -133,7 +143,7 @@ final class ApprovalDockCard: UIView {
         headRow.axis = .horizontal
         headRow.alignment = .center
         headRow.spacing = dp(8)
-        for part in [icon, titleLabel, countLabel, spacer, expiry] as [UIView] { headRow.addArrangedSubview(part) }
+        for part in [icon, titleLabel, countLabel, nextButton, spacer, expiry] as [UIView] { headRow.addArrangedSubview(part) }
         stack.addArrangedSubview(headRow)
 
         lineLabel.numberOfLines = 3
@@ -363,6 +373,8 @@ final class ApprovalDockCard: UIView {
         countLabel.textColor = ChatPalette.label3
         countLabel.text = a.total > 1 ? "\(a.position) / \(a.total)" : nil
         countLabel.isHidden = a.total <= 1
+        nextButton.isHidden = !a.canPage
+        nextButton.isEnabled = a.canPage && a.answering == nil && !a.leaving
         expiry.font = PromptFonts.tabular(.footnote, category, cap: 24)
         expiry.textColor = ChatPalette.label2
         expiry.isHidden = a.expired
@@ -410,7 +422,8 @@ final class ApprovalDockCard: UIView {
             buttonRow.addArrangedSubview(button)
         }
         updateExpiry()
-        accessibilityElements = [headRow, lineLabel] + (paper.isHidden ? [] : [paper]) + (reasonLabel.isHidden ? [] : [reasonLabel])
+        let header: [UIView] = a.canPage ? [headRow, nextButton, lineLabel] : [headRow, lineLabel]
+        accessibilityElements = header + (paper.isHidden ? [] : [paper]) + (reasonLabel.isHidden ? [] : [reasonLabel])
             + (stacked ? buttonRow.arrangedSubviews : buttonRow.arrangedSubviews.reversed())
         headRow.isAccessibilityElement = true
         headRow.accessibilityTraits = .header

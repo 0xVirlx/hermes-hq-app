@@ -787,7 +787,8 @@ final class RoomHostedApprovalCard: UIView {
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
         detailLabel.text = preview.isEmpty ? "Open \(botName)’s chat or deny to cancel." : preview
-        let choices = action.choices.isEmpty ? ["once", "deny"] : action.choices
+        let choices = action.approvalContext != nil && action.approvalAccount != nil && action.requestId != nil ? action.choices : []
+        if choices.isEmpty { titleLabel.text = "\(botName) · Read only" }
         allowButton.isHidden = !(action.isReviewableApproval && choices.contains("once"))
         denyButton.isHidden = !choices.contains("deny")
         allowButton.isEnabled = !busy

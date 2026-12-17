@@ -706,7 +706,7 @@ nonisolated enum HostedRoomLog {
         guard choice == .once || choice == .deny else {
             throw BotWriteError(title: "Couldn’t Answer Approval", reason: "Group approvals only support Allow Once or Deny.")
         }
-        if !action.choices.isEmpty, !action.choices.contains(choice.rawValue) {
+        if !action.choices.contains(choice.rawValue) {
             throw BotWriteError(title: "Couldn’t Answer Approval", reason: "That choice is not offered for this approval.")
         }
         if choice == .once, !action.isReviewableApproval {

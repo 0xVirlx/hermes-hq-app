@@ -66,6 +66,7 @@ actor GatewayConnection {
         /// [questions] The call's `session_id` param (the `open_requests` interception's fallback, spec 1x §2.4).
         var sessionParam: String? = nil
         var profile: String?
+        var changedApprovals: Set<String> = []
         var trace: DecisionTrace?
         let timeout: Duration
         let continuation: CheckedContinuation<JSONValue, Error>
@@ -305,6 +306,8 @@ actor GatewayConnection {
         let id: String
         let generation: Int?
         let digest: String
+        var route: ApprovalSocket.Route?
+        var deadline: Date?
     }
     private var rawClarifications: [String: ApprovalSocket.Route] = [:]
     private var rawApprovals: [String: Evidence] = [:]
@@ -312,13 +315,23 @@ actor GatewayConnection {
 
     private func observeApproval(_ event: GatewayEvent) {
         let payload = event.payload
+        if event.type.hasPrefix("approval.") || event.type == "request.cancel" || (event.type == LocalEvent.serverRequest && payload["method"] == "approval") {
+            for id in pending.keys where OpenRequestsIntercept.methods.contains(pending[id]!.method) {
+                pending[id]?.changedApprovals.insert(event.sessionId)
+            }
+        }
         if event.type == LocalEvent.serverRequest, let alias = payload["id"]?.string {
             rawClarifications[alias] = payload["method"] == "clarify" ?
                 event.route ?? .init(session: event.sessionId, profile: payload["params"]?["profile"]?.string) : nil
             rawApprovals[alias] = nil
             guard payload["method"] == "approval", let params = payload["params"], let id = params["request_id"]?.string else { return }
+            let route = event.route ?? params["profile"]?.string.map { ApprovalSocket.Route(session: event.sessionId, profile: $0) }
+            guard route == nil || route?.session == event.sessionId,
+                  params["session_id"]?.string.map({ $0 == event.sessionId }) ?? true,
+                  params["profile"]?.string.map({ !$0.isEmpty && $0 == route?.profile }) ?? true else { return }
             rawApprovals[alias] = Evidence(session: event.sessionId, id: id, generation: params["execution_generation"]?.int,
-                                           digest: ServerRequestCenter.approvalDigest(of: params))
+                                           digest: ServerRequestCenter.approvalDigest(of: params), route: route,
+                                           deadline: ServerRequestCenter.deadline(params))
         } else if event.type == "request.cancel", let id = payload["id"]?.string {
             rawClarifications[id] = nil
             rawApprovals[id] = nil
@@ -342,7 +355,10 @@ actor GatewayConnection {
             return evidence.generation == generation && evidence.digest == decision.digest
         case .raw(let alias, _):
             guard let evidence = rawApprovals[alias] else { return false }
-            return evidence.session == decision.session && evidence.id == decision.request && evidence.digest == decision.digest
+            let owner = evidence.route ?? approvalSocket?.uniqueRoute(decision.session)
+            return owner == ApprovalSocket.Route(session: decision.session, profile: decision.socket.profile)
+                && evidence.generation == decision.rawGeneration && evidence.deadline == decision.deadline
+                && evidence.session == decision.session && evidence.id == decision.request && evidence.digest == decision.digest
         case .exactSidecar, .hosted: return true
         case .openClaw: return false
         }
@@ -444,20 +460,23 @@ actor GatewayConnection {
             var params: [String: JSONValue] = [:]
             params["session_id"] = entry.sessionParam.map(JSONValue.string)
             params["profile"] = entry.profile.map(JSONValue.string)
+            // An in-flight resume must not replace a more recent live prompt or settlement.
+            let current = !entry.changedApprovals.contains(value["session_id"]?.string ?? entry.sessionParam ?? "")
             if sessionAuthority, let session = value["session_id"]?.string, !session.isEmpty {
                 let route = ApprovalSocket.Route(session: session, profile: entry.profile)
                 if ["session.activate", "session.resume", "session.create"].contains(entry.method),
                    let subscription = value["subscription_id"]?.string, !subscription.isEmpty {
-                    approvalState.mutate { $0?.subscriptions[route] = subscription }
-                    // A snapshot is evidence of what's currently actionable, not a receipt.
-                    if value["prompts"]?.array != nil { promptEvidence[route] = [:] }
+                    if current || approvalSocket?.subscriptions[route] == nil {
+                        approvalState.mutate { $0?.subscriptions[route] = subscription }
+                    }
+                    if current, value["prompts"]?.array != nil { promptEvidence[route] = [:] }
                 } else if entry.method == "session.detach", value["detached"] == true {
                     approvalState.mutate { $0?.subscriptions[route] = nil }
                     promptEvidence[route] = nil
                 }
             }
             if ServerRequestsSwitch.enabled {
-                for event in OpenRequestsIntercept.events(method: entry.method, params: .object(params), result: value, epoch: socketEpoch) {
+                for event in OpenRequestsIntercept.events(method: entry.method, params: .object(params), result: value, epoch: socketEpoch, includeApprovals: current) {
                     observeApproval(event)
                     out.events.yield(event)
                 }
@@ -1748,9 +1767,7 @@ actor GatewayConnection {
            let alias = frame["id"]?.string, let result = frame["result"] {
             let route = rawClarifications.removeValue(forKey: alias)
             if approval != nil || route != nil {
-                // Raw response ids are peer-supplied; log only the bounded srq wire format.
-                let safeId = alias.range(of: #"^srq-[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) == nil ? AppLog.tag(alias) : alias
-                trace = DecisionTrace(id: safeId, method: approval == nil ? "clarify" : "approval", epoch: epoch,
+                trace = DecisionTrace(id: AppLog.tag(alias), method: approval == nil ? "clarify" : "approval", epoch: epoch,
                     session: approval?.session ?? route?.session ?? "", profile: approval?.socket.profile ?? route?.profile ?? socketProfile,
                     generation: nil, prompt: approval?.request ?? alias, decision: approval, skip: result["answer"] == "")
             }

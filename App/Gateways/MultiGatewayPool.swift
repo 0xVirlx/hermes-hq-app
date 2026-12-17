@@ -117,8 +117,7 @@ import Foundation
         guard let center = serverRequests, let client, center.owns(client) else { return }
         center.onNeedsInput = { [weak self, weak center] _, profile, _, _, _ in
             guard let self, let center, let client = self.client, center.owns(client) else { return }
-            let runtimes = center.runtimes.filter { $0.value.profile == profile }.map(\.key)
-            self.botStore?.setNeedsInput(profile, center.prompts(for: runtimes).needsInput)
+            self.botStore?.setNeedsInput(profile, center.promptsForOwner(profile).needsInput)
             self.onUpdate()
         }
         center.republishProjection()
