@@ -8,11 +8,12 @@ import CoreGraphics
 
 @MainActor final class ViewingBeat {
     /// The chat on screen right now (nil on a list).
-    var chat: () -> ViewingRules.Chat? = { nil }
+    var target: () -> ChatReadReporter.Target? = { nil }
+    private let reporter = ChatReadReporter()
     private var timer: Timer?
-    private var reported: ViewingRules.Chat?
     private var sending = false
     private var again = false
+    private var resetPending = false
 
     /// Something changed (a chat came or went, the app came to the front or left it): say so now.
     func poke() {
@@ -37,7 +38,10 @@ import CoreGraphics
     func reset() {
         timer?.invalidate()
         timer = nil
-        reported = nil
+        // Keep the captured old endpoint until tick can clear it. A focus switch
+        // must never clear the new gateway on behalf of the previous chat.
+        resetPending = true
+        tick()
     }
 
     /// The app is in front. On the Mac UIKit's own state stays "active" while another app is in front and this one's
@@ -83,27 +87,20 @@ import CoreGraphics
 
     private func tick() {
         guard !sending else { again = true; return }
-        let shown = ViewingRules.shown(active: Self.inFront, chat: chat(),
+        let candidate = resetPending ? nil : target()
+        resetPending = false
+        let shown = ViewingRules.shown(active: Self.inFront, chat: candidate?.chat,
                                        mac: DeviceWord.isMac, idle: idle)
-        let step = ViewingRules.step(shown: shown, reported: reported)
-        guard step != .nothing else {
-            // Nothing on show and nothing to take back: the timer rests until the next poke.
-            if chat() == nil || !Self.inFront || AppVisibility.shared.isOccludedOrAway {
+        guard shown != nil || reporter.reported != nil else {
+            if candidate == nil || !Self.inFront || AppVisibility.shared.isOccludedOrAway {
                 timer?.invalidate()
                 timer = nil
             }
             return
         }
         sending = true
-        Task { [weak self] in
-            switch step {
-            case .report(let chat):
-                if await PushRegistrar.shared.reportViewing(chat) { self?.reported = chat } else { self?.reported = nil }
-            case .clear:
-                await PushRegistrar.shared.clearViewing()
-                self?.reported = nil
-            case .nothing: break
-            }
+        Task { [weak self, reporter] in
+            await reporter.update(shown == nil ? nil : candidate)
             guard let self else { return }
             self.sending = false
             if self.again { self.again = false; self.tick() }

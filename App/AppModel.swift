@@ -115,9 +115,9 @@ final class AppModel: AppServices {
     /// [viewing] Says which chat is in front of the person to the add-on (App/Notifications/ViewingBeat.swift).
     lazy var viewingBeat: ViewingBeat = {
         let beat = ViewingBeat()
-        beat.chat = { [weak self] in
+        beat.target = { [weak self] in
             guard let chat = self?.focusedChat, chat.observing, !chat.covered, let id = chat.readSessionId else { return nil }
-            return ViewingRules.Chat(session: id, profile: chat.profile)
+            return ChatReadReporter.Target(chat: ViewingRules.Chat(session: id, profile: chat.profile), client: chat.client)
         }
         return beat
     }()
