@@ -192,7 +192,7 @@ nonisolated final class OpenClawGatewayClient: OpenClawNativeRPC, ServerRequestA
               case .openClaw(let kind, let incarnation) = decision.path,
               case .rpc(let method, let params) = decision.frame else { throw RPCError.notSent(.connectionChanged) }
         let result = try await connection.request(method, params: params, timeout: timeout,
-                                                 expectedEpoch: decision.socket.epoch) { [self] in
+                                                 expectedEpoch: decision.socket.epoch, decision: decision) { [self] in
             guard decision.permits(approvalSocket) else { return false }
             return bridge.withLock { state in
                 guard let current = state.pendingApprovals[decision.request], current.incarnation == incarnation,

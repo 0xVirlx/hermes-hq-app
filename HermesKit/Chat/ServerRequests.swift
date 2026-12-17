@@ -273,13 +273,13 @@ import Synchronization
     private var sent: [String: SentClarify] = [:]
     private var undelivered: Set<String> = []
     private var liveTurns: Set<String> = []
-    private var approvalsRevision: [String: Int] = [:]
+    private var approvalsRevision: [Route: Int] = [:]
     /// What `onNeedsInput` was last told for each runtime id. Only what was told counts: a request re-delivered by a
     /// chat's `session.resume` reaches the centre before that chat binds its runtime id (`LocalEvent.openRequests`:
     /// "before its caller resumes"), and noting it as known then meant the rows were never told, so a bot whose
     /// approval was asked before this device attached had its card in the chat and no cue on its row (a tester,
     /// 2026-11-15: "a bot waiting for an action approval sometimes has no attention dot").
-    private var toldNeeds: [String: (kind: NeedsInput, storedId: String?, detail: String?)] = [:]
+    private var toldNeeds: [Route: (kind: NeedsInput, storedId: String?, detail: String?)] = [:]
     private var links: [ObjectIdentifier: WeakLink] = [:]
     private var probeTasks: [String: Task<Void, Never>] = [:]
     private var probing: Set<String> = []
@@ -731,6 +731,9 @@ import Synchronization
             if event.payload["name"]?.string == "clarify" { clarifySettled(session) }
             // The vault tool returned after our login answer: Hermes took it (a dropped one is cancelled first).
             if event.payload["name"]?.string?.hasPrefix("browser_vault") == true { forgetSentLogins(session) }
+            if let route = owner(session, event: event), entries.contains(where: {
+                $0.sessionId == session && $0.approvalProfile == route.profile && $0.kind == .approval && !$0.srqOpen
+            }) { refreshApproval(route) }
             agentMovedOn(session)
         case "message.complete", "error":
             guard !session.isEmpty else { return }
@@ -1028,7 +1031,16 @@ import Synchronization
             if entry.kind == .approval {
                 if let route, route.profile == entry.approvalProfile, !entry.srqOpen,
                    entry.approvalContext?.dialect == .authority, let approvalIds,
-                   !approvalIds.contains(entry.queueRequestId ?? ""), entry.state == .open {
+                   !approvalIds.contains(entry.queueRequestId ?? ""), entry.state == .open || entry.state == .unconfirmed {
+                    // A complete, scoped resume replaces the projection. Some authorities
+                    // omit the settlement fanout to other devices. Close without claiming
+                    // a choice or tombstoning a later, independently reviewed prompt.
+                    if client.approvalSocket?.subscriptions[route] != nil,
+                       event.socketEpoch == client.approvalSocket?.epoch, event.route == route {
+                        bumpApprovals(session, on: route)
+                        changedAny = true
+                        continue
+                    }
                     entry.approvalStale = true
                     entry.incarnation = UUID().uuidString
                     changedAny = true
@@ -1079,7 +1091,7 @@ import Synchronization
         entry.firstSeen = seenAt(request)
         entries.append(entry)
         stackSize[session, default: 0] += 1
-        bumpApprovals(session)
+        bumpApprovals(session, on: route)
         onArrived?(entry, runtime(for: entry))
     }
 
@@ -1203,7 +1215,7 @@ import Synchronization
             }
         }
         entries.removeAll { e in gone.contains { $0.id == e.id } }
-        bumpApprovals(session)
+        bumpApprovals(session, on: route)
         changed(session)
     }
 
@@ -1238,7 +1250,11 @@ import Synchronization
     // model switch). A finished turn has no open srq unless its `request.cancel` was missed: one round trip.
     private func turnEnded(_ session: String) {
         liveTurns.remove(session)
-        // A terminal turn frame is not an approval settlement.
+        // A terminal turn frame is not an approval settlement. Request the complete
+        // current prompt list, never infer closure from a sparse pending list.
+        for route in routes(session) where entries.contains(where: {
+            $0.sessionId == session && $0.approvalProfile == route.profile && $0.kind == .approval && !$0.srqOpen
+        }) { refreshApproval(route) }
         if entries.contains(where: { $0.sessionId == session && $0.kind == .approval && !$0.srqOpen }) {
             replayApprovals(session)
         }
@@ -1332,12 +1348,12 @@ import Synchronization
         let session = route.session
         guard !session.isEmpty, let socket = client.approvalSocket else { return }
         let context = socket.context(session, profile: route.profile)
-        let revision = approvalsRevision[session, default: 0]
+        let revision = approvalsRevision[route, default: 0]
         var params: [String: JSONValue] = ["session_id": .string(session)]
         params["profile"] = route.profile.map(JSONValue.string)
         Task { [weak self, client] in
             guard let result = try? await client.call("approval.pending", .object(params), timeout: .seconds(30)),
-                  let self, !self.shutDown, self.approvalsRevision[session, default: 0] == revision,
+                  let self, !self.shutDown, self.approvalsRevision[route, default: 0] == revision,
                   context == client.approvalSocket?.context(session, profile: route.profile) else { return }
             self.reconcileApprovals(route, result["approvals"]?.array ?? [])
         }
@@ -1394,11 +1410,13 @@ import Synchronization
             entries[i].params = merged
             any = true
         }
-        if any { bumpApprovals(session); changed(session) }
+        if any { bumpApprovals(session, on: route); changed(session) }
     }
 
-    private func bumpApprovals(_ session: String) {
-        approvalsRevision[session, default: 0] += 1
+    private func bumpApprovals(_ session: String, on owner: Route? = nil) {
+        let known = routes(session)
+        let affected = owner.map { Set([$0]) } ?? (known.isEmpty ? [Route(session: session, profile: nil)] : known)
+        for route in affected { approvalsRevision[route, default: 0] += 1 }
         if !entries.contains(where: { $0.sessionId == session && $0.kind == .approval }) { stackSize[session] = 0 }
     }
 
@@ -2044,14 +2062,14 @@ import Synchronization
         }
         scheduleExpiry()
         for link in links(for: session) { link.promptsChanged() }
-        let state = prompts(for: [session], profiles: [session: runtimes[session]?.profileParam ?? ""])
-        let waiting = waitingCards[session]
-        let needs = state.needsInput ?? (waiting != nil ? .reply : nil)
-        if let runtime = runtimes[session] {
-            let told = toldNeeds[session]
+        for (route, runtime) in approvalOwners where route.session == session {
+            let state = prompts(for: [session], profiles: [session: route.profile ?? ""])
+            let waiting = waitingCards[session]
+            let needs = state.needsInput ?? (waiting != nil ? .reply : nil)
+            let told = toldNeeds[route]
             let detail = needs == nil ? nil : (state.needsInput != nil ? CodingSessionSubtitle.prompt(state) : nil) ?? waiting
             if told?.kind != needs || told?.detail != detail || (needs != nil && told?.storedId != runtime.storedId) {
-                toldNeeds[session] = needs.map { ($0, runtime.storedId, detail) }
+                toldNeeds[route] = needs.map { ($0, runtime.storedId, detail) }
                 onNeedsInput?(session, runtime.profile, runtime.storedId, needs, detail)
             }
         }

@@ -66,7 +66,7 @@ actor GatewayConnection {
         /// [questions] The call's `session_id` param (the `open_requests` interception's fallback, spec 1x §2.4).
         var sessionParam: String? = nil
         var profile: String?
-        var approval: ApprovalDecision?
+        var trace: DecisionTrace?
         let timeout: Duration
         let continuation: CheckedContinuation<JSONValue, Error>
         var timer: Task<Void, Never>?
@@ -306,17 +306,21 @@ actor GatewayConnection {
         let generation: Int?
         let digest: String
     }
+    private var rawClarifications: [String: ApprovalSocket.Route] = [:]
     private var rawApprovals: [String: Evidence] = [:]
     private var promptEvidence: [ApprovalSocket.Route: [String: Evidence]] = [:]
 
     private func observeApproval(_ event: GatewayEvent) {
         let payload = event.payload
         if event.type == LocalEvent.serverRequest, let alias = payload["id"]?.string {
+            rawClarifications[alias] = payload["method"] == "clarify" ?
+                event.route ?? .init(session: event.sessionId, profile: payload["params"]?["profile"]?.string) : nil
             rawApprovals[alias] = nil
             guard payload["method"] == "approval", let params = payload["params"], let id = params["request_id"]?.string else { return }
             rawApprovals[alias] = Evidence(session: event.sessionId, id: id, generation: params["execution_generation"]?.int,
                                            digest: ServerRequestCenter.approvalDigest(of: params))
         } else if event.type == "request.cancel", let id = payload["id"]?.string {
+            rawClarifications[id] = nil
             rawApprovals[id] = nil
         } else if let route = event.route, let id = payload["prompt_id"]?.string {
             let generation = payload["execution_generation"]?.int ?? event.generation
@@ -376,14 +380,20 @@ actor GatewayConnection {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
                 if let approval {
                     guard allowsWrite(approval) else { continuation.resume(throwing: refused("approval no longer current")); return }
-                    AppLog.note("rpc", "approval write rpc=\(id) epoch=\(epoch) profile=\(AppLog.tag(approval.socket.profile ?? "")) session=\(AppLog.tag(approval.session)) prompt=\(AppLog.tag(approval.request)) generation=\(params["execution_generation"]?.int ?? -1) choice=\(approval.choice.rawValue)")
                 } else if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
                 let timer = Task { [weak self] in
                     do { try await Task.sleep(for: timeout) } catch { return }
                     await self?.expire(id)
                 }
+                let trace = approval != nil || method == "clarify.respond" ? DecisionTrace(
+                    id: String(id), method: wire.method, epoch: epoch,
+                    session: approval?.session ?? wire.params["session_id"]?.string ?? "",
+                    profile: wire.params["profile"]?.string ?? socketProfile,
+                    generation: wire.params["execution_generation"]?.int,
+                    prompt: approval?.request ?? wire.params["prompt_id"]?.string ?? "",
+                    decision: approval, skip: wire.params["answer"] == "") : nil
                 pending[id] = Pending(method: method, sessionParam: params["session_id"]?.string,
-                                      profile: params["profile"]?.string, approval: approval, timeout: timeout,
+                                      profile: params["profile"]?.string, trace: trace, timeout: timeout,
                                       continuation: continuation, timer: timer)
                 socket.send(.string(text)) { [weak self] error in
                     guard error != nil else { return }
@@ -409,6 +419,7 @@ actor GatewayConnection {
     private func settle(_ id: Int, _ result: Result<JSONValue, Error>) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         entry.timer?.cancel()
+        entry.trace?.record(result)
         if AppLog.detailed {   // [diagnostics]
             let session = entry.sessionParam.map { " " + AppLog.tag($0) } ?? ""
             switch result {
@@ -427,9 +438,6 @@ actor GatewayConnection {
         // [questions] A resume/activate/events.since result's still-open requests reach the event stream before its
         // caller sees the result (spec 1x §2.4).
         if case .success(let value) = result {
-            if let decision = entry.approval {
-                AppLog.note("rpc", "approval reply rpc=\(id) prompt=\(AppLog.tag(value["prompt_id"]?.string ?? "")) outcome=\(decision.outcome(value))")
-            }
             var params: [String: JSONValue] = [:]
             params["session_id"] = entry.sessionParam.map(JSONValue.string)
             params["profile"] = entry.profile.map(JSONValue.string)
@@ -461,7 +469,9 @@ actor GatewayConnection {
         if !all.isEmpty { AppLog.trace("rpc", "connection lost under \(all.count) calls: \(all.values.map(\.method).sorted().joined(separator: ", "))") }
         for entry in all.values {
             entry.timer?.cancel()
-            entry.continuation.resume(throwing: RPCError.connectionLost(entry.method))
+            let error = RPCError.connectionLost(entry.method)
+            entry.trace?.record(.failure(error))
+            entry.continuation.resume(throwing: error)
         }
     }
 
@@ -876,7 +886,6 @@ actor GatewayConnection {
                 let matches = approvalSocket?.subscriptions.keys.filter { $0.session == event.sessionId } ?? []
                 if matches.count == 1 { event.route = matches.first }
             }
-            observeApproval(event)
             deliverLive(event, size: size)
         case .result(let id, let value):
             if id == helloCallId { helloAnswered(value, epoch: epoch); return }   // [v1.0.0 client.hello]
@@ -970,6 +979,7 @@ actor GatewayConnection {
         socketEpoch += 1
         socketReady = false
         approvalState.set(nil)
+        rawClarifications.removeAll()
         rawApprovals.removeAll()
         promptEvidence.removeAll()
         published = false
@@ -1094,7 +1104,7 @@ actor GatewayConnection {
         // concurrently by a live gap repair (`deliverLive`) owns its own park and barrier.
         if index < sessions.count {
             for session in sessions[index...] {
-                book.release(session).forEach(out.events.yield)
+                book.release(session).forEach(yieldLive)
                 openBarrier(session)
             }
         }
@@ -1103,7 +1113,7 @@ actor GatewayConnection {
     private func replayOne(_ session: String, epoch: Int) async {
         defer {
             if epoch == socketEpoch {
-                book.release(session).forEach(out.events.yield)
+                book.release(session).forEach(yieldLive)
                 openBarrier(session)
             }
         }
@@ -1147,6 +1157,11 @@ actor GatewayConnection {
         }
     }
 
+    private func yieldLive(_ event: GatewayEvent) {
+        observeApproval(event)
+        out.events.yield(event)
+    }
+
     private func deliverLive(_ event: GatewayEvent, size: Int) {
         if published, book.hasGap(event) {
             // Lossless: hold this session and fetch what it missed from the gateway's ring, as on a reconnect.
@@ -1157,7 +1172,7 @@ actor GatewayConnection {
         }
         let parked = book.isParked(event.sessionId)
         let (deliver, overBudget) = book.live(event, size: size)
-        if let deliver { out.events.yield(deliver) }
+        if let deliver { yieldLive(deliver) }
         else if !parked, let seq = event.seq { AppLog.trace("stream", "duplicate dropped \(AppLog.tag(event.sessionId)) seq \(seq) \(event.type)") }
         if overBudget {
             AppLog.note("stream", "held frames over budget (\(book.parkedCount) frames, \(book.parkedBytes) B): dropping the socket to replay")
@@ -1647,11 +1662,11 @@ actor GatewayConnection {
             } else {
                 replayedFrom[window.sessionId] = last
             }
-            book.release(window.sessionId).forEach(out.events.yield)
+            book.release(window.sessionId).forEach(yieldLive)
             openBarrier(window.sessionId)
         }
         for session in sessions where !handled.contains(session) {
-            book.release(session).forEach(out.events.yield)
+            book.release(session).forEach(yieldLive)
             openBarrier(session)
         }
         // Re-deliver deduped top-level `open_requests` once
@@ -1725,9 +1740,22 @@ actor GatewayConnection {
             throw RPCError.notSent(reason)
         }
         let epoch = socketEpoch
+        var trace: DecisionTrace?
+        if let frame = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)),
+           let alias = frame["id"]?.string, let result = frame["result"] {
+            let route = rawClarifications.removeValue(forKey: alias)
+            if approval != nil || route != nil {
+                // Raw response ids are peer-supplied; log only the bounded srq wire format.
+                let safeId = alias.range(of: #"^srq-[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) == nil ? AppLog.tag(alias) : alias
+                trace = DecisionTrace(id: safeId, method: approval == nil ? "clarify" : "approval", epoch: epoch,
+                    session: approval?.session ?? route?.session ?? "", profile: approval?.socket.profile ?? route?.profile ?? socketProfile,
+                    generation: nil, prompt: approval?.request ?? alias, decision: approval, skip: result["answer"] == "")
+            }
+        }
         let failed: Bool = await withCheckedContinuation { continuation in
             socket.send(.string(text)) { error in continuation.resume(returning: error != nil) }
         }
+        trace?.record(failed ? .failure(RPCError.connectionLost("server request answer")) : .success(.null))
         if failed {
             if epoch == socketEpoch { invalidate(.socketDead) }
             throw RPCError.connectionLost("server request answer")
