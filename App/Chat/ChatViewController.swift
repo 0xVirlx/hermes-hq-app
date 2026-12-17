@@ -1682,7 +1682,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             }
         }
         watchFileBrowser()   // [settings] the Files bar button follows the switch and the chat's folder
-        // [settings] Intro Splash switched while this chat is open: the empty chat follows at once.
+        // The composer suggestions follow the device preference even in chats behind Settings.
         previewSuggestionsWatch = NotificationCenter.default.addObserver(forName: PreviewSuggestionsPreference.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.updatePreviewSuggestions() }
         }

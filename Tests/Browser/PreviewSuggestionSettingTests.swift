@@ -20,7 +20,9 @@ struct PreviewSuggestionSettingTests {
         let chat = ChatViewController(session: session)
         var opened: String?
         chat.onOpenPreviewSuggestion = { opened = $0 }
-        let window = UIWindow(frame: UIScreen.main.bounds)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
         window.rootViewController = UINavigationController(rootViewController: chat)
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -73,7 +75,9 @@ struct PreviewSuggestionSettingTests {
         let root = SettingsRootController(services: FakeAppServices())
         let navigation = UINavigationController(rootViewController: root)
         root.router.navigation = navigation
-        let window = UIWindow(frame: UIScreen.main.bounds)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
