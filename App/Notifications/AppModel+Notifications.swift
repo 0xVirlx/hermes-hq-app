@@ -475,14 +475,27 @@ extension AppModel {
             badge: "gw:\(secondaryAccount.id):\(stored)",
             accountId: secondaryAccount.id
         )
-        NotificationHub.shared.observeSecondaryTurnEnd(
-            accountId: secondaryAccount.id,
-            runtime: event.sessionId,
-            seq: event.seq,
-            failed: failed,
-            text: text,
-            entry: entry
-        )
+        let hub = NotificationHub.shared
+        let observed = hub.epoch
+        if failed {
+            hub.observeSecondaryTurnEnd(accountId: secondaryAccount.id, runtime: event.sessionId, seq: event.seq,
+                                        failed: true, text: text, entry: entry)
+            return
+        }
+        // Secondary sockets must not bypass #966. Resolve history and roster on the emitting gateway,
+        // not the focused gateway (both can have identical profile, runtime and stored-session IDs).
+        let context = gatewayPool.context(for: secondaryAccount.id)
+        let seats = (context?.bots ?? []).map { DeliveryMessages.Seat(profile: $0.id, name: $0.name, head: $0.head) }
+        let own = seats.first { $0.profile == profile }
+            ?? DeliveryMessages.Seat(profile: profile, name: sender, head: nil)
+        let client = context?.client
+        Task { [weak self] in
+            let forYou = await NotificationReplyContent.counts(text: text, client: client, stored: stored, own: own, seats: seats)
+            guard hub.epoch == observed, let self, self.isAllGatewaysActive,
+                  self.account?.id != secondaryAccount.id else { return }
+            hub.observeSecondaryTurnEnd(accountId: secondaryAccount.id, runtime: event.sessionId, seq: event.seq,
+                                        failed: false, text: text, entry: entry, countsAsUnread: forYou)
+        }
     }
 
     /// [all-gateways] Focuses the secondary gateway named by a tapped local alert / peek, then opens the chat on it.
@@ -524,18 +537,9 @@ extension AppModel {
         let own = seats.first { $0.profile == profile }
             ?? DeliveryMessages.Seat(profile: profile, name: profile, head: nil)
         let client = self.client
-        let fallback: [JSONValue] = [["id": 1, "role": "assistant", "content": .string(text)]]
-        guard BotSaidRules.latestCountsAsUnread(rows: fallback, own: own, seats: seats) else { return }
         Task {
-            let stored = storedId ?? entry?.stored
-            let rows: [JSONValue]?
-            if let client, let stored {
-                rows = await UnreadHistory.read(client: client, session: stored, profile: profile)
-            } else { rows = nil }
-            // A failed history read preserves the legacy conservative behavior for ordinary text, while known
-            // background payloads can still be classified without context.
-            let context = rows.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
-            let forYou = BotSaidRules.latestCountsAsUnread(rows: context, own: own, seats: seats)
+            let forYou = await NotificationReplyContent.counts(text: text, client: client, stored: storedId ?? entry?.stored,
+                                                              own: own, seats: seats)
             guard hub.epoch == observed else { return }
             hub.observeTurnEnd(runtime: event.sessionId, seq: event.seq, failed: false, text: text, entry: entry,
                                countsAsUnread: forYou)
