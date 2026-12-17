@@ -344,7 +344,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
         let rows = AllGatewaysSessions.rows(sources, bot: mergedBot, query: query)
         mergedRows = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sections = searching ? [AllGatewaysSessions.Section(id: "results", title: "", rows: rows)] : AllGatewaysSessions.sections(rows)
-        groups = sections.map { SessionGroup(id: $0.id, title: $0.title, sessions: $0.rows.map(\.session)) }
+        groups = sections.map { SessionGroup(id: $0.id, title: $0.title, sessions: $0.rows.map(\.session), total: $0.rows.count) }
         sessionsByID = Dictionary(rows.map { ($0.id, $0.session) }, uniquingKeysWith: { first, _ in first })
         headerFlags = groups.map { !searching && !$0.title.isEmpty }
         openCardFlags = groups.map { _ in false }
@@ -882,50 +882,25 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
     private func configureDataSource() {
         let rowRegistration = UICollectionView.CellRegistration<SessionListCell, String> { [weak self] cell, _, id in
             guard let self, let source = self.sessionsByID[id] else { return }
-            if let scoped = self.mergedRows[id] {
-                let bot = (self.services as? AppModel)?.unifiedRoster().botsByWireKey[scoped.owner.wireKey]?.bot
-                cell.contentConfiguration = UIHostingConfiguration {
-                    VStack(alignment: .leading, spacing: 0) {
-                        SessionRowView(session: source, ownerName: bot?.name ?? source.profile, ownerHead: bot?.head,
-                                       time: ListTime.string(source.lastActive), detail: [.preview, .time], fresh: .recent, faces: false, recentLayout: true)
-                        Text(scoped.gatewayTitle).font(.caption).foregroundStyle(.secondary)
-                            .padding(.leading, ListGutter.side + dp(52)).padding(.bottom, dp(6))
-                    }
-                }.hqMargins().margins(.all, 0)
-                cell.accessibilityIdentifier = "session-row-\(scoped.id)"
-                cell.clipsToCard = false
-                #if targetEnvironment(macCatalyst)
-                MacHover.clearOwnsHover(cell)
-                #endif
-                cell.configurationUpdateHandler = { cell, state in
-                    Self.markChosen(cell, state.isSelected)
-                    #if targetEnvironment(macCatalyst)
-                    if DeviceWord.isMac { cell.backgroundConfiguration = MacListFocus.background(cell, state); return }
-                    #endif
-                    if Theme.isDesktop { cell.backgroundConfiguration = DesktopLayout.rowBackground(state); return }
-                    var background = UIBackgroundConfiguration.clear()
-                    background.backgroundColor = state.isHighlighted || state.isSelected ? HQPalette.cellPressed : .clear
-                    cell.backgroundConfiguration = background
-                }
-                return
-            }
-            let session = self.withSearchSnippet(source)
-            let owner = self.owner(of: session)
-            let busy = self.busy.contains(Self.realKey(id))
+            let scoped = self.mergedRows[id]
+            let session = scoped == nil ? self.withSearchSnippet(source) : source
+            let owner = scoped.map { self.owner(of: $0) } ?? self.owner(of: session)
+            let busy = scoped == nil && self.busy.contains(Self.realKey(id))
             let coding = self.codingProjectPage
             let branchLead = self.branchLead(for: session)   // [project-branch-rows]
             let isOpenClaw = self.services.account?.isOpenClaw == true
             let baseDetail = coding ? self.rowDetail.subtracting([.time, .tokens, .cost]) : self.rowDetail
             // [openclaw-from] OpenClaw's rows always carry their last message (the mockup), not the bot's faint name.
             let detail = session.isMainChat || isOpenClaw ? baseDetail.union([.preview]) : baseDetail
-            let muted = BotMuteCenter.shared.isMuted(session.profile)   // UX study #248
+            let muted = scoped == nil && BotMuteCenter.shared.isMuted(session.profile)   // UX study #248
             let origin = session.origin          // where it came from: the platform's mark before the title
             let compact = self.compactKeys.contains(id)   // [sessions-layout] Pinned: one line
             let short = self.shortKeys.contains(id)       // [sessions-layout] New for You: one line of preview
             let card = self.cardKeys[id]                  // [project-cards] inside a project's card
             // [sessions-fresh] Pinned's and Recent's one line, with or without the face (Show › Bot Faces, which only
             // Group By Recent offers; the cards follow it there too).
-            let fresh: SessionRowView.Fresh? = self.freshPinnedKeys.contains(id) ? .pinned : self.freshKeys.contains(id) ? .recent : nil
+            let fresh: SessionRowView.Fresh? = scoped.map { $0.session.pinned && !$0.session.isRunning ? .pinned : .recent }
+                ?? (self.freshPinnedKeys.contains(id) ? .pinned : self.freshKeys.contains(id) ? .recent : nil)
             let pinnedPile = self.pagePinnedKeys.contains(id)   // [page-pinned-no-pin]
             // [coding-pr-review] A coding project's page: the row's PR mark opens the PR card (unmatched chats stay plain chats).
             let prHasRowMark = session.pullRequest.map { $0.drawsMark && !($0.state == .unknown && $0.unknownReason == .unmatched) } ?? false
@@ -935,7 +910,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             if isOpenClaw, fresh != nil, self.chipBots.count <= 1 {
                 faces = false
             } else {
-                faces = !(self.freshLayout || self.projectLayout) || (self.store?.view.botFaces ?? true)   // [projects-switch]
+                faces = scoped != nil || !(self.freshLayout || self.projectLayout) || (self.store?.view.botFaces ?? true)   // [projects-switch]
             }
             let time: String
             if self.yesterdayKeys.contains(id), let date = session.lastActive {
@@ -959,7 +934,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             let onProjectPage = self.isProjectPage
             let row = UIHostingConfiguration {
                 SessionRowView(session: session, ownerName: owner.name, ownerHead: owner.head,
-                               time: time, busy: busy, detail: detail, muted: muted,
+                               time: time, accountId: scoped?.accountId, gatewayTag: scoped?.gatewayTitle, busy: busy, detail: detail, muted: muted,
                                origin: origin, compact: compact, shortPreview: short, card: card, fresh: fresh, faces: faces,
                                recentLayout: self.freshLayout || self.projectLayout, codingProject: coding, onProjectPage: onProjectPage,
                                branchLead: branchLead,
@@ -970,7 +945,8 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
             // [sessions-layout] A one-line row is as tall as it draws itself (44 pt), not the list's taller least row.
             cell.contentConfiguration = compact || card != nil || fresh != nil ? row.minSize(height: 0) : row
             // [project-cards] A chat's second row (in its project, while New for You has it too) is told apart.
-            cell.accessibilityIdentifier = Self.isCopy(id) ? "session-row-also-\(session.id)" : "session-row-\(session.id)"
+            cell.accessibilityIdentifier = scoped.map { "session-row-\($0.id)" }
+                ?? (Self.isCopy(id) ? "session-row-also-\(session.id)" : "session-row-\(session.id)")
             cell.clipsToCard = card != nil
             #if targetEnvironment(macCatalyst)
             if card != nil {
@@ -2138,6 +2114,11 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate, 
 
     /// The bot a session belongs to: its display name ("Hermes" for default) and head.
     func ownerName(of session: SessionSummary) -> String { owner(of: session).name }
+
+    func owner(of row: AllGatewaysSessions.Row) -> (name: String, head: JSONValue?) {
+        let bot = (services as? AppModel)?.unifiedRoster().botsByWireKey[row.owner.wireKey]?.bot
+        return (bot?.name ?? Self.readableProfileName(row.session.profile), bot?.head)
+    }
 
     func owner(of session: SessionSummary) -> (name: String, head: JSONValue?) {
         if let bot = owners[session.profile] { return (bot.name, bot.head) }

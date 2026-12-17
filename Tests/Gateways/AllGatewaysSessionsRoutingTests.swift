@@ -30,6 +30,13 @@ import UIKit
         let all = list.mergedProjectionRows
         let focus = app.account?.id
         #expect(Set(all.map(\.gatewayTitle)) == ["Mac Studio", "Cloud", "Home Server"])
+        // Both gateways own a default profile. Resolve each row's real head, not the focused twin.
+        for row in all {
+            let bot = try #require(app.unifiedRoster().botsByWireKey[row.owner.wireKey]?.bot)
+            #expect(list.owner(of: row).name == bot.name)
+            #expect(list.owner(of: row).head == bot.head) // nil is valid: HeadImage draws the profile's generated head.
+        }
+        #expect(list.groups.first(where: { $0.id == "pinned" })?.total == all.filter { $0.session.pinned && !$0.session.isRunning }.count)
         #expect(Set(list.paneOrder).count == all.count)
         #expect(all.filter { $0.session.id == "demo-chat-default" }.count == 2)
         #expect(list.titleSwitcher?.subtitleText == "All Hermes Gateways")

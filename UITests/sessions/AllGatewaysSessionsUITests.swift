@@ -13,10 +13,15 @@ final class AllGatewaysSessionsUITests: XCTestCase {
         sessions.tap()
         let list = app.collectionViews["sessions.list"]
         XCTAssertTrue(list.waitForExistence(timeout: 15), app.debugDescription)
-        for owner in ["Mac Studio", "Cloud", "Home Server"] {
-            XCTAssertTrue(list.staticTexts[owner].firstMatch.waitForExistence(timeout: 15), "Missing owner \(owner): \(app.debugDescription)")
+        for identity in ["Hermes · Mac Studio", "Hermes · Cloud", "Juno · Home Server"] {
+            XCTAssertTrue(list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", identity)).firstMatch.waitForExistence(timeout: 15), "Missing subtitle \(identity): \(app.debugDescription)")
         }
-        XCTAssertEqual(list.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'")).count, 3, app.debugDescription)
+        XCTAssertTrue((list.buttons.matching(NSPredicate(format: "label == 'Pinned'")).firstMatch.value as? String)?.contains("3 chats") == true, "Pinned includes its count: \(app.debugDescription)")
+        let rows = list.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'"))
+        XCTAssertEqual(rows.count, 3, app.debugDescription)
+        for row in rows.allElementsBoundByIndex {
+            XCTAssertLessThanOrEqual(row.frame.height, 44, "No stacked gateway line: \(row.frame)")
+        }
         let merged = XCTAttachment(screenshot: app.screenshot())
         merged.name = "sessions-merged-three-gateways"
         merged.lifetime = .keepAlways
@@ -27,9 +32,10 @@ final class AllGatewaysSessionsUITests: XCTestCase {
         let juno = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Juno'")).firstMatch
         XCTAssertTrue(juno.waitForExistence(timeout: 10), app.debugDescription)
         juno.tap()
-        XCTAssertTrue(list.staticTexts["Home Server"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertFalse(list.staticTexts["Cloud"].exists, app.debugDescription)
-        XCTAssertFalse(list.staticTexts["Mac Studio"].exists, app.debugDescription)
+        XCTAssertTrue(list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Juno · Home Server'")).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Hermes · Cloud'")).firstMatch.exists, app.debugDescription)
+        XCTAssertFalse(list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Hermes · Mac Studio'")).firstMatch.exists, app.debugDescription)
+        XCTAssertTrue((list.buttons.matching(NSPredicate(format: "label == 'Pinned'")).firstMatch.value as? String)?.contains("1 chat") == true, "Pinned count follows the bot filter")
         XCTAssertEqual(list.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'session-row-'")).count, 1, app.debugDescription)
         let filtered = XCTAttachment(screenshot: app.screenshot())
         filtered.name = "sessions-merged-filter-home-server"
