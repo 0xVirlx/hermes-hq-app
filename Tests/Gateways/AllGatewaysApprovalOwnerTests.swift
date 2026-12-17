@@ -19,7 +19,10 @@ import Testing
         #expect(owner.owns(b) && !owner.owns(a))
         let fixture = ApprovalReceiptProvenanceTests()
         fixture.deliver(primary)
+        owner.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: "default", storedId: "stored")
         fixture.deliver(owner)
+        #expect(owner.promptsForOwner("default").approvals.count == 1)
+        #expect(owner.promptsForOwner("other").approvals.isEmpty)
         let chat = LiveChatSession(client: b, account: b.account, profile: "default", storedSessionId: "stored", title: "Demo",
                                    head: nil, cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
         chat.runtimeSessionId = "runtime"

@@ -294,7 +294,9 @@ import UserNotifications
             answers = PushAnswers()
             defaults.removeObject(forKey: PushAnswers.legacyDefaultsKey)
         }
-        answers.discardUnverifiableLegacyAlerts()
+        // Review-only notifications cannot recover any queued decision, including a dated Deny.
+        for answer in answers.pending { answers.settle(answer.request, owner: answer.owner) }
+        defaults.removeObject(forKey: PushAnswers.legacyDefaultsKey)
         resolvedVault.save(answers)
         routes = defaults.dictionary(forKey: "hermes.push.routes") as? [String: String] ?? [:]
     }

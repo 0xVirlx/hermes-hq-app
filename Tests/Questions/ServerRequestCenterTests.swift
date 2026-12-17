@@ -90,7 +90,9 @@ nonisolated final class PromptFakeClient: GatewayClient, ServerRequestAnswering,
     let attachments = Locked<[ApprovalSocket.Route: String]>([.init(session: "runtime", profile: nil): "test-sub"])
     var approvalSocket: ApprovalSocket? {
         state.withLock { s in
-            var socket = ApprovalSocket.negotiated(s.ready ?? ["resumed_handshake": false], epoch: s.epoch)
+            // An exact-target test double is not a production handshake capability.
+            var socket = s.ready.map { ApprovalSocket.negotiated($0, epoch: s.epoch) }
+                ?? ApprovalSocket(epoch: s.epoch, dialect: .exactSidecar)
             if socket.dialect == .authority { socket.subscriptions = attachments.value }
             return socket
         }
@@ -133,6 +135,9 @@ final class ServerRequestCenterTests {
     // MARK: Helpers
 
     func deliver(_ id: String, _ method: String, _ params: JSONValue = [:], session: String? = nil, replayed: Bool = false, epoch: Int = 1) {
+        if method == "approval", center.runtimes[session ?? self.session] == nil {
+            center.bound(runtime: session ?? self.session, previous: nil, profile: "default", profileParam: nil, storedId: nil)
+        }
         var p = params.object ?? [:]
         p["session_id"] = .string(session ?? self.session)
         center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: session ?? self.session, seq: nil,
@@ -198,7 +203,9 @@ final class ServerRequestCenterTests {
     @Test func aRequestOpenBeforeItsChatBoundStillReachesTheRows() {
         var told: [(runtime: String, profile: String, stored: String?, kind: NeedsInput?)] = []
         center.onNeedsInput = { runtime, profile, stored, kind, _ in told.append((runtime, profile, stored, kind)) }
-        deliver("srq-early", "approval", Self.approval)
+        center.receive(GatewayEvent(type: LocalEvent.serverRequest, sessionId: session, seq: nil,
+                                    payload: ["id": "srq-early", "method": "approval", "params": Self.approval, "epoch": 1]))
+        #expect(center.approvalTarget("srq-early") == nil)
         openRequests(["srq-early"], method: "session.resume")
         #expect(told.isEmpty, "nobody to tell yet: the runtime has no chat")
         #expect(prompts.needsInput == .approval)
@@ -362,7 +369,6 @@ final class ServerRequestCenterTests {
     }
 
     @Test func queueOnlyApprovalsAnswerThroughApprovalRespond() async throws {
-        client.setReady(["resumed_handshake": false])
         client.onCall { method, _ in method == "approval.respond" ? ["resolved": 1] : ["approvals": []] }
         openRequests([], pending: ["request_id": "abc", "command": "ls", "description": "list", "execution_generation": 7, "choices": ["once", "session", "deny"]])
         #expect(try await center.answerApproval("queue:abc", .session) == .accepted)

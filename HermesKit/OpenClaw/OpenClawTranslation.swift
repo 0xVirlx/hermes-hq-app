@@ -671,11 +671,23 @@ nonisolated enum OpenClawTranslation {
     /// - Never offers `"session"` (`allow_session: false`) on OpenClaw (OpenClaw has no session-only grant; mapping `"session"`
     ///   to `"allow-always"` would silently create a persistent allow rule!).
     /// - Filters `"always"` strictly by the approval's `allowedDecisions` and hides it on `system-agent` approvals.
-    static func pendingApprovalRow(from payload: JSONValue, defaultKind: String = "exec") -> (sessionKey: String, requestId: String, kind: String, row: JSONValue)? {
+    static func approvalKind(_ snapshot: JSONValue, legacyKind: String? = nil) -> String? {
+        let presentation = snapshot["presentation"] ?? snapshot["request"]?["presentation"]
+        let kinds = [presentation?["kind"], snapshot["kind"], snapshot["request"]?["kind"]].compactMap { $0 }
+        guard let kind = presentation == nil ? (kinds.first?.string ?? legacyKind) : presentation?["kind"]?.string,
+              ["exec", "plugin", "system-agent"].contains(kind), kinds.allSatisfy({ $0.string == kind }),
+              legacyKind == nil || legacyKind == kind else { return nil }
+        return kind
+    }
+
+    static func pendingApprovalRow(from envelope: JSONValue, defaultKind: String? = nil) -> (sessionKey: String, requestId: String, kind: String, row: JSONValue)? {
+        let payload = envelope["approval"] ?? envelope
         let reqObj = payload["request"]?.object ?? payload.object ?? [:]
-        guard let id = payload["id"]?.string ?? reqObj["id"]?.string ?? payload["requestId"]?.string, !id.isEmpty else { return nil }
-        let kind = RosterText.trimmed(payload["kind"] ?? reqObj["kind"]) ?? defaultKind
-        let sessionKey = payload["sessionKey"]?.string
+        guard let id = payload["id"]?.string ?? reqObj["id"]?.string ?? payload["requestId"]?.string, !id.isEmpty,
+              payload["status"] == nil || payload["status"] == "pending",
+              let kind = approvalKind(payload, legacyKind: defaultKind ?? (payload["kind"] == nil && payload["presentation"] == nil && envelope["approval"] == nil ? "exec" : nil)),
+              envelope["kind"] == nil || envelope["kind"]?.string == kind else { return nil }
+        let sessionKey = envelope["sessionKey"]?.string ?? payload["sessionKey"]?.string ?? payload["sourceSessionKey"]?.string
             ?? reqObj["sessionKey"]?.string
             ?? payload["session"]?["key"]?.string
             ?? ""
@@ -712,7 +724,9 @@ nonisolated enum OpenClawTranslation {
             ?? payload["commandAnalysis"]?["warningLines"]?.array
             ?? []).compactMap(\.string).filter { !$0.isEmpty }
         let allowed = presentation?["allowedDecisions"] ?? payload["allowedDecisions"] ?? reqObj["allowedDecisions"]
-        let decisions = allowed.map { $0.array?.compactMap(\.string) ?? [] } ?? ["allow-once", "deny"]
+        let canDecide = ![envelope["canDecide"], payload["canDecide"], reqObj["canDecide"]].contains(false)
+        let defaults = presentation == nil ? ["allow-once", "deny"] : []
+        let decisions = canDecide ? (allowed.map { $0.array?.compactMap(\.string) ?? [] } ?? defaults) : []
         let choices: [JSONValue] = decisions.compactMap { decision in
             switch decision {
             case "allow-once": return .string("once")

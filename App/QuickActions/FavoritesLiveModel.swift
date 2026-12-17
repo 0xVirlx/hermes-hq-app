@@ -322,7 +322,7 @@ final class FavoritesLiveModel {
         }
         return centers.flatMap { center in
             openApprovals(center, secondary: center !== model.serverRequests)
-        }
+        }.sorted { $0.approvalTarget != nil && $1.approvalTarget == nil }
     }
 
     private func openApprovals(_ center: ServerRequestCenter, secondary: Bool) -> [ApprovalItem] {
@@ -365,8 +365,15 @@ final class FavoritesLiveModel {
     }
 
     private(set) var approvalFeedback: String?
+    private var feedbackTarget: ServerRequestCenter.ApprovalTarget?
+
+    func feedback(for target: ServerRequestCenter.ApprovalTarget?) -> String? {
+        guard let target, feedbackTarget == target else { return nil }
+        return approvalFeedback
+    }
 
     func answerApproval(_ target: ServerRequestCenter.ApprovalTarget?, choice: ApprovalChoice) {
+        feedbackTarget = target
         guard let target, let model = MainTabController.current?.services as? AppModel else {
             approvalFeedback = "This approval is no longer available. Open chat to review it."
             bump()
@@ -388,6 +395,8 @@ final class FavoritesLiveModel {
             let res = await Result.of { try await center.answerApproval(target, choice, source: .favorites) }
             if case .success(.accepted) = res { PagesHaptics.success() } else { PagesHaptics.error() }
             guard let self else { return }
+            defer { self.answeringApprovals.remove(target); self.bump() }
+            guard self.feedbackTarget == target else { return }
             switch res {
             case .success(.accepted): self.approvalFeedback = "Answer accepted."
             case .success(.gone): self.approvalFeedback = "This approval changed or is no longer available. Open chat to review it."
@@ -395,8 +404,6 @@ final class FavoritesLiveModel {
             case .success(.unconfirmed): self.approvalFeedback = "Answer sent, but not confirmed. Open chat to review its status."
             default: self.approvalFeedback = "Couldn’t confirm your answer. Open chat to review it."
             }
-            self.answeringApprovals.remove(target)
-            self.bump()
         }
     }
 

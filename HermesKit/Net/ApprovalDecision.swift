@@ -17,12 +17,19 @@ nonisolated struct ApprovalSocket: Sendable {
     let epoch: Int
     let dialect: Dialect
     var subscriptions: [Route: String] = [:]
+    // Shared by copies of this socket snapshot only. Unqualified live srqs can be
+    // adopted by one bound route, never guessed from the last focused profile.
+    let bindings = Locked<Set<Route>>([])
+
+    func uniqueRoute(_ session: String) -> Route? {
+        let owners = bindings.value.union(subscriptions.keys).filter { $0.session == session }
+        return owners.count == 1 ? owners.first : nil
+    }
 
     static func negotiated(_ ready: JSONValue, epoch: Int) -> Self {
-        // Both pinned WS sidecars (tui_gateway/ws.py) explicitly advertise a non-resumed
-        // handshake. An older, unidentified FIFO implementation is safe only via srq.
-        let dialect: Dialect = ready["session_authority"]?.bool == true ? .authority :
-            (ready["resumed_handshake"]?.bool == false ? .exactSidecar : .rawOnly)
+        // No pinned sidecar advertises exact request_id matching. Handshake resumption
+        // is unrelated; never send an answer to find out whether a peer uses FIFO.
+        let dialect: Dialect = ready["session_authority"]?.bool == true ? .authority : .rawOnly
         return Self(epoch: epoch, dialect: dialect)
     }
 
@@ -48,6 +55,7 @@ nonisolated struct ApprovalDecision: Sendable {
     let request: String
     let choice: ApprovalChoice
     let path: Path
+    var rawGeneration: Int?
     var deadline: Date?
     var digest: String?
     /// Revoked synchronously when the displayed incarnation changes while crossing actors.
@@ -60,7 +68,8 @@ nonisolated struct ApprovalDecision: Sendable {
         switch path {
         case .authority: return socket.dialect == .authority && socket.subscription != nil
         case .exactSidecar: return socket.dialect == .exactSidecar
-        case .raw(let id, _): return socket.dialect != .openClaw && !id.isEmpty
+        case .raw(let id, _):
+            return socket.dialect != .openClaw && !id.isEmpty && (socket.dialect != .authority || socket.subscription != nil)
         case .hosted(let room, let member, let task, _):
             return socket.profile != nil && !room.isEmpty && !member.isEmpty && !task.isEmpty
                 && (choice == .once || choice == .deny) && socket.dialect != .openClaw
@@ -118,7 +127,7 @@ nonisolated struct ApprovalDecision: Sendable {
             return receipt["status"] == nil ? legacy(receipt) : canonical(receipt)
         case .openClaw(let kind, _):
             guard let terminal = result["approval"], terminal["id"]?.string == request,
-                  terminal["kind"]?.string == kind else { return .unconfirmed }
+                  terminal["presentation"] != nil, OpenClawTranslation.approvalKind(terminal) == kind else { return .unconfirmed }
             if terminal["status"] == "expired" { return .expired }
             if terminal["status"] == "cancelled" || result["applied"]?.bool == false { return .gone }
             guard result["applied"]?.bool == true,

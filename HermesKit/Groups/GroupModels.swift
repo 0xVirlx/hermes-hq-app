@@ -219,7 +219,8 @@ nonisolated struct HostedPendingAction: Hashable, Sendable, Identifiable {
         let reqId = json["request_id"]?.string
             ?? approval?["request_id"]?.string
             ?? approval?["prompt_id"]?.string
-        let choices = (approval?["choices"]?.array ?? []).compactMap(\.string)
+        let offered = approval?["choices"] ?? json["choices"]
+        let choices = offered.map { $0.array?.compactMap(\.string) ?? [] } ?? ["once", "deny"]
         let trimmedReqId = reqId?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(
             kind: kind,

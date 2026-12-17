@@ -30,7 +30,7 @@ nonisolated enum OpenRequestsIntercept {
 
     /// One replayed `hq.server_request` per `open_requests` entry, then one `hq.open_requests`. `epoch` is the socket's.
     /// A result that isn't an object (an error answer never reaches here) yields nothing.
-    static func events(method: String, params: JSONValue, result: JSONValue, epoch: Int) -> [GatewayEvent] {
+    static func events(method: String, params: JSONValue, result: JSONValue, epoch: Int, includeApprovals: Bool = true) -> [GatewayEvent] {
         guard methods.contains(method) || (method == "session.create" && result["prompts"] != nil), result.object != nil else { return [] }
         let session = result["session_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             ?? params["session_id"]?.string ?? ""
@@ -41,6 +41,7 @@ nonisolated enum OpenRequestsIntercept {
             guard let id = item["id"]?.string, let requestMethod = item["method"]?.string else { continue }
             let requestParams = item["params"] ?? .object([:])
             let owner = requestParams["session_id"]?.string ?? session
+            if requestMethod == "approval", !includeApprovals || owner != session { continue }
             ids.append(.string(id))
             out.append(GatewayEvent(type: LocalEvent.serverRequest, sessionId: owner, seq: nil,
                                     payload: ["id": .string(id), "method": .string(requestMethod), "params": requestParams,
@@ -55,7 +56,7 @@ nonisolated enum OpenRequestsIntercept {
             for prompt in prompts {
                 guard let id = prompt["prompt_id"]?.string, !id.isEmpty else { continue }
                 if prompt["kind"] == "approval" {
-                    guard let generation = prompt["execution_generation"]?.int,
+                    guard includeApprovals, let generation = prompt["execution_generation"]?.int,
                           result["execution_generation"]?.int.map({ $0 == generation }) ?? true else { continue }
                     approvals.append(.string(id))
                     out.append(GatewayEvent(type: "approval.request", sessionId: session, seq: nil, payload: prompt,
@@ -67,12 +68,12 @@ nonisolated enum OpenRequestsIntercept {
                 out.append(GatewayEvent(type: "clarify.request", sessionId: session, seq: nil, payload: prompt))
             }
         }
-        let pending = result["pending_approval"].flatMap { $0.object != nil ? $0 : nil } ?? .null
+        let pending = includeApprovals ? result["pending_approval"].flatMap { $0.object != nil ? $0 : nil } ?? .null : .null
         var payload: JSONValue = ["session_id": .string(session), "ids": .array(ids), "pending_approval": pending,
                                   "method": .string(method), "epoch": .number(Double(epoch))]
         if let promptIds, case .object(var o) = payload {
             o["prompt_ids"] = .array(promptIds)
-            o["approval_ids"] = .array(approvals)
+            if includeApprovals { o["approval_ids"] = .array(approvals) }
             payload = .object(o)
         }
         out.append(GatewayEvent(type: LocalEvent.openRequests, sessionId: session, seq: nil, payload: payload))

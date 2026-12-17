@@ -845,6 +845,31 @@ enum UIImageForTests {
         await cold.answer(denyRemote, choice: "deny", authenticated: true)
         #expect(!watchPlugin.calls.contains { $0.method == "POST" })
     }
+
+    @Test(arguments: [false, true]) func legacyActionsDiscardedBeforeColdAndWarmFlush(inVault: Bool) async throws {
+        let (_, defaults) = registrar("migration-\(inVault)")
+        let vault = PushAnswersVault(service: PushAnswersVault.app.service, account: UUID().uuidString)
+        defer { vault.remove() }
+        var old = PushAnswers()
+        for choice in ["once", "deny"] {
+            #expect(old.enqueue(.init(request: "req_" + choice, sessionKey: "s", token: "fixture", session: "s", choice: choice,
+                                      owner: owner, tappedAt: Date(), loginGeneration: "fixture", expiresAt: Date().timeIntervalSince1970 + 300)) == .queued)
+        }
+        if inVault { try #require(vault.save(old)) }
+        else { defaults.set(try JSONEncoder().encode(old), forKey: PushAnswers.legacyDefaultsKey) }
+        let plugin = FakePlugin()
+        for _ in 0..<2 {
+            let push = PushRegistrar(defaults: defaults, answersVault: vault)
+            push.headlessCall = { _ in plugin.call }
+            await push.flush()
+            push.setOwner(owner); push.call = plugin.call
+            await push.flush()
+            #expect(push.debugState["pending"] == "0")
+            #expect(defaults.data(forKey: PushAnswers.legacyDefaultsKey) == nil)
+            #expect(vault.load()?.pending.isEmpty != false)
+        }
+        #expect(!plugin.calls.contains { $0.method == "POST" })
+    }
 }
 
 // MARK: - Identity and the web app's sign-in
