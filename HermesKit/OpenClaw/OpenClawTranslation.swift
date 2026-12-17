@@ -723,20 +723,8 @@ nonisolated enum OpenClawTranslation {
         let warningLines = (reqObj["commandAnalysis"]?["warningLines"]?.array
             ?? payload["commandAnalysis"]?["warningLines"]?.array
             ?? []).compactMap(\.string).filter { !$0.isEmpty }
-        let allowed = presentation?["allowedDecisions"] ?? payload["allowedDecisions"] ?? reqObj["allowedDecisions"]
-        let canDecide = ![envelope["canDecide"], payload["canDecide"], reqObj["canDecide"]].contains(false)
-        let defaults = presentation == nil ? ["allow-once", "deny"] : []
-        let decisions = canDecide ? (allowed.map { $0.array?.compactMap(\.string) ?? [] } ?? defaults) : []
-        let choices: [JSONValue] = decisions.compactMap { decision in
-            switch decision {
-            case "allow-once": return .string("once")
-            case "allow-always" where kind != "system-agent": return .string("always")
-            case "deny": return .string("deny")
-            default: return nil
-            }
-        }
-        let allowAlways = choices.contains(.string("always"))
-
+        // A list replay cannot prove the live revision or bind the reviewed proposal.
+        // Explicitly empty choices prevent fallback to Hermes defaults.
         var row: [String: JSONValue] = [
             "request_id": .string(id),
             "session_id": .string(sessionKey),
@@ -745,8 +733,8 @@ nonisolated enum OpenClawTranslation {
             "kind": .string("command"),
             "oc_kind": .string(kind),
             "allow_session": .bool(false),
-            "allow_permanent": .bool(allowAlways),
-            "choices": .array(choices),
+            "allow_permanent": .bool(false),
+            "choices": .array([]),
         ]
         if let cwd, !cwd.isEmpty { row["path"] = .string(cwd) }
         if let host, !host.isEmpty { row["host"] = .string(host) }

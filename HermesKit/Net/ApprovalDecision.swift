@@ -69,13 +69,11 @@ nonisolated struct ApprovalDecision: Sendable {
         case .authority: return socket.dialect == .authority && socket.subscription != nil
         case .exactSidecar: return socket.dialect == .exactSidecar
         case .raw(let id, _):
-            return socket.dialect != .openClaw && !id.isEmpty && (socket.dialect != .authority || socket.subscription != nil)
+            return socket.dialect != .openClaw && !id.isEmpty && (socket.dialect != .authority || (socket.subscription != nil && rawGeneration != nil))
         case .hosted(let room, let member, let task, _):
             return socket.profile != nil && !room.isEmpty && !member.isEmpty && !task.isEmpty
                 && (choice == .once || choice == .deny) && socket.dialect != .openClaw
-        case .openClaw(let kind, let incarnation):
-            return socket.dialect == .openClaw && !incarnation.isEmpty && choice != .session
-                && ["exec", "plugin", "system-agent"].contains(kind) && !(kind == "system-agent" && choice == .always)
+        case .openClaw: return false // Review only, including decisions captured by older UI.
         }
     }
 

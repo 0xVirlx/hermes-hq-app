@@ -56,7 +56,8 @@ import Synchronization
               !entry.approvalStale, !approvalIsSpent(entry), let socket = entry.approvalContext,
               socket == client.approvalSocket?.context(entry.sessionId, profile: socket.profile),
               entry.srqOpen || socket.dialect != .rawOnly,
-              socket.dialect != .authority || socket.subscription != nil,
+              socket.dialect != .openClaw,
+              socket.dialect != .authority || (socket.subscription != nil && entry.params["execution_generation"]?.int != nil),
               !entry.srqOpen || (entry.epoch == socket.epoch && answerer != nil),
               !entry.inferredOwner || routes(entry.sessionId) == [Route(session: entry.sessionId, profile: socket.profile)],
               !Self.offeredApprovalChoices(entry.params).isEmpty,
@@ -1338,7 +1339,9 @@ import Synchronization
         probing.insert(session)
         defer { probing.remove(session) }
         var params: [String: JSONValue] = ["session_id": .string(session), "last_seen": 2_147_483_647]
-        if let profile = runtimes[session]?.profileParam { params["profile"] = .string(profile) }
+        let owners = routes(session)
+        guard owners.count <= 1 else { return }
+        if let profile = owners.first?.profile { params["profile"] = .string(profile) }
         _ = try? await client.call("session.events.since", .object(params), timeout: .seconds(10))
     }
 
@@ -1737,7 +1740,8 @@ import Synchronization
         let unavailable = PromptAnswerError(message: Self.approvalUnavailable, offline: false, notSent: true)
         let path: ApprovalDecision.Path
         if entry.srqOpen {
-            guard answerer != nil, entry.epoch == target.socket.epoch else { throw unavailable }
+            guard answerer != nil, entry.epoch == target.socket.epoch,
+                  target.socket.dialect != .authority || target.generation != nil else { throw unavailable }
             path = .raw(id: entry.id, reason: reason)
         } else {
             switch target.socket.dialect {
@@ -1746,10 +1750,7 @@ import Synchronization
                 path = .authority(generation: generation)
             case .exactSidecar: path = .exactSidecar(reason: reason)
             case .rawOnly: throw unavailable
-            case .openClaw:
-                guard let kind = entry.params["_hq_approval_kind"]?.string,
-                      let incarnation = entry.params["_hq_approval_incarnation"]?.string else { throw unavailable }
-                path = .openClaw(kind: kind, incarnation: incarnation)
+            case .openClaw: throw unavailable
             }
         }
         return ApprovalDecision(account: target.account, socket: target.socket, session: target.runtime,
