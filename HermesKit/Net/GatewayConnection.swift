@@ -67,6 +67,7 @@ actor GatewayConnection {
         var sessionParam: String? = nil
         var profile: String?
         var changedApprovals: Set<String> = []
+        var superseded: Set<ApprovalSocket.Route> = []
         var trace: DecisionTrace?
         let timeout: Duration
         let continuation: CheckedContinuation<JSONValue, Error>
@@ -313,10 +314,12 @@ actor GatewayConnection {
     private var rawApprovals: [String: Evidence] = [:]
     private var promptEvidence: [ApprovalSocket.Route: [String: Evidence]] = [:]
 
-    private func observeApproval(_ event: GatewayEvent) {
+    private func observeApproval(_ event: GatewayEvent, snapshot: Bool = false) {
         let payload = event.payload
-        if event.type.hasPrefix("approval.") || event.type == "request.cancel" || (event.type == LocalEvent.serverRequest && payload["method"] == "approval") {
-            for id in pending.keys where OpenRequestsIntercept.methods.contains(pending[id]!.method) {
+        if !snapshot, event.type.hasPrefix("approval.") || event.type == "request.cancel" || (event.type == LocalEvent.serverRequest && payload["method"] == "approval") {
+            for id in pending.keys {
+                guard let call = pending[id], OpenRequestsIntercept.methods.contains(call.method) || call.method == "session.create",
+                      event.route == nil || event.route?.profile == call.profile else { continue }
                 pending[id]?.changedApprovals.insert(event.sessionId)
             }
         }
@@ -354,7 +357,8 @@ actor GatewayConnection {
             guard let evidence = promptEvidence[route]?[decision.request] else { return false }
             return evidence.generation == generation && evidence.digest == decision.digest
         case .raw(let alias, _):
-            guard let evidence = rawApprovals[alias] else { return false }
+            guard let evidence = rawApprovals[alias],
+                  decision.socket.dialect != .authority || evidence.generation != nil else { return false }
             let owner = evidence.route ?? approvalSocket?.uniqueRoute(decision.session)
             return owner == ApprovalSocket.Route(session: decision.session, profile: decision.socket.profile)
                 && evidence.generation == decision.rawGeneration && evidence.deadline == decision.deadline
@@ -460,10 +464,20 @@ actor GatewayConnection {
             var params: [String: JSONValue] = [:]
             params["session_id"] = entry.sessionParam.map(JSONValue.string)
             params["profile"] = entry.profile.map(JSONValue.string)
-            // An in-flight resume must not replace a more recent live prompt or settlement.
-            let current = !entry.changedApprovals.contains(value["session_id"]?.string ?? entry.sessionParam ?? "")
-            if sessionAuthority, let session = value["session_id"]?.string, !session.isEmpty {
-                let route = ApprovalSocket.Route(session: session, profile: entry.profile)
+            // Pending calls belong to this socket epoch and IDs increase in send order.
+            // Fence older calls even for an empty snapshot. A replay is not a live
+            // mutation and must never suppress a *newer* resume still in flight.
+            let session = value["session_id"]?.string ?? entry.sessionParam ?? ""
+            let route = ApprovalSocket.Route(session: session, profile: entry.profile)
+            let ordered = !entry.superseded.contains(route)
+            let current = ordered && !entry.changedApprovals.contains(session)
+            if !session.isEmpty, value["prompts"]?.array != nil,
+               ["session.activate", "session.resume", "session.create"].contains(entry.method) {
+                for older in pending.keys where older < id && pending[older]?.profile == entry.profile {
+                    pending[older]?.superseded.insert(route)
+                }
+            }
+            if ordered, sessionAuthority, !session.isEmpty {
                 if ["session.activate", "session.resume", "session.create"].contains(entry.method),
                    let subscription = value["subscription_id"]?.string, !subscription.isEmpty {
                     if current || approvalSocket?.subscriptions[route] == nil {
@@ -477,7 +491,7 @@ actor GatewayConnection {
             }
             if ServerRequestsSwitch.enabled {
                 for event in OpenRequestsIntercept.events(method: entry.method, params: .object(params), result: value, epoch: socketEpoch, includeApprovals: current) {
-                    observeApproval(event)
+                    observeApproval(event, snapshot: true)
                     out.events.yield(event)
                 }
             }

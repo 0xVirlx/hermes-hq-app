@@ -45,10 +45,10 @@ import Testing
         defer { center.shutdown() }
         center.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: nil, storedId: nil)
         let fixture = ApprovalReceiptProvenanceTests()
-        fixture.deliver(center)
+        fixture.deliver(center, generation: 7)
         #expect(center.approvalTarget("srq-live") == nil)
         client.attachments.set([.init(session: "runtime", profile: nil): "attached"])
-        fixture.deliver(center)
+        fixture.deliver(center, generation: 7)
         let target = try #require(center.approvalTarget("srq-live"))
         client.attachments.set([:])
         #expect(try await center.answerApproval(target, .deny) == .gone)
@@ -73,11 +73,85 @@ import Testing
         #expect(center.entries.first?.answering == .once)
     }
 
-    @Test func olderSnapshotCannotClearNewerPrompt() {
-        let events = OpenRequestsIntercept.events(method: "session.resume", params: ["session_id": "runtime"],
-            result: ApprovalReceiptProvenanceTests.upstreamResume(withPrompt: true), epoch: 1, includeApprovals: false)
-        #expect(!events.contains { $0.type == "approval.request" })
-        #expect(events.last?.payload["approval_ids"] == nil)
+    @Test func unprofiledProbeCannotInventADefaultOwner() throws {
+        let client = PromptFakeClient()
+        client.setReady([:])
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        let result: JSONValue = ["open_requests": [["id": "alias", "method": "approval",
+            "params": ["request_id": "A", "command": "demo"]]]]
+        for event in OpenRequestsIntercept.events(method: "session.events.since", params: ["session_id": "runtime"], result: result, epoch: 1) {
+            center.receive(event)
+        }
+        #expect(center.entries.count == 1)
+        #expect(center.approvalTarget("alias") == nil)
+        center.bound(runtime: "runtime", previous: nil, profile: "one", profileParam: "one", storedId: nil)
+        let adopted = try #require(center.approvalTarget("alias"))
+        #expect(adopted.socket.profile == "one")
+        center.bound(runtime: "runtime", previous: nil, profile: "default", profileParam: nil, storedId: nil)
+        #expect(center.approvalTarget("alias") == nil)
+    }
+
+    @Test func authorityRequiresRawGenerationAtBothBoundaries() throws {
+        let client = PromptFakeClient()
+        client.setReady(["session_authority": true])
+        let center = ServerRequestCenter(client: client, enabled: true)
+        defer { center.shutdown() }
+        ApprovalReceiptProvenanceTests().deliver(center)
+        #expect(center.approvalTarget("srq-live") == nil)
+        let socket = try #require(client.approvalSocket)
+        let frame = ApprovalDecision(account: client.account.id, socket: socket.context("runtime", profile: nil),
+            session: "runtime", request: "pending", choice: .once, path: .raw(id: "srq-live", reason: nil))
+        #expect(!frame.permits(socket))
+    }
+
+    // Both calls must be in GatewayConnection.pending. Reply through the real socket,
+    // not by telling OpenRequestsIntercept what to filter.
+    @Test(arguments: [true, false]) func overlappingResumesKeepNewerSnapshot(newerFirst: Bool) async throws {
+        let first = Locked<Int?>(nil)
+        let server = try LoopbackWebSocketServer(onOpen: { peer in
+            peer.sendText(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"#)
+        }, onRPC: { peer, json in
+            guard let id = json["id"]?.int else { return }
+            guard json["method"] == "session.resume" else {
+                peer.sendText("{\"jsonrpc\":\"2.0\",\"id\":\(id),\"result\":{}}")
+                return
+            }
+            guard let older = first.value else { first.set(id); return }
+            for rpc in (newerFirst ? [id, older] : [older, id]) {
+                var result = ApprovalReceiptProvenanceTests.upstreamResume(withPrompt: rpc == older).object!
+                result["subscription_id"] = rpc == older ? "old" : "new"
+                let encoded = String(decoding: try! JSONEncoder().encode(result), as: UTF8.self)
+                peer.sendText("{\"jsonrpc\":\"2.0\",\"id\":\(rpc),\"result\":\(encoded)}")
+            }
+        })
+        let port = try await server.start()
+        defer { server.stop() }
+        let vault = Fixtures.testVault("approval-order-\(UUID().uuidString)")
+        defer { vault.removeAll() }
+        let stored = StoredAccount(url: "http://127.0.0.1:\(port)", username: "tester",
+            cookies: [SavedCookie(name: "s", value: "1", domain: "127.0.0.1")])
+        let client = LiveGatewayClient(stored: stored, transport: HTTPTransport(), vault: vault, verified: true, watchNetwork: false)
+        defer { client.shutdown() }
+        try await waitFor(client, .ready, within: 8)
+        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
+        defer { center.shutdown() }
+        let stream = client.events()
+        var received = 0
+        let reader = Task { @MainActor in
+            for await event in stream {
+                center.receive(event)
+                if event.type == LocalEvent.openRequests { received += 1 }
+            }
+        }
+        defer { reader.cancel() }
+        async let a = client.call("session.resume", ["session_id": "runtime"], timeout: .seconds(5))
+        try #require(await waitUntil { first.value != nil })
+        _ = try await client.call("session.resume", ["session_id": "runtime"], timeout: .seconds(5))
+        _ = try await a
+        try #require(await waitUntil { received == 2 })
+        #expect(client.approvalSocket?.context("runtime", profile: nil).subscription == "new")
+        #expect(center.entries.isEmpty)
     }
 
     @Test func otherDeviceSettlementWithoutFanoutClosesNeutrally() async throws {
@@ -176,7 +250,7 @@ import Testing
         let event: JSONValue = ["phase": "pending", "sessionKey": "runtime", "updatedAtMs": 1700000000000, "approval": .object(snapshot)]
         let mapped = try #require(OpenClawTranslation.pendingApprovalRow(from: event))
         #expect(mapped.kind == kind && mapped.sessionKey == "runtime")
-        #expect(ServerRequestCenter.offeredApprovalChoices(mapped.row) == ["once", "deny"])
+        #expect(ServerRequestCenter.offeredApprovalChoices(mapped.row).isEmpty)
         let claw = decision(.openClaw(kind: mapped.kind, incarnation: "1"), .openClaw)
         guard case .rpc("approval.resolve", let frame) = claw.frame else { Issue.record("expected resolve"); return }
         #expect(frame == ["id": "approval-A", "kind": .string(kind), "decision": "allow-once"])

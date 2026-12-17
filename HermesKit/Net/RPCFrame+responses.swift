@@ -79,7 +79,11 @@ nonisolated enum OpenRequestsIntercept {
         out.append(GatewayEvent(type: LocalEvent.openRequests, sessionId: session, seq: nil, payload: payload))
         for i in out.indices {
             out[i].socketEpoch = epoch
-            out[i].route = ApprovalSocket.Route(session: out[i].sessionId, profile: params["profile"]?.string)
+            // An unscoped probe is not an attachment to the default profile. Preserve
+            // nil so the raw request needs its own profile or a unique binding.
+            if method != "session.events.since" || params["profile"]?.string != nil {
+                out[i].route = ApprovalSocket.Route(session: out[i].sessionId, profile: params["profile"]?.string)
+            }
         }
         return out
     }

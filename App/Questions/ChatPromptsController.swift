@@ -163,29 +163,17 @@ import UIKit
         return out.approval == nil && out.clarifyNote == nil && out.receipts.isEmpty ? nil : out
     }
 
-    private var selectedApproval: String?
-    private var selectedIndex: Int {
-        prompts.approvals.firstIndex { $0.id == selectedApproval } ?? 0
-    }
-
-    func nextApproval() {
-        guard prompts.approvals.count > 1 else { return }
-        selectedApproval = prompts.approvals[(selectedIndex + 1) % prompts.approvals.count].id
-        refresh()
-    }
-
+    /// One review surface, in queue order. Advance only after settlement.
     var liveApproval: ApprovalCardRow? {
-        guard !prompts.approvals.isEmpty else { return nil }
-        let first = prompts.approvals[selectedIndex]
+        guard let first = prompts.approvals.first else { return nil }
         let asker = (prompting as? ChatRoomSurface)?.promptAsker   // [groups] a room names the member who asks
         let total = max(prompts.approvalStackTotal, prompts.approvals.count)
         return ApprovalCardRow(
             id: first.id, stackExpired: prompts.approvals.allSatisfy { expired.contains($0.id) },
             command: first.command, description: first.description, showsDescription: first.showsDescription,
-            position: prompts.approvals.count > 1 ? selectedIndex + 1 : total,
-            total: prompts.approvals.count > 1 ? prompts.approvals.count : total, allowSession: first.allowSession,
+            position: max(1, total - prompts.approvals.count + 1), total: total, allowSession: first.allowSession,
             allowAlways: first.allowAlways, expired: expired.contains(first.id), answering: first.answering,
-            leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, canPage: prompts.approvals.count > 1, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
+            leaving: first.leaving, clockKey: first.clockKey, firstSeen: first.firstSeen, asker: asker, botName: first.unconfirmed ? "Status unconfirmed" : chat?.botName,
             kind: first.kind, path: first.path, access: first.access, host: first.host, label: first.label, risk: first.risk,
             target: first.target, readOnly: first.unconfirmed || (first.target == nil && first.answering == nil && !first.leaving
                 && (prompting is LiveChatSession || prompting is GroupRoomSession)), offeredChoices: first.offeredChoices)
@@ -254,9 +242,7 @@ import UIKit
         expired = expired.filter { id in prompts.approvals.contains { $0.id == id } }
         updateTicker()
         if !prompts.approvals.isEmpty && timeout == nil { readTimeout(fresh: false) }
-        if !prompts.approvals.contains(where: { $0.id == selectedApproval }) { selectedApproval = nil }
-        if !prompts.approvals.isEmpty, !prompts.approvals[selectedIndex].leaving {
-            let first = prompts.approvals[selectedIndex]
+        if let first = prompts.approvals.first, !first.leaving {
             if lastDisplayedApprovalId != first.id {
                 lastDisplayedApprovalId = first.id
                 prompting.approvalDisplayed(first.id)
