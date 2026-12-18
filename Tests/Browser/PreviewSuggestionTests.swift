@@ -14,11 +14,11 @@ struct PreviewSuggestionTests {
     @Test func addressesPreservePortsPathsQueriesAndFragments() {
         let output = """
         Local: http://localhost:8080/?theme=light#top
-        [switch](http://localhost:8080/?theme=dark#top)
-        http://localhost:8080/?theme=dark#end
-        http://localhost:8081/?theme=dark#end
+        Local: http://localhost:8080/?theme=dark#top
+        Local: http://localhost:8080/?theme=dark#end
+        Local: http://localhost:8081/?theme=dark#end
         """
-        let links = detail(result: ["stdout": .string(output), "exit_code": 0]).previewSuggestions
+        let links = detail(args: ["command": "npm run dev"], result: ["stdout": .string(output), "exit_code": 0]).previewSuggestions
         #expect(links.map(\.target) == [
             "http://localhost:8080/?theme=light#top", "http://localhost:8080/?theme=dark#top",
             "http://localhost:8080/?theme=dark#end", "http://localhost:8081/?theme=dark#end",
@@ -38,8 +38,8 @@ struct PreviewSuggestionTests {
         Local: \u{001B}[36mhttp://localhost:5173/index.html?x=a%23b#first\u{001B}[0m
         Saved /tmp/results.HTML and file:///tmp/my%20report.htm.
         """
-        #expect(detail(result: ["stdout": .string(output)]).previewSuggestions == [
-            .web("http://localhost:5173/index.html?x=a%23b#first"), .html("/tmp/my report.htm"), .html("/tmp/results.HTML"),
+        #expect(detail(args: ["command": "npm run dev"], result: ["stdout": .string(output)]).previewSuggestions == [
+            .web("http://localhost:5173/index.html?x=a%23b#first"),
         ])
     }
 
@@ -59,14 +59,15 @@ struct PreviewSuggestionTests {
         for invalid in ["javascript:bad()", "data:text/html,hi", "http://localhost.example.com/",
                         "http://user@localhost:4321/", "http://localhost:70000/", "http://localhost:0/",
                         "file://example.com/a.htm", "https://example.com/a.html", "//example.com/index.html"] {
-            #expect(detail(result: ["url": .string(invalid)]).previewSuggestions.isEmpty)
+            #expect(detail("dev_server", result: ["url": .string(invalid)]).previewSuggestions.isEmpty)
         }
     }
 
     @Test func htmlFilesResolveInsideChatFolder() {
         let fromWrite = detail("write_file", args: ["path": "./dist/My Page.html"], result: ["success": true])
         let fromPatch = detail("patch", result: ["success": true], diff: "--- a/start.htm\n+++ b/start.htm\n+hello")
-        let fromURI = detail(result: ["preview": "file:///tmp/my%20page.htm"])
+        let fromURI = detail("desktop_preview", args: ["action": "open", "url": "file:///tmp/my%20page.htm"],
+                             result: ["success": true])
         let results = ["1": fromWrite, "2": fromPatch, "3": fromURI]
         let message = row(["1", "2", "3"])
         let links = PreviewSuggestion.recent(in: [message], folder: "/Users/me/project") { _, call in results[call] }
@@ -86,7 +87,7 @@ struct PreviewSuggestionTests {
         let message = row(["1", "2", "3", "4", "5", "2"])
         func links(_ messages: [ChatMessage]) -> [String] {
             PreviewSuggestion.recent(in: messages, folder: nil) { _, call in
-                detail(result: ["url": .string("http://localhost:3000/#\(call)")])
+                detail("dev_server", result: ["url": .string("http://localhost:3000/#\(call)")])
             }.map(\.target)
         }
         #expect(links([message]) == ["2", "5", "4", "3"].map { "http://localhost:3000/#\($0)" })

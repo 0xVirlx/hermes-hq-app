@@ -34,6 +34,9 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
             case "http", "https":
                 guard let host = url.host?.lowercased(), !host.contains("%"), LinkTargets.isLoopback(host: host),
                       (1...65535).contains(url.port ?? 80), !text.contains(where: \.isWhitespace) else { return nil }
+                // CDP is browser control, not a page, even when explicitly opened by a tool.
+                let components = (url.path as NSString).standardizingPath.lowercased().split(separator: "/")
+                guard url.port != 9222, components.first != "json", components.first != "devtools" else { return nil }
                 url.host = host
                 url.scheme = url.scheme?.lowercased()
                 if url.path.isEmpty { url.path = "/" }
@@ -58,11 +61,52 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
         return .html(absolute)
     }
 
-    private static let links = try! NSRegularExpression(pattern: #"(?i)\b(?:https?|file)://[^\s<>"'`\x00-\x1f]+"#)
     private static let ignored: Set<String> = [
         "read_file", "list_files", "search_files", "web_search", "web_extract", "session_search", "session_search_recall",
         "drive_preview", "annotate_preview", "gui_tour", "browser_vault"
     ]
+
+    // A URL by itself (including a structured `url` in an arbitrary tool result) is not evidence of a preview.
+    // Be conservative about shell launches; opaque execute_code output cannot establish what was run.
+    private static let serverCommand = try! NSRegularExpression(pattern:
+        #"(?m)(?:^|&&|;)[ \t]*(?:exec[ \t]+)?(?:(?:npm|pnpm|yarn|bun)[ \t]+(?:run[ \t]+)?(?:dev|start|serve|preview)\b|(?:npx[ \t]+)?(?:vite|next[ \t]+dev|http-server|serve|uvicorn|flask[ \t]+run)\b|python(?:3(?:\.\d+)?)?[ \t]+-m[ \t]+(?:http\.server|uvicorn|flask)\b)"#)
+    private static let serverAnnouncement = try! NSRegularExpression(pattern:
+        #"(?i)^\s*(?:[➜>*-]\s*)?(?:local\s*:|(?:server\s+|uvicorn\s+)?(?:listening|running|serving|available|started|ready)\s+(?:on|at)\s*:?)\s*(https?://[^\s<>"'`\x00-\x1f]+)"#)
+
+    private static func canAnnounceServer(tool: String, args: [String: JSONValue]) -> Bool {
+        if ["process", "process_manage"].contains(tool) {
+            // A polling result may be the first time a background server announces its address.
+            return ["poll", "log", "wait"].contains(args["action"]?.string ?? "")
+        }
+        guard tool == "terminal", let command = args["command"]?.string, command.utf8.count <= 8192,
+              !command.contains("<<") else { return false }
+        // Ignore quoted documentation, comments and escaped separators. This is deliberately not a shell parser:
+        // ambiguous/opaque launches can still be opened explicitly with desktop_preview.
+        var executable = ""
+        var quote: Character?
+        var escaped = false
+        var comment = false
+        for character in command {
+            if comment {
+                if character.isNewline { comment = false; executable.append("\n") }
+            } else if escaped {
+                executable.append(" "); escaped = false
+            } else if character == "\\", quote != "'" {
+                escaped = true; executable.append(" ")
+            } else if let current = quote {
+                if character == current { quote = nil }
+                executable.append(" ")
+            } else if character == "'" || character == "\"" {
+                quote = character; executable.append(" ")
+            } else if character == "#" {
+                comment = true
+            } else {
+                executable.append(character)
+            }
+        }
+        guard quote == nil, !escaped else { return false }
+        return serverCommand.firstMatch(in: executable, range: NSRange(executable.startIndex..., in: executable)) != nil
+    }
 
     static func discover(tool: String, args: [String: JSONValue], result: [String: JSONValue],
                          output: String?, summary: String?, diff: String?) -> [Self] {
@@ -73,10 +117,9 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
             found.append(candidate)
             if found.count > limit { found.removeFirst() }
         }
-        // Successful writes and navigation can report just "ok", leaving the destination on the original call.
-        // For other tools only inspect their result, never a command or arbitrary argument.
+        // Only tools with destination semantics may supply structured links. A `url` in diagnostics is just data.
         let namedTarget = ChangedFiles.isEditTool(tool) || tool == "desktop_preview" || tool == "browser_navigate"
-        for object in namedTarget ? [args, result] : [result] {
+        for object in namedTarget ? [args, result] : (tool == "dev_server" ? [result] : []) {
             for key in ["url", "preview", "target", "path", "file_path", "file", "filepath", "target_file"] {
                 add(object[key]?.string)
             }
@@ -84,21 +127,16 @@ nonisolated enum PreviewSuggestion: Equatable, Hashable, Sendable {
         if found.isEmpty, ChangedFiles.isEditTool(tool), let diff {
             add(ChangedFiles.path(args: [:], diff: diff))
         }
-        // The common dev-server case is a line of terminal output, sometimes with ANSI styling or Markdown punctuation.
-        if ["terminal", "execute_code", "process", "process_manage"].contains(tool) {
-            for case let raw? in [output, summary] where raw.utf8.count <= 8192 {
-                let text = raw.contains("\u{1B}") ? BackgroundProcess.cleanOutput(raw) : raw
-                if text.contains("://") {
-                    for match in links.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                        guard let range = Range(match.range, in: text) else { continue }
-                        var address = text[range]
-                        while let last = address.last, ".,;)}>".contains(last) { address.removeLast() }
-                        add(String(address))
-                    }
-                }
-                if text.localizedCaseInsensitiveContains(".htm") {
-                    for file in FileLinks.bare(in: text) { add(file.path) }
-                }
+        // Match only the address a server announces, not other links printed alongside it, nor a generated summary.
+        if canAnnounceServer(tool: tool, args: args), let output, output.utf8.count <= 8192 {
+            let text = output.contains("\u{1B}") ? BackgroundProcess.cleanOutput(output) : output
+            for line in text.split(whereSeparator: \.isNewline) {
+                let line = String(line)
+                guard let match = serverAnnouncement.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                      let range = Range(match.range(at: 1), in: line) else { continue }
+                var address = line[range]
+                while let last = address.last, ".,;)}>".contains(last) { address.removeLast() }
+                add(String(address))
             }
         }
         return found

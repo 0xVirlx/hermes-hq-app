@@ -469,7 +469,7 @@ enum PreviewTarget: Equatable {
     }
 
     static func unreachableNotice(_ address: String, bot: String) -> String {
-        "\(bot) opened \(address), a page on its own computer. It can’t be shown on this \(DeviceWord.name)."
+        "This address, \(address), is on \(bot)’s computer. It can’t be shown on this \(DeviceWord.name)."
     }
 }
 
