@@ -975,7 +975,11 @@ extension SessionStore {
                 case let .profile(index, hits):
                     enqueueProfile()
                     if let hits {
-                        lists[index] = hits
+                        lists[index] = hits.map { hit in
+                            hit.suppressingThreadContext(isThread: botThreads.contains {
+                                $0.storedId == hit.sessionId && $0.profile == hit.profile
+                            })
+                        }
                         // Keep fixed profile slots, never completion order. Reprioritize
                         // outstanding detail reads toward the first displayable rows.
                         if known != nil || publish != nil {

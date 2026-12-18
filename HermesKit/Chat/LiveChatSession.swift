@@ -599,6 +599,23 @@ final class LiveChatSession: ChatSessionModel {
     var createRefusal: RPCError?
     /// Sidecar seeds at create; the authority carries these only on the first admitted prompt.
     var pendingThreadSeed: [ThreadSeed.Row] = []
+    /// From the full, owning thread history, never from the oldest row of a tail page.
+    var threadFirstUserRow: Int?
+
+    func prepareThreadProjection() async {
+        guard menus.isThread, threadFirstUserRow == nil, let stored = readSessionId else { return }
+        guard let rows = try? await ChatTranscript.fetchAllRows(client: client, storedSessionId: stored, profile: profileParam) else { return }
+        threadFirstUserRow = ThreadFetch.read(rows: rows).messages.first(where: { $0.role == .user })?.rowId
+    }
+
+    func projectThreadPage(_ page: HydratedPage) -> HydratedPage {
+        guard menus.isThread, let rows = page.sourceRows else { return page }
+        if let first = threadFirstUserRow { return Hydration.fold(rows, threadFirstUserRow: first) }
+        // Missing provenance is not permission to guess a tail's first user. Do not show seed text.
+        var held = page
+        held.messages.removeAll { $0.role == .user && ThreadEnvelope.isUnsafePreview($0.plainText) }
+        return held
+    }
     var interruptTask: Task<Void, Never>?
     /// Stop was pressed again while an interrupt was still out (it can take 40 s): one more goes when that one answers.
     var interruptOwed = false
@@ -1012,6 +1029,7 @@ final class LiveChatSession: ChatSessionModel {
             changes.markState(); scheduleFlush()
             return
         }
+        await prepareThreadProjection()
         let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
         let features = perfFeatures
         let client = self.client
@@ -1789,6 +1807,9 @@ final class LiveChatSession: ChatSessionModel {
                 params.merge(rewind) { _, new in new }
             } else if auto, !interrupted {
                 guidance = applyAutoGuidance(to: &params, text: promptText)
+            }
+            if let submissionID = params["submission_id"]?.string, let modelText = params["api_text"]?.string {
+                AutoProjectionReceipts.record(submissionID: submissionID, text: promptText, modelText: modelText)
             }
             do {
                 let result = try await client.call("prompt.submit", .object(params), timeout: submitTimeout)

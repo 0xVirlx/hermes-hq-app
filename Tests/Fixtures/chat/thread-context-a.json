@@ -1,0 +1,12 @@
+{
+  "gateway_version": "1.0.2",
+  "source_commit": "750c82d8c6",
+  "history": {
+    "count": 2,
+    "messages": [
+      {"role":"user","text":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","timestamp":1797471746.696214,"row_id":219,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"}},
+      {"role":"assistant","text":"Obrazek przedstawia jednolity, niebieski kwadrat bez żadnych dodatkowych elementów czy wzorów.","row_id":220}
+    ]
+  },
+  "transcript_user": {"id":219,"session_id":"demo-thread","role":"user","content":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","api_content":null,"display_kind":null,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"},"timestamp":1797471746.696214}
+}

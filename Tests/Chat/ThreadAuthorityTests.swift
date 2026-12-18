@@ -36,7 +36,10 @@ import Testing
             #expect(wire["messages"] == nil)
             #expect(wire["request_id"]?.string == "thread-demo")
             #expect(wire["source"]?.string == "gui")
-            #expect(submit["api_text"]?.string == ThreadSeed.apiText("Which color?", rows: seed))
+            let envelope = try #require(submit["api_text"]?.string)
+            #expect(envelope.hasPrefix("<thread-context v=2 nonce="))
+            #expect(envelope.contains("user:\n" + seed[0].text))
+            #expect(ThreadEnvelope.project(envelope) == "Which color?")
         } else {
             #expect(create["messages"] == .array(ThreadSeed.params(seed)))
             #expect(submit["api_text"] == nil)

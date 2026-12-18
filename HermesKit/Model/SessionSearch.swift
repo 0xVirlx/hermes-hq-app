@@ -38,6 +38,20 @@ nonisolated struct SessionSearchHit: Sendable, Hashable {
         firstMessage = json["first_message"]?.string
         preview = json["preview"]?.string
         hidden = json["hidden"]?.bool
+        self = suppressingThreadContext(isThread: false)
+    }
+
+    /// FTS may start inside a hidden seed, with no marker or row identity. Known thread hits
+    /// therefore carry no server snippet or first-message fallback until upstream indexes display text.
+    func suppressingThreadContext(isThread: Bool) -> SessionSearchHit {
+        guard isThread || UserTextProjection.isUnsafePreview(firstMessage) || UserTextProjection.isUnsafePreview(preview)
+                || UserTextProjection.isUnsafePreview(snippet) || UserTextProjection.isUnsafePreview(title) else { return self }
+        var hit = self
+        hit.snippet = ""
+        hit.firstMessage = nil
+        hit.preview = nil
+        if UserTextProjection.isUnsafePreview(hit.title) { hit.title = nil }
+        return hit
     }
 
     /// The first user message, when the gateway sends it (its name when untitled).
@@ -185,9 +199,10 @@ nonisolated enum SessionSearch {
 
     /// `searchResultName`: the title, else the first message, else "Scheduled job run" for a job's session.
     static func resultName(title: String?, firstMessage: String?, source: String?) -> String? {
-        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { return title }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+           !UserTextProjection.isUnsafePreview(title) { return title }
         if let first = firstMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty,
-           let raw = firstMessage, !preamble.test(raw) { return first }
+           let raw = firstMessage, !UserTextProjection.isUnsafePreview(raw), !preamble.test(raw) { return first }
         return source == "cron" ? "Scheduled job run" : nil
     }
 
@@ -267,6 +282,7 @@ nonisolated enum SessionSearch {
 
     /// `cleanSearchSnippet`: readable words of an FTS snippet, at most `max` characters.
     static func cleanSnippet(_ snippet: String, max: Int = 140) -> String {
+        guard !UserTextProjection.isUnsafePreview(snippet) else { return "" }
         let text = cleanText(snippet)
         guard text.count > max else { return text }
         return String(text.prefix(max - 1)).trimmingTrailingWhitespace() + "…"
@@ -276,6 +292,7 @@ nonisolated enum SessionSearch {
     /// wrapped in U+E000…U+E001. The gateway marks FTS matches `>>>…<<<`; without them the query's first word (2+
     /// characters) is marked where it first appears.
     static func matchSnippet(_ snippet: String, query: String = "", max: Int = 140) -> String {
+        guard !UserTextProjection.isUnsafePreview(snippet) else { return "" }
         let open = String(markOpen), close = String(markClose)
         var text = cleanText(snippet.replacingOccurrences(of: ">>>", with: open).replacingOccurrences(of: "<<<", with: close))
         text = Rx.replace(emptyMark, in: text, with: "")

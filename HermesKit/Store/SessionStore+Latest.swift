@@ -18,7 +18,7 @@ nonisolated struct SessionLatestMessage: Codable, Sendable, Hashable {
     /// Render once on ingest, not on each rebuild of a potentially large list. Optional for old caches.
     var codingResult: String? = nil
     /// Older previews may still contain the photo-only generated question; re-read them once after upgrading.
-    var projectionVersion: Int? = 1
+    var projectionVersion: Int? = 5
 
     // Persist the source, not yesterday's display wording. Reopening an existing chat picks up copy changes.
     private enum CodingKeys: String, CodingKey { case at, text, role, count, projectionVersion }
@@ -58,7 +58,7 @@ nonisolated enum SessionLatestRules {
     static func latest(_ rows: [JSONValue]) -> String? { latestMessage(rows)?.text }
 
     /// The role travels with the cached message so a user's request is never mistaken for a confirmed reply.
-    static func latestMessage(_ rows: [JSONValue]) -> (text: String, role: String)? {
+    static func latestMessage(_ rows: [JSONValue], threadFirstUserRow: Int? = nil) -> (text: String, role: String)? {
         let ordered = rows.enumerated().sorted { a, b in
             let ia = HistoryPage.rowId(a.element), ib = HistoryPage.rowId(b.element)
             if let ia, let ib, ia != ib { return ia > ib }
@@ -80,6 +80,14 @@ nonisolated enum SessionLatestRules {
             }
             var raw = words(source)
             if role == "user" {
+                if row["display_content"] == nil {
+                    raw = UserTextProjection.project(raw,
+                        firstThreadUser: threadFirstUserRow != nil && HistoryPage.rowId(row) == threadFirstUserRow,
+                        originalUserText: row["display_metadata"]?.looseObject?["typed_ask"]?.string,
+                        submissionID: row["display_metadata"]?.looseObject?["submission_id"]?.string,
+                        gatewayInputOwner: row["display_metadata"]?.looseObject?["gateway_input_owner"]?.string)
+                }
+                if ThreadEnvelope.isUnsafePreview(raw) { continue }
                 raw = Hydration.strippingTurnContext(raw)
                 // The chat lifts these refs into media and hides its generated question. Do the same for the list,
                 // without decoding inline image bytes just to build a subtitle.
@@ -136,9 +144,10 @@ extension SessionStore {
 
     /// The newest message to show for `row`, else nil (the gateway's preview stands).
     func latestText(_ row: SidebarSessionRow) -> String? {
-        guard let text = device.latest[Self.writeKey(id: row.id, profile: row.profile)]?.text,
-              !TimelineNotes.isTaskSnapshot(text), !TimelineNotes.isScheduledWake(text) else { return nil }
-        return text
+        guard let cached = device.latest[Self.writeKey(id: row.id, profile: row.profile)], cached.projectionVersion == 5,
+              !UserTextProjection.isUnsafePreview(cached.text),
+              !TimelineNotes.isTaskSnapshot(cached.text), !TimelineNotes.isScheduledWake(cached.text) else { return nil }
+        return cached.text
     }
 
     /// Read the newest message of each shown chat whose activity moved since it was last read.
@@ -188,7 +197,7 @@ extension SessionStore {
             let cached = device.latest[key]
             let stale = latestStale.contains(key)
             let sameCount = cached?.count == nil || row.messageCount == nil || cached?.count == row.messageCount
-            let current = !stale && cached?.projectionVersion == 1 && cached?.at == row.recency && sameCount && cached?.role != nil
+            let current = !stale && cached?.projectionVersion == 5 && cached?.at == row.recency && sameCount && cached?.role != nil
                 && !TimelineNotes.isTaskSnapshot(cached?.text ?? "") && !TimelineNotes.isScheduledWake(cached?.text ?? "")
             if current || latestReads.contains(key) { continue }
             if !stale, latestMisses[key]?.covers(row) == true { continue }
@@ -252,7 +261,7 @@ extension SessionStore {
     }
 
     @concurrent
-    private static func fetchLatest(client: any GatewayClient, row: SidebarSessionRow) async throws -> SessionLatestMessage? {
+    private static func fetchLatest(client: any GatewayClient, row: SidebarSessionRow, isThread: Bool) async throws -> SessionLatestMessage? {
         let query = [URLQueryItem(name: "profile", value: row.profile),
                      URLQueryItem(name: "limit", value: String(SessionLatestRules.tail)),
                      URLQueryItem(name: "order", value: "latest"),
@@ -260,7 +269,12 @@ extension SessionStore {
         let path = "/api/sessions/\(HistoryRequest.encodePathSegment(row.id))/messages"
         let data = try await client.get(path, query)
         guard let messages = try JSONValue.parseFast(data)["messages"]?.array else { throw SidebarPayload.DecodeError.notASidebar }
-        guard let found = SessionLatestRules.latestMessage(messages) else { return nil }
+        var first: Int?
+        if isThread {
+            let all = try await ChatTranscript.fetchAllRows(client: client, storedSessionId: row.id, profile: row.profile)
+            first = ThreadFetch.read(rows: all).messages.first(where: { $0.role == .user })?.rowId
+        }
+        guard let found = SessionLatestRules.latestMessage(messages, threadFirstUserRow: first) else { return nil }
         return SessionLatestMessage(at: row.recency, text: found.text, role: found.role, count: row.messageCount)
     }
 
@@ -274,10 +288,11 @@ extension SessionStore {
             let generation = latestGeneration
             let client = self.client
             let previous = device.latest[key]
+            let isThread = botThreads.contains { $0.storedId == row.id && $0.profile == row.profile }
             Task { [weak self] in
                 let message: SessionLatestMessage?
                 var failed = false
-                do { message = try await Self.fetchLatest(client: client, row: row) }
+                do { message = try await Self.fetchLatest(client: client, row: row, isThread: isThread) }
                 catch { failed = true; message = nil }
                 guard let self, self.latestGeneration == generation else { return }
                 self.latestRead(key, row: row, message: message, previous: previous, failed: failed)

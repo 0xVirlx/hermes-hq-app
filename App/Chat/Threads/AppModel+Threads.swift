@@ -37,6 +37,11 @@ final class BotChatThreads: ChatThreadsHost {
         return model.threadStore.start(text: text, memo: memo, in: chat, bot: bot, anchor: anchor)
     }
 
+    func start(text: String, attachments: [DraftAttachment], under anchor: ChatMessage?) -> String? {
+        guard let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return nil }
+        return model.threadStore.start(text: text, attachments: attachments, in: chat, bot: bot, anchor: anchor)
+    }
+
     func startQueued(_ item: QueuedMessage, under anchor: ChatMessage?) async -> Bool {
         guard let chat, let model, let bot = model.botStore?.bot(named: chat.profile) else { return false }
         return await model.threadStore.startQueued(item, in: chat, bot: bot, anchor: anchor)

@@ -14,6 +14,8 @@ import Synchronization
 nonisolated struct HydratedPage: Sendable {
     var messages: [ChatMessage]
     var meta: [String: MessageMeta]          // by message id (only non-default entries)
+    /// Original gateway rows, used only to rehydrate with explicit thread provenance.
+    var sourceRows: [JSONValue]? = nil
 }
 
 nonisolated enum Hydration {
@@ -23,9 +25,33 @@ nonisolated enum Hydration {
     static func nextPageSeq() -> Int { pageCounter.withLock { $0 += 1; return $0 } }
 
     /// Folds REST rows (chronological) into messages: one per user row, one per assistant turn, system notices.
-    static func fold(_ rows: [JSONValue], pageSeq: Int? = nil) -> HydratedPage {
+    static func fold(_ rows: [JSONValue], pageSeq: Int? = nil, threadFirstUserRow: Int? = nil) -> HydratedPage {
         var folder = Folder(pageSeq: pageSeq ?? nextPageSeq())
-        return folder.run(normalizeRows(rows))
+        let input = rows.map { row -> JSONValue in
+            guard row["role"]?.string == "user", case .object(var object) = row else { return row }
+            let first = threadFirstUserRow != nil && HistoryPage.rowId(row) == threadFirstUserRow
+            // Exactly once, before normal text/attachment hydration. display_content is a trusted
+            // gateway projection and is never stripped a second time.
+            if object["display_content"] == nil {
+                for key in ["content", "text"] {
+                    if let text = object[key]?.string { object[key] = .string(UserTextProjection.project(text, firstThreadUser: first, originalUserText: row["display_metadata"]?.looseObject?["typed_ask"]?.string, submissionID: row["display_metadata"]?.looseObject?["submission_id"]?.string, gatewayInputOwner: row["display_metadata"]?.looseObject?["gateway_input_owner"]?.string)) }
+                    else if case .array(var parts)? = object[key] {
+                        if let i = parts.firstIndex(where: { $0.string != nil || $0["text"]?.string != nil }) {
+                            if let text = parts[i].string { parts[i] = .string(UserTextProjection.project(text, firstThreadUser: first, originalUserText: row["display_metadata"]?.looseObject?["typed_ask"]?.string, submissionID: row["display_metadata"]?.looseObject?["submission_id"]?.string, gatewayInputOwner: row["display_metadata"]?.looseObject?["gateway_input_owner"]?.string)) }
+                            else if case .object(var part) = parts[i], let text = part["text"]?.string {
+                                part["text"] = .string(UserTextProjection.project(text, firstThreadUser: first, originalUserText: row["display_metadata"]?.looseObject?["typed_ask"]?.string, submissionID: row["display_metadata"]?.looseObject?["submission_id"]?.string, gatewayInputOwner: row["display_metadata"]?.looseObject?["gateway_input_owner"]?.string)); parts[i] = .object(part)
+                            }
+                        }
+                        object[key] = .array(parts)
+                    }
+                }
+            }
+            return .object(object)
+        }
+        var page = folder.run(normalizeRows(input))
+        // Already projected pages do not retain raw input for a second projection.
+        if threadFirstUserRow == nil { page.sourceRows = rows }
+        return page
     }
 
     // MARK: - Row normalisation (fe-convo-r3 normalizeHistoryRows)

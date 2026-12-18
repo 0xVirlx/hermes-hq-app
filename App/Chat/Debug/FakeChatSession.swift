@@ -52,6 +52,7 @@ class FakeChatSession: ChatSessionModel, ChatSessionDetails {
         messages = Array(all.suffix(first))
         all.removeLast(first)
         older = all
+        if ChatDemo.flag("-HQDemoThreadContext") { messages += FakeChatSession.threadContextMessages }
         if ChatDemo.flag("-HQDemoDrafts") { messages += FakeChatSession.draftMessages }
         if ChatDemo.flag("-HQDemoSkippedQuestion") { messages += FakeChatSession.skippedQuestionMessages }
         if ChatDemo.flag("-HQDemoShopping") { messages += FakeChatSession.shoppingMessages }   // [shopping]

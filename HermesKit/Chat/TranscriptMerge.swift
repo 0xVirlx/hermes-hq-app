@@ -89,6 +89,15 @@ nonisolated enum TranscriptMerge {
     static func isTool(_ p: ChatPart) -> Bool { if case .tool = p { return true } else { return false } }
     static func isText(_ p: ChatPart) -> Bool { if case .text = p { return true } else { return false } }
 
+    /// Write authorization is narrower than `holds`, which is only a dedup hint.
+    static func canExtendTerminal(_ message: ChatMessage, meta: MessageMeta?, finalRow: Int,
+                                  text: String, status: String?) -> Bool {
+        guard status == "complete", !message.interrupted, message.error == nil,
+              meta?.lastRowId.map({ $0 == finalRow }) ?? (message.rowId == finalRow) else { return false }
+        let stored = ChatText.flat(texts(message.parts)), final = ChatText.flat(text)
+        return !final.isEmpty && (stored.isEmpty || final.hasPrefix(stored))
+    }
+
     /// Merges the authoritative final text into a turn's parts. An empty final never wipes streamed text.
     static func mergeFinalText(_ parts: [ChatPart], _ finalText: String) -> [ChatPart] {
         guard !ChatText.trimmed(finalText).isEmpty else { return parts }
@@ -199,7 +208,8 @@ nonisolated enum TranscriptMerge {
                         // Same backend row: claim it even when a stored copy is already on screen (that copy goes).
                         return f.rowId == row && unowned(f.id)
                     }
-                    return !shownCanonical.contains(f.id) && ChatText.flat(f.plainText) == ChatText.flat(local.plainText)
+                    return !shownCanonical.contains(f.id)
+                        && ChatText.flat(f.plainText) == ChatText.flat(local.plainText)
                 }
             case .assistant:
                 guard local.hasVisibleContent || local.error == nil else { continue }

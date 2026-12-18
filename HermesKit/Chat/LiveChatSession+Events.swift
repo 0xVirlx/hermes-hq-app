@@ -842,9 +842,30 @@ extension LiveChatSession {
                 liveVoiceHeardIds.insert(shown.id)
                 liveVoiceHeardRowIds.insert(finalRow)
             }
+            guard TranscriptMerge.canExtendTerminal(shown, meta: metaById[shown.id], finalRow: finalRow,
+                                                    text: text, status: status) else {
+                // A folded interval/reaction target is not ownership. Nor may an interrupted,
+                // shorter or divergent terminal replace durable history. Resolve by reading it.
+                if let target { updateMessage(target) { $0.isStreaming = false } }
+                settleFlags()
+                changes.markState()
+                scheduleTurnEndRead()
+                return
+            }
+            // Exact last-row ownership, successful completion and compatible extension proved.
+            updateMessage(shown.id) { m in
+                m.parts = TranscriptMerge.mergeFinalText(m.parts, text)
+                m.isStreaming = false
+                LiveChatSession.sealTools(&m, summary: "Result unavailable")
+            }
             if let t = target, t != shown.id, let i = indexById[t], messages[i].isLocal { removeMessage(t) }
             target = nil
             alreadyShown = true
+        }
+        if target == nil && !alreadyShown, finalRow != nil, !turn.busy {
+            // A delayed terminal for a deleted/rewritten row cannot recreate that row locally.
+            scheduleTurnEndRead()
+            return
         }
         if target == nil && !alreadyShown && (!ChatText.trimmed(text).isEmpty || isError) {
             localCounter += 1
@@ -856,6 +877,16 @@ extension LiveChatSession {
         }
         AppLog.trace("turn", "complete on \(lids): final text → \(AppLog.tag(target)) (\(targetWhy)), error=\(isError), already shown=\(alreadyShown), live row \(AppLog.tag(turn.streamId)) sealed, warning=\(p["warning"]?.nonEmptyString != nil)")
         if let target {
+            if let i = indexById[target], !messages[i].isLocal {
+                guard let finalRow,
+                      TranscriptMerge.canExtendTerminal(messages[i], meta: metaById[target], finalRow: finalRow,
+                                                        text: text, status: status) else {
+                    // A stored row selected as the live/heartbeat target is still durable history.
+                    // Target selection is not write authorization (including errors and remote stops).
+                    settleFlags(); changes.markState(); scheduleTurnEndRead()
+                    return
+                }
+            }
             let partial = p["partial"]?.bool == true
             let errorText = (p["error"]?.nonEmptyString) ?? (ChatText.trimmed(text).isEmpty ? "Hermes couldn't finish this turn." : text)
             // Verify a foreign-started queued steer actually owns this completed turn: if `user_row_id` belongs to a

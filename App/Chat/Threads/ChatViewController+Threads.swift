@@ -9,6 +9,7 @@ import UIKit
     /// Starts one with `text` (and optional voice `memo`) as its first message, hung under `anchor`; its key, nil when it could not start.
     @discardableResult func start(text: String, under anchor: ChatMessage?) -> String?
     @discardableResult func start(text: String, memo: MemoFile?, under anchor: ChatMessage?) -> String?
+    @discardableResult func start(text: String, attachments: [DraftAttachment], under anchor: ChatMessage?) -> String?
     /// Rich queued sends keep their queue row until the first prompt has been accepted.
     func startQueued(_ item: QueuedMessage, under anchor: ChatMessage?) async -> Bool
     /// Opens the thread's own chat (pushed on the iPhone, beside the chat on the Mac).
@@ -30,6 +31,10 @@ import UIKit
 extension ChatThreadsHost {
     @discardableResult func start(text: String, memo: MemoFile?, under anchor: ChatMessage?) -> String? {
         start(text: text, under: anchor)
+    }
+    @discardableResult func start(text: String, attachments: [DraftAttachment], under anchor: ChatMessage?) -> String? {
+        guard attachments.isEmpty else { return nil }
+        return start(text: text, under: anchor)
     }
     func startQueued(_ item: QueuedMessage, under anchor: ChatMessage?) async -> Bool { false }
     func busyRoutingBanner() -> ThreadBusyBanner? { nil }
@@ -209,14 +214,27 @@ extension ChatViewController {
 
     /// The send while Reply in Thread's banner is up: a thread under that message. False when none is up.
     func sendAsThreadReply(_ text: String) -> Bool {
-        guard let anchorId = threadAnchorId, let host = threadsHost else { return false }
-        threadAnchorId = nil
-        composer.editBanner = nil
-        guard !ChatText.trimmed(text).isEmpty else { return true }
-        let anchor = session.messages.last(where: { $0.id == anchorId })
+        guard let anchorId = threadAnchorId else { return false }
+        guard let host = threadsHost,
+              let anchor = session.messages.last(where: { $0.id == anchorId }), canThread(under: anchor) else {
+            // Refuse before consuming media; retain explicit thread intent, never fall through to main.
+            composer.text = text
+            showNotice("That message can’t start a thread anymore. Your draft is still here.")
+            return true
+        }
+        guard !ChatText.trimmed(text).isEmpty || sendHasAttachments() else { return true }
+        let taken = attachments?.takeForSend() ?? []
         AppLog.trace("composer", "thread reply sent \(logTag): under \(AppLog.tag(anchorId))")
         // Replying in a thread is going into it: its own chat opens (the message it hangs under may be far up).
-        if let key = host.start(text: text, under: anchor) { openThread(key: key) }
+        if let key = host.start(text: text, attachments: taken, under: anchor) {
+            threadAnchorId = nil
+            composer.editBanner = nil
+            openThread(key: key)
+        } else {
+            composer.text = text
+            (session as? LiveChatSession)?.returnAttachments(taken, text: text, refused: true)
+            showNotice("Couldn’t start a thread. Your draft is still here.")
+        }
         return true
     }
 

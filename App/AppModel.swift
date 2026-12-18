@@ -496,13 +496,14 @@ final class AppModel: AppServices {
                                        return stored
                                    }, startsNew: true)
         chat.pendingThreadSeed = threadSeed
+        if !allowsThreads { chat.pendingScope = "thread|\(UUID().uuidString)" }
         chat.botName = bot.name
         chat.modelName = extra["model"]?.string ?? botStore.profile(named: profile)?.model   // [project-new-chat-model] the project's own
         if let folder = folder?.trimmingCharacters(in: .whitespacesAndNewlines), !folder.isEmpty {
             chat.menus.cwd = folder   // [new-chat-project] known on frame 0 before session.create / session.resume answers
         }
         chat.listsWhenStarted = extra["hidden"]?.bool != true   // [#440] a task's or a tile's chat stays off the lists
-        if chat.listsWhenStarted {
+        if chat.listsWhenStarted, allowsThreads {
             // #613: stable unsent draft scope per bot (and optional project folder) so switching away before sending
             // keeps the composer draft when returning to a new session with this bot.
             let cleanFolder = folder?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

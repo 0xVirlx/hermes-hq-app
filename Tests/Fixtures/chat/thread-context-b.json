@@ -1,0 +1,12 @@
+{
+  "gateway_version": "1.0.5",
+  "source_commit": "e84079c395",
+  "history": {
+    "count": 2,
+    "messages": [
+      {"role":"user","text":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","timestamp":1797472476.714234,"row_id":176,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"}},
+      {"role":"assistant","text":"Załącznik to jednolity niebieski kwadrat bez widocznej treści.","row_id":177}
+    ]
+  },
+  "transcript_user": {"id":176,"session_id":"demo-thread","role":"user","content":"<thread-context>\nEarlier main-chat context (not a new request):\nuser:\nping\n\nassistant:\npong\n</thread-context>\n\nThread image contract check. Reply with one complete sentence.\n\n[Image attached at: /demo/blue.png]\n[screenshot]","api_content":null,"display_kind":null,"display_metadata":{"gateway_input_owner":"demo-owner","submission_id":"demo-submission"},"timestamp":1797472476.714234}
+}

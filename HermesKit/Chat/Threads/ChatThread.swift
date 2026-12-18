@@ -372,7 +372,8 @@ nonisolated enum ThreadFetch {
             }
             visible = Array(visible.dropFirst(seedEnd + 1))
         }
-        let folded = Hydration.fold(visible)
+        let first = visible.first { $0["role"]?.string == "user" }.flatMap(HistoryPage.rowId)
+        let folded = Hydration.fold(visible, threadFirstUserRow: first)
         var media = ChatMediaSnapshot()
         for (id, meta) in folded.meta where !meta.attachments.isEmpty { media.attachments[id] = meta.attachments }
         return Result(messages: folded.messages, anchorRow: anchor, media: media)

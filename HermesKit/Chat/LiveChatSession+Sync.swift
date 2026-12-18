@@ -114,7 +114,8 @@ extension LiveChatSession {
     /// page is cut after the turn's user row, so the stored partial (assistant/tool rows persisted mid-turn) never shows
     /// next to it; the turn-end read then matches the sealed bubble to the stored reply.
     @discardableResult
-    func replaceTranscript(with folded: HydratedPage, replaceAll: Bool, older: [ChatMessage] = []) -> Bool {
+    func replaceTranscript(with unprojected: HydratedPage, replaceAll: Bool, older: [ChatMessage] = []) -> Bool {
+        let folded = projectThreadPage(unprojected)
         let span = MainTrail.begin("chat.merge")          // [diagnostics] build 292
         defer { MainTrail.end(span) }
         flushDeltas()
@@ -405,7 +406,7 @@ extension LiveChatSession {
         // "Ran 48, used 1 tool" and "Ran 11, used 1 tool", the stray tool being a result whose call was a page away).
         let head = headRows
         let joint = kept + head
-        let folded = await LiveChatSession.foldOffMain(joint, accountId: account.id)
+        let folded = projectThreadPage(await LiveChatSession.foldOffMain(joint, accountId: account.id))
         guard !Task.isCancelled, epoch == historyEpoch else { return }
         // [smooth-open] The saved messages on top give way to the gateway's own for the rows just read (the same ids, so
         // nothing on screen moves); one older than every row read waits for the next page, when there is one.
@@ -602,6 +603,7 @@ extension LiveChatSession {
     /// caller that may have been superseded (an older reconnect) drop the result instead of applying it. `seed`: the
     /// 24-row read already made, used in place of the probe and the 24-row read while no turn runs.
     func refreshTail(force: Bool, isCurrent: () -> Bool = { true }, seed: TailSeed? = nil) async {
+        await prepareThreadProjection()
         guard let stored = readSessionId else { return }
         // MENUS: after a rewind the stored rows were rewritten under new ids: read the newest page whole instead.
         if !turn.busy, await reloadWholeIfOwed() { AppLog.trace("history", "tail read \(logIds): whole reload after a rewind instead"); return }
@@ -969,7 +971,19 @@ extension LiveChatSession {
         scheduleFlush()
     }
 
-    private func graftInflightTurn(_ inflight: [String: JSONValue], running: Bool) {
+    private func graftInflightTurn(_ rawInflight: [String: JSONValue], running: Bool) {
+        var inflight = rawInflight
+        if let user = inflight["user"]?.string {
+            if menus.isThread, ThreadEnvelope.isUnsafePreview(user) {
+                let row = inflight["user_row_id"]?.positiveInt ?? inflight["persisted_turn"]?["user_row_id"]?.positiveInt
+                if let first = threadFirstUserRow, row == first {
+                    inflight["user"] = .string(UserTextProjection.project(user, firstThreadUser: true, originalUserText: inflight["display_metadata"]?.looseObject?["typed_ask"]?.string, submissionID: inflight["display_metadata"]?.looseObject?["submission_id"]?.string ?? inflight["submission_id"]?.string, gatewayInputOwner: inflight["display_metadata"]?.looseObject?["gateway_input_owner"]?.string))
+                } else {
+                    // No exact row provenance in this snapshot: history owns the thread prompt.
+                    inflight["user"] = nil
+                }
+            } else { inflight["user"] = .string(UserTextProjection.project(user, originalUserText: inflight["display_metadata"]?.looseObject?["typed_ask"]?.string, submissionID: inflight["display_metadata"]?.looseObject?["submission_id"]?.string ?? inflight["submission_id"]?.string, gatewayInputOwner: inflight["display_metadata"]?.looseObject?["gateway_input_owner"]?.string)) }
+        }
         flushDeltas()
         if running, let kind = inflight["display_kind"]?.nonEmptyString {
             turn.reportingHelper = kind == "async_delegation_complete"

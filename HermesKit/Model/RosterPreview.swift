@@ -143,7 +143,7 @@ nonisolated enum RosterPreview {
     /// list no longer says "Nothing to report" for it; a bot row shows its role line instead (`botPreview`).
     static func cleanPreviewText(_ raw: String?, model: (String) -> String = { $0 }) -> String {
         let value = raw ?? ""
-        if value.isEmpty { return "" }
+        if value.isEmpty || UserTextProjection.isUnsafePreview(value) { return "" }
         if Hydration.isSilenceMarker(value) { return "" }   // a bare NO_REPLY, as the chat hides it
         if modelSwitchCut.test(value) { return rowPreview(value, model: model).trimmingCharacters(in: .whitespacesAndNewlines) }
         if let hit = cleanPreviewCache.withLock({ $0[value] }) { return hit }

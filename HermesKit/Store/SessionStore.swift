@@ -2483,6 +2483,12 @@ final class SessionStore {
 
     private func baseSummary(_ row: SidebarSessionRow, messaging: Bool, words: inout [String: RowWords]) -> SessionSummary {
         let key = Self.writeKey(id: row.id, profile: row.profile)
+        var row = row
+        if botThreads.contains(where: { $0.storedId == row.id && $0.profile == row.profile }) {
+            // Sidebar preview is a truncated FIRST message, not safely projectable text.
+            row.preview = nil
+            if UserTextProjection.isUnsafePreview(row.title) { row.title = nil }
+        }
         let shown: RowWords
         let latest = latestText(row)
         if let cached = self.words[key], cached.row.title == row.title, cached.row.preview == row.preview, cached.latest == latest {

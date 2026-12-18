@@ -125,8 +125,9 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
     /// reads (no last row); a build that knows only HQT4 reads an HQT5 file as a miss.
     /// HQT6 retains structured helper report ownership (message flag bit 4). Older entries still read safely.
     /// HQT7 retains `latestTimestamp` (message flag bit 16) for multi-row assistant messages.
-    static let magic: [UInt8] = Array("HQT7".utf8)
-    static let readableMagics: [[UInt8]] = [Array("HQT3".utf8), Array("HQT4".utf8), Array("HQT5".utf8), Array("HQT6".utf8), Array("HQT7".utf8)]
+    // HQT9 invalidates pre-provenance copies, including those already double-stripped by old builds.
+    static let magic: [UInt8] = Array("HQT9".utf8)
+    static let readableMagics: [[UInt8]] = [Array("HQT9".utf8)]
 
     func encoded() -> Data {
         var w = BinaryWriter(capacity: 8192)

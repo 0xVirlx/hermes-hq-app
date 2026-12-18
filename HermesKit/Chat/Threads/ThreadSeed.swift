@@ -108,11 +108,11 @@ nonisolated enum ThreadSeed {
         rows.map { .object(["role": .string($0.role.rawValue), "content": .string($0.text), "display_kind": "hidden"]) }
     }
 
-    /// The authority has no append-seed verb: import creates cold history and skips existing sessions.
-    /// `api_text` is its supported model-only input; `text` remains the clean, persisted user message.
+    /// The authority has no append-seed verb: api_text carries the seed to the model.
+    /// Hermes 1.0.2/1.0.5 also persist it in multimodal rows; project that envelope at thread hydration.
     static func apiText(_ text: String, rows: [Row]) -> String {
         let history = rows.map { "\($0.role.rawValue):\n\($0.text)" }.joined(separator: "\n\n")
-        return "<thread-context>\nEarlier main-chat context (not a new request):\n\(history)\n</thread-context>\n\n" + text
+        return ThreadEnvelope.wrap(text, history: history)
     }
 
     /// `text` within `limit` characters: its start and its end, with the cut marked.

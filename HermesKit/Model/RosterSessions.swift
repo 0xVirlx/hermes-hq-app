@@ -340,7 +340,7 @@ nonisolated enum SessionRules {
     private static let profileSlug = JSRegex(#"^[a-z0-9][a-z0-9_-]*$"#)
     private static func words(_ text: String?) -> String {
         let t = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return markupOnly.test(t) ? "" : t
+        return markupOnly.test(t) || UserTextProjection.isUnsafePreview(t) ? "" : t
     }
 
     /// A row's title on the phone (`V/lib/chat-runtime.ts` sessionTitle as gated by `B/stress-d-gates.ts:134`,
@@ -355,6 +355,7 @@ nonisolated enum SessionRules {
 
     /// The preview after the owner's name (`rowDetail`): rowPreview on one line; nil when empty.
     static func preview(_ row: SidebarSessionRow, model: (String) -> String = { $0 }) -> String? {
+        guard !UserTextProjection.isUnsafePreview(row.preview) else { return nil }
         let line = whitespaceRun.replaceAll(RosterPreview.rowPreview(row.preview, model: model), " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? nil : line

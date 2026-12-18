@@ -502,7 +502,11 @@ extension ChatMenus {
     func beginReply(_ messageId: String) {
         guard let screen, let message = session.messages.last(where: { $0.id == messageId }),
               let quote = Self.replyQuote(message: message) else { return }
-        if screen.sendOverride != nil { (screen.composer.editBanner as? ComposerEditBanner)?.onCancel?() }
+        if screen.sendOverride != nil || screen.threadAnchorId != nil {
+            (screen.composer.editBanner as? ComposerEditBanner)?.onCancel?()
+        }
+        screen.threadAnchorId = nil
+        screen.composer.editBanner = nil
         let bot = ((session as? ChatSessionDetails)?.botName ?? session.title).trimmingCharacters(in: .whitespaces)
         let sender = message.role == .user ? "You" : (bot.isEmpty ? "Hermes" : bot)
         let banner = ComposerInlineReplyView.replying(to: sender, excerpt: quote.excerpt)

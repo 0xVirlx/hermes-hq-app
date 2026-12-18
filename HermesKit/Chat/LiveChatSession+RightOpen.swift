@@ -232,7 +232,8 @@ extension LiveChatSession {
                 OpenJoint.savedCopy(entry, with: extended, folded: refolded, final: true, accountId: account)
             }.value
         }
-        guard stillWanted(), case .save(let messages, let meta)? = result, !messages.isEmpty else { return }
+        guard stillWanted(), case .save(let messages, let meta)? = result, !messages.isEmpty,
+              !messages.contains(where: { $0.role == .user && ThreadEnvelope.isUnsafePreview($0.plainText) }) else { return }
         await Task.detached(priority: .utility) {
             cache.save(messages, meta: meta, account: account, profile: profile, storedId: storedId)
         }.value

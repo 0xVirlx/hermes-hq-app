@@ -6322,7 +6322,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         // MENUS (spec 1x §8.1): a typed slash command runs through the dispatcher instead of going out as a message.
         if SlashCommand.matches(text), !sendHasAttachments(), runCommand(text) { return }
         // [threads] Reply in Thread: the words start a thread under the message it was chosen on.
-        if !sendHasAttachments(), sendAsThreadReply(text) { return }
+        if sendAsThreadReply(text) { return }
         let text = takeReplyQuote(into: text)
         leadPinEnded = true   // [tasks] a send: the newest end wins over the task's details
         endLanding()
