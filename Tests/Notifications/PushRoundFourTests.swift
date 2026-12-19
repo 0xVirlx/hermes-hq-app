@@ -116,7 +116,12 @@ import UserNotifications
         hub.accountIdForOwner = { _ in "account" }
         hub.remoteDelivers = { _, _ in true }
         let entry = NotificationHub.Entry(who: NotificationWho(), stored: stored, profile: "default", badge: stored, accountId: "account", owner: "owner")
-        #expect(!hub.observedReply(owner: "owner", profile: "default", stored: stored, body: "Fixture reply"))
+        let key = Data(repeating: 8, count: 32)
+        let remote: [String: Any] = ["kind": "turnDone", "account": "owner", "profile": "default", "session": stored]
+        let content = UNMutableNotificationContent()
+        content.body = "Fixture reply"
+        content.userInfo = ["dispatch": remote, PushSeal.openedProofKey: PushSeal.proof(dispatch: remote, key: key)]
+        #expect(hub.presentation(content: content, isPush: true, ownedKeys: [.init(owner: "owner", key: key)]) == [.banner, .list, .sound, .badge])
         var peeks = 0
         hub.fallbackPeek = { _, _ in peeks += 1 }
         hub.observeSecondaryTurnEnd(accountId: "account", runtime: "runtime", seq: 1, failed: false, text: "Fixture reply", entry: entry)

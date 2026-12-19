@@ -6,6 +6,90 @@ import UserNotifications
 
 @MainActor @Suite(.serialized) struct AllGatewaysPushReviewTests {
     private let stored = "20261003_101500_ab12cd"
+
+    @Test func bannersOffFallbackDoesNotSilenceFirstPush() async throws {
+        try await fallbackThenPush(mode: "banners-off")
+    }
+
+    @Test func shownFallbackQuietsOnlyMatchingSecondPresentation() async throws {
+        try await fallbackThenPush(mode: "shown")
+    }
+
+    @Test func missingPeekWindowDoesNotSilenceFirstPush() async throws {
+        try await fallbackThenPush(mode: "no-window")
+    }
+
+    @Test func disabledFallbackDoesNotPoisonLaterPush() async throws {
+        try await fallbackThenPush(mode: "disabled")
+    }
+
+    @Test func disabledKindFallbackDoesNotPoisonLaterPush() async throws {
+        try await fallbackThenPush(mode: "kind-off")
+    }
+
+    @Test func mutedFallbackAndPushStaySilentWithoutRemembering() async throws {
+        try await fallbackThenPush(mode: "muted")
+    }
+
+    @Test func viewingFallbackAndPushStaySilentWithoutRemembering() async throws {
+        try await fallbackThenPush(mode: "viewing")
+    }
+
+    private func fallbackThenPush(mode: String) async throws {
+        let defaults = UserDefaults.standard
+        let oldBanners = defaults.object(forKey: NotificationPrefs.bannersKey)
+        let oldPrefs = defaults.object(forKey: NotificationPrefs.key)
+        defer {
+            defaults.set(oldBanners, forKey: NotificationPrefs.bannersKey)
+            defaults.set(oldPrefs, forKey: NotificationPrefs.key)
+        }
+        defaults.set(mode != "banners-off", forKey: NotificationPrefs.bannersKey)
+        defaults.set(["enabled": mode != "disabled", "kinds": ["turnDone": mode != "kind-off"]], forKey: NotificationPrefs.key)
+        let owner = "fixture-duplicate-owner"
+        let account = "fixture-duplicate-account"
+        let hub = NotificationHub()
+        hub.botMutes = { mode == "muted" ? [BotMutes.key(account: owner, profile: "default"): .forever] : [:] }
+        let client = PromptFakeClient(accountId: account)
+        hub.bindDirectory(to: client)
+        hub.accountIdForOwner = { $0 == owner ? account : nil }
+        hub.remoteDelivers = { _, _ in true }
+        hub.fallbackDelay = .zero
+        var checks = 0
+        hub.foreground = { checks += 1; return true }
+        var peeks = 0
+        if mode != "no-window" { hub.fallbackPeek = { _, _ in peeks += 1 } }
+        let entry = NotificationHub.Entry(who: NotificationWho(), stored: stored, profile: "default", badge: stored, accountId: account, owner: owner)
+        hub.observeSecondaryTurnEnd(accountId: account, runtime: "runtime", seq: 1, failed: false, text: "Fixture reply", entry: entry)
+        if mode == "viewing" { hub.viewingStored = stored }
+        for _ in 0..<100 where checks < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(checks >= 2, "the delayed fallback must actually run")
+        #expect(peeks == (mode == "shown" ? 1 : 0))
+        // Re-enable these settings before APNs: the skipped fallback was never a presentation.
+        defaults.set(["enabled": true], forKey: NotificationPrefs.key)
+        let key = Data(repeating: 7, count: 32)
+        func push(owner overrideOwner: String? = nil, profile: String = "default", session: String? = nil, body: String = "Fixture reply") -> UNNotificationPresentationOptions {
+            let owner = overrideOwner ?? owner
+            let remote: [String: Any] = ["kind": "turnDone", "account": owner, "profile": profile, "session": session ?? stored]
+            let content = UNMutableNotificationContent()
+            content.body = body
+            content.userInfo = ["dispatch": remote, PushSeal.openedProofKey: PushSeal.proof(dispatch: remote, key: key)]
+            return hub.presentation(content: content, isPush: true, ownedKeys: [.init(owner: owner, key: key)])
+        }
+        if ["muted", "viewing"].contains(mode) {
+            #expect(push().isEmpty)
+            #expect(push().isEmpty, "even repeat pushes must still respect mute/viewing guards")
+            hub.botMutes = { [:] }
+            hub.viewingStored = nil
+            #expect(push() == [.banner, .list, .sound, .badge], "an unpresented push must not poison future presentation")
+        } else {
+            #expect(push() == (mode == "shown" ? [.list, .badge] : [.banner, .list, .sound, .badge]))
+            #expect(push() == [.list, .badge], "a real second presentation is quiet")
+        }
+        #expect(push(owner: "fixture-other-owner") == [.banner, .list, .sound, .badge])
+        #expect(push(profile: "other") == [.banner, .list, .sound, .badge])
+        #expect(push(session: "other-session") == [.banner, .list, .sound, .badge])
+        #expect(push(body: "Different fixture reply") == [.banner, .list, .sound, .badge])
+    }
     private func params(_ id: String) -> JSONValue {
         ["request_id": .string(id), "execution_generation": 1, "command": "demo-command", "choices": ["once", "deny"],
          "expires_at": .number(Date().addingTimeInterval(120).timeIntervalSince1970)]
