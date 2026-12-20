@@ -330,6 +330,8 @@ In individual chats, keep the title and model together in one centered button. U
 
 #### Messages, progress and search
 
+In a completed Hermes reply, show a bare `@session:profile/id` as **Open chat · @profile**. A reference without a profile uses the source chat’s Bot. Open the exact chat on the same gateway in one action, preserve the original draft and keep code examples literal. A missing target must never start a new chat.
+
 Keep both sides of the conversation in bubbles. Use a single [typing row](src/components/TypingRow.tsx) below them while the Bot works. Pair three dots with the Bot’s name and a short action, such as “Jasper is reading agenda.md…”. Show only the filename or a general action. Keep paths, commands and tool arguments in the details. Let a quick step linger until the next action or the first words of the reply. Add an elapsed clock after ten seconds. Keep the dots still with reduced motion.
 
 Open **Tool calls** from the active step. Use the same action in the panel while the call runs. Reserve the past tense for finished steps. Inside a reply thread, expand the steps in place so the thread stays open. Once the turn ends, fold its steps into a single disclosure above the reply. The **Show steps in all chats** switch hides both the action and the disclosure while leaving the dots, a general typing label and the inspector available.

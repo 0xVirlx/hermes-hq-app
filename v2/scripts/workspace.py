@@ -253,6 +253,8 @@ def assemble(src, mobile, *, profile=False):
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-linked-prompts.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-login-autofill.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-session-references.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/SessionReference.swift', src / 'App/Chat/SessionReference.swift')
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1239-queued-delivery.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1273-send-again.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1307-covered-chat-alerts.patch', cwd=BASE)

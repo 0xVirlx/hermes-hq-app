@@ -396,6 +396,51 @@ private nonisolated enum ProofRoom {
 // MARK: - Tests
 
 @MainActor @Suite(.serialized) struct ProofChatTests {
+    @Test func sessionLinkOpensUnlistedChatAndBackKeepsDraft() async throws {
+        let gateway = ProofGateway("session-link")
+        let id = "local-" + String(repeating: "c0de", count: 16)
+        let roster = ProofRename.roster(["default", "ivy", "wren"])
+        gateway.on("profiles.list") { _ in roster }
+        gateway.on("session.resume") { params in
+            let stored = params["session_id"]?.string ?? ""
+            return ["session_id": .string("run-\(stored)"), "session_key": .string(stored), "running": false, "messages": []]
+        }
+        gateway.onREST { _, path, query, _ in
+            if path == "/api/profiles" { return try roster.encoded() }
+            guard path == "/api/sessions/\(id)/messages",
+                  query.contains(URLQueryItem(name: "profile", value: "wren")) else { throw HTTPError(status: 404, body: nil) }
+            return try (["session_id": .string(id), "profile": "wren", "messages": []] as JSONValue).encoded()
+        }
+        let app = ProofApp(gateway)
+        defer { app.close() }
+        try #require(await proofWait { app.model.routeBots.contains { $0.id == "wren" } })
+        let original = LiveChatSession(client: gateway, account: gateway.account, profile: "ivy", storedSessionId: "first",
+                                       title: "Sketches", head: nil, cache: .shared, resolveSessionId: nil)
+        defer { original.stopObserving() }
+        let screen = try #require(app.model.makeChatScreen(original) as? ChatViewController)
+        let navigation = UINavigationController(rootViewController: screen)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = navigation
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.layoutIfNeeded()
+        screen.composer.text = "Keep this sketch"
+        let style = ChatStyleCache.shared.style(for: .large)
+        let body = MarkdownRenderer.render("**Next** @session:wren/" + id, style: style, filePaths: true)
+        guard case .text(let text) = try #require(body.blocks.first) else { Issue.record("Missing link"); return }
+        let url = try #require(text.attribute(.chatLink, at: 5, effectiveRange: nil) as? URL)
+        screen.chatCellOpen(url: url)
+        try #require(await proofWait { navigation.topViewController !== screen && navigation.transitionCoordinator == nil })
+        let next = try #require((navigation.topViewController as? ChatViewController)?.session as? LiveChatSession)
+        #expect(next.profile == "wren")
+        #expect(next.storedSessionId == id)
+        navigation.popViewController(animated: false)
+        #expect(navigation.topViewController === screen)
+        #expect(screen.composer.text == "Keep this sketch")
+        #expect(gateway.calls("session.create").isEmpty && gateway.calls("prompt.submit").isEmpty)
+    }
+
     @Test func htmlResultsStayOutOfTheMobileComposer() throws {
         let gateway = ProofGateway("preview", extraCapabilities: [.previewTabs])
         let app = ProofApp(gateway)

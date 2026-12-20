@@ -26,6 +26,7 @@ import { previewWords, streamMarkdown } from './streamMarkdown'
 import { createContext,useContext,lazy, Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, isValidElement } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { remarkSessionReferences, sessionReference } from '../shared/sessionReference'
 import {
   Bookmark,
   BookmarkCheck,
@@ -197,9 +198,26 @@ const md: Components = {
     const href=first?.type==='element'&&first.tagName==='a'?first.properties.href:undefined
     return <><p>{children}</p>{typeof href==='string'&&/^https?:/i.test(href)&&textOf(children)===href&&<LinkChip href={href}/>}</>
   },
-  a: function MarkdownLink({href,children}){
+  a: function MarkdownLink({href,children,title}){
     const openLink=useOpenLink()
     const chat=useContext(FileContext)
+    if (href?.startsWith('#session/')) {
+      const ref = sessionReference(href)
+      if (!ref || chat?.m.role !== 'assistant' || chat.m.pending) return <>{children}</>
+      return <a href={ref.href} title={title} onClick={(e) => {
+        e.preventDefault()
+        const state = get()
+        const source = state.threads[chat.key]
+        if (!source || source.sid !== chat.sid || (state.key !== chat.key && state.reply?.key !== chat.key) ||
+            state.host?.engine === 'openclaw' || state.status !== 'online')
+          return toast('Open the original chat online to follow this link.')
+        const profile = ref.profile ?? source.profile
+        const bot = state.bots.find((bot) => bot.id === profile && !bot.members)
+        if (!bot) return toast('This Bot isn’t available on this gateway.')
+        if (state.recording) return toast('Finish recording before switching chats.')
+        void selectBot(profile, ref.sid)
+      }}>{children}</a>
+    }
     if(href&&phoneProposal(href)){
       if(chat?.m.role!=='assistant')return <>{children}</>
       return <button className="link phone-proposal" onClick={()=>openPhone(chat.key,href)}>Review call · {children}</button>
@@ -241,10 +259,12 @@ const md: Components = {
 }
 const plugins = [remarkGfm]
 const FormulaView=lazy(()=>import('./FormulaView'))
-type MarkdownProps = { text: string; inert?: boolean }
-export const MarkdownBody = memo(function MarkdownBody({ text, inert }: MarkdownProps) {
+const sessionPlugins = [...plugins, remarkSessionReferences]
+type MarkdownProps = { text: string; inert?: boolean; sessionLinks?: boolean }
+export const MarkdownBody = memo(function MarkdownBody({ text, inert, sessionLinks }: MarkdownProps) {
   const claw=useHQ(s=>!inert && s.host?.engine==='openclaw')
   const prepared=useMemo(()=>extractMath(text),[text])
+  const sessions = sessionLinks && !claw && !inert
   const base = inert ? displayOnly : md
   const components:Components=useMemo(()=>prepared.formulas.size?{...base,code:({children,...rest})=>{
     const value=prepared.formulas.get(textOf(children))
@@ -255,8 +275,12 @@ export const MarkdownBody = memo(function MarkdownBody({ text, inert }: Markdown
     <DiagramMarkdown value={prepared.text}>
       <Markdown
         components={components}
-        remarkPlugins={plugins}
-        urlTransform={inert ? () => '' : (url,property) => (!claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : '')}
+        remarkPlugins={sessions && text.includes('@session:') ? sessionPlugins : plugins}
+        urlTransform={inert ? () => '' : (url,property) => {
+          if (url.startsWith('#session/') || url.startsWith('@session:'))
+            return sessions && property === 'href' ? sessionReference(url)?.href ?? '' : ''
+          return !claw&&property==='href'&&phoneProposal(url) || /^(?:https?:\/\/|#)/i.test(url) || (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url)) ? url : ''
+        }}
       >
         {prepared.text}
       </Markdown>
@@ -366,7 +390,8 @@ function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
               reply={m.pending || (file.mime === 'text/html' && !pageReply(m)) ? undefined : m.id} />
           ))
         const Body = m.pending && i === parts.length - 1 ? StreamingMarkdown : MarkdownBody
-        return <Body key={i} text={part.text} />
+        return <Body key={i} text={part.text}
+          sessionLinks={m.role === 'assistant' && !m.pending && !m.author && !m.protectedTurn && !chatKey.startsWith('room:')} />
       })}
     </div>
   )
