@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { useHQ } from '../store'
 import { collect, gatewayScope, type ProfileResults } from '../sessionReads'
 
@@ -62,4 +62,22 @@ export function useProfileResults<T>(
 export function projectBotChoice(saved: string, ids: Set<string>, profile: string) {
   if (saved) return ids.has(saved) ? saved : 'ask'
   return ids.size === 1 ? profile : 'ask'
+}
+
+// A picker row can outlive the turn it reported, including turns in other windows.
+export function useSessionActivity(profiles: string[], signature: string, enabled = true) {
+  const [revision, advance] = useState(0)
+  useEffect(() => {
+    if (!enabled) return
+    let timer: number | undefined
+    const off = window.hq.listen(event => {
+      const changed = event.kind === 'refresh' && !event.rooms && !event.jobs
+      const turn = event.kind === 'chat' && ['message.start', 'message.complete', 'turn.interrupted', 'error'].includes(event.type)
+      if ((!changed && !turn) || !profiles.includes(event.profile) || timer !== undefined) return
+      timer = window.setTimeout(() => { timer = undefined; advance(n => n + 1) }, 500)
+    })
+    return () => { off(); window.clearTimeout(timer) }
+  }, [signature, enabled])
+
+  return revision
 }

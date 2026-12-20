@@ -25,7 +25,7 @@ import {useSessionChanges} from '../sessionChanges'
 import {keyboardContext,Button,Feedback,highlightMatch,Row,Section,Select,useResource} from './ui'
 import {Face,faceSize} from './Face'
 import {shortcutAction,useAttention} from './BotChats'
-import { collect, projectBotChoice, useDirectory, useProfileResults } from './sessionDirectory'
+import { collect, projectBotChoice, useDirectory, useProfileResults, useSessionActivity } from './sessionDirectory'
 
 // Keep the rows and scroll extent through a refresh, but never reuse a
 // different gateway, project, filter or set of message search hits.
@@ -102,6 +102,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
  // query-specific snippets in the list itself.
  const listScope=[signature,scope,includeArchive,includeRuns]
  if(!workspace||claw)listScope.push(claw?text:search)
+ const activity=useSessionActivity(profiles,signature)
  const list=useProfileResults(profiles,async (profile,signal)=>{
   const rows:SessionRow[]=[]
   let cursor:string|undefined
@@ -147,7 +148,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
     archiveCursor=undefined
   }
   return {rows,cursor:cursor||archiveCursor,archivedIds,partial,unavailable}
- },listScope,[search,limit,version],text===search)
+ },listScope,[search,limit,version,activity],text===search)
  // Keep local matches usable while a Bot is still searching message text.
  // OpenClaw includes snippets in its own sessions request.
  const term=!claw&&text===search?search:''
@@ -156,7 +157,7 @@ export function AllChats({workspace = false}: {workspace?: boolean} = {}){
  const includeArchived=filter==='all'&&sources?.archive!==false
  const fullText=useProfileResults(profiles,
    profile=>window.hq.call('searchMessages',{profile,query:term,scope,includeArchived}),
-   [signature,term,scope,includeArchived],[version],!!term)
+   [signature,term,scope,includeArchived],[version,activity],!!term)
  const hits=fullText.value
  const results=list.value?.results
  const warnings=new Map<string,string[]>()
@@ -379,6 +380,7 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
  const starred = filtered.filter(([k]) => favorites.includes(k))
  const others = filtered.filter(([k]) => !favorites.includes(k))
  const [limit,more]=useState(32)
+ const activity=useSessionActivity(profiles,signature,!!selected)
  const chats=useDirectoryPage(async()=>{
    if(!selected||!group)return
    const roots=[...projects.keys()]
@@ -412,7 +414,7 @@ export function ChatProjects({bot, workspace = false}:{bot:Bot; workspace?:boole
     const rows=projectConversations(profile,key,roots,listed,tree,marks)
     return {rows,more:hasMore,partial,owner:key,limit,marks}
    })
- },[key,signature],[list.value,limit,version])
+ },[key,signature],[list.value,limit,version,activity])
  const holders=new Set(group?.map(r=>r.profile))
  const choice=projectBotChoice(defaultBot,holders,selected?.profile??'ask')
  useEffect(()=>{
