@@ -9,39 +9,66 @@ enum WatchCarouselInput {
         return bots.first { $0.id == centered }
     }
 
+    /// Keep the last settled target while away: crossing rows must not rebind the input links per frame.
+    struct State: Equatable {
+        private(set) var botID: String?
+        private(set) var away = true
+
+        mutating func update(restingID: String?) {
+            away = restingID == nil || restingID == WatchCarousel.settingsID
+            if let restingID, restingID != WatchCarousel.settingsID { botID = restingID }
+        }
+
+        func offset(keyboard: Bool) -> CGFloat { away ? (keyboard ? -170 : 170) : 0 }
+        func opacity(reduceMotion: Bool) -> Double { reduceMotion && away ? 0 : 1 }
+    }
+
     static let writeID = "watch.carousel.write"
     static let dictateID = "watch.carousel.dictate"
 }
 
-/// The carousel owns this static row. It is absent while moving or showing a chat, not a flying overlay.
+/// Motion keeps this carousel-owned row mounted offscreen; chat entry removes it.
 /// Equatable stops unrelated root/store updates from rebuilding a presented system TextFieldLink.
 struct WatchCarouselInputView: View, Equatable {
     let bot: WatchBot
     let source: WatchDictationSource
+    var state = WatchCarouselInput.State()
+    var reduceMotion = false
     let presenting: () -> Void
     let submit: (WatchBot, WatchChatLaunch) -> Void
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.bot == rhs.bot && lhs.source == rhs.source }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.bot.id == rhs.bot.id && lhs.source == rhs.source && lhs.state == rhs.state
+            && lhs.reduceMotion == rhs.reduceMotion
+    }
 
     var body: some View {
         let _ = WatchPerf.count(.carouselInputBody)
         GeometryReader { proxy in
             HStack(spacing: WatchBarMetrics.gap) {
                 inputLink(keyboard: true)
+                    .offset(x: state.offset(keyboard: true))
                 Color.clear.frame(width: WatchCornerIcon.side, height: WatchCornerIcon.side)
                     .allowsHitTesting(false).accessibilityHidden(true)
-                if source == .device {
-                    inputLink(keyboard: false)
-                } else {
-                    Button(action: startDictation) { WatchCornerIcon(symbol: "mic.fill") }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dictate to \(bot.name)")
-                        .accessibilityIdentifier(WatchCarouselInput.dictateID)
+                Group {
+                    if source == .device {
+                        inputLink(keyboard: false)
+                    } else {
+                        Button(action: startDictation) { WatchCornerIcon(symbol: "mic.fill") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dictate to \(bot.name)")
+                            .accessibilityIdentifier(WatchCarouselInput.dictateID)
+                    }
                 }
+                .offset(x: state.offset(keyboard: false))
             }
+            .opacity(state.opacity(reduceMotion: reduceMotion))
+            .allowsHitTesting(!state.away)
+            .accessibilityHidden(state.away)
+            // The original rest animation, once per state edge, not once per scroll sample.
+            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.3, bounce: 0), value: state.away)
             .frame(height: WatchCornerIcon.side)
-            // Fixed screen coordinates, matching barFrame before a chat has measured its face. No scroll
-            // geometry, masks, preference writes or per-frame animation are involved.
+            // Fixed screen coordinates, matching barFrame before a chat has measured its face.
             .position(x: proxy.size.width / 2,
                       y: WatchScreen.bounds.maxY - proxy.frame(in: .global).minY
                           - WatchCornerIcon.side / 2 - WatchBarMetrics.bottomInset)

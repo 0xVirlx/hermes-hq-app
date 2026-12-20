@@ -57,6 +57,62 @@ import Testing
         #expect(received.first?.1 == .dictate)
     }
 
+    @Test func swipeStartSlidesAwayRetainingTheSettledBot() {
+        var state = WatchCarouselInput.State()
+        state.update(restingID: "otto")
+        #expect(!state.away)
+        state.update(restingID: nil)
+        #expect(state.away)
+        #expect(state.botID == "otto")
+        #expect(state.offset(keyboard: true) == -170)
+        #expect(state.offset(keyboard: false) == 170)
+        #expect(state.opacity(reduceMotion: false) == 1)
+    }
+
+    @Test func settleSlidesInAndRebindsOnlyAtRest() {
+        var state = WatchCarouselInput.State()
+        state.update(restingID: "otto")
+        state.update(restingID: nil)
+        let moving = state
+        for _ in 0..<120 { state.update(restingID: nil) }
+        #expect(state == moving)
+        state.update(restingID: "ivy")
+        #expect(!state.away && state.botID == "ivy")
+        #expect(state.offset(keyboard: true) == 0)
+        #expect(state.offset(keyboard: false) == 0)
+        #expect(state.opacity(reduceMotion: true) == 1)
+        state.update(restingID: WatchCarousel.settingsID)
+        #expect(state.away && state.botID == "ivy")
+    }
+
+    @Test func reduceMotionUsesTheOriginalAwayFade() {
+        var state = WatchCarouselInput.State()
+        state.update(restingID: "ivy")
+        #expect(state.opacity(reduceMotion: true) == 1)
+        state.update(restingID: nil)
+        #expect(state.opacity(reduceMotion: true) == 0)
+        #expect(state.opacity(reduceMotion: false) == 1)
+    }
+
+    @Test func stateEdgesBreakEqualityButScrollFramesDoNot() {
+        var state = WatchCarouselInput.State()
+        state.update(restingID: "ivy")
+        let resting = WatchCarouselInputView(bot: bots[1], source: .device, state: state,
+                                             presenting: {}, submit: { _, _ in })
+        state.update(restingID: nil)
+        let away = WatchCarouselInputView(bot: bots[1], source: .device, state: state,
+                                          presenting: {}, submit: { _, _ in })
+        #expect(resting != away)
+        for _ in 0..<120 {
+            let frame = WatchCarouselInputView(bot: bots[1], source: .device, state: state,
+                                               presenting: {}, submit: { _, _ in })
+            #expect(frame == away)
+        }
+        let reduced = WatchCarouselInputView(bot: bots[1], source: .device, state: state, reduceMotion: true,
+                                             presenting: {}, submit: { _, _ in })
+        #expect(reduced != away)
+    }
+
     @Test func stableInputsHaveAnEquatableRedrawBoundary() {
         let first = WatchCarouselInputView(bot: bots[1], source: .device, presenting: {}, submit: { _, _ in })
         let same = WatchCarouselInputView(bot: bots[1], source: .device, presenting: {}, submit: { _, _ in })

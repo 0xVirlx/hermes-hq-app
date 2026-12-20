@@ -59,6 +59,7 @@ struct WatchRootView: View {
     @State private var lastFace: CGRect?
     @State private var launch: WatchChatLaunch?
     @State private var carouselInputPresented = false
+    @State private var carouselInput = WatchCarouselInput.State()
     /// Set when the mounting chat has reported where the bar's face is (`place()` waits for it).
     @State private var faceMeasured = WatchSignal()
     /// The carousel keeps the order it first showed (opening a bot moves it to the top of `store.bots`, which would
@@ -658,10 +659,11 @@ struct WatchRootView: View {
                     carouselList(bots)
                         .overlay(alignment: .bottom) {
                             if let bot = WatchCarouselInput.target(
-                                bots: bots, centered: carousel.centered, view: store.local.botsView,
-                                entry: entry, pathIsEmpty: path.isEmpty, settled: carousel.showsSideButtons
+                                bots: bots, centered: carouselInput.botID, view: store.local.botsView,
+                                entry: entry, pathIsEmpty: path.isEmpty, settled: true
                             ) {
                                 WatchCarouselInputView(bot: bot, source: store.dictation,
+                                    state: carouselInput, reduceMotion: reduceMotion,
                                     presenting: { carouselInputPresented = true },
                                     submit: { bot, action in
                                         carouselInputPresented = false
@@ -670,6 +672,10 @@ struct WatchRootView: View {
                                     })
                                     .equatable()
                             }
+                        }
+                        // Observe only rest/start edges. Nearest-row changes while moving are not inputs.
+                        .onChange(of: carousel.phase == .settled ? carousel.centered : nil, initial: true) { _, restingID in
+                            carouselInput.update(restingID: restingID)
                         }
                 }
                 if let route = openRoute, entry.showsChat {
