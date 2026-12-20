@@ -45,6 +45,7 @@ import {dockCommands,goCommands,menuState,restoreWindow} from './desktopMenu'
 import type {DesktopMenu} from '../src/shared/desktop'
 import { betaUpdates } from './betaUpdates'
 import { MediaWindows } from './mediaWindows'
+import { bindInlinePage } from './inlinePage'
 import { Files, replyImageBytes, replyImageType } from './files'
 import { DeviceAttachmentLimit } from './attachmentLimit'
 import guideTopics from '../src/shared/hq2Guide.json'
@@ -2205,6 +2206,7 @@ function desktop(id: string) {
     w.on('focus', focus)
     w.on('focus',()=>hermes.wakeReads())
     media.bind(w.webContents.session)
+    bindInlinePage(w.webContents)
     configureDesktopPermissions(w.webContents.session)
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     w.webContents.on('will-navigate', (e) => e.preventDefault())
@@ -2363,7 +2365,7 @@ function configureDesktopPermissions(storage: Electron.Session) {
     done(
       isDesktop(web) &&
         (canCopy(permission, details) ||
-          (permission === 'media' &&
+          (permission === 'media' && details.isMainFrame &&
             'mediaTypes' in details &&
             !!details.mediaTypes &&
             details.mediaTypes.includes('audio') &&
@@ -2371,7 +2373,7 @@ function configureDesktopPermissions(storage: Electron.Session) {
     )
   })
   storage.setPermissionCheckHandler(
-    (web, permission, _origin, details) => isDesktop(web) && (canCopy(permission, details) || permission === 'media'),
+    (web, permission, _origin, details) => isDesktop(web) && (canCopy(permission, details) || (permission === 'media' && details.isMainFrame)),
   )
 }
 function setup() {

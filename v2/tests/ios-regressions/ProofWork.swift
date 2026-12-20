@@ -11,6 +11,7 @@ import SwiftUI
 import Synchronization
 import Testing
 import UIKit
+import WebKit
 @testable import HermesHQNative
 
 // MARK: - Fakes
@@ -759,5 +760,169 @@ extension ProofWorkTests {
         let media = try #require(layout.blocks.first?.media)
         #expect(media.groups.isEmpty && media.rows.first?.item.attachment.name == "broken.png")
         #expect(media.rows.first?.item.detail == "Image · preview unavailable")
+    }
+}
+
+@Suite(.serialized) @MainActor struct InlinePageTests {
+    private let game = """
+    <!doctype html><html><body><canvas></canvas>
+    <button onclick="this.textContent = String(++score)">0</button>
+    <script>
+    let score = 0
+    document.querySelector('canvas').getContext('2d').fillRect(0, 0, 1, 1)
+    document.title = 'Ready'
+    </script></body></html>
+    """
+
+    private func bubble(_ text: String, _ context: MediaContext) -> BubbleRow {
+        var b = BubbleRow(mine: false, text: text, markdown: true, partIndex: 0, joinsAbove: false, joinsBelow: false,
+                          tail: true, time: nil, pending: false, streaming: false)
+        b.mediaContext = context
+        return b
+    }
+
+    private func layout(_ bubble: BubbleRow, width: CGFloat = 360,
+                        category: UIContentSizeCategory = .large) throws -> PlacedBlock {
+        let row = ChatRow(id: "fixture|b0", messageId: "fixture", scope: UUID().uuidString, fingerprint: 0,
+                          kind: .bubble(bubble), gapAbove: 6, variant: 0)
+        let style = ChatStyleCache.shared.style(for: category)
+        guard case .bubble(let layout) = TextLayout.layout(row, width: width, style: style).content else {
+            throw MediaLoadError.unavailable
+        }
+        return try #require(layout.blocks.first)
+    }
+
+    private func show(_ card: BlockView, in host: UIViewController) throws -> UIWindow {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        host.view.addSubview(card)
+        window.layoutIfNeeded()
+        return window
+    }
+
+    @Test func codePlayerControlsRemainReachableAtCompactWidth() async throws {
+        let context = MediaContext(accountId: "local", profile: "ivy", storedSessionId: "s1")
+        var code = bubble("~~~html\n" + game + "\n~~~", context)
+        let card = BlockView()
+        let host = UIViewController()
+        host.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        host.traitOverrides.accessibilityContrast = .high
+        let window = try show(card, in: host)
+        defer { card.prepareForReuse(); window.isHidden = true }
+        card.onTogglePage = {}
+        card.configure(try layout(code, width: 320, category: .accessibilityExtraLarge), mine: false, rowID: "code")
+        let player = try #require(card.accessibleControls.compactMap { $0 as? InlinePagePlayer }.first)
+        let run = try #require(player.subviews.first { $0.accessibilityIdentifier == "chat.page-run" } as? UIButton)
+        player.layoutIfNeeded()
+        #expect(run.bounds.height >= 44)
+        #expect(run.bounds.width >= 44)
+        #expect(run.isAccessibilityElement)
+        #expect(run.accessibilityLabel == "Run in chat")
+        #expect(card.copyable(at: CGPoint(x: player.frame.midX, y: player.frame.midY)) == nil)
+        run.sendActions(for: .touchUpInside)
+        code.openCode.insert(~0)
+        card.configure(try layout(code, width: 320, category: .accessibilityExtraLarge), mine: false, rowID: "code")
+        try #require(await wait { player.subviews.contains { $0 is InlinePageWebView } })
+        player.layoutIfNeeded()
+        let expand = try #require(player.subviews.first { $0.accessibilityIdentifier == "chat.page-expand" } as? UIButton)
+        #expect(!expand.isHidden && expand.bounds.height >= 44 && expand.bounds.width >= 44)
+        #expect(expand.isAccessibilityElement)
+        #expect(expand.accessibilityLabel == "Expand")
+        #expect(run.accessibilityLabel == "Stop")
+        #expect(!expand.frame.intersects(run.frame))
+        #expect(card.bounds.contains(player.frame))
+    }
+
+    @Test func onlySettledBotPagesGetAPlayer() throws {
+        let context = MediaContext(accountId: "local", profile: "ivy", storedSessionId: "s1")
+        var page = bubble("::preview{file=\"/work/stars.html\"}", context)
+        let closed = try layout(page)
+        #expect(closed.inlinePage == .file(path: "/work/stars.html", name: "stars.html", context: context))
+        #expect(closed.playerHeight == InlinePageSource.bar)
+        page.openCode.insert(~0)
+        let open = try layout(page)
+        #expect(open.playerHeight >= 280 && open.frame.height > closed.frame.height)
+        page.pagesUpdatedBelow = ["/work/stars.html"]
+        #expect(try layout(page).inlinePage == nil)
+        var code = bubble("~~~html\n" + game + "\n~~~", context)
+        #expect(try layout(code).inlinePage != nil)
+        code.streaming = true
+        #expect(try layout(code).inlinePage == nil)
+        code.streaming = false
+        code.mine = true
+        #expect(try layout(code).inlinePage == nil)
+        #expect(try layout(bubble("~~~html\n<button>Example</button>\n~~~", context)).inlinePage == nil)
+    }
+
+    @Test func tapRunsOnceAndExpansionKeepsTheSameGame() async throws {
+        let html = game
+        let client = WorkGateway(files: { _ in html })
+        _ = AttachmentCenter.center(for: client.account, client: client)
+        defer { forget(client) }
+        let context = MediaContext(accountId: client.account.id, profile: "ivy", storedSessionId: "s1")
+        var reply = bubble("MEDIA:/work/stars.html", context)
+        let card = BlockView()
+        let host = UIViewController()
+        let window = try show(card, in: host)
+        defer { card.prepareForReuse(); window.isHidden = true }
+        var toggles = 0
+        card.onTogglePage = { toggles += 1 }
+        card.configure(try layout(reply), mine: false, rowID: "fixture")
+        let player = try #require(card.subviews.compactMap { $0 as? InlinePagePlayer }.first)
+        let action = try #require(player.subviews.first { $0.accessibilityIdentifier == "chat.page-run" } as? UIButton)
+        #expect(client.downloads == 0 && player.subviews.allSatisfy { !($0 is InlinePageWebView) })
+        action.sendActions(for: .touchUpInside)
+        #expect(toggles == 1)
+        reply.openCode.insert(~0)
+        card.configure(try layout(reply), mine: false, rowID: "fixture")
+        try #require(await wait(.seconds(10)) { player.subviews.contains { ($0 as? InlinePageWebView)?.title == "Ready" } })
+        let web = try #require(player.subviews.compactMap { $0 as? InlinePageWebView }.first)
+        #expect(!web.configuration.websiteDataStore.isPersistent)
+        let check = "typeof window.hermes + '/' + typeof window.RTCPeerConnection"
+        let isolation = try await web.evaluateJavaScript(check) as? String
+        #expect(isolation == "undefined/undefined")
+        let play = "document.querySelector('button').click(); document.querySelector('button').textContent"
+        let first = try await web.evaluateJavaScript(play) as? String
+        #expect(first == "1")
+        let expand = try #require(player.subviews.first { $0.accessibilityIdentifier == "chat.page-expand" } as? UIButton)
+        expand.sendActions(for: .touchUpInside)
+        try #require(await wait { host.presentedViewController?.isBeingPresented == false })
+        let screen = try #require((host.presentedViewController as? UINavigationController)?.topViewController)
+        #expect(web.isDescendant(of: screen.view))
+        let second = try await web.evaluateJavaScript(play) as? String
+        #expect(second == "2")
+        #expect(screen.accessibilityPerformEscape())
+        try #require(await wait { web.superview === player })
+        let third = try await web.evaluateJavaScript(play) as? String
+        #expect(third == "3")
+        #expect(client.downloads == 1 && client.sent.isEmpty)
+        action.sendActions(for: .touchUpInside)
+        #expect(web.superview == nil && toggles == 2)
+    }
+
+    @Test func reuseCancelsAnOutstandingRead() async throws {
+        let hold = Hold()
+        let client = WorkGateway(files: { _ in try await hold.wait(); return "<h1>Old reply</h1>" })
+        _ = AttachmentCenter.center(for: client.account, client: client)
+        defer { forget(client) }
+        let context = MediaContext(accountId: client.account.id, profile: "ivy", storedSessionId: "s1")
+        let player = InlinePagePlayer(frame: CGRect(x: 0, y: 0, width: 290, height: 380))
+        player.configure(.file(path: "/work/old.html", name: "old.html", context: context), row: "old", scope: "a")
+        let action = try #require(player.subviews.first { $0.accessibilityIdentifier == "chat.page-run" } as? UIButton)
+        action.sendActions(for: .touchUpInside)
+        try #require(await wait { client.downloads == 1 })
+        player.configure(.code(game), row: "next", scope: "a")
+        hold.open()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(player.subviews.allSatisfy { !($0 is InlinePageWebView) })
+        #expect(action.configuration?.title == "Run in chat")
+        action.sendActions(for: .touchUpInside)
+        try #require(await wait { player.subviews.contains { $0 is InlinePageWebView } })
+        let old = try #require(player.subviews.compactMap { $0 as? InlinePageWebView }.first)
+        player.configure(.code(game), row: "next", scope: "b")
+        old.webViewWebContentProcessDidTerminate(old)
+        #expect(old.superview == nil && action.configuration?.title == "Run in chat")
     }
 }

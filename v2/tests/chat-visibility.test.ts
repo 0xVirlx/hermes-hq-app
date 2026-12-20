@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chunks } from '../src/shared/chat-steps'
 import { assistantMedia, mediaWords, replyParts } from '../src/shared/mediaText'
+import { fitsPage, htmlDocument, pageReply } from '../src/shared/inlinePage'
 import { withoutImageEcho } from '../src/shared/generatedImage'
 import { emptyThread, eventIn, extractFiles, toMessages } from '../src/shared/messages'
 import type { Message } from '../src/shared/types'
@@ -161,6 +162,19 @@ test('a reply to another bot stays with its message, while a report back to the 
   assert.equal(chunks([sent, peer, report], false).groups.at(-1)?.message, report)
   assert.equal(chunks([peer, person('How did it go?'), report], true).groups.at(-1)?.message, report)
   assert.equal(chunks([{ ...peer, roomThread: 'room' }, reply], true).groups.length, 2)
+})
+
+test('only complete Bot replies can run HTML and page limits count UTF-8 bytes', () => {
+  const html = '<!doctype html>\n<HTML lang="en"><canvas></canvas></HTML>'
+  assert.ok(pageReply(assistant(html)) && htmlDocument(html))
+  assert.ok(!pageReply(person(html)))
+  for (const extra of [{ pending: true }, { protectedTurn: true }, { stopped: true }, { author: 'Ivy' },
+    { commentary: true }, { partialOutput: true }])
+    assert.ok(!pageReply(assistant(html, extra)))
+  for (const example of ['<button>Example</button>', '<html>unfinished', 'prefix\n<html></html>'])
+    assert.ok(!htmlDocument(example))
+  assert.ok(fitsPage('a'.repeat(2 * 1024 * 1024 - 1)))
+  assert.ok(!fitsPage('é'.repeat(1024 * 1024)))
 })
 
 test('assistant media and page directives become attached files, never raw paths or preview labels', () => {

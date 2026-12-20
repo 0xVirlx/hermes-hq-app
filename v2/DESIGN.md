@@ -348,6 +348,8 @@ Keep **Settings → General → Largest attachment** local to this Mac and share
 
 Show files in a reply where the Bot placed them. A dedicated `MEDIA:` line takes precedence over an earlier mention in a sentence. Keep other files in place when removing a duplicate generated image. Draw a delivered PNG, JPEG, GIF, WebP, AVIF or BMP up to 12 MB [as a picture](src/components/ReplyImage.tsx), matching iPhone and iPad. Load it as it nears the viewport and open the viewer on click. On a local gateway, limit this to the Bot’s own folder and the chat’s workspace. On a remote gateway, use the original chat’s access. Keep the file chip and **Preview image in chat** for any other picture, and when one is missing or fails to load. On iPhone and iPad, use a named file row for a picture that cannot load. Pages, audio and video wait for a click or tap. See the [desktop](tests/reply-media.spec.ts) and [native](tests/ios-regressions/ProofWork.swift) reply tests.
 
+Offer **Run in chat** on a Bot’s finished HTML file or complete HTML document in an HTML code block. Wait for the person to start each one. Run scripts only in the isolated, offline player. Keep the usual file viewer, Copy and static preview available. Put **Expand** below the page and preserve the same running document on **Collapse**. **Stop** discards that run. Never let a running page read the conversation, send a prompt or change the draft.
+
 Keep the selected conversation’s text and attachment grants separate. Mark an offline copy with its age, verify the current account before reconnecting and ask for a new selection when a file changes. Never send a cached or interrupted message on startup.
 
 #### Approvals, queued messages and questions

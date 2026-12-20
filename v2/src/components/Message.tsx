@@ -12,6 +12,8 @@ import {UserText} from './DraftTools'
 import {InlineEdit} from './ChangedFiles'
 import {VideoThumb} from './MediaPlayer'
 import { InlineAttachment } from './InlineAttachment'
+import { FencedPage } from './InlinePage'
+import { htmlDocument, pageReply } from '../shared/inlinePage'
 import { HistoryImage } from './HistoryImage'
 import { replyParts } from '../shared/mediaText'
 import { ReplyImage } from './ReplyImage'
@@ -120,7 +122,7 @@ const textOf = (node: ReactNode): string =>
     : isValidElement<{ children: ReactNode }>(node)
       ? textOf(node.props.children)
       : String(node ?? '')
-const FileContext=createContext<{key:string;m:Message}|undefined>(undefined)
+const FileContext=createContext<{key:string;sid?:string;m:Message}|undefined>(undefined)
 function useOpenLink(){
   const context=useContext(FileContext)
   return (url:string)=>{
@@ -228,8 +230,11 @@ const md: Components = {
     </button>
   )},
   table: ({ children }) => <ChatTable>{children}</ChatTable>,
-  pre: ({ children, node }) => {
+  pre: function ReplyCode({ children, node }) {
     const { language, text, source } = codeBlock(children)
+    const chat = useContext(FileContext)
+    if (language.toLowerCase() === 'html' && chat && pageReply(chat.m) && htmlDocument(text))
+      return <FencedPage key={JSON.stringify([chat.key, chat.sid, chat.m.id])} html={text} source={source} />
     if (language.toLowerCase() !== 'mermaid') return source
     return <Diagram text={text} source={source} start={node?.position?.start.offset} end={node?.position?.end.offset}/>
   },
@@ -345,7 +350,7 @@ export function FileChip({ file, remove, repair, preview, chatKey, related, repl
       !file.cached && !file.missing && !file.upload)
     return <ReplyImage file={file} chatKey={chatKey} message={reply} related={related}>{chip}</ReplyImage>
   return related && chatKey && !remove && !file.upload && (page || /^(video|audio)\//.test(file.mime))
-    ? <InlineAttachment key={chatKey} file={file} chatKey={chatKey}>{chip}</InlineAttachment> : chip
+    ? <InlineAttachment key={chatKey} file={file} chatKey={chatKey} reply={reply}>{chip}</InlineAttachment> : chip
 }
 // Draw each delivered file where the Bot put it, between the words around it.
 function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
@@ -357,7 +362,8 @@ function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
       {parts.map((part, i) => {
         if (part.files)
           return part.files.map((file, j) => (
-            <FileChip file={file} key={file.id + j} chatKey={chatKey} related={related} reply={m.pending ? undefined : m.id} />
+            <FileChip file={file} key={file.id + j} chatKey={chatKey} related={related}
+              reply={m.pending || (file.mime === 'text/html' && !pageReply(m)) ? undefined : m.id} />
           ))
         const Body = m.pending && i === parts.length - 1 ? StreamingMarkdown : MarkdownBody
         return <Body key={i} text={part.text} />
@@ -547,7 +553,7 @@ export const Bubble = memo(function Bubble({
   const nested = usePlacements(m.id)
   const placements = markers ?? nested
   const link = placements?.[0]
-  const fileContext = useMemo(() => ({ key, m }), [key, m])
+  const fileContext = useMemo(() => ({ key, sid, m }), [key, sid, m])
   const threadable =
     !chatKey && !child &&
     !profile.startsWith('room:') &&
