@@ -58,6 +58,7 @@ struct WatchRootView: View {
     /// The bar's face as the chat last measured it: the carousel's buttons wait at the bar's places before any chat opened this run.
     @State private var lastFace: CGRect?
     @State private var launch: WatchChatLaunch?
+    @State private var carouselInputPresented = false
     /// Set when the mounting chat has reported where the bar's face is (`place()` waits for it).
     @State private var faceMeasured = WatchSignal()
     /// The carousel keeps the order it first showed (opening a bot moves it to the top of `store.bots`, which would
@@ -190,8 +191,8 @@ struct WatchRootView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                // Only the portrait crosses screens. Input controls belong to WatchChatView, never to the
-                // carousel or this overlay above the NavigationStack (including during a return flight).
+                // Only the portrait crosses screens. The carousel's static input row leaves the tree before
+                // chat entry; WatchChatView owns its own controls, including during a return flight.
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -406,6 +407,7 @@ struct WatchRootView: View {
     /// default focus (`WatchCrownKeeper`). Right away when the carousel had the crown before (back from a chat: the
     /// chat leaves the tree in this same update), and once more a moment later in case something still held it.
     private func takeCrown() {
+        guard !carouselInputPresented else { return }
         carouselFocused = true
         if crownKeeper.held { renewCarousel("now") }
         Task {
@@ -418,7 +420,8 @@ struct WatchRootView: View {
         #if DEBUG
         if WatchFocusLog.keeperOff { return }
         #endif
-        guard crownKeeper.renewIfLost(owns: ownsCrown && WatchCrownSheets.shared.open == 0) else { return }
+        guard !carouselInputPresented,
+              crownKeeper.renewIfLost(owns: ownsCrown && WatchCrownSheets.shared.open == 0) else { return }
         #if DEBUG
         WatchFocusLog.note("carousel renewed (\(when)) → identity \(crownKeeper.identity)")
         #endif
@@ -653,6 +656,21 @@ struct WatchRootView: View {
                     .onAppear { takeCrown() }
                 } else {
                     carouselList(bots)
+                        .overlay(alignment: .bottom) {
+                            if let bot = WatchCarouselInput.target(
+                                bots: bots, centered: carousel.centered, view: store.local.botsView,
+                                entry: entry, pathIsEmpty: path.isEmpty, settled: carousel.showsSideButtons
+                            ) {
+                                WatchCarouselInputView(bot: bot, source: store.dictation,
+                                    presenting: { carouselInputPresented = true },
+                                    submit: { bot, action in
+                                        carouselInputPresented = false
+                                        launch = action
+                                        openChat(bot)
+                                    })
+                                    .equatable()
+                            }
+                        }
                 }
                 if let route = openRoute, entry.showsChat {
                     WatchChatView(store: store, route: route, open: { path.append($0) }, stage: WatchChatStage(
@@ -678,6 +696,7 @@ struct WatchRootView: View {
             .task(id: unread.map(\.id)) { for bot in unread { store.prefetch(bot) } }
             // The carousel's or the list's focus (one of them is shown): the keeper follows it.
             .onChange(of: carouselFocused) { _, focused in
+                if focused { carouselInputPresented = false }
                 crownKeeper.focusChanged(focused)
                 #if DEBUG
                 WatchFocusLog.set("carousel", focused)

@@ -1,5 +1,9 @@
 # Watch chat scrolling and chrome verification
 
+> Historical verification of `5d86924f`: removing the carousel's own inputs was collateral, not a product decision.
+> The [carousel input follow-up](watch-carousel-input-verification.md) restores them as a static, screen-owned
+> layer absent during chat presentation and native carousel motion, without restoring the flying input overlay.
+
 ## Scope and limits
 
 Baseline: `e3bdbc0d` (`origin/watch` at the start of this work). Measurements use synthetic heavy chat fixtures,
