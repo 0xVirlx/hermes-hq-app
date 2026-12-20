@@ -20,11 +20,11 @@ import type { CronJobRow, CronManageParams } from '../../vendor/hermes/gateway-c
 import type { Bot } from '../shared/types'
 import { errorText } from '../shared/identity'
 import { toast, useHQ } from '../store'
-import { Button, Dialog, Feedback, Row, ViewMenu } from './ui'
+import { Button, Dialog, Feedback, Row, useResource, ViewMenu } from './ui'
 import { useProfileResults } from './sessionDirectory'
 import { JobEditor } from './JobEditor'
 import { JobHistory } from './JobHistory'
-import {unchangedJob} from '../shared/jobs'
+import { type JobBlueprint, unchangedJob } from '../shared/jobs'
 import {hash} from '../shared/identity'
 import { isRemote } from '../shared/availability'
 import { jobIssue } from '../shared/jobs'
@@ -72,9 +72,23 @@ export function Routines(props: Props) {
   return <Jobs key={props.bot.id} {...props} />
 }
 
+function BrowseBlueprints({ bot, choose }: { bot: Bot; choose: (blueprint: JobBlueprint) => void }) {
+  const catalog = useResource(() => window.hq.call('jobDetails', { profile: bot.id, action: 'catalog' }), [bot.id])
+  const blueprints = catalog.value?.blueprints
+  if (!blueprints?.length) return null
+  return (
+    <ViewMenu
+      as="span"
+      label={bot.name}
+      title="Browse Blueprints"
+      items={blueprints.map((blueprint) => ({ label: blueprint.title, action: () => choose(blueprint) }))}
+    />
+  )
+}
+
 function Jobs({ bot, workspace = false, protect }: Props) {
   const remote = useHQ((s) => isRemote(s.host))
-  const [editing, edit] = useState<{ bot: Bot; id?: string }>()
+  const [editing, edit] = useState<{ bot: Bot; id?: string; blueprint?: JobBlueprint }>()
   const [busy, wait] = useState(false)
   const [history, showHistory] = useState('')
   const [run, confirmRun] = useState('')
@@ -635,7 +649,12 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                   Clear filters
                 </button>
               ) : (
-                <p>Choose New job to schedule a recurring task.</p>
+                <>
+                  <p>Choose New job to schedule a recurring task.</p>
+                  {!search && filter === 'All' && !resource.pending && !resource.value.failures.length && (
+                    <BrowseBlueprints bot={bot} choose={(blueprint) => edit({ bot, blueprint })} />
+                  )}
+                </>
               )}
             </div>
           )}

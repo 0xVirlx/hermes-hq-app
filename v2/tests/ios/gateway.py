@@ -401,6 +401,8 @@ def handler(gateway):
 
         def do_GET(self):
             path = urlparse(self.path).path
+            if path == '/api/cron/blueprints':
+                return self.reply(200, dict(blueprints=[dict(key='orchard', title='Orchard report')]))
             if slow_usage and path == '/__usage/release':
                 if not picker_started.wait(timeout=3):
                     return self.reply(409, dict(error='Picker did not start'))
