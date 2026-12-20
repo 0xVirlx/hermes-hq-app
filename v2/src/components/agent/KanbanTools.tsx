@@ -23,7 +23,7 @@ export function useBoardUpdates<T extends { writable: boolean; board?: string }>
     let closed = false
     let reading = false
     let pending = false
-    let lastFocusRefresh = Date.now()
+    let lastFocusRefresh = 0
     async function refresh() {
       if (closed || reading || windowHidden()) return
       lastFocusRefresh = Date.now()
@@ -42,7 +42,7 @@ export function useBoardUpdates<T extends { writable: boolean; board?: string }>
       }
     }
     function focusRefresh() {
-      if (Date.now() - lastFocusRefresh < 2000) return
+      if (Date.now() - lastFocusRefresh < 300) return
       void refresh()
     }
     function watch() {

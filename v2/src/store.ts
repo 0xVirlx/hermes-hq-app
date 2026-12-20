@@ -329,6 +329,7 @@ export interface State {
   focusMessage?: string
 }
 let pendingSettings: Preferences | undefined
+const pendingBulkKeys = new Set<keyof Preferences>()
 let settingsTimer: ReturnType<typeof setTimeout> | undefined
 const bulkPrefKeys = new Set<keyof Preferences>([
   'seen',
@@ -340,10 +341,16 @@ const bulkPrefKeys = new Set<keyof Preferences>([
   'browserWidth',
 ])
 function read<T>(key: string, otherwise: T): T {
-  if (key === 'settings' && pendingSettings) return pendingSettings as T
   try {
-    return JSON.parse(localStorage.getItem('hq.' + key) ?? 'null') ?? otherwise
+    const stored = JSON.parse(localStorage.getItem('hq.' + key) ?? 'null')
+    if (key === 'settings' && pendingSettings && pendingBulkKeys.size) {
+      const base = stored && typeof stored === 'object' ? { ...stored } : { ...pendingSettings }
+      for (const k of pendingBulkKeys) base[k] = pendingSettings[k]
+      return base as T
+    }
+    return stored ?? otherwise
   } catch {
+    if (key === 'settings' && pendingSettings) return pendingSettings as T
     return otherwise
   }
 }
@@ -352,8 +359,24 @@ function flushSettings() {
   settingsTimer = undefined
   if (!pendingSettings) return
   const next = pendingSettings
+  const dirty = [...pendingBulkKeys]
   pendingSettings = undefined
-  save('settings', next)
+  pendingBulkKeys.clear()
+  let merged: Preferences = next
+  if (dirty.length) {
+    try {
+      const raw = localStorage.getItem('hq.settings')
+      const stored = raw ? JSON.parse(raw) : null
+      if (stored && typeof stored === 'object') {
+        const patched = { ...stored } as Record<string, unknown>
+        for (const k of dirty) patched[k] = next[k]
+        merged = patched as unknown as Preferences
+      }
+    } catch {
+      merged = next
+    }
+  }
+  save('settings', merged)
 }
 export function flushPersistence() {
   flushSettings()
@@ -363,6 +386,7 @@ function save(key: string, value: unknown) {
     if (settingsTimer !== undefined) clearTimeout(settingsTimer)
     settingsTimer = undefined
     pendingSettings = undefined
+    pendingBulkKeys.clear()
   }
   try {
     localStorage.setItem('hq.' + key, JSON.stringify(value))
@@ -559,6 +583,7 @@ export function pref(changes: Partial<Preferences>) {
   if(typeof window!=='undefined'&&window.hq?.utility)void window.hq.windowAction({action:'focusOwner',intent:{type:'preferences',changes}}).catch(toast)
   else if (keys.length && keys.every(k => bulkPrefKeys.has(k)) && !inspectorChanged) {
     pendingSettings = prefs
+    for (const k of keys) pendingBulkKeys.add(k)
     if (settingsTimer === undefined) settingsTimer = setTimeout(flushSettings, 150)
   } else save('settings', prefs)
 }

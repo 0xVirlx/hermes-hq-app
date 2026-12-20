@@ -128,6 +128,8 @@ test('main-process singleflight coalesces concurrent sessions, projects, preview
     }
     if (method === 'projects.list') return { projects: [{ id: 'book', name: 'Book', slug: 'book', created_at: 1 }] }
     if (method === 'projects.tree') return { projects: [{ id: 'book', sessionIds: [profile + '-side'] }] }
+    if (method === 'profiles.describe') return { name: params.name, model: { default: 'studio' } }
+    if (method === 'inbox.list') return { unread_count: 0, items: [] }
     throw new Error('Unexpected ' + method)
   })
 
@@ -137,15 +139,19 @@ test('main-process singleflight coalesces concurrent sessions, projects, preview
     ...Array.from({ length: 10 }, () => service.rpc('jasper', 'projects.list', {})),
     ...Array.from({ length: 10 }, () => service.rpc('jasper', 'projects.tree', {})),
     ...Array.from({ length: 10 }, () => service.preview('jasper')),
+    ...Array.from({ length: 10 }, () => service.rpc('jasper', 'profiles.describe', { name: 'jasper' })),
+    ...Array.from({ length: 10 }, () => service.rpc('jasper', 'inbox.list', { limit: 200 })),
   ])
   await delay(10)
   gate.resolve()
   const settled = await batch
-  assert.equal(settled.length, 50)
+  assert.equal(settled.length, 70)
   assert.equal(count('session.list', 'jasper'), 3, 'stored, live, and preview title lookup should each fire once')
   assert.equal(count('projects.list', 'jasper'), 1)
   assert.equal(count('projects.tree', 'jasper'), 1)
   assert.equal(count('session.transcript', 'jasper'), 1)
+  assert.equal(count('profiles.describe', 'default'), 1)
+  assert.equal(count('inbox.list', 'jasper'), 1)
 
   // DirectoryReader coalesces concurrent full reads across 24 profiles.
   const dirGate = deferred()
@@ -218,6 +224,9 @@ test('read caches invalidate strictly on events, reconnect, mutations, forgetPro
     if (method === 'profiles.describe') {
       return { name: profile, model: { default: 'studio', provider: 'fixture' }, version }
     }
+    if (method === 'profiles.get_asset') {
+      return { data: 'avatar-v' + version, mime: 'image/png' }
+    }
     if (method === 'session.resume') return snapshot(profile, sid, revision, generation, archived)
     if (method === 'session.mutate') {
       if (params.operation === 'archive') archived = Boolean((params.payload as Params).archived)
@@ -242,14 +251,15 @@ test('read caches invalidate strictly on events, reconnect, mutations, forgetPro
     await service.preview('jasper')
     await service.sessions({ profile: 'atlas' })
     await service.rpc('atlas', 'projects.list', {})
-    await service.rpc('atlas', 'profiles.describe', { name: 'atlas' })
+    await service.rpc('atlas', 'profiles.get_asset', { name: 'atlas', asset: 'avatar' })
     await service.preview('atlas')
   }
   await warmBoth()
   const jasperSessionsBefore = count('session.list', 'jasper')
   const jasperProjectsBefore = count('projects.list', 'jasper')
   const jasperTranscriptBefore = count('session.transcript', 'jasper')
-  const atlasDescribeBefore = count('profiles.describe', 'atlas')
+  const atlasAssetBefore = count('profiles.get_asset', 'default')
+  assert.equal(atlasAssetBefore, 1)
 
   // Unrelated message.delta must NOT wipe previewCache.
   latestClient('jasper').emit('event', {
@@ -260,9 +270,9 @@ test('read caches invalidate strictly on events, reconnect, mutations, forgetPro
   const previewWhileStreaming = await service.preview('jasper')
   assert.equal(previewWhileStreaming.preview, 'Reply v1')
   assert.equal(count('session.transcript', 'jasper'), jasperTranscriptBefore)
-  // atlas cached profile description stays untouched (projects.list & session.list are singleflight-only).
-  await service.rpc('atlas', 'profiles.describe', { name: 'atlas' })
-  assert.equal(count('profiles.describe', 'atlas'), atlasDescribeBefore)
+  // atlas cached profile asset stays untouched (other reads are singleflight-only).
+  await service.rpc('atlas', 'profiles.get_asset', { name: 'atlas', asset: 'avatar' })
+  assert.equal(count('profiles.get_asset', 'default'), atlasAssetBefore)
 
   // sessions.changed invalidates jasper sessions + preview.
   version = 2
@@ -271,8 +281,8 @@ test('read caches invalidate strictly on events, reconnect, mutations, forgetPro
   assert.match(String(sessionsAfterChanged.sessions[0].title), /v2$/)
   assert.ok(count('session.list', 'jasper') > jasperSessionsBefore)
   assert.equal((await service.preview('jasper')).preview, 'Reply v2')
-  await service.rpc('atlas', 'profiles.describe', { name: 'atlas' })
-  assert.equal(count('profiles.describe', 'atlas'), atlasDescribeBefore)
+  await service.rpc('atlas', 'profiles.get_asset', { name: 'atlas', asset: 'avatar' })
+  assert.equal(count('profiles.get_asset', 'default'), atlasAssetBefore)
 
   // session.replay_gap invalidates jasper caches.
   version = 3
@@ -367,6 +377,11 @@ test('read caches invalidate strictly on events, reconnect, mutations, forgetPro
     ((await service.rpc('atlas', 'projects.list', {})) as { projects: { id: string }[] }).projects[0].id,
     'proj-13',
   )
+  assert.deepEqual(
+    await service.rpc('atlas', 'profiles.get_asset', { name: 'atlas', asset: 'avatar' }),
+    { data: 'avatar-v13', mime: 'image/png' },
+  )
+  assert.equal(count('profiles.get_asset', 'default'), 2)
 })
 
 test('stale in-flight read completed after invalidation never poisons the cache', async (t) => {

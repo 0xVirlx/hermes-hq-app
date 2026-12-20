@@ -219,13 +219,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
   }, [dirty, linkDraft, protect, listing])
   useEffect(() => {
     if (busy || dirty || panel || selection) return
-    let lastFocusRefresh = Date.now()
-    const refresh = () => {
-      const now = Date.now()
-      if (now - lastFocusRefresh < 5000) return
-      lastFocusRefresh = now
-      data.reload()
-    }
+    const refresh = () => data.reload()
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
   }, [busy, dirty, panel, selection])
