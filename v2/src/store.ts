@@ -71,7 +71,7 @@ import { chatOrigin, mergeSession, runKind, type SessionOrigin } from './shared/
 import { record, errorText, isHeadMirror, keyFor, mainBotProfile, millis, roomAuthor, roomBot, string } from './shared/identity'
 import { DeferredChat, emptyThread, eventIn, isStreamDelta, streamDelta, streamEvents, mergeMessages, queueCancellation, short, updateQuestion } from './shared/messages'
 import { cleanPreviewText, previewSource } from './hq/bot-preview'
-import { lastShownMessage } from './shared/chatPreview'
+import { lastShownMessage, unreadMessages, unreadTime } from './shared/chatPreview'
 import { notificationPreview } from './shared/notificationPreview'
 import { decisionMark } from './shared/conversationText'
 import { reviewDetails, type Card, type CardChoice } from './shared/chatCards'
@@ -725,10 +725,8 @@ export function navigate(page: Destination | 'sessions' | 'chat', profile?: stri
       target: undefined,
       sidebarOpen: false,
     })
-    if (page === 'chat') {
-      showConversation(change)
-      if (s.workspace && !get().noChat) markSeen(get().active)
-    } else change()
+    if (page === 'chat') showConversation(change)
+    else change()
   })
 }
 
@@ -1053,6 +1051,19 @@ export async function removeBot(bot:Bot,confirmation:string){
   if(result.cleanupFailed)toast('Bot deleted. Some local data could not be cleared. Unlock secure storage and clear offline data in Settings.')
   void loadRoster('poll')
 }
+export function readVisibleChats(main = true, reply = true) {
+  if ((!main && !reply) || !document.hasFocus() || windowHidden()) return
+  const s = get()
+  if (main && isForeground(s.key, s, true)) {
+    markSeen(s.active)
+    if (s.threads[s.key]?.requested) noteSeen(s.key)
+  }
+  if (reply && s.reply && isForeground(s.reply.key, s, true)) {
+    const thread = s.threads[s.reply.key]
+    noteSeen(s.reply.key)
+    if (thread?.sid) clearNotices({profile:thread.profile, sid:thread.sid})
+  }
+}
 export function markSeen(profile: string, time = Date.now(), all = false, visit = false) {
   const { seen, unread } = get().prefs
   const changes: Partial<Preferences> = {}
@@ -1076,7 +1087,7 @@ export function markUnread(profile:string){
   pref({unread:[...new Set([...s.prefs.unread,profile])],...localMark(s,profile,true,true)})
 }
 export function hasUnread(b: Bot, p: Preferences) {
-  return p.unread.includes(b.id) || (p.seen[b.id] !== undefined && b.lastActive > p.seen[b.id] + 1000)
+  return p.unread.includes(b.id) || (p.seen[b.id] !== undefined && (b.unreadAt ?? b.lastActive) > p.seen[b.id] + 1000)
 }
 
 let rosterVersion = 0
@@ -1326,6 +1337,7 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
           : b.photo && !b.avatarRevision ? { image: b.image ?? old?.image } : {}),
         preview: old && old.session===b.session && (!b.preview || old.lastActive>=b.lastActive) ? old.preview : b.preview,
         session: b.session || old?.session,
+        unreadAt: old && old.session === b.session && old.lastActive >= b.lastActive ? old.unreadAt : b.unreadAt,
         lastActive: Math.max(old?.lastActive||0,b.lastActive||0),
       }
     })
@@ -1757,12 +1769,14 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
     if (!thread || thread.sid !== sid || thread.profile !== profile || thread.error || thread.cachedAt ||
         thread.loading || accountChanges.get(profile) !== account || state.host?.gatewayId !== gateway ||
         isForeground(target, state, document.hasFocus() && !windowHidden())) return
+    const visible = isOpenClaw(state.host) || profile.startsWith('room:') ? undefined :
+      new Set(unreadMessages(thread.rows).map(m => m.id))
     const announced = new Set<string>()
     for (const event of receipts) {
       const stored = record(event.payload.persisted_turn).final_assistant_row_id
-      const row = thread.rows.findLast(m => m.role === 'assistant' && !m.pending && !m.commentary &&
+      const row = thread.rows.findLast(m => (m.role === 'assistant' || m.update?.kind === 'job') && !m.pending && !m.commentary &&
         (typeof stored === 'number' ? m.id === 'row:' + stored : !!event.run && m.run === event.run))
-      if (!row || !row.text.trim() || announced.has(row.id)) continue
+      if (!row || !row.text.trim() || announced.has(row.id) || (visible && !visible.has(row.id))) continue
       announced.add(row.id)
       if (thread.requested) {
         update(target, {unread:true})
@@ -1933,6 +1947,7 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
       }
       patchBot(profile, {
         preview: short(cleanPreviewText(last?.text), 200),
+        unreadAt: profile.startsWith('room:') || isOpenClaw(get().host) ? undefined : unreadTime(rows, !!chat.next),
         lastActive: chat.rows.at(-1)?.time ?? 0,
         session: chat.sid,
       })
@@ -2000,7 +2015,7 @@ export async function reviseTurn(
   if (same?.sid !== sid) return
   if (action !== 'rewind' && !same.draft) setDraft(prompt, key)
   update(key, { rows: thread.rows.slice(0, boundary.start), next: undefined, revision: undefined })
-  if (!thread.requested) patchBot(profile, { preview: '', lastActive: 0 })
+  if (!thread.requested) patchBot(profile, { preview: '', lastActive: 0, unreadAt: undefined })
   await loadChat(key)
   const head = get().threads[key]
   if (action === 'rewind') return
@@ -2487,9 +2502,15 @@ function forgetRetry(id: string) {
 }
 const removedSends = new Set<string>()
 const savedSends = new Map<string,()=>void>()
-function lastStoredRow(rows:Message[]){
-  const ids=rows.flatMap(m=>/^row:\d+$/.test(m.id)?[Number(m.id.slice(4))]:[])
-  return ids.length?ids.reduce((a,n)=>Math.max(a,n),0):rows.length?undefined:0
+function sendPoint(rows: Message[]) {
+  let after = 0, afterAt = 0
+  for (const message of rows) {
+    if (!/^row:\d+$/.test(message.id)) continue
+    after = Math.max(after, Number(message.id.slice(4)))
+    // A copied row can have a newer number and an older timestamp.
+    afterAt = Math.max(afterAt, message.time || 0)
+  }
+  return { after: after || (rows.length ? undefined : 0), afterAt: afterAt || undefined }
 }
 const checkingReferences=new Set<string>()
 export async function sendTyped(key:string,picked?:BusyMode){
@@ -2564,7 +2585,7 @@ export async function send(
   // Redirects have no idempotent input ID. Even an explicit retry must be a new queued admission.
   const payload: Outgoing = retry ? {...retry,steerGeneration:undefined} : {
     ...typedOptions,
-    after:lastStoredRow(thread.rows),
+    ...sendPoint(thread.rows),
     ...(linked?.[1].seeded?{seedThread:true}:{}),
     ...(note?{threadNote:note.text}:{}),
     profile: thread.profile,
@@ -3133,13 +3154,6 @@ export function receive(ev: DesktopEvent) {
   }
   if(ev.kind==='watch'||ev.kind==='shells'||ev.kind==='liveVoice'||ev.kind==='commandHistory')return
   if(ev.kind==='noticeError')return toast(ev.detail)
-  if(ev.kind==='noticeAnswer'){
-    const key=eventKey(ev.profile,ev.sid)
-    if(key && get().threads[key]?.sid===ev.sid)update(key,t=>({...t,
-      rows:insertReceipt(t.rows,ev.receipt,ev.anchor),
-      prompts:t.prompts.filter(q=>q.id!==ev.id||q.generation!==ev.generation||q.frame!==ev.frame)}))
-    return
-  }
   if (ev.kind==='releaseTools' || ev.kind==='audioInterrupted') {
     window.speechSynthesis?.cancel()
     return
@@ -3377,8 +3391,13 @@ export function receive(ev: DesktopEvent) {
   if (next === t || queueCancellation(t, ev)) return
   if (isOpenClaw(get().host) && next.revision === undefined && t.running && !next.running &&
       ['message.complete','turn.interrupted','error'].includes(ev.type)) void loadChat(key, true)
-  for(const old of t.prompts)if(!next.prompts.some(q=>q.id===old.id && q.generation===old.generation && q.frame===old.frame))
-    clearNotices({profile:ev.profile,sid:ev.sid,eventId:'request:'+old.id+':'+old.generation})
+  // Approval alerts open the conversation. Replaying the same request changes
+  // its review frame, but the existing alert still points to the right chat.
+  for (const old of t.prompts) {
+    const pending = next.prompts.some(q => q.id === old.id && q.generation === old.generation &&
+      (q.frame === old.frame || (old.type === 'approval' && q.type === 'approval')))
+    if (!pending) clearNotices({profile:ev.profile,sid:ev.sid,eventId:'request:'+old.id+':'+old.generation})
+  }
   if(ev.type==='notification.clear'){
     const id=string(ev.payload.key??ev.payload.id)
     if(creditKey(id)){
@@ -3406,7 +3425,7 @@ export function receive(ev: DesktopEvent) {
   if (ev.type === 'message.complete' || ev.type === 'approval.request' || ev.type === 'clarify.request') {
     const last = next.rows.findLast(
       (r) =>
-        (r.role === 'assistant' || r.role === 'error') &&
+        (r.role === 'assistant' || r.role === 'error' || r.update?.kind === 'job') &&
         (!ev.run || r.run === ev.run || (r.role === 'error' && !t.rows.includes(r))),
     )
     if (
@@ -3418,6 +3437,8 @@ export function receive(ev: DesktopEvent) {
           displayText(ev.payload, t.streamId && ev.payload.text == null ? t.segmentBuffer?.source : ''))).trim()))
     )
       return
+    if (ev.type === 'message.complete' && last && !isOpenClaw(get().host) && !ev.profile.startsWith('room:') &&
+        !unreadMessages(next.rows).some(m => m.id === last.id)) return
     const shown = ev.type === 'message.complete' && last && lastShownMessage(next.rows)?.id === last.id
     const body = ev.type === 'message.complete'
       ? (shown ? short(cleanPreviewText(last.text)) : '') : 'Waiting for your reply'
@@ -3425,7 +3446,7 @@ export function receive(ev: DesktopEvent) {
     // The sidebar derives its waiting label from live prompts. Preserve the
     // conversation preview for a dismissal that produces no follow-up text.
     if (!next.requested && !key.includes('::draft-') && body)
-      patchBot(ev.profile, { ...(ev.type === 'message.complete' ? { preview: body } : {}), lastActive: when })
+      patchBot(ev.profile, { ...(ev.type === 'message.complete' ? { preview: body } : {}), lastActive: when, unreadAt: when })
     const state=get()
     const cue=completionSound(state.prefs)
     if(shown&&last.role==='assistant'&&!state.recording&&state.modal!=='voice'&&
@@ -3645,7 +3666,7 @@ export function start() {
         profile:b.id,
         through:state.prefs.seen[b.id]??b.lastActive,
         mutedUntil:state.prefs.muted.includes(b.id)?Number.MAX_SAFE_INTEGER:state.prefs.muteUntil[b.id]||0,
-        unread:state.prefs.unread.includes(b.id),
+        unread:hasUnread(b,state.prefs),
       }))
       const alerts=state.host?.macPush?{notifications:state.prefs.notifications,disabledAlerts:state.prefs.disabledAlerts}:undefined
       const main = mainBotProfile(state.bots, state.prefs.newChatKey?.profile)
@@ -3725,12 +3746,7 @@ export function start() {
     void syncGroups()
   }
   const onFocus = () => {
-    const s = get()
-    if (isForeground(s.key, s, document.hasFocus() && !windowHidden())) {
-      markSeen(s.active)
-      if (s.threads[s.key]?.requested) noteSeen(s.key)
-      if (s.reply?.key) noteSeen(s.reply.key)
-    }
+    readVisibleChats()
     refreshAfterIdle()
   }
   window.addEventListener('focus', onFocus)

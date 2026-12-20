@@ -5,6 +5,7 @@ output/pdf/*.pdf binary
 native/preview-*.patch -text whitespace=-blank-at-eol
 native/chat-cards.patch -text whitespace=-blank-at-eol
 native/phone-*.patch -text whitespace=-blank-at-eol
+native/a tester-*.patch -text whitespace=-blank-at-eol
 native/hq-face-*.patch -text whitespace=-blank-at-eol
 native/ios-more.patch -text whitespace=-blank-at-eol
 native/mobile-workspace.patch -text whitespace=-blank-at-eol

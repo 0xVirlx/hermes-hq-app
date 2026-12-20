@@ -14,7 +14,7 @@ import { hash, millis, record, string } from './identity'
 import { withToolExplanation, presentQuestion, promptDeadline, promptReceiptId,restoreQuestion } from './questions'
 import {providerWait,fallbackText,endsWait,endsThinking,outputRisk} from './providerActivity'
 import { helperEvent, liveHelper } from './helpers'
-import { publicAnswer, requestLines, responseText } from './conversationText'
+import { publicAnswer, requestLines, responseText, silentRun } from './conversationText'
 import { contentText, reactionList, toolError, visibleRow, fallbackNotice, readableThought, recoveryKind } from './timeline'
 
 const spaces = /\s+/g
@@ -220,6 +220,7 @@ function toolResult(name:string|undefined,text:unknown,raw:unknown,summary?:unkn
 export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],output?: (row:StoredTranscriptRow|TranscriptMessage,value:string)=>string|undefined,
     capture?:(row:StoredTranscriptRow|TranscriptMessage)=>string|undefined): Message[] {
   const out: Message[] = []
+  let triggered: Message['update']
   for (const row of input) {
     if (hiddenMessage(row)) continue
     const time = millis(row.timestamp)
@@ -278,6 +279,13 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
       continue
     }
     const visible = visibleRow(row, text)
+    // A job posted as a request can wake the Bot without delivering a report.
+    // Tool steps between the trigger and its answer do not end that turn.
+    if (row.role === 'user') triggered = visible?.update?.kind === 'job' ? visible.update : undefined
+    else if (triggered && row.role === 'assistant' && !(Array.isArray(row.tool_calls) && row.tool_calls.length)) {
+      if (!text.trim() || silentRun(text)) triggered.silent = true
+      triggered = undefined
+    }
     const commentary = publicCommentary(row)
     if (commentary && commentary.replace(spaces, ' ') !== visible?.text.trim().replace(spaces, ' ')) {
       const words = assistantMedia(commentary).text.trim()
@@ -348,7 +356,8 @@ export const emptyThread = (profile: string, requested?: string): Thread => ({
 })
 export function updateQuestion(chat: Thread, request: Question) {
   const q = withToolExplanation(request, chat.rows, chat.turn?.id)
-  const index = chat.prompts.findIndex((p) => p.id === q.id && p.rpc === q.rpc)
+  const index = chat.prompts.findIndex(p => (p.id === q.id && p.rpc === q.rpc) ||
+    (q.approvalId && p.approvalId === q.approvalId && p.generation === q.generation))
   return {
     ...chat,
     prompts:
@@ -864,8 +873,12 @@ export function eventIn(
         prompt_id: string(p.prompt_id) || string(p.request_id),
         kind: type === 'approval.request' ? 'approval' : 'clarify',
         execution_generation: next.generation,
-        choices: Array.isArray(p.choices) ? p.choices : [],
+        choices: p.choices === undefined && type === 'approval.request' ? ['once', 'deny'] : Array.isArray(p.choices) ? p.choices : [],
       })
+      if (q.type === 'approval' && typeof p.approvalFrame === 'string') {
+        q.frame = p.approvalFrame
+        q.approvalSent = p.approvalSent === true
+      }
       return updateQuestion(next, q)
     }
     case 'approval.settled':
@@ -873,13 +886,13 @@ export function eventIn(
     case 'request.cancel':
       {
         const id=string(p.prompt_id ?? p.request_id ?? p.id)
-        const old=next.prompts.find(q=>q.id===id)
-        next.prompts=next.prompts.filter(q=>q.id!==id)
+        const old=next.prompts.find(q=>q.id===id || (type==='approval.settled' && q.approvalId===id))
+        next.prompts=next.prompts.filter(q=>q!==old)
         if(old && (old.type==='approval'||old.type==='clarify')) {
           const expired=!!(old.expiresAt && old.expiresAt<=now) || p.status==='expired' || p.status==='timed_out'
           const closed=type==='request.cancel'||p.status==='cancelled'
           replace({id:promptReceiptId(old),role:'note',time:now,protectedTurn:true,
-            text:expired?'Request expired':closed?'Request closed': 'Answered on another device'})
+            text:expired?'Request expired':closed?'Request closed':old.type==='approval'?'Approval resolved':'Answered on another device'})
         }
       }
       break

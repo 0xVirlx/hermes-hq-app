@@ -1,5 +1,6 @@
 import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
 import type {InboxListResult} from '../vendor/hermes/gateway-contract.generated'
+import { quietPreview } from '../src/shared/chatPreview'
 import {Profiles} from './profiles'
 import { inboxPage } from '../src/shared/inbox'
 import {safePresence,type GatewayPresence,type GatewayMarker} from '../src/shared/gateways'
@@ -35,7 +36,9 @@ export class DirectoryReader{
     const rows = claw ? await claw.roster({}).finally(() => claw.close()) : await profiles.list()
     const bots=rows.filter(b=>!b.hidden).map(b=>{
       const mark=this.markers?.get(b.id)
-      const unread=mark && mark.mutedUntil<=Date.now() && (mark.unread || b.lastActive>mark.through+1000)
+      const preview = profiles.rows.get(b.id)?.canonical_session?.preview
+      const unread=mark && mark.mutedUntil<=Date.now() &&
+        (mark.unread || b.lastActive>mark.through+1000 && !(preview && quietPreview(preview)))
       return {profile:b.id,name:b.name,working:false,unread:unread?1:0,face:b}
     })
     return safePresence({state:'online',bots},true)

@@ -356,6 +356,8 @@ Keep the selected conversation’s text and attachment grants separate. Mark an 
 
 Keep sensitive prompts in the live request. Require Submit for a staged answer. Minimize and reopen without losing the current selection. Keep confirmed answers locked. Keep private input, commands and reasons out of alert text and receipts.
 
+Show only the choices offered for the current approval. Give people a moment to review a replacement card before enabling its buttons. Match each decision to the request, conversation and connection the person reviewed. If confirmation is lost, show that the response is unconfirmed and prevent a second send. Review OpenClaw requests here and respond in OpenClaw.
+
 Keep plain queued messages editable on gateways that allow it. Send plain text without extra model guidance or the batch question flag. Preserve prepared context, attachments and model overrides. Show **Edit** and **Send now** only for the actions the gateway offers on that message.
 
 While Hermes summarizes a running conversation, queue typed follow-ups in the same chat. Keep their order and the selected send mode. Once the summary ends, new messages can steer the reply again. If a send has already gone out and delivery is uncertain, keep **Check** available and never retry automatically.
@@ -370,7 +372,9 @@ Offer **Dismiss** on [question cards](tests/question-dismissal.spec.ts). Close a
 
 #### Notifications, voice and results
 
-Use **Settings → Notifications** for alert categories. Check the visible conversation, including open threads, before suppressing alerts. Support permanent and timed mutes in the Bot and group menus. Show approval details privately, require Touch ID for alert actions and check the live request again before responding.
+Count messages meant for the person in unread dots, badges and reply alerts. A routine with a readable report counts. Silent runs, background work and conversations between Bots stay quiet. In **All Gateways**, check the conversation on the gateway that sent the update. Keep a reply addressed to another Bot quiet. A report to you that mentions that Bot still counts. Preserve manual **Mark as Unread** and keep earlier unread replies visible when background work follows them.
+
+Use **Settings → Notifications** for alert categories. Suppress replies only for conversations the person can see. A sheet, drawer or thread covering the chat lets its alerts through. Side by side, both the chat and its thread stay quiet. Clear each conversation’s alerts when it comes back into view. Support permanent and timed mutes in the Bot and group menus. Open approval alerts in the original chat for private review. Even a button on an older alert can only open the chat.
 
 In **Settings → Voice & microphone**, keep local recording and playback controls here. When HQ Workspace is installed, link to **Live voice and phone calls** in its separate account window. Opening the link must never start a call or carry over chat text.
 

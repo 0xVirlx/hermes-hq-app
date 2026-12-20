@@ -10,9 +10,9 @@ struct ProofClawCompatibilityTests {
                                    allowAlways: false, expired: false, answering: nil, leaving: false,
                                    clockKey: "sample", firstSeen: Date())
         #expect(PromptLayout.buttons(card) == [.reject, .run])
-        card.openClawChoices = ["deny"]
+        card.offeredChoices = ["deny"]
         #expect(PromptLayout.buttons(card) == [.reject])
-        card.openClawChoices = []
+        card.offeredChoices = []
         #expect(PromptLayout.buttons(card).isEmpty)
     }
 
@@ -54,12 +54,16 @@ struct ProofClawCompatibilityTests {
     }
 
     @Test func nestedDecisionsApplyToChatAndPendingCards() async throws {
+        let untyped: JSONValue = ["id": "tool", "request": ["presentation": ["scope": ["kind": "participant-session-grant"]]]]
+        #expect(OpenClawTranslation.pendingApprovalRow(from: untyped, defaultKind: "plugin") == nil)
         let grant: JSONValue = ["id": "tool", "request": [
             "allowedDecisions": ["allow-once", "allow-always", "deny"],
-            "presentation": ["scope": ["kind": "participant-session-grant"]],
+            "presentation": ["kind": "plugin", "scope": ["kind": "participant-session-grant"]],
         ]]
         let row = try #require(OpenClawTranslation.pendingApprovalRow(from: grant, defaultKind: "plugin"))
-        #expect(row.row["choices"]?.array?.compactMap(\.string) == ["deny"])
+        // Replayed chat rows cannot authorize a write. The refreshed settings list retains deny only.
+        #expect(row.row["choices"]?.array?.isEmpty == true)
+        #expect(OpenClawTranslation.approvalDecisions(grant, kind: "plugin") == ["deny"])
         #expect(OpenClawTranslation.approvalDecisions(["allowedDecisions": []], kind: "exec").isEmpty)
         #expect(OpenClawTranslation.approvalDecisions(["id": "old"], kind: "exec") == ["allow-once", "deny"])
         #expect(OpenClawTranslation.approvalDecisions([

@@ -24,6 +24,7 @@ function QuestionHeading({ text }: { text: string }) {
 export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; chatKey?: string; dictating?: boolean }) {
   const key = chatKey ?? get().key
   const review = promptReview(q)
+  const reviewKey = JSON.stringify([t.profile, t.sid, q.frame, review])
   const [secret, protect] = useState('')
   const [identifier,identify]=useState('')
   const [reviewed,ready]=useState('')
@@ -47,9 +48,9 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
   }
   useEffect(()=>{
     if(!approval||q.minimized)return
-    const timer=setTimeout(()=>ready(review),500)
+    const timer=setTimeout(()=>ready(reviewKey),600)
     return ()=>{clearTimeout(timer);ready('')}
-  },[approval,review,q.minimized,q.frame])
+  },[approval,reviewKey,q.minimized])
   const [now, clock] = useState(Date.now)
   const [sending, working] = useState(false)
   const expired = !!q.expiresAt && q.expiresAt <= now
@@ -113,7 +114,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
     const dismiss = action === 'dismiss'
     if (action === 'explain' && !canExplain) return
     const latest = get().threads[key]
-    if (busy || (approval && value!=='deny' && reviewed!==review) || latest?.sid !== t.sid || latest?.prompts[0] !== q) return
+    if (busy || (approval && reviewed!==reviewKey) || latest?.sid !== t.sid || latest?.prompts[0] !== q) return
     if (q.expiresAt && q.expiresAt <= Date.now()) {
       clock(Date.now())
       return
@@ -170,7 +171,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
       working(false)
     }
   }
-  const choices = q.choices?.length ? q.choices : approval ? ['once', 'deny'] : []
+  const choices = q.approvalSent ? [] : q.choices ?? (approval ? ['once', 'deny'] : [])
   const labels: Record<string, string> = {
     once: 'Allow once',
     session: 'Allow this session',
@@ -242,7 +243,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
         <>
           {q.restored && <small>Restored after Hermes restarted</small>}
           {!!q.expiresAt && <small>Expires at {new Date(q.expiresAt).toLocaleTimeString()}</small>}
-          {q.reasonAllowed && (
+          {q.reasonAllowed && choices.includes('deny') && (
             <input
               className="field"
               disabled={busy}
@@ -309,6 +310,12 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
               </div>
             ))}
           <div className="prompt-options">
+            {approval && !choices.length && (
+              <small role="status">
+                {q.approvalSent ? 'Response sent. Waiting for confirmation.' :
+                  claw ? 'Respond in OpenClaw.' : 'No decisions are available for this request.'}
+              </small>
+            )}
             {q.multi && <small>Choose all that apply</small>}
             {choices.map((choice) =>
               q.multi ? (
@@ -316,7 +323,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
               ) : (
                 <button
                   key={choice}
-                  disabled={busy || (approval && choice!=='deny' && reviewed!==review)}
+                  disabled={busy || (approval && reviewed!==reviewKey)}
                   aria-pressed={approval?undefined:answer===bareChoice(choice)}
                   className={
                     choice === 'once' || (!approval&&answer===bareChoice(choice)) ? 'primary' : choice === 'deny' ? 'secondary danger' : 'secondary'

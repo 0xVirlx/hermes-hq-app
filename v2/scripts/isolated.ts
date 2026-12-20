@@ -548,9 +548,8 @@ async function verifyHistory() {
   assert.deepEqual(files, ['early-plan.md', 'latest-report.md'])
   const delivery = new Delivery(journal(), service, { rpc: async () => assert.fail('Unexpected group call') })
   const review = await delivery.review(profile, paged)
-  assert.deepEqual(review.accepted, [latest])
-  assert.deepEqual(new Set(review.waiting.map((r) => r.payload.id)), new Set([earlier, absent]))
-  assert.equal(await delivery.check(profile, earlier), 'accepted')
+  assert.deepEqual(new Set(review.accepted), new Set([earlier, latest]))
+  assert.deepEqual(review.waiting.map((r) => r.payload.id), [absent])
   assert.equal(await delivery.check(profile, absent), 'unconfirmed')
   assert.deepEqual(
     journal()

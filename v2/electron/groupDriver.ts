@@ -36,7 +36,7 @@ function legacyTitle(title:string,room:AppRoom,thread:string){
 function questionsFor(member:string,t:RoomTurn,questions:Question[]){
  return questions.map(source=>{
    const title=member+' · '+source.title
-   const choices=source.type==='approval'?(source.choices?.length?source.choices:['deny','once']).filter(c=>c==='deny'||(c==='once'&&(source.detail||source.title!=='Allow this action?'))):source.choices
+   const choices=source.type==='approval'?(source.choices??['deny','once']).filter(c=>c==='deny'||(c==='once'&&(source.detail||source.title!=='Allow this action?'))):source.choices
    return {source,display:{...source,title,choices,id:digest([t.id,source.id])},turn:t.id}
  })
 }

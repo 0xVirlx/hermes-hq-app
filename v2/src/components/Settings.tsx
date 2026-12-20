@@ -499,7 +499,6 @@ export function SettingsContent(props: PageProps) {
   const boardAvailable=useHQ(s=>railAvailable('board',s.host))
   const highContrast=systemContrast||(p.appearance['hqn.theme.highContrast']??p.chatStyle?.contrast)===true
   const macAppearance=useHQ(s=>s.host?.platform==='darwin')
-  const touch=useHQ(s=>s.host?.touchID)
   switch (tab) {
     case 'General':
       return <General {...props} />
@@ -782,8 +781,6 @@ export function SettingsContent(props: PageProps) {
             disabled={!notify}
             detail={claw ? "Include message text in alerts." : "Include message text, task names and job updates in alerts."}
           />
-          {!claw && touch && <Switch field="approvalActions" title="Answer approvals with Touch ID" disabled={!notify||p.disabledAlerts.includes('approvals')}
-            detail="Review the request privately and confirm Allow once or Deny with Touch ID."/>}
           <Row action={notify?()=>void window.hq.call('notify',{title:'HQ Bot',profile:props.bot.id,detail:'Desktop notifications are available on this Mac.',test:true}).catch(toast):undefined}>
             Send a test notification
           </Row>

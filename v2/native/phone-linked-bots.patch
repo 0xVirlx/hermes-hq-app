@@ -734,8 +734,8 @@ diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSessi
 @@ -1549,4 +1554,5 @@
          localCounter += 1
          let localId = "local-user-" + (retryItem?.id ?? "\(localCounter)-\(UInt32.random(in: 0...UInt32.max))")
-+        if usesLinkedDraft { linkedSubmission = localId }
          AppLog.trace("send", "send \(AppLog.tag(localId)) in \(logIds): queued=\(queued), attachments=\(attachments.count), memo=\(memo != nil), voice=\(voiceContext != nil), interrupted=\(interrupted), waits for stop=\(turn.stopTerminalPending), \(memo.map(Self.memoLogWords) ?? "\(text.count) chars")")
++        if usesLinkedDraft { linkedSubmission = localId }
          if let voiceContext {
 @@ -1792,4 +1799,18 @@
              }

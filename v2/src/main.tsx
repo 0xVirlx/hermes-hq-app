@@ -1,5 +1,6 @@
 import { useShallow } from 'zustand/react/shallow'
 import { conversationFrame } from './threadViews'
+import { chatLayout, narrowQuery, overlayQuery } from './shared/notifications'
 import { startReplyReader } from './replyReader'
 import { messageColors, presentation } from './shared/macTheme'
 import {usePluginUpdateChecks} from './pluginUpdates'
@@ -17,6 +18,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type PointerEvent,
@@ -35,6 +37,7 @@ import {
   returnToBots,
   openOtherChats,
   pref,
+  readVisibleChats,
   requestCloseBotInfo,
   set,
   showConversation,
@@ -279,10 +282,8 @@ function App() {
   const reconnecting=useHQ(s=>s.status==='connecting')
   const systemContrast = useMedia('(prefers-contrast: more)')
   const systemDark = useMedia('(prefers-color-scheme: dark)')
-  const narrow = useMedia('(max-width:759px)'),
-    overlay = useMedia('(max-width:1049px)')
-  const docked = !narrow && (sessionPanel ? sessionPanel === 'open' : !prefs.compact)
-  const drawer = !docked && sidebarOpen && !workspace
+  const narrow = useMedia(narrowQuery),
+    overlay = useMedia(overlayQuery)
   const claw = useHQ(s=>s.host?.engine==='openclaw')
   const preferDark = prefs.theme === 'system' ? systemDark : prefs.theme === 'dark'
   const contrast = systemContrast || (prefs.appearance['hqn.theme.highContrast'] ?? prefs.chatStyle?.contrast)===true
@@ -294,7 +295,17 @@ function App() {
   const browserOpen = useHQ((s) => s.browserOpen)
   const showInfo = !browserOpen && !reply && (overlay ? floatInfo : sessionOrigin ? !!sessionOrigin.inspector : prefs.inspector)
   const sessionsOpen = useHQ((s) => showInfo && s.info === 'sessions')
-  const covered = overlay && (browserOpen || !!reply || showInfo)
+  const modal = useHQ(s => !!s.modal)
+  const { docked, drawer, covered, mainVisible, replyVisible } = chatLayout({
+    prefs, sessionPanel, sidebarOpen, workspace, browserOpen, reply, floatInfo, modal, gatewayOpen, manage, noChat,
+  }, narrow, overlay)
+  const previous = useRef({ mainVisible, replyVisible })
+  useLayoutEffect(() => {
+    const prior = previous.current
+    previous.current = { mainVisible, replyVisible }
+    if (window.hq.utility) return
+    readVisibleChats(mainVisible && !prior.mainVisible, replyVisible && !prior.replyVisible)
+  }, [mainVisible, replyVisible])
   useLayoutEffect(() => {
     if (!covered || drawer || workspace || manage) return
     const pane = document.querySelector('.conversation-panes .inspector')

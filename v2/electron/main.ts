@@ -37,7 +37,7 @@ import {ConversationModes} from './conversationModes'
 import { Delivery } from './delivery'
 import {PreferenceSync} from './sync'
 import { Continuity, SealedFile } from './continuity'
-import {canAuthenticate,DesktopAlerts} from './notifications'
+import {DesktopAlerts} from './notifications'
 import {AnswerBook} from './answers'
 import { cardAnswers, orderCheckout } from './cardAnswers'
 import { CardCapabilities } from './cardCapabilities'
@@ -640,8 +640,11 @@ function desktop(id: string) {
   )
   const service=gatewayHttp(hermes,remoteRequest)
   hermes.displayHistory.source=service
-  const listSessions=(q:Ops['sessions'][0])=>
-    id && ['archived','pinned','unread'].includes(q.scope??'') ? scopedHistory(service,q) : hermes.sessions(q)
+  const listSessions=async (q:Ops['sessions'][0])=>{
+    if (!['archived','pinned','unread'].includes(q.scope??'')) return hermes.sessions(q)
+    const list = await (id ? scopedHistory(service,q) : hermes.sessions(q))
+    return hermes.visibleSessions(q.profile, list, q.scope === 'unread')
+  }
   const dashboard=new DashboardWindows(dashboardTransport(hermes,remoteRequest),()=>readOnly||deviceReadOnly,()=>win??undefined)
   function vaultChanged(profile?:string){
     browser.revokeLogin(profile)
@@ -967,7 +970,7 @@ function desktop(id: string) {
     return row&&(ownerRoot(profile)??JSON.stringify(['local',process.env.HERMES_HOME||homedir(),profile,generation(profile)]))
   })
   const answers=new AnswerBook(dataRoot,safeStorage,localOwnerRoot,chat)
-  const alerts=new DesktopAlerts(()=>win,()=>show(),emit,answers,!!id,
+  const alerts=new DesktopAlerts(()=>show(),emit,!!id,
     notificationRoutes?.bind({gateway:id,scope:alertScope(id),generation}))
   let pendingAlert:RestoredAlert|string|undefined
   function deliverAlert(){
@@ -1138,7 +1141,7 @@ function desktop(id: string) {
       if (deviceReadOnly) return true
       if(typeof enabled!=='boolean' || forcedReadOnly || readOnly===enabled)return readOnly
       if(!win || win.isDestroyed())throw Error('Reopen Gateways to change read-only mode.')
-      if(writing || live.size || alerts.busy || appGroups.driver.busy)throw Error('Finish pending changes and live activity before changing access.')
+      if(writing || live.size || appGroups.driver.busy)throw Error('Finish pending changes and live activity before changing access.')
       if(enabled){
         mkdirSync(dataRoot,{recursive:true,mode:0o700})
         writeFileSync(lockFile,'1',{mode:0o600})
@@ -1469,7 +1472,7 @@ function desktop(id: string) {
     host: () => ({
       guideBookmark,
       appUpdate: updates?.phase,
-      touchID:canAuthenticate(),readOnly:readOnly || deviceReadOnly,forcedReadOnly,deviceReadOnly,
+      readOnly:readOnly || deviceReadOnly,forcedReadOnly,deviceReadOnly,
       attachmentLimitMB: attachmentLimit.read(),
       hardware: !existsSync(hardwarePath),
       startupHardware,
@@ -1798,7 +1801,7 @@ function desktop(id: string) {
     },
     changeBotHandle:async q=>{
       const {profile,next}=q
-      if(live.size||writing>1||alerts.busy||appGroups.driver.busy)
+      if(live.size||writing>1||appGroups.driver.busy)
         throw Error('Finish pending changes and live activity before changing a handle.')
       phone.assertIdle(profile)
       if(!hermes.profiles.rows.has(profile))throw Error('Refresh Bots before changing this handle.')
@@ -2018,7 +2021,7 @@ function desktop(id: string) {
       if(action!=='disable'&&action!=='enable')throw Error('Choose a notification setting.')
       return push.set(action==='enable')
     },
-    notify: (n)=>{if(!push?.covers(n))alerts.send(readOnly || claw ? {...n,decision:undefined}:n)},
+    notify: (n)=>{if(!push?.covers(n))alerts.send(n)},
     clearNotices:(target)=>alerts.clear(target),
     attachmentLimit: ({ mb }) => {
       attachmentLimit.set(mb)

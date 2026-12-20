@@ -113,7 +113,6 @@ const sections: Record<SettingsTab, Section> = {
       ['Desktop notifications', 'alerts banners'],
       ['Show notification previews', 'show message previews notification text'],
       ...Object.values(notificationCategories).map((label):[string,string]=>[label,'alert notifications for '+label]),
-      ['Answer approvals with Touch ID','biometric notification actions'],
     ],
   },
   'Device Access': {
@@ -209,7 +208,6 @@ function settingsMatches(
             'Import from HQ',
             'Message reactions',
             'Gateway settings backup',
-            'Answer approvals with Touch ID',
             'Dictation button',
             'Voice chat button',
           ].includes(name)
@@ -276,7 +274,6 @@ export function preferenceResults(query: string, prefs: Preferences, host?: Host
     }
     if (!canOpenPreference(host, tab)) return false
     if (host?.readOnly && name === 'Default project folder') return false
-    if (!host?.touchID && name === 'Answer approvals with Touch ID') return false
     if (name === 'Ask for a project' && prefs.newChatKey?.mode === 'botChat') return false
     return (
       host?.platform === 'darwin' ||

@@ -4,9 +4,6 @@ export const approvalFamilies = ['exec', 'plugin', 'system-agent'] as const
 export type ApprovalFamily = (typeof approvalFamilies)[number]
 export const prefix = (family: ApprovalFamily) => (family === 'system-agent' ? 'openclaw' : family)
 export const decisionId = (item: Data) => label(item, 'id', 'requestId') || text(at(item, 'request', 'id'))
-export function decisionMethod(family: ApprovalFamily, canonical: boolean) {
-  return canonical ? 'approval.resolve' : family === 'system-agent' ? '' : family + '.approval.resolve'
-}
 export function decisionRows(d: Data) {
   const list = d.items ?? d.approvals ?? d.pending
   return Array.isArray(list) ? rows(list) : undefined
@@ -85,7 +82,6 @@ export function decisionInfo(item: Data, family: ApprovalFamily) {
     title: parts(title || command || description || id),
     detail,
     choices,
-    canGrant: family !== 'system-agent' && !layers.some((value) => value.allowAlways === false) && accepts('allow-always'),
     expiresAt,
     expired: expiry != null && expiresAt <= Date.now(),
   }

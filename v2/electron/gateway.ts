@@ -46,9 +46,10 @@ import {
 import { errorText, hash, keyFor, millis, record, string, storedId } from '../src/shared/identity'
 import { extractFiles, interruptedReply, questionOf, short, toMessages, plain } from '../src/shared/messages'
 import { cleanPreviewText } from '../src/hq/bot-preview'
-import { lastShownMessage } from '../src/shared/chatPreview'
+import { lastShownMessage, unreadTime } from '../src/shared/chatPreview'
 import { displayText, hiddenBody, hiddenMessage } from '../src/shared/displayContent'
 import { visibleLinkedChat } from './linkedHistory'
+import { botDeliveryCommand } from '../src/shared/backgroundText'
 import { visibleRow } from '../src/shared/timeline'
 import { checkpoint, DisplayHistory } from './displayHistory'
 import { publicRows } from '../src/shared/continuity'
@@ -222,6 +223,28 @@ export class Hermes {
     for (const key of this.historyChecks.keys()) if (key.startsWith(profile + '::')) this.historyChecks.delete(key)
   }
   private requests = new Map<string, { frame: ServerRequest; question: Question }>()
+  // A transport frame can be replaced or replayed. Reserve the underlying
+  // request before writing and keep it reserved if the receipt is lost.
+  private sentApprovals = new Set<string>()
+  private approvalFrames = new Map<string, string>()
+  private approvalFrame(profile: string, sid: string, id: string) {
+    const key = ref(profile, sid, id)
+    let frame = this.approvalFrames.get(key)
+    if (!frame) {
+      frame = crypto.randomUUID()
+      this.approvalFrames.set(key, frame)
+    }
+    return this.connectionId(profile) + ':' + frame
+  }
+  private approvalKey(profile: string, sid: string, q: Question) {
+    return JSON.stringify([profile, sid, q.generation, q.approvalId ?? q.id])
+  }
+  private claimApproval(profile: string, sid: string, q: Question) {
+    const key = this.approvalKey(profile, sid, q)
+    if (this.sentApprovals.has(key)) throw Error('A response was already sent. Check the chat for confirmation.')
+    this.sentApprovals.add(key)
+    return key
+  }
   private promptDeadlines = new Map<string, number>()
   private deadline(profile: string, sid: string, id: string, p: Record<string, unknown>) {
     const key = ref(profile, sid, id)
@@ -231,7 +254,12 @@ export class Hermes {
     return at
   }
   private pendingQuestion(profile: string, sid: string, p: W.CanonicalPendingPrompt) {
-    return { ...questionOf(p), expiresAt: this.deadline(profile, sid, p.prompt_id, record(p)) }
+    const q = questionOf(p)
+    if (p.kind === 'approval') {
+      q.frame = this.approvalFrame(profile, sid, p.prompt_id)
+      q.approvalSent = this.sentApprovals.has(this.approvalKey(profile, sid, q))
+    }
+    return { ...q, expiresAt: this.deadline(profile, sid, p.prompt_id, record(p)) }
   }
   private creating = new Map<string, Promise<string>>()
   private previewCache = new Map<string, { stamp: string; preview: Partial<Bot> }>()
@@ -310,6 +338,8 @@ export class Hermes {
     this.compressionPlans.clear()
     this.editCache.clear()
     this.requests.clear()
+    this.sentApprovals.clear()
+    this.approvalFrames.clear()
     this.promptDeadlines.clear()
     this.creating.clear()
     this.previewCache.clear()
@@ -382,6 +412,7 @@ export class Hermes {
         return
       }
       const failed = !!row.exit_code || /^(failed|killed|error)$/i.test(row.status ?? '')
+      if (!failed && botDeliveryCommand(string(row.command))) return
       // The command and its output may contain secrets. Only the status can leave the service.
       this.emit({ kind:'chat', profile, sid, type:'process.finished', payload:{ process_id:id, failed } })
     } catch {
@@ -493,6 +524,20 @@ export class Hermes {
       p.output_token=this.outputs.capture(profile,sid,p,plain(p.result_text||p.result||p.summary))
     }
     if(type==='message.start'&&e.admission_id)this.conversation.started(profile,sid,e.admission_id)
+    // A live change wins even when a stale resume completes after the event.
+    if (type === 'approval.request' || type === 'approval.settled' || type === 'request.cancel') {
+      const id = string(p.prompt_id ?? p.request_id ?? p.id)
+      this.approvalFrames.delete(ref(profile, sid, id))
+      if (type === 'approval.request') {
+        p.approvalFrame = this.approvalFrame(profile, sid, id)
+        p.approvalSent = this.sentApprovals.has(JSON.stringify([profile, sid, e.execution_generation ?? p.execution_generation, id]))
+      }
+      if (type === 'approval.settled') {
+        for (const [key, {question}] of this.requests) {
+          if (key === ref(profile, sid, question.id) && question.approvalId === id) this.requests.delete(key)
+        }
+      }
+    }
     if (type === 'approval.request' || type === 'clarify.request') {
       const at = this.deadline(profile, sid, string(p.prompt_id || p.request_id), p)
       if (at) p.deadline_at = at
@@ -575,15 +620,11 @@ export class Hermes {
       recommended:string(p.recommended??p.recommended_choice)||undefined,
       locked:method==='clarify'?clarifyLocks(p.answers):undefined,
       type: method.startsWith('vault.') ? 'secret' : (method as Question['type']),
-      generation: 0,
+      generation: method === 'approval' && Number.isSafeInteger(p.execution_generation) ? Number(p.execution_generation) : 0,
       rpc: true,
       frame: crypto.randomUUID(),
       expiresAt: this.deadline(profile, sid, id, p),
       reasonAllowed: method === 'approval' && (p.kind === 'access' || p.kind === 'network'),
-      context:
-        method === 'approval'
-          ? JSON.stringify([p.request_id, p.kind, p.path, p.access, p.host, p.risk, p.tool_name])
-          : undefined,
       title:
         (method==='vault.code'?'Enter verification code':method==='vault.save_login'?'Save login in vault?':
          method==='vault.unlock_prompt'?'Unlock vault':'') ||
@@ -600,6 +641,18 @@ export class Hermes {
       questions: Array.isArray(p.questions) ? p.questions : undefined,
       targets: Array.isArray(p.targets) ? p.targets : undefined,
     }, p)
+    if (question.type === 'approval') {
+      this.approvalFrames.delete(ref(profile, sid, question.approvalId ?? id))
+      const key = this.approvalKey(profile, sid, question)
+      question.approvalSent = this.sentApprovals.has(key)
+      for (const [alias, prior] of this.requests) {
+        const q = prior.question
+        if (q.type !== 'approval' || alias !== ref(profile, sid, q.id) || this.approvalKey(profile, sid, q) !== key) continue
+        if (q.expiresAt) question.expiresAt = Math.min(question.expiresAt ?? Infinity, q.expiresAt)
+        this.requests.delete(alias)
+        if (q.id !== id) this.promptDeadlines.delete(alias)
+      }
+    }
     this.requests.set(ref(profile, sid, id), { frame, question })
     this.emit({ kind: 'request', profile, sid, request: question })
   }
@@ -634,7 +687,7 @@ export class Hermes {
       )
         throw new Error('This request changed. Review the current request before responding.')
       if (q.expiresAt && q.expiresAt <= Date.now()) throw new Error('This request expired. Refresh the chat.')
-      if (q.type === 'approval' && !(q.choices?.length ? q.choices : ['once', 'deny']).includes(a.value))
+      if (q.type === 'approval' && !q.choices?.includes(a.value))
         throw new Error('Choose an available decision.')
       if (
         a.reason &&
@@ -677,7 +730,11 @@ export class Hermes {
                   })),
                 }
               : { value: a.value || (q.protectedKind && q.protectedKind!=='password' ? '' : null) }
-      if (target.frame.respond(result) === false) throw new Error('Reconnect to Hermes before answering.')
+      const claim = q.type === 'approval' && this.claimApproval(a.profile, a.sid, q)
+      if (target.frame.respond(result) === false) {
+        if (claim) this.sentApprovals.delete(claim)
+        throw new Error('Reconnect to Hermes before answering.')
+      }
       this.requests.delete(key)
       this.promptDeadlines.delete(key)
       return {question:q}
@@ -686,9 +743,11 @@ export class Hermes {
     // prompt against the owner immediately before its generation-fenced answer.
     if (!this.hasChat(a.profile, a.sid)) throw new Error('Reconnect and review the request first.')
     const snapshot = await this.subscribe(a.profile, a.sid)
-    const pending = snapshot.prompts?.find((q) => q.prompt_id === a.id && q.kind === a.type)
+    const matches = snapshot.prompts?.filter(q => q.prompt_id === a.id && q.kind === a.type)
+    const pending = matches?.length === 1 && matches[0]
     if (
       !pending ||
+      (a.type === 'approval' && (!snapshot.subscription_id || !Number.isSafeInteger(a.generation))) ||
       snapshot.session_id !== a.sid ||
       snapshot.execution_generation !== a.generation ||
       this.clients.get(a.profile) !== client ||
@@ -699,12 +758,15 @@ export class Hermes {
     check(question)
     if(a.lock)throw Error('This gateway needs the whole answer.')
     const payload = { session_id: a.sid, prompt_id: a.id, execution_generation: a.generation }
+    if (a.type === 'approval') this.claimApproval(a.profile, a.sid, question)
     const result =
       a.type === 'approval'
         ? await client.request<W.PromptResponseResult>('approval.respond', { ...payload, choice: a.value })
+            .catch(() => { throw Error('Hermes did not confirm the decision. Check the chat before continuing.') })
         : await client.request<W.PromptResponseResult>('clarify.respond', { ...payload, answer: a.value })
     if (result.status !== 'resolved' || result.prompt_id !== a.id)
       throw new Error('This request was already resolved or expired.')
+    if (a.type === 'approval') this.approvalFrames.delete(ref(a.profile, a.sid, a.id))
     this.promptDeadlines.delete(ref(a.profile, a.sid, a.id))
     return {question}
   }
@@ -990,6 +1052,44 @@ export class Hermes {
     if (scope === 'stored' && sessions.length >= 50) return
     return { scope, sessions, next_cursor: null }
   }
+  // Read only for a verifiable unread boundary. A zero mark is intentional,
+  // and a missing one gives us no way to separate a new reply from old text.
+  async visibleSessions(profile: string, list: W.CanonicalListResult, unreadOnly = true) {
+    const queue = list.sessions.filter(row => record(row).unread && millis(record(row).last_read_at) > 0)
+    const quiet = new Set<string>()
+    await Promise.all(Array.from({ length: 3 }, async () => {
+      while (queue.length) {
+        const row = queue.shift()!
+        const since = millis(record(row).last_read_at)
+        const sid = storedId(row)
+        if (!sid) continue
+        try {
+          let cursor: string | undefined
+          const history: W.StoredTranscriptRow[] = []
+          const seen = new Set<string>()
+          for (;;) {
+            const { source: page } = await this.storedPage(profile, sid, 200, cursor)
+            if (page.reset || !page.rows.length) break
+            history.unshift(...page.rows)
+            cursor = page.next_cursor ?? undefined
+            // Include the start of the turn, even when its trigger is older than the read mark.
+            if (!cursor || page.rows.some(r => r.role === 'user' && millis(r.timestamp) > 0 && millis(r.timestamp) <= since)) {
+              const at = unreadTime(toMessages(history), false)
+              if (at !== undefined && at <= since) quiet.add(sid)
+              break
+            }
+            // Preserve the dot if pagination stalls or history keeps growing.
+            if (seen.has(cursor) || seen.size >= 100) break
+            seen.add(cursor)
+          }
+        } catch { /* Keep the server dot when history cannot be verified. */ }
+      }
+    }))
+    return { ...list, sessions: list.sessions.flatMap(row => {
+      if (!quiet.has(storedId(row)!)) return [row]
+      return unreadOnly ? [] : [{ ...row, unread: false }]
+    }) }
+  }
   async sessions(q: Ops['sessions'][0]): Promise<W.CanonicalListResult> {
     return this.readSessions(q, false)
   }
@@ -1090,34 +1190,51 @@ export class Hermes {
         hash(string(row.preview)), hash(string(row.last_reply))])
       const saved = this.previewCache.get(profile)
       if (saved?.stamp === stamp) return saved.preview
-      let page = await this.page(profile, sid, undefined, 18)
-      let rows = page.rows
+      const historyVersion = this.historyVersion.get(profile)
+      // Fold the raw pages together. A silent answer can sit on a different
+      // page from the routine that woke the Bot. No extra reads for unread state.
+      const history: W.StoredTranscriptRow[] = []
+      const load = async (limit: number, cursor?: string) => {
+        const { source } = await this.storedPage(profile, sid, limit, cursor)
+        if (source.reset) throw Error('The conversation changed. Refresh the Bot list.')
+        history.unshift(...source.rows)
+        const rows = toMessages(history)
+        this.editCache.apply(profile, sid, rows)
+        return { rows, next: source.next_cursor ?? undefined }
+      }
+      let { rows, next } = await load(18)
       let last = lastShownMessage(rows)
       // A short page can start mid-turn. Recover the triggering message before
       // deciding whether a long reply was addressed to another Bot.
-      for (let i = 0; i < 2 && page.next; i++) {
+      for (let i = 0; i < 2 && next; i++) {
         if (last && rows.slice(0, rows.indexOf(last)).some(m => m.role === 'user' || m.author || m.update)) break
-        page = await this.page(profile, sid, page.next, 55)
-        rows = [...page.rows, ...rows]
+        const earlier = await load(55, next)
+        rows = earlier.rows
+        next = earlier.next
         last = lastShownMessage(rows)
       }
       const preview = {
         session: sid,
         preview: short(cleanPreviewText(last?.text), 200),
+        unreadAt: unreadTime(rows, !!next),
         lastActive: Math.max(rows.at(-1)?.time ?? 0, millis(row.last_active_at)),
       }
-      if (version === (this.previewVersion.get(profile) ?? 0)) this.previewCache.set(profile, { stamp, preview })
+      if (historyVersion === this.historyVersion.get(profile) && version === (this.previewVersion.get(profile) ?? 0)) this.previewCache.set(profile, { stamp, preview })
       return preview
     })
   }
-  async page(profile: string, sid: string, cursor?: string, limit = HISTORY_PAGE_SIZE,
-    verified?: (page: Page) => void): Promise<Page> {
+  private async storedPage(profile: string, sid: string, limit: number, cursor?: string) {
     const client = this.client(profile)
     const current = this.currentConnection(profile, client)
     const source = await readTranscriptPage(client, sid, limit, cursor)
     if (!current()) throw Error('The connection changed. Reopen the chat.')
     if (source.available === false) throw Error('These messages are unavailable. Reopen the chat to try again.')
     if (source.session_id && source.session_id !== sid) throw Error('These messages belong to a different chat.')
+    return { source, current }
+  }
+  async page(profile: string, sid: string, cursor?: string, limit = HISTORY_PAGE_SIZE,
+    verified?: (page: Page) => void): Promise<Page> {
+    const { source, current } = await this.storedPage(profile, sid, limit, cursor)
     const rows = toMessages(source.rows,(row,text)=>this.outputs.capture(profile,sid,row,text),row=>this.shots?.capture(profile,sid,row))
     this.editCache.apply(profile,sid,rows)
     this.files.track(rows, this.workspaces.get(keyFor(profile, sid)),profile,sid)

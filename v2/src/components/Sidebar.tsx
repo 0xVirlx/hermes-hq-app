@@ -77,7 +77,7 @@ import {
 } from '../store'
 import type { Bot, Thread } from '../shared/types'
 import { canOpenAgent, isRemote, isOpenClaw } from '../shared/availability'
-import { keyFor } from '../shared/identity'
+import { botSortTime, keyFor } from '../shared/identity'
 import { botStatus } from '../hq/bot-status'
 import { pinnedTiles } from '../hq/pinned-model'
 import { botPreview, previewLine } from '../hq/bot-preview'
@@ -478,7 +478,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     const members = visible.filter((b) => !pinnedSet.has(b))
     const rows = [...members].sort((a, b) =>
       prefs.botSort === 'recent'
-        ? b.lastActive - a.lastActive
+        ? botSortTime(b) - botSortTime(a)
         : (prefs.rowOrder.indexOf(a.id) + 1 || 1e5) - (prefs.rowOrder.indexOf(b.id) + 1 || 1e5),
     )
     const hidden = bots.filter((b) => b.hidden)

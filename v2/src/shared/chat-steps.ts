@@ -299,7 +299,7 @@ function addressesBot(text: string, sender: Message) {
     /^(?:hi|hey|hello|thanks|thank you|understood|got it|noted|ok|okay|confirmed|acknowledged|agreed|received|copy that|roger)[,\s]+/,
     '',
   )
-  return [sender.author, sender.authorID].some((value) => {
+  return [sender.author, sender.authorID, sender.update?.deliveryTarget].some((value) => {
     const name = value?.toLowerCase().replace(/^@/, '')
     if (!name || name.length < 2) return false
     const rest = greeting.replace(/^@/, '')
@@ -366,7 +366,7 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
     if (finished || botDelivery(m)) {
       if (first < 0) first = i
       latest = i
-      peer = finished ? undefined : m
+      peer = finished && m.update?.deliveryTarget === undefined ? undefined : m
       continue
     }
     if (
@@ -379,8 +379,10 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
     if (
       peer &&
       i - latest <= 8 &&
-      (![peer.author, peer.authorID].some((v) => v && asked.has(v.toLowerCase().replace(/^@/, ''))) ||
-        addressesBot(m.text, peer))
+      // A completed delivery can prompt a report for the person. Fold only
+      // words addressed back to the teammate, even without the original tool call.
+      (addressesBot(m.text, peer) || (peer.update?.deliveryTarget === undefined &&
+        ![peer.author, peer.authorID].some((v) => v && asked.has(v.toLowerCase().replace(/^@/, '')))))
     ) {
       if (eligible(m)) fold.add(m)
     } else if (!m.commentary && first >= 0 && latest > first) {

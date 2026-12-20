@@ -20,7 +20,7 @@ export async function scopedHistory(service:GatewayHttp,{profile,query,scope,cur
  const key=JSON.stringify([scope,cursor??'0',query??''])
  return flightFor(service).get('scoped',profile,key,0,async()=>{
   const text=query?.trim().toLowerCase(),seen=new Set<string>()
-  const sessions:(CanonicalSessionListRow&{unread?:boolean})[]=[]
+  const sessions:(CanonicalSessionListRow&{unread?:boolean; last_read_at?:number})[]=[]
   let offset=Number(cursor??0)
   for(let page=0;page<6;page++){
    const res=await service({profile,path:'/api/sessions',includeDefaultProfile:true,
@@ -42,6 +42,7 @@ export async function scopedHistory(service:GatewayHttp,{profile,query,scope,cur
      seen.add(id)
      sessions.push({session_id:id,id:root,resolved_id:id,title,preview,source:string(r.source)||null,
        started_at:Number(r.started_at)||null,last_active_at:Number.isFinite(active)?active:null,
+       ...(typeof r.last_read_at==='number'?{last_read_at:r.last_read_at}:{}),
        pinned:!!r.pinned,unread:!!r.unread,message_count:Number(r.message_count)||0,running:r.running===true})
      if(sessions.length===50)return {scope:'stored',sessions,next_cursor:offset<total?String(offset):null}
    }

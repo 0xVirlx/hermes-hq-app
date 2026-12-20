@@ -1,4 +1,4 @@
-import {approvalFamilies,decisionId,decisionInfo,decisionRows,decisionMethod,prefix,type ApprovalFamily} from './claw/decision'
+import {approvalFamilies,decisionId,decisionInfo,decisionRows,prefix,type ApprovalFamily} from './claw/decision'
 import {commandCatalog} from '../src/shared/clawCommands'
 import {wake as sessionWake} from './claw/sessionCatalog'
 import { mergeSession } from '../src/shared/sessionVisibility'
@@ -264,7 +264,7 @@ export class OpenClawChat {
   private entries = new Map<string, Fields>()
   private rosterRows = new Map<string, Fields>()
   private approvalVersion=0
-  private approvals = new Map<string, { chat: Session; kind:ApprovalFamily; question: Question; deciding: boolean }>()
+  private approvals = new Map<string, { chat: Session; kind:ApprovalFamily; question: Question }>()
   private finished = new Set<string>()
   private summaries?: { until: number; request: Promise<Fields> }
   readonly analytics = new ClawAnalytics()
@@ -455,7 +455,6 @@ export class OpenClawChat {
     const progress=(detail:string)=>{if(valid())this.emit({kind:'clawProgress',profile,detail})}
     return {epoch,valid,session:this.bots.get(profile)?.session,progress,
       sideChats:this.sideChats,
-      settled:(id,kind)=>{if(valid())this.approval(prefix(kind)+'.approval.resolved',{id})},
       changedAgent:()=>{if(valid()){this.summaries=undefined;this.emit({kind:'refresh',profile})}},
       busyAgent:id=>[...this.opened.values()].some(c=>c.profile===id&&!!c.run),
       sessionBusy:key=>!!this.opened.get(key)?.run,
@@ -1401,7 +1400,7 @@ export class OpenClawChat {
           current.add(info.id)
           this.approval(prefix(kind)+'.approval.requested',item,true)
         }
-        for(const [id,entry] of this.approvals)if(entry.kind===kind&&entry.chat===chat&&!entry.deciding&&!current.has(id))
+        for(const [id,entry] of this.approvals)if(entry.kind===kind&&entry.chat===chat&&!current.has(id))
           this.approval(prefix(kind)+'.approval.resolved',{id,sessionKey:chat.sid},true)
       }).catch(()=>{})
     }
@@ -1412,19 +1411,17 @@ export class OpenClawChat {
     const item=event==='session.approval'?record(payload.approval):payload
     const kind:ApprovalFamily=event.startsWith('plugin.')?'plugin':event.startsWith('openclaw.')?'system-agent':event==='session.approval'&&item.kind==='plugin'?'plugin':event==='session.approval'&&item.kind==='system-agent'?'system-agent':'exec'
     const info=decisionInfo(item,kind)
-    const {id,request,shown,detail,expiresAt,choices}=info
+    const {id,request,shown,detail,expiresAt}=info
     const sid=string(payload.sessionKey)||info.sid
     const current=this.approvals.get(id)
     if(info.invalid||(info.sid&&info.sid!==sid)||(current&&current.kind!==kind))return
     if(event.endsWith('.resolved')||event.endsWith('.removed')||payload.phase==='terminal'){
       if(current&&(!sid||current.chat.sid===sid)){
         this.approvals.delete(id)
-        if(!current.deciding)this.publish(current.chat,'approval.settled',{prompt_id:id})
+        this.publish(current.chat,'approval.settled',{prompt_id:id})
       }
       return
     }
-    const method=decisionMethod(kind,this.methods.has('approval.resolve'))
-    if(!method||(this.methods.size&&!this.methods.has(method)))return
     const chat=this.opened.get(sid)
     if(!chat||!chat.revision||chat.readonly||
       (payload.sourceSessionKey&&payload.sourceSessionKey!==sid)||
@@ -1433,7 +1430,7 @@ export class OpenClawChat {
       (current&&current.chat!==chat)||
       [payload.agentId,item.agentId,request.agentId,shown.agentId].some(agent=>agent&&agent!==chat.profile)
     )return
-    if(!choices.length||!detail.trim()||detail.length>65536||(kind==='exec'&&!info.command.trim())||expiresAt<=Date.now()){
+    if(!info.choices.length||!detail.trim()||detail.length>65536||(kind==='exec'&&!info.command.trim())||expiresAt<=Date.now()){
       // An update can withdraw the last choice while the original prompt is open.
       if(current){
         this.approvals.delete(id)
@@ -1444,7 +1441,7 @@ export class OpenClawChat {
     const question:Question={
       id,type:'approval',rpc:true,frame:randomUUID(),generation:chat.generation,
       title:kind==='exec'?'Allow OpenClaw to run this command?':kind==='plugin'?'Allow this plugin action?':'Allow this OpenClaw system change?',
-      detail,choices,expiresAt,
+      detail,choices:[],expiresAt,
     }
     if (
       current &&
@@ -1452,49 +1449,11 @@ export class OpenClawChat {
       current.question.expiresAt === expiresAt
     )
       return
-    this.approvals.set(id, { chat,kind, question, deciding: false })
+    this.approvals.set(id, { chat,kind, question })
     this.emit({ kind: 'request', profile: chat.profile, sid, request: question })
   }
-  async answer(a: Ops['answer'][0]): Promise<{ question: Question; remaining?: string[] }> {
-    const chat = this.chat(a.profile, a.sid, true)
-    const entry = this.approvals.get(a.id)
-    const q = entry?.question
-    if (
-      !entry ||
-      entry.chat !== chat ||
-      !q ||
-      entry.deciding ||
-      q.frame !== a.frame ||
-      q.type !== a.type ||
-      !a.rpc ||
-      q.generation !== a.generation ||
-      q.generation !== chat.generation ||
-      promptReview(q) !== a.review ||
-      !q.choices?.includes(a.value) ||
-      (q.expiresAt ?? 0) <= Date.now() ||
-      a.reason ||
-      a.lock
-    )
-      throw Error('This request changed or expired. Review the current request in Chat.')
-    this.approvalVersion++
-    entry.deciding = true
-    try {
-      const canonical = this.methods.has('approval.resolve')
-      const result = await this.request(decisionMethod(entry.kind,canonical), {
-        id: q.id,
-        ...(canonical ? { kind:entry.kind } : {}),
-        decision: a.value === 'once' ? 'allow-once' : 'deny',
-      })
-      if (this.approvals.get(q.id) === entry) this.approvals.delete(q.id)
-      const resolved = record(result.approval)
-      const accepted = canonical ? result.applied === true : result.ok === true
-      if (!accepted || (resolved.id && resolved.id !== q.id)||(resolved.kind&&resolved.kind!==entry.kind)) {
-        this.publish(chat, 'request.cancel', { prompt_id: q.id })
-        throw Error('OpenClaw couldn’t apply this decision. Refresh the chat.')
-      }
-      return { question: q }
-    } finally {
-      entry.deciding = false
-    }
+  async answer(_a: Ops['answer'][0]): Promise<{ question: Question; remaining?: string[] }> {
+    // A list row or a live event cannot bind a decision to the reviewed OpenClaw request.
+    throw Error('Review this request here and respond in OpenClaw.')
   }
 }

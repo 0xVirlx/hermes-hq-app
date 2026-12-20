@@ -54,6 +54,10 @@ export interface Bot extends Face {
   provider: string
   preview: string
   lastActive: number
+  /** Creation time in milliseconds, for sorting Bots with no messages. */
+  createdAt?: number
+  /** Time of the last message for the person. Zero means only background work. */
+  unreadAt?: number
   session?: string
   photo?: boolean
   members?: string[]
@@ -128,7 +132,7 @@ export interface Message {
   reaction?: string
   reactionRow?:number
   roomThread?: string
-  update?: { title: string; kind: 'job' | 'helper' | 'process' | 'continuation' | 'wake' | 'notice' | 'plugin' | 'command' | 'side'; question?: boolean; attention?: boolean; failed?: boolean }
+  update?: { title: string; kind: 'job' | 'helper' | 'process' | 'continuation' | 'wake' | 'notice' | 'plugin' | 'command' | 'side'; question?: boolean; deliveryTarget?: string; silent?: boolean; attention?: boolean; failed?: boolean }
   decision?: { id: string; kind: string; choice: string }
   reactions?: { author: string; emoji: string;at?:number }[]
   callId?: string
@@ -150,6 +154,9 @@ export interface Message {
   run?: string
 }
 export type Question = {
+  /** Stable approval identity across deliveries with different frame IDs. */
+  approvalId?: string
+  approvalSent?: boolean
   id: string
   restored?: boolean
   /** Public introduction from the matching live clarify call, local to this view. */
@@ -287,7 +294,6 @@ export type DesktopEvent =
   | import('./shells').ShellEvent
   | import('./watch').WatchEvent
   | {kind:'preview';profile:string;sid:string;close:boolean;url:string;label:string}
-  | {kind:'noticeAnswer'; profile:string; sid:string; receipt:Message; id:string; generation:number; frame?:string;anchor?:string}
   | {kind:'noticeError'; detail:string}
   | { kind: 'upload'; message: string; file: string; state: NonNullable<Attachment['upload']> }
   | { kind: 'releaseTools' }
@@ -404,7 +410,6 @@ export type HostInfo = {
   readOnly?:boolean
   forcedReadOnly?:boolean
   deviceReadOnly?:boolean
-  touchID?:boolean
   attachmentLimitMB: number
   hardware: boolean
   startupHardware: boolean
@@ -464,6 +469,8 @@ export type Outgoing = ChatRef & {
   uploadAttempt?: string
   /** Largest numbered row in this chat before the optimistic bubble. */
   after?: number
+  /** Latest timestamp from saved history, in gateway milliseconds. */
+  afterAt?: number
   text: string
   id: string
   files: Attachment[]

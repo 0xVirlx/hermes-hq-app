@@ -16,6 +16,19 @@ export function hasQuestionContext(q: Question) {
 }
 
 export function presentQuestion(q: Question, payload: Record<string, unknown>): Question {
+  if (q.type === 'approval') {
+    const p = payload
+    const approvalId = q.rpc ? (typeof p.request_id === 'string' ? p.request_id : '') : q.id
+    const offered = p.choices === undefined ? ['once', 'deny'] : p.choices
+    const choices = approvalId.trim() && Array.isArray(offered) ? offered.filter(c =>
+      ['once', 'always', 'deny'].includes(c) || (c === 'session' && p.kind !== 'access' && p.kind !== 'network'),
+    ) : []
+    return {
+      ...q, approvalId: approvalId || undefined, choices: [...new Set(choices)],
+      context: JSON.stringify([p.request_id, p.kind, p.path, p.access, p.host, p.risk, p.tool_name,
+        p.pattern, p.pattern_key, p.pattern_keys, p.label, p.command, p.edit, p.description, p.reason, p.smart_denied]),
+    }
+  }
   if (q.type !== 'clarify') return q
   const questions = promptQuestions(q)
   // Limit the request itself to public explanation fields. The separate tool must match below.
@@ -123,7 +136,7 @@ export function outcome(q:Question,answer:import('./types').Ops['answer'][0], ti
   const id=promptReceiptId(q)
   if(q.type==='approval'){
     const labels:Record<string,string>={once:'Approved once',session:'Approved for this session',always:'Always allowed',deny:'Denied'}
-    return {id,time,role:'note',text:(labels[answer.value]??'Decision sent')+(q.rpc?' · Response sent':''),protectedTurn:true}
+    return {id,time,role:'note',text:q.rpc?'Response sent · Awaiting confirmation':(labels[answer.value]??'Decision sent'),protectedTurn:true}
   }
   if (answer.dismiss) {
     const questions = promptQuestions(q)
