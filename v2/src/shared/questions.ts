@@ -81,8 +81,11 @@ export function restoreQuestion(prior: Question | undefined, next: Question): Qu
 export function promptDeadline(p: Record<string, unknown>, now = Date.now()) {
   const absolute = millis(p.deadline_at ?? p.expires_at)
   if (absolute > 0) return absolute
+  if (typeof p.remaining_s === 'number' && Number.isFinite(p.remaining_s))
+    return now + Math.max(0, p.remaining_s) * 1000
   const seconds = p.timeout_s
-  if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) return now + seconds * 1000
+  if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0)
+    return (millis(p.created_at) || now) + seconds * 1000
 }
 
 export function promptReceiptId(q:Question) {

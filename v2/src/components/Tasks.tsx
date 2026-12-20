@@ -143,6 +143,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
   const dirty = !!listName || Object.keys(fields).length > 0 || tagText !== (current?.tags || []).join(', ')
   const pending = busy || data.loading || !list
   const lists = useMemo(() => list?.sections ?? [], [list])
+  const listNames = useMemo(() => new Map(lists.map((l) => [l.id, l.name])), [lists])
   const activeView = view
   const section = lists.find((l) => 'list:' + l.id === activeView)
   // Keep the field synchronous. A superseded query need not sort and render
@@ -218,7 +219,13 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
   }, [dirty, linkDraft, protect, listing])
   useEffect(() => {
     if (busy || dirty || panel || selection) return
-    const refresh = () => data.reload()
+    let lastFocusRefresh = Date.now()
+    const refresh = () => {
+      const now = Date.now()
+      if (now - lastFocusRefresh < 5000) return
+      lastFocusRefresh = now
+      data.reload()
+    }
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
   }, [busy, dirty, panel, selection])
@@ -644,7 +651,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                 const face = assigned ? roster.get(t.bot || 'default') : undefined
                 const waiting = t.status === 'needs_you' || t.status === 'ready'
                 const responder = waiting && roster.get(t.chat?.profile || t.bot || '')
-                const listName = t.section && lists.find((l) => l.id === t.section)?.name
+                const listName = t.section && listNames.get(t.section)
                 const description = [
                   assigned && (t.who === 'together' ? 'With ' : '') + name(t.bot || 'default'),
                   listName && (searching || (!section && !group.view)) && listName,
@@ -795,7 +802,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
       sort,
       logbook,
       name,
-      lists,
+      listNames,
     ],
   )
 

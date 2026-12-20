@@ -56,7 +56,7 @@ export function publicRows(rows: Message[]) {
       id:clip(r.id), role:r.role,text:text.length<words.length? text+'…':text,time:Number(r.time)||0,
       ...(r.role === 'user' && r.isVoiceMemo === true ? { isVoiceMemo: true } : {}),
       author:clip(r.author,120)||undefined,files:r.files?.slice(0,10).map(file=>({...labelOnly(file),id:'cached:'+clip(file.id).replace(/^cached:/,''),cached:true,
-        ...(Number.isSafeInteger(file.at)?{at:Math.min(Math.max(0,file.at!),text.length)}:{})})),
+        ...(text===r.text && Number.isSafeInteger(file.at)?{at:file.at}:{})})),
       protectedTurn:true,
     })
   }

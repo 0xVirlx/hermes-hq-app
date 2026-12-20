@@ -151,6 +151,7 @@ export interface Message {
 }
 export type Question = {
   id: string
+  restored?: boolean
   /** Public introduction from the matching live clarify call, local to this view. */
   toolExplanation?: string
   context?: string
@@ -196,6 +197,7 @@ export interface Chat extends Page {
   provider?: string
   prompts: Question[]
   held?: boolean
+  interruptedReply?: { admission: string; generation: number; detached: boolean }
   queued: W.CanonicalPendingAdmission[]
   todos?: W.TodoState
   todoRun?:string
@@ -269,6 +271,7 @@ export interface Thread extends Chat {
   modelOverride?: W.CanonicalModelOverride
 }
 export type DesktopEvent =
+  | { kind: 'linkedBotsChanged' }
   | { kind: 'openingHistory'; id: string; profile: string; sid: string; rows: Message[] }
   | { kind: 'linkedChat'; token: string; view: import('./linkedBots').LinkedView }
   | import('./macShortcuts').ShortcutEvent
@@ -298,6 +301,7 @@ export type DesktopEvent =
   | { kind: 'attachmentLimit'; mb: number }
   | { kind: 'hardware'; enabled: boolean }
   | { kind: 'appUpdate'; phase: HostInfo['appUpdate'] }
+  | { kind: 'guideBookmark'; topic: string }
   | { kind: 'recoveryUnavailable' }
   | { kind: 'sendSaved'; id: string; profile: string }
   | import('./browser').BrowserEvent
@@ -323,6 +327,7 @@ export type DesktopEvent =
 export const allowedMethods = [
   'profiles.describe',
   'projects.list',
+  'projects.tree',
   'projects.project_sessions',
   'projects.create',
   'projects.update',
@@ -380,6 +385,8 @@ export const allowedMethods = [
   'groups.stop',
   'session.interrupt',
   'prompt.cancel',
+  'prompt.recheck_detached_hold',
+  'prompt.resolve_unknown',
   'prompt.resume_queue',
   'prompt.steer_queued',
   'prompt.replace_queued',
@@ -387,10 +394,13 @@ export const allowedMethods = [
 ] as const
 type RpcMap = Omit<W.RpcMethods, keyof W.CanonicalRpcMethods> & W.CanonicalRpcMethods
 export type RpcName = Extract<(typeof allowedMethods)[number], keyof RpcMap>
-export type RpcInput<M extends RpcName> = RpcMap[M]['params']
+// The desktop host consumes the refresh hint before calling Hermes.
+export type RpcInput<M extends RpcName> = RpcMap[M]['params'] &
+  (M extends 'profiles.describe' ? { refresh?: boolean } : unknown)
 export type RpcOutput<M extends RpcName> = RpcMap[M]['result']
 export type HostInfo = {
   appUpdate?: 'downloading' | 'ready'
+  guideBookmark?: string
   readOnly?:boolean
   forcedReadOnly?:boolean
   deviceReadOnly?:boolean
@@ -531,7 +541,12 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   gatewayPresence: [import('./gateways').GatewaySnapshot,void]
   gatewayBackground: [{enabled?:boolean},boolean]
   gatewayDirectory: [{refresh:boolean},import('./gateways').GatewaySection[]]
-  linkedBots: [{refresh?: boolean; change?: import('./linkedBots').LinkChange}, {
+  linkedBots: [{
+    refresh?: boolean; source?: string; change?: import('./linkedBots').LinkChange
+    placement?: import('./linkedBots').LinkedPlacement
+    edit?: import('./linkedBots').LinkedTarget
+    info?: import('./linkedBots').LinkedTarget
+  }, {
     sources: import('./linkedBots').LinkedSource[]; directory: import('./gateways').GatewaySection[]
   }]
   linkedChat: [import('./linkedBots').LinkedRequest, import('./linkedBots').LinkedView | undefined]
@@ -600,7 +615,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
     ),
     { generation: number; revision: number; lines: string[]; status: string; notice?: string },
   ]
-  watchBoard:[{board?:string},void]
+  watchBoard:[{board?:string;cards?:string[]},void]
   environmentReveal:[import('../../electron/environment').RevealRequest,void]
   providerSignIn:[import('../../electron/providerSignIn').ProviderQuery,Awaited<ReturnType<import('../../electron/providerSignIn').ProviderSignIns['run']>>]
   providerRotation:[import('../../electron/providerPool').RotationQuery,string]
@@ -620,6 +635,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   localRoster: [undefined, { bots: Bot[]; installation?: 'installed' | 'missing' | 'override' }]
   host: [undefined, HostInfo]
   reviewAppUpdate: [undefined, void]
+  guideBookmark: [string, void]
   clawUpdates: [{ profile: string }, { gateway: boolean; plugins: string[] }]
   gatewayInfo: [
     { profile: string },
@@ -655,7 +671,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   sessions: [
     {
       profile: string
-      scope?: 'live' | 'stored' | 'archived' | 'unread' | 'pinned'
+      scope?: 'live' | 'stored' | 'history' | 'archived' | 'unread' | 'pinned'
       query?: string
       cursor?: string
     },

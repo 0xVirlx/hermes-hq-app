@@ -155,6 +155,22 @@ test('execution policy preserves unknown fields, scopes allowlist changes and pr
   await assert.rejects(a.confirm(pending, review.token), /changed/)
   assert.equal(a.sent('approval.resolve').length, 0)
 })
+test('Participant grants cannot be approved as ordinary commands and empty decisions stay empty', async () => {
+  const allowedDecisions = ['allow-once', 'allow-always', 'deny']
+  const a = workbench({
+    'plugin.approval.list': () => ({ items: [
+      { id: 'grant', request: { title: 'Tool access', allowedDecisions,
+        presentation: { scope: { kind: 'participant-session-grant' } } } },
+      { id: 'blocked', allowedDecisions: [], request: { title: 'Blocked' } },
+      { id: 'temporary', allowedDecisions, presentation: { allowAlways: false, title: 'Temporary' } },
+    ] }),
+    'approval.resolve': () => ({ applied: true }),
+  })
+  const page = await a.open('decisions')
+  assert.deepEqual(a.actions(page).map((action) => action.label).sort(), ['Allow once', 'Deny', 'Deny'])
+  a.service.clear()
+})
+
 test('Wake phrases and telemetry use the gateway limits and scrub protected values', () => {
   assert.deepEqual(wakePhrases('  \n'), [])
   assert.throws(() => wakePhrases('a'.repeat(65)))

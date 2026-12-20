@@ -676,3 +676,88 @@ extension ProofWorkTests {
         }
     }
 }
+
+@Suite(.serialized) @MainActor struct ReplyPhotoTests {
+    private let style = ChatStyleCache.shared.style(for: .large)
+
+    @Test func replyKeepsPicturesAndExplicitPreviewsInOrder() async throws {
+        let source = """
+        Desktop
+        MEDIA:/work/wide.png
+        More
+        MEDIA:/work/demo.html
+        MEDIA:/work/clip.mp4
+        MEDIA:/work/song.mp3
+        MEDIA:/work/tall.png
+        Done
+        """
+        let client = WorkGateway(files: { _ in "unexpected download" })
+        _ = AttachmentCenter.center(for: client.account, client: client)
+        defer { forget(client) }
+        let context = MediaContext(accountId: client.account.id, profile: "ivy", storedSessionId: "s_1")
+        let page = PageCardView(frame: .zero)
+        let video = VideoCardView(frame: .zero)
+        defer { page.reset(); video.reset() }
+        var order: [String] = []
+        for block in MarkdownRenderer.render(source, style: style, filePaths: true, pageCards: true).blocks {
+            switch block {
+            case .text(let words): order.append(words.string)
+            case .pageCard(let ref):
+                page.configure(ref, context: context, style: style)
+                order.append(ref.attachment.name)
+            case .videoCard(let ref):
+                video.configure(ref, context: context, style: style)
+                order.append(ref.attachment.name)
+            case .media(let refs):
+                let layout = AttachmentBubbleLayout.mediaBlock(refs, context: context, maxText: 280, mine: false, style: style)
+                for group in layout.media.groups { order += group.tiles.map { $0.0.attachment.name } }
+                order += layout.media.rows.map { $0.item.attachment.name }
+            default: Issue.record("Unexpected reply block")
+            }
+        }
+        #expect(order == ["Desktop", "wide.png", "More", "demo.html", "clip.mp4", "song.mp3", "tall.png", "Done"])
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(client.downloads == 0 && client.sent.isEmpty)
+        var opened: String?
+        page.onOpen = { opened = $0.attachment.name }
+        page.sendActions(for: .touchUpInside)
+        #expect(opened == "demo.html")
+    }
+
+    private final class Host: MediaTileHost {
+        var failure: MediaLoadError?
+        func tileTapped(_ tile: MediaTileView) {}
+        func tileLearnedSize(_ tile: MediaTileView, width: Int, height: Int) {}
+        func tileUnavailable(_ tile: MediaTileView, error: MediaLoadError) { failure = error }
+    }
+
+    @Test func corruptPhotoAloneBecomesAFileRow() async throws {
+        let client = WorkGateway(files: { _ in "bad image" })
+        _ = AttachmentCenter.center(for: client.account, client: client)
+        defer { forget(client) }
+        let context = MediaContext(accountId: client.account.id, profile: "ivy", storedSessionId: "s_2")
+        let path = "/work/broken.png"
+        let host = Host()
+        let tile = MediaTileView(frame: .zero)
+        defer { tile.prepareForReuse() }
+        tile.host = host
+        let file = MessageAttachment(kind: .image, source: .gateway(path: path), name: "broken.png")
+        tile.configure(MediaItem(attachment: file, index: -1, context: context, label: "Photo"),
+                       frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        try #require(await wait { host.failure != nil })
+        let error = try #require(host.failure)
+        var reply = BubbleRow(mine: false, text: "MEDIA:" + path, markdown: true, partIndex: 0,
+                              joinsAbove: false, joinsBelow: false, tail: true, time: nil, pending: false, streaming: false)
+        reply.mediaUnavailable = [path: MediaUnavailable.words(error)]
+        let row = ChatRow(id: "p|b0", messageId: "p", scope: "photo", fingerprint: path.hashValue,
+                          kind: .bubble(reply), gapAbove: 6, variant: 0)
+        guard case .bubble(let layout) = TextLayout.layout(row, width: 360, style: style).content else {
+            Issue.record("Missing bubble")
+            return
+        }
+        #expect(layout.mediaGroups.isEmpty)
+        let media = try #require(layout.blocks.first?.media)
+        #expect(media.groups.isEmpty && media.rows.first?.item.attachment.name == "broken.png")
+        #expect(media.rows.first?.item.detail == "Image · preview unavailable")
+    }
+}

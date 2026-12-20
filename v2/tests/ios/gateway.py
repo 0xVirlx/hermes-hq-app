@@ -401,6 +401,11 @@ def handler(gateway):
 
         def do_GET(self):
             path = urlparse(self.path).path
+            if slow_usage and path == '/__usage/release':
+                if not picker_started.wait(timeout=3):
+                    return self.reply(409, dict(error='Picker did not start'))
+                release_picker.set()
+                return self.reply(200, dict(ok=True))
             if gbrain and path == '/api/dashboard/plugins' and self.authed(path):
                 return self.reply(200, [dict(name=knowledge_plugin, label='GBrain', tab=dict(path='/gbrain'),
                                             has_api=True, entry='dist/index.js', source='git')])
@@ -426,11 +431,6 @@ def handler(gateway):
                             neighbors=[] if brief else [knowledge_pages[1-index]], backlinks=[],
                             timeline=[] if brief else [dict(date='2026-05-02', text='Schedule approved.')]))
                 return self.reply(404, dict(detail='Unknown GBrain route.'))
-            if slow_usage and path == '/__usage/release':
-                if not picker_started.wait(timeout=3):
-                    return self.reply(409, dict(error='Picker did not start'))
-                release_picker.set()
-                return self.reply(200, dict(ok=True))
             if os.getenv('HQ_SIM_SESSIONS') == '1' and path in ('/api/fs/default-cwd', '/api/fs/list') and self.authed(path):
                 if path == '/api/fs/default-cwd':
                     return self.reply(200, dict(cwd='/fixture'))

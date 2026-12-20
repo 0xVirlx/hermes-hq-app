@@ -129,7 +129,7 @@ const sections: Record<SettingsTab, Section> = {
   },
   'Voice & microphone': {
     aliases: 'voice chat speaking speed read aloud',
-    controls: [['Read replies aloud','automatic speech read aloud'],['Microphone button','voice memo dictate'],['Memo playback speed','voice memo rate'],['Default voice engine','GPT Live Grok Live realtime'],['Live words','preview dictation partial audio transcript recognition'],['Voice chat engine','GPT Live Grok Live realtime'],['Phone calls','Samplehost assistant recording number call history'],['Dictation shortcut','record voice keyboard'],['Microphone', 'audio input device'], ['Gateway transcription', 'speech to text dictate'],
+    controls: [['Read replies aloud','automatic speech read aloud'],['Microphone button','voice memo dictate'],['Memo playback speed','voice memo rate'],['Default voice engine','GPT Live Grok Live realtime'],['Live words','preview dictation partial audio transcript recognition'],['Voice chat engine','GPT Live Grok Live realtime'],['Phone calls','samplehost assistant recording number call history'],['Dictation shortcut','record voice keyboard'],['Microphone', 'audio input device'], ['Gateway transcription', 'speech to text dictate'],
       ['Gateway speech','text to speech synthesis'],['Test microphone','check input level'],['Play test sound','speaker diagnostics'], ['Send memo on release','record audio message'],
       ['Include memo transcript','voice note transcription'], ['Dictation corrections','word fixes heard as replace with'], ['Check live voice','speech diagnostics engines']],
   },

@@ -8,17 +8,9 @@ HQ Bot brings Hermes and OpenClaw into the same messenger on Mac, iPhone and iPa
 
 **Changing the interface?** Start with the [design guide](DESIGN.md#before-opening-a-pr) and [click and tap limits](DESIGN.md#navigation-limits) for desktop, iPhone and iPad. Use the [PR examples and checks](CONTRIBUTING.md) to show the route, design evidence and test results. Run `npm run check:design` for desktop.
 
-## Building from this repository
-
-Run the commands below from `v2/`. The Mac Workspace and simulator builds use
-`git archive` to read the native revision pinned in [workspace.py](scripts/workspace.py)
-from the parent repository. Use a full clone or fetch the pinned revision first.
-Set `HQ_WORKSPACE_SOURCE` to use a different local clone with that revision.
-
-Public builds use the same placeholder phone service as the native source.
-The phone tests use a fictional provider. Live calling requires a configured build.
-
 ## HQ migration preview
+
+Moving from HQ 1? Open **More → HQ 2 guide** on Mac, iPhone or iPad. Start before sign-in from **Welcome**, or search for **walkthrough** in the app. The guide works offline and remembers the last topic you opened on this device. Start with a familiar Bot and conversation, then check any unsent work on the device where you wrote it. The Mac guide also explains how to import a copy of local HQ 1 drafts.
 
 [Review the Mac carryover](docs/parity-v2/mac-carryover.md), [filter the checklist](docs/parity-v2/mac-carryover.csv) or [look up a preference](docs/parity-v2/mac-preferences.csv). The [previous build review](docs/parity-v2/current.md) and [258-workflow inventory](docs/parity-v2/current-workflows.csv) document earlier builds.
 
@@ -97,7 +89,9 @@ Start in the gateway where you want the Bot to appear. Sign in to the other gate
 - **On Mac**, click the arrow next to **+** in the Bots sidebar, then choose **Add Bots from gateways**. You can also use **More → Gateways → Add Bots from gateways** or search with ⌘ K.
 - **On iPhone and iPad**, open **Bots** from its tab or **More → Bots**. Tap **⋯** on iPhone or **+** on iPad, then **Add Bots from gateways**. Use **Refresh Bots** if a gateway’s list is empty.
 
-Choose individual Bots or turn on **All Bots** for an OpenClaw gateway to include future Bots. Select a linked Bot in **Bots** or search for its name to open its main chat here. The gateway shown with the Bot handles the conversation. Linked chats support text. Open the original gateway for attachments, other sessions and approval requests.
+Choose individual Bots or turn on **All Bots** for an OpenClaw gateway to include future Bots. Select a linked Bot in **Bots** or search for its name to open its main chat here. The gateway shown with the Bot handles the conversation. Use **Chats** on Mac or tap the chat title on iPhone and iPad to switch conversations or start a new chat. Each chat keeps its own draft. Use the paperclip to attach files or photos. Select an available attachment in a message to save it on Mac or preview it on iPhone and iPad.
+
+When a tool needs approval, check the Bot, gateway and requested action. Choose **Allow once** or **Deny**. A read-only gateway lets you review chats and files. It can’t send messages or approve actions.
 
 Links are saved on this device for the gateway you started in. Turn off a switch to remove the link. Turning off **All Bots** restores your individual choices. The original conversations stay intact.
 
@@ -361,5 +355,7 @@ For the iPhone and iPad share extension, apply [phone-share-chats.patch](native/
 For setup, follow the assembly order in [workspace.py](scripts/workspace.py). After the platform patches, apply [onboarding.patch](native/onboarding.patch) followed by [openclaw-hq.patch](native/openclaw-hq.patch). Copy [SetupGuide.swift](native/SetupGuide.swift) to `App/Onboarding/WelcomeView.swift` in the archive. Run `node scripts/setup-art.mjs <archive-directory>` before XcodeGen to include the welcome artwork on the device.
 
 - `npm run format:check` checks the authored source. The existing HQ helpers and the Hermes gateway client retain their upstream formatting and licenses.
+- `python3 -B scripts/hermes-upstream-audit.py --check-latest` checks the vendored Hermes revision against the published release. Exit 2 means a new release needs [compatibility review](docs/hermes-upstream-parity.md).
+- `python3 -B scripts/openclaw-upstream-audit.py` checks OpenClaw’s latest and extended-stable releases. Exit 2 flags a change in versions or gateway declarations for [compatibility review](docs/upstream-compatibility.md).
 
 The desktop integration lives in [electron](electron/), the interface in [src](src/), and the verification harnesses in [tests](tests/) and [scripts](scripts/). See [third-party acknowledgements](THIRD_PARTY.md) for the reused HQ and Hermes code, fonts, icons, and display client.

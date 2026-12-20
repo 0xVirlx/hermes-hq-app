@@ -131,6 +131,25 @@ function folded(rows: Message[], activeRun: string | undefined, options: Options
   return result
 }
 
+export function joinsPrevious(m: Message, last?: Message) {
+  return (
+    !!last &&
+    m.role === last.role &&
+    m.author === last.author &&
+    m.authorID === last.authorID &&
+    !m.sourceLine && !last.sourceLine && !m.replyContext && !last.replyContext &&
+    !m.decision && !last.decision && !m.delivery && !last.delivery &&
+    !last.reaction &&
+    !last.reactions?.length &&
+    !m.reaction &&
+    !m.reactions?.length &&
+    !last.update &&
+    !m.update &&
+    m.time >= last.time &&
+    m.time - last.time < 5 * 60 * 1000
+  )
+}
+
 export function chunks(rows: Message[], showSteps: boolean, activeRun?: string, options: Options = {}) {
   const groups: Chunk[] = []
   const live: Message[] = []
@@ -242,22 +261,7 @@ export function chunks(rows: Message[], showSteps: boolean, activeRun?: string, 
       if (comments) group.notes = [...(group.notes ?? []), ...comments]
     } else {
       if (m.role !== 'assistant' || m.author || m.update) stored = undefined
-      const join =
-        !!last &&
-        m.role === last.role &&
-        m.author === last.author &&
-        m.authorID === last.authorID &&
-        !m.sourceLine && !last.sourceLine && !m.replyContext && !last.replyContext &&
-        !m.decision && !last.decision && !m.delivery && !last.delivery &&
-        !last.reaction &&
-        !last.reactions?.length &&
-        !m.reaction &&
-        !m.reactions?.length &&
-        !last.update &&
-        !m.update &&
-        m.time >= last.time &&
-        m.time - last.time < 5 * 60 * 1000
-      groups.push({ id: m.id, message: m, join })
+      groups.push({ id: m.id, message: m, join: joinsPrevious(m, last) })
     }
     last = m
   }

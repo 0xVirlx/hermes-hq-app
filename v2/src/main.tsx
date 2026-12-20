@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow'
 import { conversationFrame } from './threadViews'
 import { startReplyReader } from './replyReader'
 import { messageColors, presentation } from './shared/macTheme'
@@ -41,6 +42,7 @@ import {
   toggleInfo,
   useHQ,
 } from './store'
+import { useKanbanCards } from './components/KanbanCards'
 import { destinations } from './workspace'
 import { WorkspaceRail, ConfirmWorkspaceExit } from './components/WorkspaceRail'
 import { WindowTabs, EmptyChat } from './components/WindowTabs'
@@ -234,18 +236,38 @@ function applyColors(value: string, dark: boolean, face?: HeadColor) {
 }
 function App() {
   useTaskReminders()
+  useKanbanCards()
   useRefreshLinkedBots()
   const monitor=useHQ(s=>s.tileMonitor)
   const noChat=useHQ(s=>s.noChat)
   const gatewayOpen = useHQ((s) => s.gatewayOpen)
   const gatewayName = useHQ((s) => s.host?.gatewayName)
-  const prefs = useHQ((s) => s.prefs)
+  const prefs = useHQ(
+    useShallow((s) => ({
+      compact: s.prefs.compact,
+      theme: s.prefs.theme,
+      accent: s.prefs.accent,
+      appearance: s.prefs.appearance,
+      chatStyle: s.prefs.chatStyle,
+      interfaceStyle: s.prefs.interfaceStyle,
+      inspector: s.prefs.inspector,
+      sidebarWidth: s.prefs.sidebarWidth,
+      infoWidth: s.prefs.infoWidth,
+      browserWidth: s.prefs.browserWidth,
+    })),
+  )
   const key = useHQ((s) => s.key),
     t = useHQ((s) => conversationFrame(s.threads[s.key])),
     bot = useHQ((s) => s.bots.find((b) => b.id === s.active))
   const manage = useHQ((s) => s.manage),
     sidebarOpen = useHQ((s) => s.sidebarOpen),
     floatInfo = useHQ((s) => s.floatInfo)
+  const linkedProfile = useHQ((s) => {
+    const target = s.manage
+    if (typeof target === 'object')
+      return s.bots.find((b) => b.id === target.profile && !b.hidden && !b.members)
+  })
+  const managed = manage === true && !noChat && !bot?.members ? bot : linkedProfile
   const workspace = useHQ((s) => s.workspace)
   const sessionPanel = useHQ((s) => s.sessionPanel)
   const sessionOrigin = useHQ((s) => s.sessionOrigin)
@@ -453,9 +475,9 @@ function App() {
             {!sessionPanel && <Sidebar narrow={narrow} />}
             {docked && !sessionsPage && <Resizer />}
             <div className="conversation-panes" inert={drawer || sessionsPage}>
-              {noChat ? sessionOrigin ? <ChooseSessionBot /> : <EmptyChat docked={docked} /> : manage && !bot.members ? (
-                <Manage key={bot.id} bot={bot} />
-              ) : (
+              {managed ? (
+                <Manage key={managed.id} bot={managed} />
+              ) : noChat ? sessionOrigin ? <ChooseSessionBot /> : <EmptyChat docked={docked} /> : (
                 <>
                   <ChatPane key={key} t={t} bot={bot} showInfo={showInfo} covered={covered} />
                   {!bot.members && !reply && !drawer && !workspace && !browserOpen && (mac ? (

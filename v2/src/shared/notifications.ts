@@ -134,7 +134,7 @@ export function matchesNotice(n:Notice,target:ClearNotices) {
     (target.category===undefined || noticeCategory(n)===target.category) &&
     (target.includeReminders || !n.task && !n.delivery)
 }
-export function isForeground(key:string,state:{key:string;reply?:{key:string};workspace?:unknown;modal?:unknown;manage?:boolean;noChat?:boolean},focused:boolean){
+export function isForeground(key:string,state:{key:string;reply?:{key:string};workspace?:unknown;modal?:unknown;manage?:unknown;noChat?:boolean},focused:boolean){
   return focused && !state.noChat && !state.workspace && !state.modal && !state.manage && (key===state.key || key===state.reply?.key)
 }
 export const muteOptions=[['One hour',1],['Eight hours',8],['One week',168]] as const

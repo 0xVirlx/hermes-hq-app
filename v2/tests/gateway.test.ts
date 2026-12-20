@@ -8,6 +8,8 @@ import { Files } from '../electron/files'
 import { extensionOperations } from '../electron/extensions'
 import { Hermes } from '../electron/gateway'
 import { displayUrl, leaseOwner } from '../electron/screen'
+import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
+import { chatTitle, sanitizeChatTitle } from '../src/shared/sessionReview'
 import type { DesktopEvent, RpcName } from '../src/shared/types'
 
 type Params = Record<string, unknown>
@@ -349,6 +351,33 @@ test('equal session and request ids in different profiles remain independent', a
   assert.deepEqual(answers, ['other'])
   service.close()
 })
+test('Bot Info refresh replaces only its profile snapshot and keeps the local hint off the wire', async (t) => {
+  let revision = 1
+  const { service, clients } = fixture((_, params) => ({ name: params.name, revision }))
+  t.after(() => service.close())
+  const describe = (name: string, refresh = false) => service.rpc(name, 'profiles.describe', { name, refresh })
+  await describe('default')
+  await describe('other')
+  revision++
+  assert.deepEqual(await describe('other', true), { name: 'other', revision: 2 })
+  assert.deepEqual(await describe('other'), { name: 'other', revision: 2 })
+  assert.deepEqual(await describe('default'), { name: 'default', revision: 1 })
+  assert.deepEqual(clients[0].calls.map(({ params }) => params), [
+    { name: 'default' }, { name: 'other' }, { name: 'other' },
+  ])
+})
+
+test('Inbox joins simultaneous reads and checks again after another device changes the receipt', async (t) => {
+  let unread = true
+  const { service, clients } = fixture(() => ({ unread }))
+  t.after(() => service.close())
+  const list = () => service.rpc('default', 'inbox.list', { limit: 200 })
+  assert.deepEqual(await Promise.all([list(), list()]), [{ unread: true }, { unread: true }])
+  unread = false
+  assert.deepEqual(await list(), { unread: false })
+  assert.equal(clients[0].calls.length, 2)
+})
+
 test('the host restricts profile selection, service methods and display privileges', async () => {
   const { service, clients } = fixture(() => ({}))
   assert.throws(() => service.client('../outside'), /Unknown/)
@@ -419,6 +448,31 @@ test('agent reports and controls require an open matching conversation and rejec
     !clients[0].calls.some((c) => ['session.mutate', 'session.control', 'slash.exec'].includes(c.method)),
   )
   service.close()
+})
+
+test('only the reviewed goal resumes with its exact continuation and gateway token', async t => {
+  const { service, clients } = fixture((method) => {
+    if (method === 'session.resume') return { ...newSession, revision: 6, execution_generation: 3 }
+    if (method === 'session.control.read') return { control: { revision: 'current' } }
+    if (method === 'session.control') return {
+      control: { revision: 'next' }, dispatch: { type: 'send', message: 'Continue the goal.\n' }, goal_resume: 'stamp',
+    }
+    if (method === 'prompt.submit') return { ref: { session_id: 'stored' }, status: 'queued' }
+    return { rows: [] }
+  })
+  t.after(() => service.close())
+  const target = { profile: 'default', sid: 'stored' }
+  await service.open(target)
+  await service.sessionControl({ ...target, action: 'goal.pause', revision: 'current' })
+  const result = await service.sessionControl({ ...target, action: 'goal.resume', revision: 'current' })
+  assert.doesNotMatch(JSON.stringify(result), /stamp|Continue the goal/)
+  const sends = clients[0].calls.filter(c => c.method === 'prompt.submit')
+  assert.equal(sends.length, 1)
+  assert.deepEqual(sends[0].params, {
+    session_id: 'stored', input_id: sends[0].params.input_id, display_kind: 'hidden',
+    text: 'Continue the goal.\n', goal_resume: 'stamp',
+  })
+  assert.ok(sends[0].params.input_id)
 })
 
 test('extension settings hide nested credentials, reject obsolete edits and limit server URLs', async () => {
@@ -911,6 +965,25 @@ test('the main chat follows a verified canonical ID, never the first lookalike o
   }
 })
 
+test('linked Hermes reads refuse hidden or foreign main and side chats before returning history', async () => {
+  for (const fields of [{ hidden: true }, { profile: 'other' }, { source: 'bot_room' }]) {
+    const { service, clients } = fixture((method) => {
+      if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', ...fields }] }
+      if (method === 'session.resume') return { ...newSession, info: { source: 'gui', ...fields } }
+      if (method === 'session.transcript') return { session_id: 'stored', rows: [] }
+      throw Error('Unexpected ' + method)
+    })
+    try {
+      await assert.rejects(service.mainSession('default', true), /no longer available/)
+      await assert.rejects(service.open({ profile: 'default' }, true), /no longer available/)
+      assert.deepEqual(clients[0].calls.map(c => c.method), ['session.list', 'session.list'])
+      await assert.rejects(service.open({ profile: 'default', sid: 'stored' }, true), /no longer available/)
+    } finally {
+      service.close()
+    }
+  }
+})
+
 test('a main chat lookup cannot reopen a previous profile after the account changes', async () => {
   const {service, clients} = fixture(() => ({sessions:[{id:'previous',title:'Bot Chat'}]}))
   const opening=service.open({profile:'default'})
@@ -1216,4 +1289,92 @@ test('a file delivered by a path in the working folder is granted and named befo
   assert.equal(next.rows.at(-1)?.files?.[0].path, '/profiles/default/work/notes.md')
   assert.equal(next.rows.at(-1)?.files?.[0].id, 'path:/profiles/default/work/notes.md')
   service.close()
+})
+
+test('rename explains Hermes -32603 internal error when another session holds the title', async () => {
+  const sid = 'current-chat'
+  const { service } = fixture((method, p) => {
+    if (method === 'session.resume') {
+      return { ...newSession, session_id: sid, revision: 3, execution_generation: 1, info: { source: 'gui', title: 'Draft notes' } }
+    }
+    if (method === 'session.mutate') {
+      throw new JsonRpcGatewayError('internal error', { code: -32603 })
+    }
+    if (method === 'session.list' && p.title === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: 'other-chat', id: 'other-chat', title: 'Studio notes' }] }
+    }
+    return { scope: 'stored', sessions: [] }
+  })
+  try {
+    await assert.rejects(
+      service.rename({ profile: 'default', sid, title: 'Studio notes' }),
+      /already in use.*choose another/i,
+    )
+  } finally {
+    service.close()
+  }
+})
+
+test('first send of a named draft catches shadowed duplicate title on -32603 and does not submit', async () => {
+  const { service, clients } = fixture((method, p) => {
+    if (method === 'session.create') {
+      return { ...newSession, session_id: 'fresh-chat', message_count: 0, revision: 1, execution_generation: 0, info: { source: 'gui', title: null } }
+    }
+    if (method === 'session.mutate') {
+      throw new JsonRpcGatewayError('internal error', { code: -32603 })
+    }
+    if (method === 'session.list' && p.title === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: 'other-2', id: 'other-2', title: 'Studio notes #2' }] }
+    }
+    if (method === 'session.list' && p.scope === 'stored' && p.query === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: 'other-1', id: 'other-1', title: 'Studio notes' }] }
+    }
+    if (method === 'prompt.submit') throw Error('prompt.submit must not run')
+    return { scope: 'stored', sessions: [] }
+  })
+  try {
+    await assert.rejects(
+      service.send({ ...prompt('draft'), fresh: true, draftTitle: 'Studio notes' }),
+      /already in use.*choose another/i,
+    )
+    assert.equal(clients[0].calls.some((c) => c.method === 'prompt.submit'), false)
+  } finally {
+    service.close()
+  }
+})
+
+test('rename replaces -32603 internal error with plain fallback when no other session matches', async () => {
+  const sid = 'current-chat'
+  const { service } = fixture((method, p) => {
+    if (method === 'session.resume') {
+      return { ...newSession, session_id: sid, revision: 3, execution_generation: 1, info: { source: 'gui', title: 'Draft notes' } }
+    }
+    if (method === 'session.mutate') {
+      throw new JsonRpcGatewayError('internal error', { code: -32603 })
+    }
+    if (method === 'session.list' && p.title === 'Studio notes') {
+      return { scope: 'stored', sessions: [{ session_id: sid, id: sid, title: 'Studio notes' }] }
+    }
+    return { scope: 'stored', sessions: [] }
+  })
+  try {
+    await assert.rejects(
+      service.rename({ profile: 'default', sid, title: 'Studio notes' }),
+      (err: unknown) => {
+        assert.match(String(err), /couldn’t save that chat name/i)
+        assert.doesNotMatch(String(err), /internal error/i)
+        return true
+      },
+    )
+  } finally {
+    service.close()
+  }
+})
+
+test('chatTitle enforces 100 code points and sanitizes whitespace and invisible characters', () => {
+  assert.equal(sanitizeChatTitle('  Studio\u200b   notes\x07\n'), 'Studio notes')
+  assert.equal(chatTitle('  Studio\u200b   notes  '), 'Studio notes')
+  assert.equal(chatTitle('😀'.repeat(100)), '😀'.repeat(100))
+  assert.throws(() => chatTitle('a'.repeat(101)), /up to 100 characters/i)
+  assert.throws(() => chatTitle('😀'.repeat(101)), /up to 100 characters/i)
 })

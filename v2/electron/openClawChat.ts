@@ -2,6 +2,7 @@ import {approvalFamilies,decisionId,decisionInfo,decisionRows,decisionMethod,pre
 import {commandCatalog} from '../src/shared/clawCommands'
 import {wake as sessionWake} from './claw/sessionCatalog'
 import { mergeSession } from '../src/shared/sessionVisibility'
+import { visibleLinkedChat } from './linkedHistory'
 import {sessionOf,sessionSource} from './claw/sessions'
 import { matches as matchesBoard } from './claw/widget'
 import {ClawAnalytics} from './claw/analytics'
@@ -405,7 +406,8 @@ export class OpenClawChat {
       agentFiles: canRead('agents.files.list'),
       agentFileContents: canRead('agents.files.list') && canRead('agents.files.get'),
       jobs: this.methods.has('cron.list') && canRead('cron.list'),
-      projects: canRead('projects.list') || canRead('projects.searchRemote') ||
+      projects: canRead('projects.list') ||
+        (wire.supports('projects.searchRemote') && wire.allows('write', 'projects.searchRemote')) ||
         canManage('projects.add') || canManage('projects.register'),
       memory: canRead('memory.search'),
       channels: canRead('channels.status'),
@@ -655,11 +657,13 @@ export class OpenClawChat {
       .find((r) => key(r) === sid && (!r.agentId || r.agentId === profile))
     return row ? { session: sid, preview: preview(row), lastActive: timestamp(row) } : {}
   }
-  async sessions({ profile, scope, query, cursor }: Ops['sessions'][0]): Promise<Ops['sessions'][1]> {
+  async sessions({ profile, scope, query, cursor }: Ops['sessions'][0], linked = false): Promise<Ops['sessions'][1]> {
     const bot = this.bot(profile)
     const offset = readOffset(cursor)
     const live = scope === 'live'
-    const search = label(query).slice(0, 256)
+    // Linked history searches its verified directory locally. An index-only
+    // message hit must never make a hidden session selectable.
+    const search = linked ? '' : label(query).slice(0, 256)
     // Keep the compact title/metadata list and use the message index only for
     // an explicit search. A search snippet never replaces stored chat metadata.
     const snippets = new Map<string,Fields>()
@@ -688,6 +692,7 @@ export class OpenClawChat {
     for (const row of rows.map(record)) {
       const sid = key(row)
       if (!this.owned(profile, sid) || (row.agentId && row.agentId !== profile)) continue
+      if (linked && (!visibleLinkedChat(row, profile) || hidden(row))) continue
       if (scope !== 'archived' && !search && sid !== bot.session && sessionWake(row)>Date.now()) continue
       const info = sessionRow(row, sid === bot.session)
       if (
@@ -711,10 +716,13 @@ export class OpenClawChat {
       sessions.push(info)
     }
     const next = count(data.nextOffset) || offset + rows.length
+    const more = data.hasMore === true || (linked && data.hasMore == null &&
+      (count(data.total) ? next < count(data.total) : count(data.nextOffset) > offset))
+    if (linked && more && next <= offset) throw Error('The chat list changed. Refresh to try again.')
     return {
       scope: live ? 'live' : 'stored',
       sessions,
-      next_cursor: !live && data.hasMore === true && next > offset ? String(next) : undefined,
+      next_cursor: !live && more && next > offset ? String(next) : undefined,
     }
   }
 
@@ -775,7 +783,7 @@ export class OpenClawChat {
     this.publish(chat, 'openclaw.progress', chat.progress ? {...chat.progress} : { cleared: true })
   }
 
-  async open({ profile, sid: explicit }: Ops['open'][0]): Promise<Chat> {
+  async open({ profile, sid: explicit }: Ops['open'][0], linked = false): Promise<Chat> {
     const bot = this.bot(profile)
     const sid = explicit || bot.session!
     const chat = this.session(profile, sid)
@@ -786,9 +794,11 @@ export class OpenClawChat {
       if (chat !== this.opened.get(sid) || chat.reading !== reading) throw Error(changed)
       const page = transcript(data, 0)
       const info = record(data.sessionInfo)
+      if (linked && (!visibleLinkedChat(info, profile) || hidden(info))) throw Error(changed)
       // Open tabs can resume before the Sessions drawer reloads. The compact
       // roster already has their titles, even when chat.history omits them.
       const row = this.entries.get(sid) ?? this.rosterRows.get(sid)
+      if (linked && row && (!visibleLinkedChat(row, profile) || hidden(row))) throw Error(changed)
       const listed =
         row &&
         (!row.agentId || row.agentId === profile) &&
@@ -1416,14 +1426,21 @@ export class OpenClawChat {
     const method=decisionMethod(kind,this.methods.has('approval.resolve'))
     if(!method||(this.methods.size&&!this.methods.has(method)))return
     const chat=this.opened.get(sid)
-    if(!chat||!chat.revision||chat.readonly||!choices.length||
+    if(!chat||!chat.revision||chat.readonly||
       (payload.sourceSessionKey&&payload.sourceSessionKey!==sid)||
       (request.sessionId&&chat.sessionId&&request.sessionId!==chat.sessionId)||
       (request.runId&&request.runId!==chat.run?.id)||
       (current&&current.chat!==chat)||
       [payload.agentId,item.agentId,request.agentId,shown.agentId].some(agent=>agent&&agent!==chat.profile)
     )return
-    if(!detail.trim()||detail.length>65536||(kind==='exec'&&!info.command.trim())||expiresAt<=Date.now())return
+    if(!choices.length||!detail.trim()||detail.length>65536||(kind==='exec'&&!info.command.trim())||expiresAt<=Date.now()){
+      // An update can withdraw the last choice while the original prompt is open.
+      if(current){
+        this.approvals.delete(id)
+        this.publish(chat,'request.cancel',{prompt_id:id})
+      }
+      return
+    }
     const question:Question={
       id,type:'approval',rpc:true,frame:randomUUID(),generation:chat.generation,
       title:kind==='exec'?'Allow OpenClaw to run this command?':kind==='plugin'?'Allow this plugin action?':'Allow this OpenClaw system change?',

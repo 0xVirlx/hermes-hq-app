@@ -51,6 +51,7 @@ import { NewChatKeys } from './ChatKeys'
 import { Backup } from './Backup'
 import { GatewayBackup } from './GatewayBackup'
 import { HQImport } from './HQImport'
+import { HQ2Guide } from './HQ2Guide'
 import {sendMode} from '../store'
 import { VoiceSelector } from './Inspector'
 import { addWordFix } from '../shared/talk'
@@ -136,6 +137,11 @@ function General({ leave, bot, go }: PageProps) {
               Review updates for {target.name}
             </Row>
           ))}
+          {notices.badgeCount > 0 && (
+            <Row action={notices.dismiss} detail="Hidden until you check for plugin updates manually.">
+              Dismiss plugin update badge
+            </Row>
+          )}
         </Section>
       )}
       <Section title="Local profile">
@@ -369,7 +375,7 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
         {!bot.members&&<EngineSetting bot={bot}/>}
       </Section>}
       {!claw&&!bot.members&&<Section title="Calling">
-        <Row label="Phone calls" action={()=>showPhone(true)} detail="Samplehost account, number, assistant, recording and call history.">Phone calls</Row>
+        <Row label="Phone calls" action={()=>showPhone(true)} detail="samplehost account, number, assistant, recording and call history.">Phone calls</Row>
       </Section>}
       {enabled && (
         <Section title="Recording">
@@ -1032,6 +1038,7 @@ function Usage({ bot, t, go }: FeatureProps) {
   )
 }
 function About({ bot, leave }: FeatureProps) {
+  const [guide, showGuide] = useState(false)
   const [page,show]=useState<'licenses'|'notes'|'privacy'>()
   const licenses=useResource(async()=>page==='licenses'?window.hq.call('notices',undefined):undefined,[page])
   const link=(url:string)=>()=>void window.hq.call('external',{url}).catch(toast)
@@ -1089,6 +1096,7 @@ function About({ bot, leave }: FeatureProps) {
             </Section>
           </>:page==='licenses'?<><Feedback {...licenses}/><pre className="license-text">{licenses.value}</pre></>:<>
             <Section title={'HQ Bot '+(host?.version||'')}>
+              <Row label="HQ 2 guide" detail="Moving from HQ 1 to HQ 2" action={() => showGuide(true)}>HQ 2 guide</Row>
               <Row detail="Choose an app look and adjust text size, spacing and corners. Reset the look in Appearance.">Appearance</Row>
               <Row detail="Review gateway usage, run Doctor and check for Hermes updates in System & setup.">Gateway tools</Row>
             </Section>
@@ -1102,6 +1110,7 @@ function About({ bot, leave }: FeatureProps) {
           </>}
         </div>
       </Dialog>}
+      {guide && <HQ2Guide close={() => showGuide(false)} />}
       <Section title="Help">
         <Row label="What’s new" action={()=>show('notes')}>What’s new</Row>
         <Row label="Privacy in HQ Bot" action={()=>show('privacy')}>Privacy in HQ Bot</Row>
