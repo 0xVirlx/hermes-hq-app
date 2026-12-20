@@ -232,6 +232,7 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-bot-swipe.patch',
             BASE / 'native/phone-linked-chat-ui.patch',
             BASE / 'native/phone-linked-bot-actions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-drawer.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/HQ2Guide.swift', src / 'App/WhatsNew/HQ2Guide.swift')
         shutil.copy2(BASE / 'src/shared/hq2Guide.json', src / 'App/Resources/hq2Guide.json')
         shutil.copytree(BASE / 'tests/ios-regressions', src / 'Tests/HQBotRegression')

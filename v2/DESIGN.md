@@ -410,6 +410,8 @@ Open a Bot’s other chats in [Inspector → Sessions](src/components/Inspector.
 
 A click, keyboard activation or horizontal swipe from the outer 26 pixels opens the list. On Mac, wait for the gesture to finish before changing tabs. Start a reverse swipe inside the panel to close it. On iPhone and iPad, keep the full-window drawer over the dock and both panes. Keep the keyboard hidden on touch until search is tapped. Reserve vertical gestures for scrolling and respect safe areas and reduced motion.
 
+In the [iPhone and iPad drawer](native/phone-chat-drawer.patch), use the Bot’s own face or photo on its main chat, scoped to its gateway. Keep status dots beside other chats, line up the titles and inset separators, and leave room for Dynamic Type. Keep Search, Needs You, Working, Unread and More in the existing toolbar. Use the matching status colors for nonzero counts and keep the selected filter outlined. Check the edge swipe, All Bots list, filter and return with `HQ_SIM_SESSIONS=drawer npm run test:ios-native`.
+
 Keep the tab strip reachable as the list scrolls. At the minimum 284-pixel pane width all four labels must fit on one line. Give the selected tab a single Tab stop. Left and right arrows select the adjacent view, Home and End select the first and last. Mount only the active panel’s contents.
 
 - [Tool calls](src/components/ToolCalls.tsx) follows the current chat, newest step first. Expand steps in place. The local setting for inline steps applies across chats and leaves this view available.

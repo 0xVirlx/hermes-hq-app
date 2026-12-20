@@ -271,6 +271,15 @@ def start_helper(stored, child, goal):
 
 
 def rpc(method, params):
+    if os.getenv('HQ_SIM_DRAWER') == '1' and method == 'session.active_list':
+        # The drawer shows primary chats only while they need attention.
+        with settings.LOCK:
+            bots = settings.S['profiles']
+            return dict(sessions=[
+                dict(session_key=bots['ivy']['chat']['id'], status='working'),
+                dict(session_key=bots['research']['chat']['id'], status='waiting'),
+                dict(session_key='finish', status='waiting'),
+            ])
     if name_chat and method in ('session.title', 'session.mutate'):
         settings.record_write(method, params)
         if method == 'session.title':

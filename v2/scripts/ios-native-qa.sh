@@ -127,6 +127,11 @@ if [[ "${HQ_SIM_MORE:-0}" == 1 || "${HQ_SIM_UPDATES:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/more.txt
   if [[ "${HQ_SIM_UPDATES:-0}" == 1 ]]; then touch UITests/updates.txt; fi
 fi
+if [[ "${HQ_SIM_SESSIONS:-0}" == drawer ]]; then
+  touch UITests/drawer.txt
+  if [[ "${HQ_SIM_DRAWER_A11Y:-0}" == 1 ]]; then touch UITests/drawer-a11y.txt; fi
+  export HQ_SIM_DRAWER=1 HQ_SIM_SESSIONS=1
+fi
 if [[ "${HQ_SIM_SESSIONS:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/sessions.txt
 fi

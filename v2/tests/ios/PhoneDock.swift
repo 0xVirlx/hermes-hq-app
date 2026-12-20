@@ -47,7 +47,8 @@ final class PhoneDock: XCTestCase {
         // An argument-domain value would mask changes made through Light or Dark.
         if appearanceControls == nil { app.launchArguments = ["-hqn.appearance", appearance ?? "light"] }
         else { app.launchArguments = ["-hqn.composerStyle", "classic"] }
-        if Bundle(for: PhoneDock.self).url(forResource: "guide-a11y", withExtension: "txt") != nil {
+        if Bundle(for: PhoneDock.self).url(forResource: "guide-a11y", withExtension: "txt") != nil ||
+            Bundle(for: PhoneDock.self).url(forResource: "drawer-a11y", withExtension: "txt") != nil {
             app.launchArguments += ["-HQA11yContrast", "YES",
                                     "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
         }
@@ -262,6 +263,10 @@ final class PhoneDock: XCTestCase {
         }
 
         if sessionsOnly != nil {
+            if Bundle(for: PhoneDock.self).url(forResource: "drawer", withExtension: "txt") != nil {
+                checkBotDrawer(app, allBots: true, shot: shot)
+                return
+            }
             checkBotDrawer(app, shot: shot)
             if app.frame.width >= 600, app.buttons["BackButton"].firstMatch.isHittable {
                 app.buttons["BackButton"].firstMatch.tap()
@@ -812,7 +817,7 @@ extension PhoneDock {
     }
 
     @MainActor
-    func checkBotDrawer(_ app: XCUIApplication, shot: (String) -> Void) {
+    func checkBotDrawer(_ app: XCUIApplication, allBots: Bool = false, shot: (String) -> Void) {
         let tip = app.buttons["memo.tip.close"]
         if tip.waitForExistence(timeout: 1.5) { tip.tap() }
         let composer = app.textViews["composer.text"]
@@ -827,6 +832,42 @@ extension PhoneDock {
         XCTAssertFalse(app.buttons["tab-sessions"].isHittable)
         XCTAssertFalse(composer.isHittable)
         shot("Bot sessions over navigation")
+        if allBots {
+            let scope = app.buttons["bot-chats-drawer.scope"]
+            scope.tap()
+            let all = app.buttons["bot-chats-drawer.all-bots"]
+            XCTAssertTrue(all.waitForExistence(timeout: 5))
+            all.tap()
+            XCTAssertTrue(scope.wait(for: \.label, toEqual: "All Bots", timeout: 5))
+            let ivy = app.cells["bot-chats-drawer.primary.ivy"]
+            let research = app.cells["bot-chats-drawer.primary.research"]
+            XCTAssertTrue(ivy.waitForExistence(timeout: 10))
+            XCTAssertTrue(research.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(ivy.frame.height, 44)
+            XCTAssertFalse(ivy.frame.intersects(research.frame))
+            let project = app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'bot-chats-drawer.project.'")).firstMatch
+            XCTAssertTrue(project.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            shot("All Chats drawer")
+            let working = app.buttons["bot-chats-drawer.filter.working"]
+            working.tap()
+            XCTAssertTrue(working.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            XCTAssertTrue(ivy.exists)
+            XCTAssertEqual(scope.value as? String, "Working · 1")
+            XCTAssertFalse(project.exists)
+            shot("Working filter")
+            working.tap()
+            XCTAssertTrue(project.waitForExistence(timeout: 5))
+            app.buttons["bot-chats-drawer.search"].tap()
+            let query = app.descendants(matching: .any)["bot-chats-drawer.query"].firstMatch
+            XCTAssertTrue(query.waitForExistence(timeout: 5))
+            dismissKeyboardTutorial(app)
+            query.typeText("Ivy")
+            XCTAssertTrue(research.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(ivy.exists)
+            app.buttons["bot-chats-drawer.back"].tap()
+            XCTAssertTrue(research.waitForExistence(timeout: 5))
+        }
         close.tap()
         XCTAssertTrue(overlay.waitForNonExistence(timeout: 5))
         XCTAssertTrue(composer.isHittable)
