@@ -240,6 +240,7 @@ def assemble(src, mobile, *, profile=False):
     run('node', BASE / 'scripts/setup-art.mjs', src, cwd=BASE)
     configure_phone_provider(src)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hermes-108.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-gpt-live-frameless.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/openclaw-compatibility.patch', BASE / 'native/phone-group-hold.patch', cwd=BASE)
     if mobile:
