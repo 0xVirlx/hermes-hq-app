@@ -2,7 +2,7 @@
 +++ b/App/Debug/AllGatewaysDemo.swift
 @@ -76,6 +76,15 @@
          CloudSleepTracker.shared.markSleeping(cloudAccount.baseURL)
- 
+
          let now = Date().timeIntervalSince1970
 +        if linking { VoiceDebugHooks.applyBeforeLaunch() }
 +        var triage: [(role: String, text: String)] = []
@@ -37,42 +37,21 @@
                  ]
              ),
          ]
-@@ -190,7 +196,8 @@
-                                 sessionId: "agent:maple:main", preview: "Sketch is ready.", lastActive: now, messageCount: 1),
-                 ], activeProfiles: [],
-                 transcripts: ["agent:main:main": [("assistant", "Ready for review.")],
--                              "agent:maple:main": [("assistant", "Sketch is ready.")]]
-+                              "agent:maple:main": [("assistant", "Sketch is ready.")],
-+                              "agent:maple:ink": [("assistant", "Three inks are ready for proofing.")]]
-             )
-             // Seed only OpenClaw. The first picker visit must fetch Ivy without a disk cache.
-             if let fixture = fixtures[lab.id] {
-@@ -362,10 +369,31 @@
-     let transcripts: [String: [(role: String, text: String)]]
- }
- 
--private nonisolated final class DemoMultiGatewayClient: GatewayFileTransfers, Sendable {
-+private nonisolated final class DemoMultiGatewayClient: GatewayFileTransfers, OpenClawNativeRPC, Sendable {
-+    var openClawHandshake: OpenClawHandshakeInfo {
-+        guard account.isOpenClaw else { return .empty }
+@@ -366,7 +372,12 @@
+ private nonisolated final class DemoMultiGatewayClient: GatewayFileTransfers, OpenClawNativeRPC, Sendable {
+     var openClawHandshake: OpenClawHandshakeInfo {
+         guard account.isOpenClaw else { return .empty }
+-        return OpenClawHandshakeInfo(grantedScopes: ["operator.read"], advertisedMethods: ["sessions.list"], isPopulated: true)
 +        if !ProcessInfo.processInfo.arguments.contains("-HQDemoLinkedStress") {
 +            return OpenClawHandshakeInfo(grantedScopes: ["operator.read"], advertisedMethods: ["sessions.list"], isPopulated: true)
 +        }
 +        return OpenClawHandshakeInfo(grantedScopes: ["operator.read", "operator.write", "operator.admin"],
 +                                     advertisedMethods: ["chat.send", "sessions.list", "sessions.create", "agents.update",
 +                                                         "agent.identity.get", "agents.files.get", "agents.files.set", "models.list"], isPopulated: true)
-+    }
-+
-+    func openClawRequest(_ method: String, params: JSONValue, timeout: Duration, requestId: String?) async throws -> JSONValue {
-+        try await call(method, params, timeout: timeout)
-+    }
-+    func handshakeUpdates() -> AsyncStream<OpenClawHandshakeInfo> {
-+        AsyncStream { $0.yield(openClawHandshake); $0.finish() }
-+    }
-+    func openClawEvents(matching names: Set<String>) -> AsyncStream<OpenClawServerEvent> { AsyncStream { $0.finish() } }
-+    func terminalDataStream() -> AsyncStream<OpenClawTerminalDataChunk> { AsyncStream { $0.finish() } }
-+    func openClawRecentEvents() -> [JSONValue] { [] }
-+
+     }
+
+     func openClawRequest(_ method: String, params: JSONValue, timeout: Duration, requestId: String?) async throws -> JSONValue {
+@@ -382,6 +393,7 @@
      private struct State: Sendable {
          var connection: ConnectionState = .ready
          var shutDown = false
@@ -80,7 +59,7 @@
          var triageSent = false
          var denied = false
          var events: [UUID: AsyncStream<GatewayEvent>.Continuation] = [:]
-@@ -388,8 +416,14 @@
+@@ -404,8 +416,14 @@
      func upload(_ path: String, query: [URLQueryItem], contentType: String, bodyFile: URL, timeout: TimeInterval,
                  priority: Float, progress: (@Sendable (Int64, Int64) -> Void)?) async throws -> Data {
          guard fixture.account.label == "Home Server", path == "/api/files/upload-stream",
@@ -97,10 +76,10 @@
              throw GatewayFailure.connectionChanged
          }
          return Data(#"{"path":"/demo/linked-check.txt"}"#.utf8)
-@@ -400,7 +434,37 @@
+@@ -416,7 +434,37 @@
          throw GatewayFailure.connectionChanged
      }
- 
+
 +    private var linkedProfile: String? {
 +        if account.isOpenClaw { return "maple" }
 +        return fixture.account.label == "Home Server" ? "ivy" : nil
@@ -135,7 +114,7 @@
          if path == "/api/files" { return Data(#"{"path":"/demo"}"#.utf8) }
          if path == "/api/profiles/sessions", fixture.account.label == "Home Server",
             query.first(where: { $0.name == "profile" })?.value == "ivy" {
-@@ -415,8 +479,8 @@
+@@ -431,8 +479,8 @@
                  let sid = String(comps[idx + 1]).removingPercentEncoding ?? ""
                  var rows = historyRows(for: sid)
                  if sid == "home-ivy-s1", state.withLock({ $0.triageSent }) {
@@ -146,7 +125,7 @@
                  }
                  let obj: [String: Any] = ["messages": rows, "count": rows.count, "has_more": false]
                  if let data = try? JSONSerialization.data(withJSONObject: obj) { return data }
-@@ -428,7 +492,83 @@
+@@ -444,7 +492,73 @@
      func call(_ method: String, _ params: JSONValue, timeout: Duration) async throws -> JSONValue {
          switch method {
          case "profiles.list":
@@ -218,20 +197,10 @@
 +                throw GatewayFailure.connectionChanged
 +            }
 +            return ["ok": true, "key": .string(key), "agentId": "maple"]
-+        case "sessions.list" where account.isOpenClaw:
-+            guard params["agentId"]?.string == "maple" else { throw GatewayFailure.connectionChanged }
-+            if params["offset"]?.int == 0 {
-+                return ["sessions": [["key": "agent:maple:main"], ["key": "agent:ivy:ink", "label": "Wrong Bot"],
-+                                     ["key": "agent:maple:cron:report"], ["key": "agent:maple:private", "hidden": true]],
-+                        "total": 6, "nextOffset": 4, "hasMore": true]
-+            }
-+            guard params["offset"]?.int == 4 else { throw GatewayFailure.connectionChanged }
-+            return ["sessions": [["key": "agent:maple:ink", "label": "Ink palette", "pinned": true],
-+                                 ["key": "agent:maple:paper", "label": "Paper samples"]], "hasMore": false]
-         case "session.active_list":
-             let rows: [JSONValue] = fixture.activeProfiles.map { profile in
-                 .object([
-@@ -466,36 +606,80 @@
+         case "sessions.list" where account.isOpenClaw:
+             guard params["agentId"]?.string == "maple" else { throw GatewayFailure.connectionChanged }
+             if params["offset"]?.int == 0 {
+@@ -492,36 +606,80 @@
              state.withLock { $0.denied = true }
              return ["ok": true]
          case "file.attach" where params["session_id"]?.string == "rt-home-ivy-extra":
@@ -256,7 +225,7 @@
              return ["status": "started"]
          case "session.create" where fixture.account.label == "Home Server" && params["profile"]?.string == "ivy":
              return ["stored_session_id": "home-ivy-new", "session_id": "rt-home-ivy-new", "profile": "ivy"]
- 
+
 +        case "prompt.submit" where account.isOpenClaw:
 +            guard let id = params["session_id"]?.string, id == "rt-agent:maple:main" else {
 +                throw GatewayFailure.connectionChanged
@@ -318,7 +287,7 @@
 +                }
              }
              return ["status": "started"]
- 
+
 --- a/App/Bots/LinkedBots.swift
 +++ b/App/Bots/LinkedBots.swift
 @@ -733,6 +733,7 @@
