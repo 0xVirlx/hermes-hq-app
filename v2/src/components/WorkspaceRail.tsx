@@ -65,10 +65,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     const items:Action[]=[]
     const list=gateways.value
     if(compact&&list?.gateways.length){
-      items.push({label:'Switch gateway',sub:mac ? gatewayChoices(list) : [{id:'',name:'Local Hermes'},...list.gateways].map(g=>({
-        label:g.name,checked:list.active===g.id,disabled:list.active===g.id,
-        action:()=>void window.hq.call('gatewayUse',{id:g.id}).catch(toast)
-      }))})
+      items.push({label:'Switch gateway',sub:gatewayChoices(list, host?.platform)})
     }
     const at=pins.indexOf(id)
     if(at>=0&&!isDivider(id)){
@@ -179,7 +176,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         e.preventDefault()
         show({at:{x:e.clientX,y:e.clientY},id:'more',trigger:more.current!})
       }}>
-      {context&&<Menu at={context.at} trigger={context.trigger} items={actions(context.id)} close={()=>show(undefined)}/>}
+      {context&&<Menu key={compact ? (gateways.loading ? 'loading' : 'ready') : 'rail'} at={context.at} trigger={context.trigger} items={actions(context.id)} close={()=>show(undefined)}/>}
       {!mac && prefs.railUsage && <UsageLimits />}
       <div className="place-bar" onClick={playTabMotion}
         onContextMenu={e=>{

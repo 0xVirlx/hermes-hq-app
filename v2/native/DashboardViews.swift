@@ -1,6 +1,71 @@
 import Charts
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
+
+@MainActor enum InteractiveTile {
+    struct Frame {
+        let image: UIImage
+        let hash: String
+    }
+
+    // With content JavaScript disabled, WebKit removes even application/json
+    // elements. Read the original file as data and bind only scalar text.
+    @concurrent private static func source(_ url: URL) async -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let bytes = try? handle.read(upToCount: 2_097_153), bytes.count <= 2_097_152 else { return nil }
+        return String(data: bytes, encoding: .utf8)
+    }
+
+    static func prepare(_ web: WKWebView, file: URL) async -> Bool {
+        guard let raw = await source(file), !Task.isCancelled, !web.isLoading else { return false }
+        let result = try? await web.callAsyncJavaScript(
+            binding, arguments: ["raw": raw], in: nil, contentWorld: .defaultClient)
+        return result as? Bool == true
+    }
+
+    static let binding = #"""
+        const body = document.body
+        if (!body) return false
+        const blocks = []
+        let scripted = false
+        for (const [, attrs, text] of raw.matchAll(/<script\b([^>]{0,2048})>([\s\S]*?)<\/script\s*>/gi)) {
+          const type = attrs.match(/(?:^|\s)type\s*=\s*["']?([^\s"']+)/i)?.[1]?.toLowerCase() || ''
+          if (type === 'application/json') blocks.push({attrs, text})
+          else if (/^(?:module|(?:text|application)\/(?:java|ecma)script)?$/.test(type) &&
+                   !/(?:^|\s)src\s*=/i.test(attrs) && text.trim()) scripted = true
+        }
+        if (blocks.length === 1 && blocks[0].text.length <= 64000 &&
+            !/(?:^|\s)id\s*=\s*["']?hq-tile(?:["'\s]|$)/i.test(blocks[0].attrs)) {
+          let data
+          try { data = JSON.parse(blocks[0].text) } catch {}
+          if (data && typeof data === 'object' && !Array.isArray(data)) {
+            for (const slot of body.querySelectorAll('[data-hq-field]')) {
+              const key = slot.getAttribute('data-hq-field')
+              if (slot.matches('span,strong,b,td,dd,p,output,em,small,h1,h2,h3,div') &&
+                  Object.hasOwn(data, key) && ['number','string'].includes(typeof data[key])) {
+                slot.textContent = String(data[key])
+              }
+            }
+          }
+        }
+        return scripted && !body.querySelector('img,svg,video,button,input,select,textarea,[data-hermes-send]') &&
+          /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(body.innerText.trim())
+        """#
+
+    static func picture(size: CGSize, dark: Bool) -> UIImage? {
+        let face = VStack(spacing: 6) {
+            Image(systemName: "play.rectangle").font(.hq(.title2))
+            Text("Open to run").font(.hq(.subheadline, weight: .semibold))
+        }
+        .foregroundStyle(Color.hqLabel)
+        .frame(width: size.width, height: size.height)
+        .background(Color.hqGroupedCard)
+        .environment(\.colorScheme, dark ? .dark : .light)
+        return ImageRenderer(content: face).uiImage
+    }
+}
 
 struct DashboardCard: View {
     let card: JSONValue

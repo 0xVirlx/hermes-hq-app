@@ -1531,7 +1531,7 @@ function desktop(id: string) {
       }
       for (const window of windows.values()) window.linked.accessChanged(id)
       hermes.invalidateReadCache()
-      utilities.send({kind:'utilityAccess',readOnly})
+      utilities.send({kind:'utilityAccess',readOnly:readOnly||deviceReadOnly})
       return readOnly
     },
     gatewayRename: ({id:other,name})=>{
@@ -2021,8 +2021,12 @@ function desktop(id: string) {
       const result = await chat.roster(q).finally(()=>{if(setupId===q.setupId)setupId=undefined})
       if (claw) {
         const viewOnly = result.some(bot => bot.gatewayReadOnly)
-        if (viewOnly && !deviceReadOnly) clawTools?.clear()
-        deviceReadOnly = viewOnly
+        if (viewOnly !== deviceReadOnly) {
+          if (viewOnly) clawTools?.clear()
+          deviceReadOnly = viewOnly
+          for (const window of windows.values()) window.linked.accessChanged(id)
+          utilities.send({kind:'utilityAccess',readOnly:readOnly||deviceReadOnly})
+        }
       }
       else if(!readOnly){
         macAccess.start()

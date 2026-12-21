@@ -10,6 +10,12 @@ onboarding = runpy.run_path('windows/ci/fixtures/onboarding-gateway.py')
 sessions = runpy.run_path('windows/ci/fixtures/sessions-gateway.py')
 pages = runpy.run_path('windows/ci/fixtures/pages-fixture-gateway.py')
 pages['reseed']()
+if os.path.isfile('UITests/task-watcher.txt'):
+    task = pages['TASKS']['t_cleaning']
+    task.update(title='Review the studio proof', section='design', created_by='default')
+    pages['TASKS'].clear()
+    pages['TASKS'][task['id']] = task
+    pages['TSTATE']['sections'] = [dict(id='design', name='Design', bot='ivy')]
 work_routes = ('/api/plugins/kanban', pages['TASKS_ROUTE'], pages['GOALS_ROUTE'], '/api/cron/jobs')
 settings = onboarding['settings']
 seed = settings.seed
@@ -197,8 +203,11 @@ def studio():
         message['content'] = line
     if os.getenv('HQ_SIM_TILES') == '1' or os.getenv('HQ_SIM_TOOLBARS') == '1':
         pins = []
-        for name, path in [('Studio launch', '/fixture/studio.html'), ('New leads', '/fixture/leads.tile.json'),
-                           ('Scheduled jobs', 'hq-live://jobs/00000000-0000-4000-a000-000000000000.tile.json')]:
+        sources = [('Studio launch', '/fixture/studio.html'), ('New leads', '/fixture/leads.tile.json'),
+                   ('Scheduled jobs', 'hq-live://jobs/00000000-0000-4000-a000-000000000000.tile.json')]
+        if os.getenv('HQ_SIM_TILES') == '1':
+            sources += [('Offline chart', '/fixture/offline.html'), ('Static chart', '/fixture/static.html')]
+        for name, path in sources:
             pins.append(dict(id='default\x1f' + path, kind='file', value=path, label=name, title=name,
                              profile='default', sessionId='', sessionTitle='', pinnedAt=time.time(), size='small', page='main'))
         key = 'hermes-hq-sync.pins'
@@ -217,6 +226,8 @@ def session_row(profile, chat):
 
 def resumed(profile, chat):
     result = base_resume(profile, chat)
+    if os.path.isfile('UITests/usage-openrouter.txt'):
+        result['info'].update(model='studio', provider='openrouter')
     if os.getenv('HQ_SIM_PARITY') == '1':
         result['info'].update(model='claude-sonnet-4', provider='anthropic')
     if name_chat:
@@ -270,7 +281,31 @@ def start_helper(stored, child, goal):
     data.update(tool_count=3, last_tool='read_file')
 
 
+# Returning to Favorites after a preference change must keep the same plan deadline.
+plan_started = time.time()
+
+
+def openai_plan():
+    def reset(hours):
+        return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(plan_started + hours * 3600))
+    return dict(slug='openai', name='OpenAI', authenticated=True,
+                usage=dict(windows=[dict(label='Session', used_percent=28, resets_at=reset(3)),
+                                    dict(label='Weekly', used_percent=42, resets_at=reset(64))],
+                           model_shares=[dict(model_id='studio-large', percent=65),
+                                         dict(model_id='studio-mini', percent=35)]))
+
+
 def rpc(method, params):
+    # The Favorites card and chat sheet use the RPC equivalent of More's HTTP catalog.
+    if method == 'model.options' and os.path.isfile('UITests/limits.txt'):
+        return dict(provider='openai', providers=[openai_plan()])
+    if method == 'session.account_usage' and os.path.isfile('UITests/usage-openrouter.txt'):
+        with settings.LOCK:
+            profile, chat = settings.find_chat(params.get('session_id'))
+            if not chat or profile != params.get('profile', 'default'):
+                raise settings.RPCFailure(4000, 'invalid_params')
+        return dict(nous_route=False, lines=['Provider: openrouter', 'Credits balance: $12.34',
+                                            'API key usage: $7.66 total • $0.20 today'])
     if os.getenv('HQ_SIM_DRAWER') == '1' and method == 'session.active_list':
         # The drawer shows primary chats only while they need attention.
         with settings.LOCK:
@@ -378,7 +413,8 @@ def handler(gateway):
     route = sessions['handler'](gateway).route
 
     work = pages['handler'](gateway).route
-    slow_usage = os.path.isfile('UITests/usage-placement.txt') and not os.path.isfile('UITests/usage-empty.txt')
+    slow_usage = os.path.isfile('UITests/usage-placement.txt') and not (
+        os.path.isfile('UITests/usage-empty.txt') or os.path.isfile('UITests/limits.txt'))
     picker_started = threading.Event()
     release_picker = threading.Event()
 
@@ -469,6 +505,9 @@ def handler(gateway):
                     dict(slug='openai', name='OpenAI', authenticated=True, models=['gpt-5', 'gpt-5-mini']),
                     dict(slug='ollama', name='Ollama', authenticated=True, models=['llama-local'])]))
             if os.getenv('HQ_SIM_MORE') == '1' and path == '/api/model/options' and self.authed(path):
+                if os.path.isfile('UITests/usage-openrouter.txt'):
+                    return self.reply(200, dict(provider='openrouter', providers=[
+                        dict(slug='openrouter', name='OpenRouter', authenticated=True, models=['studio'])]))
                 if os.path.isfile('UITests/usage-empty.txt'):
                     return self.reply(200, dict(provider='ollama', providers=[
                         dict(slug='ollama', name='Ollama', authenticated=True, models=['llama-local'])]))
@@ -488,15 +527,15 @@ def handler(gateway):
                     ]))
                 return self.reply(200, dict(provider='openai', providers=[
                     dict(slug='anthropic', name='Anthropic', authenticated=True, models=['demo'],
-                         usage=None if slow_usage and not picker_started.is_set() else dict(windows=[],
+                         usage=None if slow_usage and not release_picker.is_set() else dict(windows=[],
                                     last_known=dict(as_of=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 180)),
                                                     expires_at=reset(4), reason='throttled', retry_at=reset(0.2),
                                                     windows=[dict(label='Weekly', used_percent=81)]))),
-                    dict(slug='openai', name='OpenAI', authenticated=True,
-                         usage=dict(windows=[dict(label='Session', used_percent=28, resets_at=reset(3)),
-                                             dict(label='Weekly', used_percent=42, resets_at=reset(64))],
-                                    model_shares=[dict(model_id='studio-large', percent=65),
-                                                  dict(model_id='studio-mini', percent=35)])),
+                    # Codex can warm in the background. Claude stays unavailable until the next refresh.
+                    dict(slug='openai-codex', name='Codex', authenticated=slow_usage, models=['demo'],
+                         usage=dict(windows=[dict(label='Session', used_percent=37, resets_at=reset(2))])
+                         if picker_started.is_set() else None),
+                    openai_plan(),
                     dict(slug='google', name='Google', authenticated=True,
                          usage=dict(on_demand=True, display_mode='persistent', precision=1,
                                     summary_label='Monthly allowance')),
@@ -528,6 +567,15 @@ def handler(gateway):
                             dict(id='studio-333', label='Ivy', value='Launch plan')]),
                         dict(kind='text',title='Briefing',text='Design review is on Friday.')],source='Studio')
                     raw = ('<script type="application/json" id="hq-tile">' + json.dumps(report) + '</script>').encode()
+                elif name == '/fixture/offline.html':
+                    raw = (b'<main>Loading...</main><script>document.querySelector("main").textContent='
+                           b'"Chart ready " + typeof window.hermes;document.body.style.background="#ff7300"</script>')
+                elif name == '/fixture/static.html':
+                    raw = (b'<body style="background:#f020bb;color:black"><h1>Orders 42</h1>'
+                           b'<p data-hq-field="label"></p><script type="application/json">{"label":"Totals 37"}</script></body>')
+                else:
+                    raw = None
+                if raw is not None:
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/html')
                     self.send_header('Content-Length', str(len(raw)))

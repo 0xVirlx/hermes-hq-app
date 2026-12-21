@@ -23,9 +23,21 @@ export function staticPage(source: string) {
   const root = template.content
   if(root.querySelector('[data-hq-field]')&&!root.querySelector('script#hq-tile'))embeddedData(root,'Tile')
   const seconds = Number(root.querySelector('meta[name="hq-tile-refresh"]')?.getAttribute('content'))
+  const scripted = Array.from(root.querySelectorAll('script')).some(
+    (script) =>
+      /^(?:module|(?:text|application)\/(?:java|ecma)script)?$/i.test(script.type.trim()) &&
+      !script.src && script.textContent?.trim(),
+  )
+  const hasContent = root.querySelector('img,svg,video,button,input,select,textarea,[data-hermes-send]')
   const remove =
     'script,iframe,frame,object,embed,link,meta,base,template,form,input,textarea,video,audio,source,foreignObject,animate,animateMotion,animateTransform,set'
   root.querySelectorAll(remove).forEach((el) => el.remove())
+  let needsRun = false
+  if (scripted && !hasContent) {
+    const visible = root.cloneNode(true) as DocumentFragment
+    visible.querySelectorAll('style,title,[hidden]').forEach((el) => el.remove())
+    needsRun = /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(visible.textContent?.trim() || '')
+  }
   const actions:{label:string;text:string;refresh?:boolean}[]=[]
   for(const el of root.querySelectorAll('[data-hq-control]'))el.removeAttribute('data-hq-control')
   for(const el of root.querySelectorAll('button,a,[role=button],[data-hermes-send]')){
@@ -61,6 +73,7 @@ export function staticPage(source: string) {
   return {
     text,
     actions,
+    needsRun,
     seconds: Number.isFinite(seconds) && seconds > 0 ? Math.max(30, Math.min(86400, seconds)) : 0,
   }
 }
@@ -250,6 +263,8 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
     />
   )
   else if (interactive) view = <InlinePage source={source} name={tileName(pin)} />
+  else if (page?.needsRun && preview.data && fitsPage(preview.data))
+    view = <small>{full ? 'Run this interactive tile to see its contents.' : 'Open to run'}</small>
   else if (page)
     view = (
       <iframe

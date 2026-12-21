@@ -36,7 +36,7 @@ function getLinkIndex(replyLinks: Record<string, ReplyLink>) {
  linkIndex.set(replyLinks, index)
  return index
 }
-export function linkOf(t:Thread){
+export function linkOf(t:Pick<Thread, 'profile' | 'sid' | 'requested'>){
  if(!t.sid||!t.requested)return
  return getLinkIndex(get().prefs.replyLinks).get(t.profile + '\0' + t.sid)
 }
@@ -79,7 +79,7 @@ export function viewThread(info:ThreadInfo){
 }
 const mainCache = new Map<string, string | undefined>()
 let mainCacheRefs: { replyLinks: Record<string, ReplyLink>; botThreads: unknown } | undefined
-export function mainFor(t:Thread){
+export function mainFor(t:Pick<Thread, 'profile' | 'sid' | 'requested'>){
  if(!t.sid)return
  const { replyLinks, sessionPrefs } = get().prefs
  const botThreads = sessionPrefs.botThreads

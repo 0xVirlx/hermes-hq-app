@@ -14,6 +14,10 @@ You can switch between sources and return to your prompt while the form is open.
 
 Choose **Show preview** on a synced card to allow just that source on this device. Tap an approved card to open the full report. Each device reads live data from its own connection. A file on your Mac needs to be accessible through the same Bot’s gateway to work on iOS.
 
+Some HTML tiles need a script to draw their contents. If you see **Open to run**, open the tile and choose **Run Interactive Tile**. It runs offline without access to HQ or your chats. You can also find this action under **⋯** on iPhone and iPad. Choose **Stop** to close the interactive view.
+
+On iPhone and iPad, choose **Use as Preview** while the interactive tile is showing the picture you want on the board. This keeps a still image in memory for the current board. It disappears when the file changes, you hide previews or the board closes. For a preview that loads automatically on every device, include a static fallback or use the native format below.
+
 Choose **Edit** to move, resize or remove tiles, then **Done**. Removing a tile leaves the source file intact. Pages, order, sizes and source paths sync. On desktop, the tile menu also provides keyboard controls. Escape cancels a drag and **Undo tile change** reverses the last move or edit.
 
 To keep approved cards in view while chatting, use **Page options → Open dashboard window** on desktop. On iOS, **Page report** in the Bot filter or **View As** menu opens a resizable report for the approved native cards on this page.

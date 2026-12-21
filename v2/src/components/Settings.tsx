@@ -1,3 +1,4 @@
+import { allowance, planLeft, spentLine, usageBarsKey, usageDirection } from '../shared/allowance'
 import { Background } from './Background'
 import { forgetPicture } from '../wallpaper'
 import { clearBackgrounds } from '../shared/wallpaper'
@@ -113,6 +114,7 @@ const launchOptions: [NonNullable<Preferences['launchPage']>, string][] = [
   ['inbox', 'Inbox'],
   ['jobs', 'Jobs'],
 ]
+const hermesOnlyAlerts = new Set<Category>(['groups', 'computer', 'tasks', 'inbox'])
 
 function General({ leave, bot, go }: PageProps) {
   const notices = usePluginNotices()
@@ -131,6 +133,8 @@ function General({ leave, bot, go }: PageProps) {
     }
   }
   const zones = Intl.supportedValuesOf('timeZone')
+  const allowedLaunch = launchOptions.filter(([id]) => id === 'chat' || canOpenWork(host, id))
+  const launchValue = allowedLaunch.some(([id]) => id === p.launchPage) ? p.launchPage! : 'chat'
   return (
     <>
       <GatewayDirectory />
@@ -167,8 +171,8 @@ function General({ leave, bot, go }: PageProps) {
           right={
             <Select
               label="Open at launch"
-              value={p.launchPage || 'chat'}
-              options={launchOptions.filter(([id]) => id === 'chat' || canOpenWork(host, id))}
+              value={launchValue}
+              options={allowedLaunch}
               change={(value) => pref({ launchPage: value as typeof p.launchPage })}
             />
           }
@@ -584,6 +588,21 @@ export function SettingsContent(props: PageProps) {
             {([['files','Attach files'],['model','Model selector'],['dictate','Dictation button'],['voice','Voice chat button']] as const).filter(([key])=>!claw||key==='files'||key==='model').map(([key,title])=>
               <Row key={key} right={<Toggle label={title} on={p.toolbar?.[key]??(key==='dictate'||key==='voice')} change={value=>pref({toolbar:{...p.toolbar,[key]:value}})}/>}>{title}</Row>)}
           </Section>
+          <Section title="Usage">
+            <Row
+              detail="Choose what the plan bars and rings show. Warnings follow the amount left."
+              right={
+                <Select
+                  label="Usage Bars"
+                  value={usageDirection(p.appearance[usageBarsKey])}
+                  options={[['left', 'Show Left'], ['used', 'Show Used']]}
+                  change={value => pref({ appearance: { ...p.appearance, [usageBarsKey]: value } })}
+                />
+              }
+            >
+              Usage Bars
+            </Row>
+          </Section>
           <PageActionSettings />
           {macAppearance&&<MacAppearance/>}
           <Section title="Reset appearance">
@@ -759,7 +778,9 @@ export function SettingsContent(props: PageProps) {
           </Row>
         </Section>
         <Section title="Notify me about">
-          {(Object.keys(categories) as Category[]).map(key=><Row key={key}
+          {(Object.keys(categories) as Category[])
+            .filter((key) => !claw || !hermesOnlyAlerts.has(key))
+            .map(key=><Row key={key}
             detail={key==='inbox'?'Turn on Inbox notifications separately for each Bot.':key==='tasks'?(scheduled?'With permission, macOS can deliver the next 60 local reminders after you close the window or quit.':'Local reminders run while HQ Bot is open.'):undefined}
             right={<Toggle label={categories[key]} on={!p.disabledAlerts.includes(key)} disabled={!notify}
             change={()=>pref({disabledAlerts:toggle(p.disabledAlerts,key)})}/>}>{categories[key]}</Row>)}
@@ -896,6 +917,7 @@ function Permissions({ bot, leave }: FeatureProps) {
   )
 }
 function Usage({ bot, t, go }: FeatureProps) {
+  const direction = useHQ(s => usageDirection(s.prefs.appearance[usageBarsKey]))
   const entry = useUsageProfile(bot.id)
   const { source, bars, stats, now, groups, limits } = useUsage(entry, {
     sid: t?.sid,
@@ -968,20 +990,24 @@ function Usage({ bot, t, go }: FeatureProps) {
               const remaining =
                 bar?.remaining_display || (i ? u.topup_remaining_display : u.subscription_remaining_display)
               if (!remaining) return null
+              const left = bar && !i ? planLeft(bar) : undefined
+              const reading = left == null ? undefined : allowance(left * 100, 0, direction)
               return (
                 <Row
                   key={i}
                   detail={
-                    bar &&
-                    Number.isFinite(bar.fill_fraction) && (
+                    reading && (
                       <progress
-                        aria-label={i ? 'Top-up usage' : 'Plan usage'}
-                        value={Math.max(0, Math.min(1, bar.fill_fraction))}
+                        aria-label="Plan usage"
+                        aria-valuetext={reading.text}
+                        value={reading.fill / 100}
                         max={1}
                       />
                     )
                   }
-                  right={<small>{remaining} remaining</small>}
+                  right={<small>{direction === 'used' && left != null
+                    ? spentLine(left, bar?.spent_display, bar?.total_display)
+                    : remaining + ' remaining'}</small>}
                 >
                   {i ? 'Top-up' : 'Plan allowance'}
                 </Row>

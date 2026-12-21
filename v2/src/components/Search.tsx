@@ -279,7 +279,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       if(matchWords('Edit pins sidebar layout order tabs separators pinned destinations',q))hits.push({
         section:'Workspace',name:'Edit pins',detail:'Show, hide or reorder destinations for this gateway',icon:<navigationIcons.pin size={20}/>,action:()=>modal('pins')
       })
-      if (matchWords('Usage gateway history tokens sessions cost analytics', q)) {
+      if (!openClaw && matchWords('Usage gateway history tokens sessions cost analytics', q)) {
         const Icon = railItem('usage').icon
         hits.push({ section: 'Workspace', name: 'Usage', detail: 'Gateway usage history',
           icon: <Icon size={20}/>, action: () => openRail('usage') })
@@ -351,7 +351,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           action: showLinkedBots,
         })
       for (const { section, route, name, detail, fieldKey } of configurationResults(q, host, fields)) {
-        if (route.page==='system' && route.query===(openClaw?'usage':'gateway-usage') && hits.some(h => h.name==='Usage')) continue
+        if (!openClaw && route.page==='system' && route.query==='gateway-usage' && hits.some(h => h.name==='Usage')) continue
         if (openClaw && markets.some(({ id }) => clawPlaces[id] === route.query)) continue
         // Keep richer gateway search terms. Don't duplicate a common work result.
         if (openClaw && (route.query === 'schedules' || route.query === 'jobs' || route.query === 'projects')) {
@@ -577,8 +577,15 @@ function SearchHistory(props: Palette) {
   const { q, wire, profileId } = search
   const [page, show] = useState<History>()
   const controller = useRef<AbortController | null>(null)
+  const moreController = useRef<AbortController | null>(null)
   const current = page?.search === search ? page : undefined
+  useEffect(() => () => {
+    moreController.current?.abort()
+    moreController.current = null
+  }, [search])
   useLayoutEffect(() => {
+    moreController.current?.abort()
+    moreController.current = null
     if (!profileId && q.length < 2) {
       show(undefined)
       return
@@ -630,12 +637,19 @@ function SearchHistory(props: Palette) {
       clearTimeout(timer)
       read.abort()
       controller.current = null
+      moreController.current?.abort()
+      moreController.current = null
     }
   }, [search])
 
   async function more() {
-    const signal = controller.current?.signal
-    if (!profileId || !current?.cursor || current.busy || !signal) return
+    if (!profileId || !current?.cursor || current.busy) return
+    moreController.current?.abort()
+    const read = new AbortController()
+    moreController.current = read
+    const { signal } = read
+    const cacheKey = 'search.history:' + JSON.stringify([profileId, wire, search.ids])
+    const startedEpoch = currentReadEpoch()
     show({ ...current, busy: true, error: undefined })
     try {
       const data = await sessionPage({
@@ -647,9 +661,13 @@ function SearchHistory(props: Palette) {
       const rows = mergeHistory([...previous.keys(), ...data.sessions])
         .filter(row => q || ordinaryChat(row))
         .map(row => previous.get(row) ?? { row, profile: profileId })
-      show({ search, rows, cursor: data.next_cursor || undefined, busy: false })
+      const cursor = data.next_cursor || undefined
+      writeCached(search.owner, cacheKey, { rows, cursor }, { profile: profileId, domain: 'search', startedEpoch })
+      show({ search, rows, cursor, busy: false })
     } catch (e) {
       if (!signal.aborted) show({ ...current, error: errorText(e), busy: false })
+    } finally {
+      if (moreController.current === read) moreController.current = null
     }
   }
   // A frame can add several profiles. Format each returned row once per
