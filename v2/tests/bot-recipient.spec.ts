@@ -35,9 +35,13 @@ for (const scheme of ['light', 'dark'] as const) {
       await resize(520, 500)
       await page.mouse.move(0, 0)
       const subject = process.env.HQ_BOT_EXCHANGE_BEFORE
-        ? chat.locator('[data-mid="row:2"]')
-        : chat.locator('.activity-group')
-      await subject.evaluate((element) => element.scrollIntoView({ block: 'start' }))
+        ? chat.locator('[data-mid="row:2"] .author')
+        : chat.locator('.activity-group > summary')
+      await page.mouse.move(350, 220)
+      await page.mouse.wheel(0, -5000)
+      await subject.scrollIntoViewIfNeeded()
+      await expect(subject).toBeInViewport()
+      await page.mouse.move(0, 0)
       const folder = 'docs/evidence/collapse-bot-exchanges'
       await mkdir(folder, { recursive: true })
       await page.screenshot({
