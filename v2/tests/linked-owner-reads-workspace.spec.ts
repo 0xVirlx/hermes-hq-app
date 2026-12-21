@@ -62,7 +62,7 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     // installStudio's fake fetch only accepts Studio. The relay uses the native
     // fetch saved by the fixture below, never the Internet.
     await jasper(page)
-    await page.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.unread=['jasper'];p.interfaceStyle={...p.interfaceStyle,scale:'largest'};localStorage.setItem('hq.settings',JSON.stringify(p))})
+    await page.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.unread=['scout'];p.interfaceStyle={...p.interfaceStyle,scale:'largest'};localStorage.setItem('hq.settings',JSON.stringify(p))})
     await page.reload();await jasper(page)
     await page.evaluate(address=>window.hq.call('gatewayAdd',{address,name:'Gateway B'}),base)
     await expect.poll(()=>app.windows().length).toBe(2)
@@ -80,10 +80,13 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     const picker=page.getByRole('dialog',{name:'Add Bots from gateways'})
     await picker.getByRole('switch',{name:/Jasper.*Gateway B/}).click()
     await page.getByRole('button',{name:'Done',exact:true}).click()
-    const before=await page.evaluate(()=>JSON.parse(localStorage.getItem('hq.settings')||'{}'))
-    const badgeBefore=await page.evaluate(async()=> (await window.hq.call('gatewayDirectory',{refresh:false})).find(s=>s.id==='')!.bots)
     await page.getByTitle('Jasper · @jasper · Gateway B',{exact:true}).click()
     await expect(page.locator('dialog.linked-chat').getByRole('textbox',{name:'Message Jasper'})).toBeEnabled()
+    // Compare the reading interval, not host-chat selection during setup.
+    const before=await page.evaluate(()=>JSON.parse(localStorage.getItem('hq.settings')||'{}'))
+    expect(before.unread).toContain('scout')
+    const badgeBefore=await page.evaluate(async()=> (await window.hq.call('gatewayDirectory',{refresh:false})).find(s=>s.id==='')!.bots)
+    expect(badgeBefore.find(bot=>bot.profile==='scout')?.unread).toBe(1)
     // Controlled fixture focus starts only after B covers A; it never activates
     // a real Mac window and cannot accidentally report the host conversation.
     await page.evaluate(()=>{document.hasFocus=()=>true})
