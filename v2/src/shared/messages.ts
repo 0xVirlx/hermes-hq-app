@@ -14,6 +14,7 @@ import { hash, millis, record, string } from './identity'
 import { withToolExplanation, presentQuestion, promptDeadline, promptReceiptId,restoreQuestion } from './questions'
 import {providerWait,fallbackText,endsWait,endsThinking,outputRisk} from './providerActivity'
 import { helperEvent, liveHelper } from './helpers'
+import { botAuthor } from './botExchanges'
 import { publicAnswer, requestLines, responseText, silentRun } from './conversationText'
 import { contentText, reactionList, toolError, visibleRow, fallbackNotice, readableThought, recoveryKind } from './timeline'
 
@@ -618,7 +619,7 @@ export function eventIn(
       next.compacting=false
       next.waitingReason=undefined
       next.pendingThought=undefined
-      if (p.display_kind && !['user','normal','message'].includes(string(p.display_kind))) {
+      if ((p.display_kind && !['user','normal','message'].includes(string(p.display_kind))) || botAuthor(p)) {
         const meta = displayMetadata(p.display_metadata)
         const projected=visibleRow({...p,role:'user',display_metadata:{...meta,display_text:p.display_text ?? meta.display_text}},displayText(p))
         if (projected && (projected.update||projected.author||projected.role==='note')) replace({...projected,id,run,time:now,protectedTurn:true})

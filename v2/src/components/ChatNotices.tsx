@@ -19,7 +19,7 @@ export function ActivityGroup({group,chatKey,inThread}:{group:Chunk;chatKey:stri
      return <div key={g.id} className="activity-member">
        {at ? <time dateTime={new Date(at).toISOString()}>{date.format(at)}</time>:null}
        <div>{g.cards && g.source ? <ResultCards chatKey={chatKey} cards={g.cards} source={g.source}/>:
-       g.tools ? <ToolGroup rows={g.tools} notes={g.notes}/>:g.message && <Bubble m={g.message} chatKey={inThread?chatKey:undefined} join={false} focus={false}/>}</div>
+       g.tools ? <ToolGroup rows={g.tools} notes={g.notes}/>:g.message && <Bubble m={g.message.author ? {...g.message,update:undefined} : g.message} chatKey={inThread?chatKey:undefined} join={false} focus={false}/>}</div>
      </div>
    })}
    </div>

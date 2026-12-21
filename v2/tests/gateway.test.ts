@@ -71,7 +71,7 @@ test('the Bot preview reads across a page boundary before showing a reply to ano
     return { rows: [
       { role: 'user', row_id: 1, timestamp: 10, text: 'Question' },
       { role: 'assistant', row_id: 2, timestamp: 20, text: 'Visible reply' },
-      { role: 'user', row_id: 3, timestamp: 30, text: "Message from agent 'ivy': Internal request" },
+      { role: 'user', display_kind: 'internal_notification', row_id: 3, timestamp: 30, text: "Message from agent 'ivy': Internal request" },
     ] }
   })
   try {
@@ -1511,7 +1511,7 @@ test('unread work follows what the chat shows, independently of the last activit
     ['person', [{ role: 'user', text: 'NO_REPLY' }], 30000],
     ['helper', [{ role: 'user', display_kind: 'async_delegation_complete', text: 'Background update' }], 20000],
     ['wake', [{ role: 'user', text: '[Scheduled wake: daily-check]\nCheck lights.' }], 20000],
-    ['bot', [{ role: 'user', text: "Message from agent 'ivy': Internal request" },
+    ['bot', [{ role: 'user', display_kind: 'internal_notification', text: "Message from agent 'ivy': Internal request" },
       { role: 'assistant', text: 'All clear, Ivy.' }], 20000],
     ['job', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nOpen the window.' }], 30000],
     ['normal', [{ role: 'assistant', text: 'Visible reply' }], 30000],
@@ -1611,8 +1611,9 @@ test('Bot Chat completions use the audience of the sending gateway, even with id
         const service = history(text, reply)
         try {
           const bot = await service.preview('default')
-          assert.equal(bot.unreadAt, i < 5 ? 20000 : 40000, kind + ' ' + reply)
-          if (i < 5) assert.equal(bot.preview, 'Earlier reply')
+          const quiet = kind !== undefined && i < 5
+          assert.equal(bot.unreadAt, quiet ? 20000 : kind === undefined && (i === 3 || i === 4) ? 30000 : 40000, kind + ' ' + reply)
+          if (quiet) assert.equal(bot.preview, 'Earlier reply')
         } finally { service.close() }
       }
       const other = history(text.replace('dm ivy', 'dm otto').replace('--target ivy', '--target otto'), replies[0])
@@ -1623,7 +1624,7 @@ test('Bot Chat completions use the audience of the sending gateway, even with id
   }
 })
 
-test('Bot Chat completions without display metadata stay quiet, but quoting the marker is ordinary text', async () => {
+test('an unclassified Bot sender header stays ordinary assistant text, including quoted examples', async () => {
   for (const text of [completion, 'Message from 🤖 Ivy (@ivy): Demo check complete.', "Message from agent 'ivy': Demo."]) {
     const { service } = fixture((method) => method === 'session.list'
       ? { sessions: [{ title: 'Bot Chat', id: 'main', message_count: 2, last_active_at: 20 }] }
@@ -1633,7 +1634,7 @@ test('Bot Chat completions without display metadata stay quiet, but quoting the 
       ] })
     try {
       const bot = await service.preview('default')
-      assert.equal(bot.unreadAt, 10000)
+      assert.equal(bot.unreadAt, text === completion ? 10000 : 20000)
       assert.match(bot.preview!, /^Example/)
     } finally { service.close() }
   }
