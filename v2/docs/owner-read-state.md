@@ -29,7 +29,14 @@ best effort and expire with their TTL.
 ## Read markers and badges
 
 A linked read updates only the owner's local read state, through the visible
-transcript's timestamp. A later reply survives that update. Main-chat server
+transcript's timestamp. The receipt carries an explicit account + Bot + session
+key; the receiving store compares all three before changing a marker or clearing
+notifications. An unknown, replaced or different account cannot fall back to a
+same-named local Bot. The existing profile-keyed `seen` format stays in its own
+Electron gateway partition for compatibility; it is not a cross-gateway index.
+Profile-only automatic `markSeen` calls are rejected while a linked conversation
+covers that local chat. Explicit local Mark as read commands remain available.
+A later reply survives that update. Main-chat server
 read markers additionally require the owner's Sessions sync preference and the
 existing revision/generation-checked `gatewayReadMark` contract. Side chats are
 never passed to that main-chat contract; their local read state and the push

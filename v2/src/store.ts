@@ -73,6 +73,7 @@ import {autoReadKey,autoReadable} from './shared/voicePreferences'
 import {playCompletionSound,shouldPlayCue,completionSound,changeCue} from './completionSound'
 import {allowsProjectAlert,projectAlertKey,quietProjectChats} from './shared/projectChats'
 import { botUnreadChats } from './shared/ownerActivity'
+import { ownsRead } from './shared/ownerRead'
 import { chatOrigin, mergeSession, outsideChat, runKind, type SessionOrigin } from './shared/sessionVisibility'
 import { localMainBot } from './shared/mainBot'
 import { record, errorText, isHeadMirror, keyFor, mainBotProfile, millis, roomAuthor, roomBot, string } from './shared/identity'
@@ -1122,6 +1123,10 @@ export function readVisibleChats(main = true, reply = true) {
   }
 }
 export function markSeen(profile: string, time = Date.now(), all = false, visit = false) {
+  // A profile-only automatic read belongs to the window's own conversation,
+  // not a same-named Bot in its linked pane. Linked reads must enter through
+  // the owner + profile + session receipt below. Explicit Mark as read stays local.
+  if (!all && get().modal === 'linkedChat') return
   const { seen, unread } = get().prefs
   const changes: Partial<Preferences> = {}
   if (visit && (get().prefs.last !== profile || get().prefs.openDraft))
@@ -3247,12 +3252,13 @@ function showOpeningPage(id: string, profile: string, sid: string, rows: Message
 export function receive(ev: DesktopEvent) {
   if (ev.kind === 'ownerRead') {
     const s = get(), bot = s.bots.find(b => b.id === ev.profile)
+    if (!ev.account || ev.account!==s.host?.pluginAccountScope || !Number.isFinite(ev.through) || ev.through<=0) return
     for (const [key,thread] of Object.entries(s.threads))
-      if (thread.profile===ev.profile && thread.requested && (thread.storedId===ev.sid || thread.sid===ev.sid) &&
+      if (thread.requested && (ownsRead(s.host,ev,thread.profile,thread.storedId) || ownsRead(s.host,ev,thread.profile,thread.sid)) &&
           Math.max(0,...thread.rows.map(row=>row.time || 0))<=ev.through) {
         noteSeen(key);update(key,{unread:false});clearNotices({profile:ev.profile,sid:ev.sid})
       }
-    if (bot?.session === ev.sid && ev.through >= (bot.unreadAt ?? bot.lastActive)) {
+    if (bot && ownsRead(s.host,ev,bot.id,bot.session) && ev.through >= (bot.unreadAt ?? bot.lastActive)) {
       clearNotices({profile:ev.profile,sid:ev.sid})
       pref({seen:{...s.prefs.seen,[ev.profile]:Math.max(s.prefs.seen[ev.profile] ?? 0,ev.through)},
         unread:s.prefs.unread.filter(id=>id!==ev.profile)})

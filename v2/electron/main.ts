@@ -941,7 +941,7 @@ function desktop(id: string) {
             if (!result.unsupported && result.watermark && result.watermark > 0) through = result.watermark
           }
           if (!allowed()) return
-          windows.get(source)?.emit({kind:'ownerRead',profile,sid,through})
+          windows.get(source)?.emit({kind:'ownerRead',account:alertScope(source),profile,sid,through})
           if (main) {
             const scope = alertScope(source)
             const baseline = new Map(directoryMarkers.get(scope))

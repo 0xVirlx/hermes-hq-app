@@ -303,7 +303,7 @@ export type DesktopEvent =
   | {kind:'noticeError'; detail:string}
   | { kind: 'upload'; message: string; file: string; state: NonNullable<Attachment['upload']> }
   | { kind: 'releaseTools' }
-  | { kind: 'ownerRead'; profile:string; sid:string; through:number }
+  | ({ kind: 'ownerRead'; through:number } & import('./ownerRead').ReadOwner)
   | { kind: 'awake' }
   | { kind: 'audioInterrupted' }
   | { kind: 'serviceChanged'; profile: string; service: 'platforms.changed' | 'connection.update' }

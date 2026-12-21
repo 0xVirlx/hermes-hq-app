@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { ChatViewing } from '../electron/chatViewing'
 import type { GatewayHttp, HttpRequest } from '../electron/gatewayHttp'
 import { viewingChats } from '../src/shared/chatViewing'
+import { startChatViewing } from '../src/chatViewing'
 import type { State } from '../src/store'
 import { createRemoteSession } from '../electron/remoteAuth'
 import type { GuardedRequestInit } from '../electron/requestAdmission'
@@ -147,7 +148,8 @@ test('production selector shares local notification visibility and uses stored I
   const s = state()
   assert.deepEqual(viewingChats(s, true), [A])
   assert.deepEqual(viewingChats(s, false), [])
-  for (const extra of [{ workspace: 'sessions' }, { modal: 'settings' }, { gatewayOpen: true },
+  for (const extra of [{ workspace: 'sessions' }, { modal: 'settings' },
+    { modal: 'linkedChat', linkedTarget: { id: 'gateway-B', profile: 'jasper' } }, { gatewayOpen: true },
     { noChat: true }, { sidebarOpen: true, sessionPanel: 'collapsed' }, { host: { readOnly: true } },
     { host: { engine: 'openclaw' } }, { status: 'offline' }]) {
     assert.deepEqual(viewingChats({ ...s, ...extra } as State, true), [])
@@ -155,6 +157,28 @@ test('production selector shares local notification visibility and uses stored I
   assert.deepEqual(viewingChats({ ...s, reply: { key: 'side' } } as State, true), [A, B])
   assert.deepEqual(viewingChats({ ...s, threads: { ...s.threads, main: { ...s.threads.main, storedId: undefined } } }, true), [])
   assert.deepEqual(viewingChats({ ...s, threads: { ...s.threads, main: { ...s.threads.main, subscriptionOnly: true } } }, true), [])
+})
+
+test('ordinary reporter stays withdrawn through focus and wake while duplicate Jasper B covers Jasper A', async t => {
+  const keys=['window','document','matchMedia'] as const
+  const descriptors=keys.map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)] as const)
+  const win=new EventTarget(),doc=Object.assign(new EventTarget(),{hidden:false,visibilityState:'visible',hasFocus:()=>true})
+  const calls:{method:string;chats:unknown}[]=[]
+  let event:((value:{kind:'awake'})=>void)|undefined
+  const hq={call:async(method:string,chats:unknown)=>{calls.push({method,chats})},listen:(f:typeof event)=>{event=f;return()=>{event=undefined}}}
+  Object.defineProperties(globalThis,{
+    window:{configurable:true,value:Object.assign(win,{hq,innerWidth:1280})},
+    document:{configurable:true,value:doc},
+    matchMedia:{configurable:true,value:()=>Object.assign(new EventTarget(),{matches:false})},
+  })
+  t.after(()=>{for(const [key,value] of descriptors)if(value)Object.defineProperty(globalThis,key,value);else Reflect.deleteProperty(globalThis,key)})
+  const s={...state(),modal:'linkedChat',linkedTarget:{id:'gateway-B',profile:'jasper'},host:{pluginAccountScope:'owner-A'}} as State
+  const stop=startChatViewing(()=>s,()=>()=>{})
+  try {
+    win.dispatchEvent(new Event('focus'));event?.({kind:'awake'})
+    await tick()
+    assert.deepEqual(calls,[{method:'chatViewing',chats:[]},{method:'chatViewing',chats:[]}])
+  } finally {stop()}
 })
 
 test('a remote cookie queue re-samples current visibility immediately before the PUT leaves the process', async t => {
