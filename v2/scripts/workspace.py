@@ -331,6 +331,8 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/openclaw-audit-fixes.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / ('native/openclaw-audit-fixes-mobile.patch' if mobile else 'native/openclaw-audit-fixes-mac.patch'), cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-queue-context-tests.patch', cwd=BASE)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'
