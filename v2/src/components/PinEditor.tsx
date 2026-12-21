@@ -16,7 +16,8 @@ export function PinEditor(){
  const [status,announce]=useState('')
  const moving=useRef<string>('')
  const list=useRef<HTMLOListElement>(null)
- const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine!=='openclaw'||railAvailable(id,host)))
+ const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) &&
+   ((id!=='tasks' && host?.engine!=='openclaw') || railAvailable(id,host)))
  const {order,hidden}=draft
  function change(next:RailLayout,focus?:string){
     const pinned=saveRail(next)

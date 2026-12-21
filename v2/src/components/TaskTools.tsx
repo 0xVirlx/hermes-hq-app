@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clipboard, Share } from 'lucide-react'
 import { get, selectBot, setDraft, shareText, toast, useHQ } from '../store'
 import { TaskAttachments } from './TaskAttachments'
+import { taskPageData } from './remoteTaskPage'
 import { errorText } from '../shared/identity'
 import type { Bot } from '../shared/types'
 import type { HQTask, TaskDocumentInput, TaskFields, TaskList } from '../shared/tasks'
@@ -297,7 +298,7 @@ export function TaskResults({
   setLink:(value:string)=>void
 }) {
   const page = useResource(
-    () => window.hq.call('taskPage', { profile, id: task.id }),
+    () => window.hq.call('taskPage', { profile, id: task.id }).then(taskPageData),
     [profile, task.id, task.rev],
   )
   const data = page.value

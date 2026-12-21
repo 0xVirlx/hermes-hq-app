@@ -143,6 +143,21 @@ export function gatewayHttp(hermes:Hermes,remote?:AuthenticatedFetch):GatewayHtt
   return q=>gatewayRequest(hermes,remote,q,
     r=>responseJSON(r,q.largeToolOutput?8*1024*1024+65536:undefined))
 }
+// Native Task Pages are HTML, not the JSON returned by the list. Only this
+// fixed GET may read one. No redirects, caller headers or script execution.
+export function remoteTaskPage(hermes: Hermes, remote: AuthenticatedFetch) {
+  return (id: string, current: () => boolean) => {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw Error('Select a task.')
+    return gatewayRequest(hermes, remote, {
+      profile: 'default', path: `/api/plugins/hermes-hq-push/tasks/${id}/page`, current,
+    }, async response => {
+      const bytes = await responseBytes(response, 1024 * 1024)
+      if (!current() || response.headers.get('content-type')?.split(';')[0] !== 'text/html')
+        throw Error('Refresh the Task Page.')
+      return bytes.toString('utf8')
+    })
+  }
+}
 export function captureDownload(hermes:Hermes,remote?:AuthenticatedFetch){
   return (profile:string,sid:string,path:string)=>gatewayRequest(hermes,remote,{
     profile,path:'/api/fs/download',includeDefaultProfile:true,query:{session_id:sid,path}

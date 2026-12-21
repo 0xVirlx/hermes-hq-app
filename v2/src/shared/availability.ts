@@ -70,5 +70,6 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
 export function canOpenWork(host: HostInfo | undefined, page: Destination | 'sessions') {
   if (page === 'sessions') return true
   if (isOpenClaw(host)) return false
-  return !isRemote(host) || (page !== 'board' && page !== 'tasks' && page !== 'memory')
+  if (page === 'tasks') return !isRemote(host) || (host?.platform === 'darwin' && host.remoteTasks === true)
+  return !isRemote(host) || (page !== 'board' && page !== 'memory')
 }

@@ -71,6 +71,7 @@ import { MacTasks } from './macTasks'
 import { DockIcon } from './dockIcon'
 import { taskDocuments } from './taskDocuments'
 import { taskChats } from './taskChat'
+import { remoteTasks } from './remoteTasks'
 import { createOwnedChat } from './ownedChat'
 import { agentOperations, chatLinkStore, documentStore, localRoster, reminderStore } from './agent'
 import { Hermes } from './gateway'
@@ -113,7 +114,7 @@ import {scopedHistory} from './scopedHistory'
 import {ScreenShots} from './screenShots'
 import {DashboardWindows} from './dashboardWindow'
 import {dashboardManager} from './dashboard'
-import {dashboardTransport,gatewayHttp,captureDownload,GatewayHttpError,responseJSON} from './gatewayHttp'
+import {dashboardTransport,gatewayHttp,captureDownload,GatewayHttpError,remoteTaskPage,responseJSON} from './gatewayHttp'
 import { gbrainService } from './gbrain'
 import {replyCSV} from '../src/shared/replyTable'
 import {botHistory, searchMessages} from './sessionSearch'
@@ -551,7 +552,7 @@ function desktop(id: string) {
     else watcher.close()
   })
   function emit(event: DesktopEvent) {
-    if (event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
+    if (event.kind === 'remoteTasks' || event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
         event.kind === 'macPushChanged' || event.kind === 'guideBookmark')
       utilities.send(event)
     if(event.kind==='watch' && utilities.route('watchBrowser','hq:event',event))return
@@ -562,7 +563,12 @@ function desktop(id: string) {
         return
       }
     }
-    if (id && event.kind === 'connection' && event.profile === 'default') gatewayStage(event.state)
+    if (id && event.kind === 'connection' && event.profile === 'default') {
+      gatewayStage(event.state)
+      primaryOnline = event.state === 'online'
+      if (primaryOnline) discoverTasks()
+      else retireTasks()
+    }
     if (win && !win.isDestroyed()) win.webContents.send('hq:event', event)
   }
   function confirmReleaseTools(closing: boolean) {
@@ -898,7 +904,10 @@ function desktop(id: string) {
     const scope = syncScope(profile)
     return scope && JSON.stringify([scope,pluginChanges.get(profile)])
   }
-  const pluginsChanged = (profile:string) => pluginChanges.set(profile,(pluginChanges.get(profile)??0)+1)
+  const pluginsChanged = (profile:string) => {
+    pluginChanges.set(profile,(pluginChanges.get(profile)??0)+1)
+    if (profile === 'default') discoverTasks(true)
+  }
   const push = !claw ? macPush?.bind({
     gateway:id,scope:alertScope(id),http:service,writable:canWriteAccount,
     generation:profile=>hermes.profiles.rows.has(profile)?generation(profile):undefined,
@@ -1044,12 +1053,40 @@ function desktop(id: string) {
   }
 
   const localAgent = agentOperations(hermes.profiles)
+  let taskAccess = false, primaryOnline = false
+  let taskProbe: string | undefined
+  const taskScope = (write: boolean) => primaryOnline && win && !win.isDestroyed() ? syncScope('default', write) : undefined
+  const remoteTaskStore = remoteRequest && mac && !claw ? remoteTasks(service, p => hermes.profiles.known(p), taskScope, available => {
+    if (available === taskAccess) return
+    taskAccess = available
+    emit({ kind: 'remoteTasks', available })
+  }, remoteTaskPage(hermes, remoteRequest)) : undefined
+  function retireTasks() {
+    taskProbe = undefined
+    remoteTaskStore?.reset()
+  }
+  function discoverTasks(force = false) {
+    // The primary socket may be ready before the roster. Presence can retry
+    // discovery, but cannot create a grant or start another read for focus.
+    if (!remoteTaskStore) return
+    const owner = taskScope(false)
+    if (!owner || (!force && owner === taskProbe)) return
+    taskProbe = owner
+    void remoteTaskStore.probe()
+  }
+  const taskOps = remoteTaskStore?.ops ?? {}
+  const chatOwner = (profile: string) => {
+    if (claw || !canWriteAccount() || (id && !taskAccess)) return
+    if (!id) return localOwnerRoot(profile)
+    const owner = endpointOwner(profile), primary = taskScope(true)
+    return owner && primary && JSON.stringify([primary, owner])
+  }
   const messaging=id?remoteMessaging(service,localOwnerRoot):{}
   const agentKeys=id?remoteEnvironment(service,localOwnerRoot):localAgent.agentKeys
   const reveal=new EnvironmentReveal(service,localOwnerRoot,async q=>agentKeys(q),
     ()=>deviceSheet(w=>w===win||utilities.has(w.webContents)))
   const restricted = new Set<string>([
-    ...Object.keys(localAgent).filter(key=>key!=='agentKeys'&&!Object.hasOwn(messaging,key)),
+    ...Object.keys(localAgent).filter(key=>key!=='agentKeys'&&!Object.hasOwn(messaging,key)&&!Object.hasOwn(taskOps,key)),
     'gatewayInfo',
     'terminalOpen',
     'hermesHelp',
@@ -1098,16 +1135,23 @@ function desktop(id: string) {
       }
     },
     ...localAgent,
+    ...taskOps,
     taskChat:taskChats({
-      owner:profile=>!id&&!claw&&canWriteAccount()?localOwnerRoot(profile):undefined,
-      list:localAgent.tasks,
+      owner:chatOwner,
+      list:remoteTaskStore?.ops.tasks ?? localAgent.tasks,
       create:(profile,params,verify)=>createOwnedChat(hermes.client(profile),profile,params,verify),
-      link:chatLinkStore(hermes.profiles),
+      link:remoteTaskStore?.link ?? chatLinkStore(hermes.profiles),
     }),
     taskDocument:taskDocuments({
-      available:(profile,write)=>!id&&!claw&&hermes.profiles.known(profile)&&(!write||canWriteAccount()),
+      available:(profile,write)=>(!id||taskAccess)&&!claw&&hermes.profiles.known(profile)&&(!write||canWriteAccount()),
+      scope:remoteTaskStore ? taskScope : undefined,
+      remotePreview: remoteTaskStore && remoteFiles ? async q => {
+        const ref = await remoteTaskStore.attachment(q)
+        if (files.hasCustomLimit()) files.checkSize((await remoteFiles.stat(ref)).size)
+        return remoteFiles.preview(ref)
+      } : undefined,
       files,
-      store:documentStore(hermes.profiles),
+      store:remoteTaskStore?.document ?? documentStore(hermes.profiles),
       pick:async()=>{
         const parent = BrowserWindow.getFocusedWindow()
         if (!parent || parent!==win && !utilities.has(parent.webContents)) throw Error('Reopen the original task.')
@@ -1392,6 +1436,7 @@ function desktop(id: string) {
           if (other.linked.needsRefresh(id, roster)) other.emit({ kind: 'linkedBotsChanged' })
       }
       deliverAlert()
+      if (summary.state === 'online') discoverTasks()
       markers=Array.isArray(state.markers)?state.markers.slice(0,500).filter(m=>
         typeof m?.profile==='string' && m.profile.length<=512 && Number.isFinite(m.through) &&
         Number.isFinite(m.mutedUntil) && typeof m.unread==='boolean'
@@ -1527,6 +1572,7 @@ function desktop(id: string) {
         favoriteAccountDigest: digest,
         gatewayName,
         canSwitchGateways: accounts.canSwitchGateways,
+        ...(remoteTaskStore && { remoteTasks: taskAccess }),
         account,
         engine:claw ? 'openclaw' : undefined,
         clawCatalogs: claw?.catalogs,
@@ -2361,6 +2407,8 @@ function desktop(id: string) {
     refresh: () => {
       continuity.endRestore()
       linked.invalidate(id)
+      primaryOnline = false
+      retireTasks()
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()
       providerAuth.clear()

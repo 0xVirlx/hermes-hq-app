@@ -69,7 +69,20 @@ const status = {
 }
 type Props = { showSearch: boolean; bot: Bot; titleSlot: HTMLSpanElement | null; protect: (kind?: string) => void }
 
-export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
+export function Tasks(props: Props) {
+  const unavailable = useHQ(s => s.host?.remoteTasks === false)
+  // Retire the entire detail, including drafts and optimistic rows, when the
+  // window loses its remote Tasks grant. Never leave stale actions visible.
+  if (unavailable) return (
+    <div className="tasks-empty" role="status">
+      <h3>Tasks isn’t available on this gateway</h3>
+      <p>Check the connection and make sure Tasks is enabled in the HQ add-on.</p>
+    </div>
+  )
+  return <TaskWorkspace {...props} />
+}
+
+function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const profile = bot.id
   const route = useHQ((s) => s.workspace)
   const editing = useHQ((s) => !!s.workEdit)
@@ -79,7 +92,9 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
     disabled: editing,
   })
   const [menu, showMenu] = useState<MenuPoint>()
-  const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly && s.host.gatewayName === undefined)
+  const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly &&
+    (s.host.gatewayName === undefined || s.host.remoteTasks === true))
+  const remote = useHQ(s => s.host?.remoteTasks === true)
   const sidebar = useHQ((s) => s.taskSidebar)
   const wide = useMedia('(min-width: 840px)')
   const bots = useHQ((s) => s.bots)
@@ -835,10 +850,10 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         {panel === 'settings' && list.settings && (
           <TaskSettings
             {...props}
-            reminders={mac && list.enabled !== false ? () => launch('reminders') : undefined}
+            reminders={mac && !remote && list.enabled !== false ? () => launch('reminders') : undefined}
           />
         )}
-        {panel === 'reminders' && mac && (
+        {panel === 'reminders' && mac && !remote && (
           <ReminderImport
             key={profile}
             profile={profile}
@@ -951,11 +966,12 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
           <>
             {showSidebar ? <span className="ellipsis">{heading}</span> : navigation}
             {!listing && !expanded && summary.total > 0 && (
-              <span className="task-overview">
+              <span className={remote ? 'task-overview remote-overview' : 'task-overview'}>
                 <span className="task-progress">
                   {today && (
                     <svg width="17" height="17" viewBox="0 0 20 20" fill="none" strokeWidth="2.5"
                       role="progressbar" aria-label="Today’s progress" aria-valuenow={summary.done}
+                      aria-valuetext={remote ? `${summary.done} of ${summary.total} done` : undefined}
                       aria-valuemin={0} aria-valuemax={summary.total}>
                       <circle cx="10" cy="10" r="8" stroke="var(--line)" />
                       <circle cx="10" cy="10" r="8" stroke="var(--positive)" pathLength="1"
@@ -965,7 +981,10 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                   {logbook
                     ? summary.done + ' done'
                     : today
-                      ? summary.done + ' of ' + summary.total + ' done'
+                      ? remote ? <>
+                          <span className="today-full">{summary.done} of {summary.total} done</span>
+                          <span className="today-short" aria-hidden="true">{summary.done}/{summary.total}</span>
+                        </> : summary.done + ' of ' + summary.total + ' done'
                       : summary.total - summary.done + ' open · ' + summary.done + ' done'}
                 </span>
                 {canFocus && !selection && (

@@ -302,6 +302,7 @@ export type DesktopEvent =
   | { kind: 'usageChanged'; profile: string; accounts?: boolean }
   | { kind: 'gatewayRenamed'; name:string }
   | { kind: 'gatewaySwitching'; available: boolean }
+  | { kind: 'remoteTasks'; available: boolean }
   | { kind: 'gatewayTabs'; snapshot: import('./gatewayTabs').GatewayTabSnapshot }
   | ({ kind: 'gatewayTabPage' } & import('./gatewayTabs').GatewaySelection)
   | { kind: 'attachmentLimit'; mb: number }
@@ -427,6 +428,7 @@ export type HostInfo = {
   favoriteAccountDigest?: string
   gatewayName?: string
   canSwitchGateways?: boolean
+  remoteTasks?: boolean
   engine?: 'openclaw'
   clawCatalogs?: {
     botModel?: boolean

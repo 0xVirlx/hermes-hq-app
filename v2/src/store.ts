@@ -3189,6 +3189,11 @@ export function receive(ev: DesktopEvent) {
     }
     return
   }
+  if (ev.kind === 'remoteTasks') {
+    const { host } = get()
+    if (host) set({ host: { ...host, remoteTasks: ev.available } })
+    return
+  }
   if (ev.kind === 'gatewaySwitching') {
     const { host } = get()
     if (host) set({ host: { ...host, canSwitchGateways: ev.available } })
