@@ -856,8 +856,10 @@ function desktop(id: string) {
         : new Hermes(sourceFiles, notify, connectionFor(source))
       const fetch: import('./remoteTransport').AuthenticatedFetch = (route, init) =>
         accounts.session(source).authenticatedFetch(route, init)
-      const remote = source && client instanceof Hermes
-        ? new RemoteFiles(gatewayHttp(client, fetch), fetch, media, profile => {
+      const linkedHttp = source && client instanceof Hermes ? gatewayHttp(client, fetch) : undefined
+      if (linkedHttp && client instanceof Hermes) client.displayHistory.source = linkedHttp
+      const remote = linkedHttp && client instanceof Hermes
+        ? new RemoteFiles(linkedHttp, fetch, media, profile => {
             const bot = client.profiles.rows.get(profile)
             if (bot) return JSON.stringify([source, profile, bot.path])
           }) : undefined
