@@ -54,6 +54,8 @@ export class OpenClawSignIn {
     const base = openClawAddress(input.address)
     const setup = method === 'setup' ? openClawSetup(secret) : undefined
     if (setup && setup.address !== base) throw Error('Check the gateway address in the setup code.')
+    if (setup?.limitedAccess && input.management === true)
+      throw Error('This setup code allows chat access only.')
     const previous = gateway ? accounts.openClaw(gateway) : undefined
     const supplied = input.tlsFingerprint === undefined ? undefined : certificatePin(input.tlsFingerprint)
     const saved = previous?.device.tlsFingerprint
@@ -74,7 +76,7 @@ export class OpenClawSignIn {
       privateKey,
       tlsFingerprint,
       ...(setup
-        ? { bootstrapToken: setup.bootstrapToken }
+        ? { bootstrapToken: setup.bootstrapToken, token: setup.token, password: setup.password }
         : method === 'password'
           ? { password: secret }
           : { token: secret.trim() }),
@@ -106,7 +108,7 @@ export class OpenClawSignIn {
 // credential, profile editor or shared preference operation can fall through.
 export const openClawOperations = new Set<keyof Ops>([
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
-  'clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','clawSide','clawTool','clawLive',
+  'clawCommands','clawTheme','clawRead','clawAnalytics','clawUsageDetail','clawUsage','clawSide','clawTool','clawLive',
   'localRoster',
   'host',
   'edit',
@@ -149,6 +151,7 @@ export const openClawOperations = new Set<keyof Ops>([
   'clipboardText',
   'gatewayBackground',
   'gatewayPresence',
+  'gatewayTabs',
   'gatewayDirectory',
   'gatewayBrowse',
   'linkedBots',
@@ -157,6 +160,7 @@ export const openClawOperations = new Set<keyof Ops>([
   'gatewayRemove',
   'openWorkspace',
   'desktopMenu',
+  'menuCommands',
   'systemChat',
   'shareMenuSettings',
   'closeWindow',
@@ -166,6 +170,7 @@ export const openClawOperations = new Set<keyof Ops>([
   'attachmentLimit',
   'browser',
   'browserHistory',
+  'browserSnapshot',
   'linkPreview',
   'pick',
   'stage',

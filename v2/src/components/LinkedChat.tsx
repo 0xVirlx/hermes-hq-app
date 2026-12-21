@@ -9,6 +9,7 @@ import {
   File,
   Info,
   Maximize2,
+  MessageSquareText,
   Mic,
   Minimize2,
   Pencil,
@@ -16,6 +17,8 @@ import {
   Square,
   X,
 } from 'lucide-react'
+import { bareChoice } from '../shared/questions'
+import { sideLimit } from '../shared/clawSide'
 import { errorText } from '../shared/identity'
 import { maxChatFiles } from '../shared/attachmentLimit'
 import { memoFallback } from '../shared/voiceMemo'
@@ -102,6 +105,7 @@ function MainChat({
   const latest = useRef(draft.text)
   const activeKey = useRef(draftKey)
   const [choosing, choose] = useState(!!target.directory)
+  const [side, openSide] = useState(false)
   const [busy, wait] = useState(false)
   const [reviewed, review] = useState('')
   const operating = useRef<LinkedRequest['action'] | null>(null)
@@ -140,6 +144,7 @@ function MainChat({
         return { ...event.view, sessions: previous.sessions, more: previous.more }
       })
     })
+    openSide(false)
     show(undefined)
     record(undefined)
     takes.current.clear()
@@ -180,7 +185,7 @@ function MainChat({
       const view = reading.current
       if (!view?.owner) return
       const s = get()
-      const visible = !choosing && !recorder && !busy && !windowHidden() && document.hasFocus() &&
+      const visible = !choosing && !side && !recorder && !busy && !windowHidden() && document.hasFocus() &&
         s.modal === 'linkedChat' && !s.gatewayOpen && !s.discardWork && !view.disconnected && !!view.writable
       const next = String(visible)
       if (!heartbeat && signature === next) return
@@ -200,7 +205,7 @@ function MainChat({
       void window.hq.call('linkedChat',{action:'viewing',visible:false,token,owner:view.owner,scope:view.scope}).catch(()=>{})
     }
   }, [view?.owner?.account, view?.owner?.generation, view?.owner?.bot, view?.owner?.session,
-    view?.scope, view?.disconnected, view?.writable, view?.running, choosing, recorder, busy, viewingCover])
+    view?.scope, view?.disconnected, view?.writable, view?.running, choosing, side, recorder, busy, viewingCover])
   const ticket = view?.approval?.ticket
   useEffect(() => {
     review('')
@@ -247,6 +252,7 @@ function MainChat({
       const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, owner: view?.owner, token })
       if (current.current !== token || !next) return
       if (request.action === 'select') {
+        openSide(false)
         activeKey.current = keyFor(next.session, next.owner)
         const saved = readDraft(activeKey.current)
         latest.current = saved.text
@@ -267,13 +273,18 @@ function MainChat({
   const files = view?.attachments ?? []
   const memo = files.find((file) => file.memo)
   const canSend =
-    ready && !recorder && !busy && !view?.running && !sending && (!!draft.text.trim() || !!files.length)
+    ready &&
+    !recorder &&
+    !busy &&
+    (!view?.running || view.canQueue) &&
+    !sending &&
+    (!!draft.text.trim() || !!files.length)
   const canSendMemo = ready && !view?.running && !draft.text && !draft.unconfirmed && !files.length
-  async function keepMemo(take: MemoClip, sendNow: boolean, stillHere: () => boolean) {
+  async function keepMemo(take: MemoClip, sendNow: boolean, stillHere: () => boolean, transcript?: string, transcribe?: boolean) {
     if (!recordingHere || !stillHere()) return
-    const next = await act({ action: 'memo', data: take.data, wave: take.wave })
+    const next = await act({ action: 'memo', data: take.data, wave: take.wave, typedTranscript: transcript, transcribe })
     const staged = next?.attachments?.find((file) => file.memo)
-    if (!next || !staged || current.current !== recorder.token || next.scope !== recorder.scope) return
+    if (!next || !staged || current.current !== recorder.token || next.scope !== recorder.scope) throw Error('The linked chat changed. Review the memo again.')
     takes.current.set(staged.id, take)
     if (!stillHere()) return
     record(undefined)
@@ -286,7 +297,7 @@ function MainChat({
       operating.current ||
       !source?.writable ||
       source.blocked ||
-      source.running
+      (source.running && !source.canQueue)
     )
       return
     const text = latest.current
@@ -309,6 +320,7 @@ function MainChat({
         token,
         scope: source.scope,
         owner: source.owner,
+        ...(source.running && { queued: true }),
         text,
         memoId,
       })
@@ -347,6 +359,10 @@ function MainChat({
     if (operating.current === 'select') return
     if (choosing && !direct) {
       choose(false)
+      return
+    }
+    if (side) {
+      openSide(false)
       return
     }
     if (inFlight.current === null && (!operating.current || operating.current === 'sessions')) modal()
@@ -426,6 +442,18 @@ function MainChat({
                 </button>
               </div>
               <div className="head-right" role="group" aria-label="Bot controls">
+                {view?.canSide && (
+                  <Button
+                    plain
+                    icon={MessageSquareText}
+                    label="Side Chat"
+                    disabled={busy || !!sending || !!recorder}
+                    onClick={() => {
+                      openSide(!side)
+                      if (!side) void act({ action: 'side', request: { action: 'history' } })
+                    }}
+                  />
+                )}
                 <Button
                   plain
                   icon={Pencil}
@@ -476,6 +504,16 @@ function MainChat({
                 )
               }
             >
+              {view && (
+                <LinkedControls
+                  key={view.scope ?? 'main'}
+                  view={view}
+                  busy={busy || !!sending}
+                  side={side}
+                  closeSide={() => openSide(false)}
+                  act={act}
+                />
+              )}
               {view?.approval && (
                 <section className="linked-approval" aria-label="Review approval">
                   <strong>{view.approval.title}</strong>
@@ -578,13 +616,15 @@ function MainChat({
                     }
                     onClick={() => record({ token: current.current, scope: view?.scope })}
                   />
+                  {working && view?.canQueue && <Button icon={Square} label="Stop reply"
+                    disabled={busy || !!sending || !view.writable} onClick={() => void act({action:'stop'})} />}
                   <Button
-                    icon={working ? Square : ArrowUp}
+                    icon={working && !view?.canQueue ? Square : ArrowUp}
                     size={20}
                     className="send"
-                    disabled={working ? busy || !!sending || !view?.writable : !canSend}
-                    label={working ? 'Stop reply' : 'Send message'}
-                    onClick={() => working ? void act({action:'stop'}) : void send()}
+                    disabled={working && !view?.canQueue ? busy || !!sending || !view?.writable : !canSend}
+                    label={working && !view?.canQueue ? 'Stop reply' : working ? 'Queue message' : 'Send message'}
+                    onClick={() => working && !view?.canQueue ? void act({action:'stop'}) : void send()}
                   />
                 </div>
               </div>
@@ -597,6 +637,8 @@ function MainChat({
               target,
               label: name + ' · ' + gateway + ' · ' + (view.session?.title || 'Main chat'),
               canSend: canSendMemo,
+              draftKey: activeKey.current,
+              canTranscribe: !!view?.canTranscribe,
               keep: keepMemo,
               close: () => record(undefined),
             }}
@@ -692,6 +734,28 @@ function LinkedBubble({
   disabled: boolean
   saveFile: (id: string) => void
 }) {
+  if (row.cards)
+    return (
+      <div className="result-stack">
+        {row.cards.map((card, i) => (
+          <div key={i}>
+            {card.before && <p>{card.before}</p>}
+            <article className="result-card">
+              <small>{card.overline}</small>
+              <h3>{card.title}</h3>
+              {card.amount && <strong>{card.amount}</strong>}
+              {card.body && <p>{card.body}</p>}
+              {card.details.map((detail, j) => (
+                <p key={j}>{detail}</p>
+              ))}
+              {card.choices?.length ? <p>{card.choices.join(' · ')}</p> : null}
+              {card.note && <small>{card.note}</small>}
+            </article>
+            {card.after && <p>{card.after}</p>}
+          </div>
+        ))}
+      </div>
+    )
   const user = row.role === 'user'
   const Body = row.streaming ? StreamingMarkdown : MarkdownBody
   const files = row.files?.map((file) => (
@@ -753,5 +817,297 @@ function LinkedBubble({
         )}
       </div>
     </div>
+  )
+}
+
+type Act = (request: OmitOps<LinkedRequest>) => Promise<LinkedView | undefined>
+
+function LinkedControls({
+  view,
+  busy,
+  side,
+  closeSide,
+  act,
+}: {
+  view: LinkedView
+  busy: boolean
+  side: boolean
+  closeSide: () => void
+  act: Act
+}) {
+  const [edit, change] = useState<{ ticket: string; text: string }>()
+  const [question, ask] = useState('')
+  const [confirm, review] = useState('')
+  const prompt = view.prompt
+  if (prompt) return <LinkedQuestion key={prompt.ticket} prompt={prompt} busy={busy} act={act} />
+  if (view.approval) return null
+  const state = view.side
+  if (side && view.canSide)
+    return (
+      <section className="linked-approval" aria-label="Side Chat">
+        <div className="linked-actions">
+          <strong>Side Chat</strong>
+          <button className="link" onClick={closeSide}>
+            Close
+          </button>
+          <button
+            className="link"
+            disabled={busy}
+            onClick={() => void act({ action: 'side', request: { action: 'history' } })}
+          >
+            Refresh
+          </button>
+          {state?.canClear && view.writable && (
+            <button
+              className="link"
+              disabled={busy}
+              onClick={() =>
+                confirm === state.revision
+                  ? void act({ action: 'side', request: { action: 'clear', revision: confirm } })
+                  : review(state.revision)
+              }
+            >
+              {confirm === state.revision ? 'Confirm clear' : 'Clear Side Chat'}
+            </button>
+          )}
+        </div>
+        {state?.notice && <p>{state.notice}</p>}
+        {state?.turns.map((turn) => (
+          <div key={turn.id}>
+            <strong>{turn.question}</strong>
+            <pre>{turn.answer || turn.error}</pre>
+            {turn.error && state.canAsk && view.writable && (
+              <button
+                disabled={busy}
+                className="link"
+                onClick={() => void act({ action: 'side', request: { action: 'retry', id: turn.id } })}
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        ))}
+        {state?.canAsk && view.writable && (
+          <form
+            className="linked-actions"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!busy && question.trim())
+                void act({ action: 'side', request: { action: 'ask', question } }).then((next) => {
+                  if (next) ask('')
+                })
+            }}
+          >
+            <input
+              className="field"
+              aria-label="Side question"
+              maxLength={sideLimit}
+              disabled={busy}
+              value={question}
+              onChange={(e) => ask(e.target.value)}
+            />
+            <button className="secondary" disabled={busy || !question.trim()}>
+              Ask
+            </button>
+          </form>
+        )}
+      </section>
+    )
+  if (!view.queue?.length) return null
+  return (
+    <div className="queue">
+      {view.queue.map((row) => {
+        const ticket = row.ticket
+        const run = (operation: 'cancel' | 'steer' | 'resume' | 'replace', text?: string) =>
+          act({ action: 'queue', ticket, operation, text })
+        return (
+          <div key={ticket}>
+            {edit?.ticket === ticket && row.edit ? (
+              <form
+                className="queued-edit"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void run('replace', edit.text).then((next) => {
+                    if (next) change(undefined)
+                  })
+                }}
+              >
+                <textarea
+                  className="field"
+                  aria-label="Queued message"
+                  disabled={busy}
+                  value={edit.text}
+                  onChange={(e) => change({ ticket, text: e.target.value })}
+                />
+                <small>Saving moves this message to the end of the queue.</small>
+                <button type="button" disabled={busy} onClick={() => change(undefined)}>
+                  Cancel
+                </button>
+                <button disabled={busy || !edit.text.trim() || edit.text.trim() === row.text}>Save</button>
+              </form>
+            ) : (
+              <>
+                <span className="ellipsis">Queued · {row.text}</span>
+                {row.edit && (
+                  <Button
+                    plain
+                    icon={Pencil}
+                    label="Edit queued message"
+                    disabled={busy}
+                    onClick={() => change({ ticket, text: row.text })}
+                  />
+                )}
+                {row.steer && (
+                  <button disabled={busy} onClick={() => void run('steer')}>
+                    Send now
+                  </button>
+                )}
+                {view.held && view.canQueue && (
+                  <button disabled={busy} onClick={() => void run('resume')}>
+                    Resume
+                  </button>
+                )}
+                {row.cancel && (
+                  <Button
+                    plain
+                    icon={X}
+                    label="Cancel queued message"
+                    disabled={busy}
+                    onClick={() => void run('cancel')}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function LinkedQuestion({
+  prompt,
+  busy,
+  act,
+}: {
+  prompt: NonNullable<LinkedView['prompt']>
+  busy: boolean
+  act: Act
+}) {
+  const { ticket, items, type } = prompt
+  const [folded, fold] = useState(prompt.minimized)
+  const [values, change] = useState(items.map(() => ''))
+  const [picked, pick] = useState(items.map((): string[] => []))
+  const answers = items.map((item, i) =>
+    item.multi
+      ? JSON.stringify([...picked[i], ...(values[i].trim() ? [values[i].trim()] : [])])
+      : values[i].trim(),
+  )
+  if (folded)
+    return (
+      <button className="link" onClick={() => fold(false)}>
+        Review question
+      </button>
+    )
+  return (
+    <section className="linked-approval" aria-label="Review request">
+      {prompt.detail && <pre>{prompt.detail}</pre>}
+      {type === 'clarify' ? (
+        <>
+          {items.map((item, i) => (
+            <fieldset disabled={busy || item.locked} key={i}>
+              <legend>{item.question}</legend>
+              {item.locked ? (
+                <small>Answered</small>
+              ) : (
+                <>
+                  <div className="linked-actions">
+                    {item.choices?.map((choice, j) => {
+                      const value = bareChoice(choice)
+                      const selected = item.multi ? picked[i].includes(value) : values[i] === value
+                      return (
+                        <button
+                          key={j}
+                          className={selected ? 'primary' : 'secondary'}
+                          aria-pressed={selected}
+                          onClick={() => {
+                            if (item.multi)
+                              pick(
+                                picked.with(
+                                  i,
+                                  selected ? picked[i].filter((v) => v !== value) : [...picked[i], value],
+                                ),
+                              )
+                            else change(values.with(i, selected ? '' : value))
+                          }}
+                        >
+                          {choice}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <input
+                    className="field"
+                    aria-label={'Answer ' + (i + 1)}
+                    value={values[i]}
+                    onChange={(e) => change(values.with(i, e.target.value))}
+                  />
+                </>
+              )}
+            </fieldset>
+          ))}
+          <div className="linked-actions">
+            <button
+              disabled={
+                busy || !items.every((item, i) => item.locked || picked[i].length || values[i].trim())
+              }
+              className="primary"
+              onClick={() => void act({ action: 'clarify', ticket, answers })}
+            >
+              Submit
+            </button>
+            {!items.some((item, i) => item.locked || picked[i].length || values[i].trim()) && (
+              <button
+                disabled={busy}
+                className="link"
+                onClick={() => void act({ action: 'clarify', ticket, explain: true })}
+              >
+                Ask for context
+              </button>
+            )}
+            <button
+              disabled={busy}
+              className="link"
+              onClick={() => void act({ action: 'clarify', ticket, dismiss: true })}
+            >
+              Dismiss
+            </button>
+            <button className="link" onClick={() => fold(true)}>
+              Minimize
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <strong>{prompt.title}</strong>
+          <div className="linked-actions">
+            <button
+              className="secondary"
+              disabled={busy}
+              onClick={() => void act({ action: 'protected', ticket })}
+            >
+              {type === 'sudo' ? 'Enter administrator password on Mac…' : 'Enter securely on Mac…'}
+            </button>
+            <button
+              className="link"
+              disabled={busy}
+              onClick={() => void act({ action: 'protected', ticket, decline: true })}
+            >
+              Don’t send
+            </button>
+          </div>
+        </>
+      )}
+    </section>
   )
 }

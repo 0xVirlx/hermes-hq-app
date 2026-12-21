@@ -14,12 +14,18 @@ export class DirectoryReader{
   private flight?: Promise<GatewayPresence>
   private idle?:ReturnType<typeof setTimeout>
   private disposed=false
+  private changes?: {offline():void; reconnected():void}
+  private sleeping: () => boolean
   constructor(private create:(profile:string)=>GatewayClient,
     private markers?: ReadonlyMap<string, GatewayMarker>,
     private openClaw?: () => AgentDirectory,
-    private changes?: {offline():void; reconnected():void}) {}
+    changes?: {offline():void; reconnected():void} | (() => boolean),
+    sleeping: () => boolean = () => false) {
+      this.changes = typeof changes==='function' ? undefined : changes
+      this.sleeping = typeof changes==='function' ? changes : sleeping
+    }
   private client(profile:string){
-    if(this.disposed)throw Error('Gateway changed.')
+    if(this.disposed || this.sleeping())throw Error('Gateway changed.')
     const old=this.clients.get(profile)
     if(old)return old
     const c=this.create(profile)
@@ -73,6 +79,10 @@ export class DirectoryReader{
     return safePresence({state:'online',bots})
   }
   read(rosterOnly=false){
+    if(this.sleeping()){
+      this.reset()
+      return Promise.resolve({state:'offline' as const,bots:[]})
+    }
     clearTimeout(this.idle)
     // A broker owns the lifetime explicitly. Legacy standalone readers retain
     // their idle cap; a broker connection must keep reporting transport loss.

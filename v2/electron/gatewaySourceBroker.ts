@@ -39,6 +39,7 @@ export type GatewaySource = {
   id: string
   name: string
   engine?: 'openclaw'
+  sleeping?: boolean
   generation: string
   permissions: string
   presence?: () => GatewayPresence
@@ -206,8 +207,8 @@ export class GatewaySourceBroker {
       }
     }
     this.publish()
-    if (this.views.size) for (const source of this.sources()) {
-      if (!source.presence && !this.entries.has(source.id) && (id === undefined || id === source.id)) void this.read(source.id, false)
+    for (const source of this.sources()) {
+      if (this.interested(source.id) && !source.presence && !this.entries.has(source.id) && (id === undefined || id === source.id)) void this.read(source.id, false)
     }
   }
   private view(window: number, token: string) {
@@ -219,7 +220,7 @@ export class GatewaySourceBroker {
     return this.sources().map(source => {
       const entry = this.entries.get(source.id)
       const presence = source.presence?.() ?? (entry && stamp(entry.source) === stamp(source) ? entry.value : { state: 'connecting' as const, bots: [] })
-      return { id: source.id, name: source.name, ...(source.engine ? { engine: source.engine } : {}), ...safePresence(presence, true) }
+      return { id: source.id, name: source.name, ...(source.engine ? { engine: source.engine } : {}), ...(source.sleeping ? {sleeping:true} : {}), ...safePresence(presence, true) }
     })
   }
   snapshot(window: number, token: string): BrowseSection[] {

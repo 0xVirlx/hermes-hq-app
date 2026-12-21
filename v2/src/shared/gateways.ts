@@ -30,12 +30,13 @@ export type SignInOptions = {
   password:boolean
   protected:boolean
   outdated:boolean
+  olderRelease?: {date:string; canUpdate:boolean}
   openClaw?:boolean
 }
 
 export type GatewayBot = {profile:string; name:string; unread:number; working:boolean; attention?:string; face?:LinkedBot['face']}
 export type GatewayPresence = {state:'online'|'offline'|'connecting'|'closed'; bots:GatewayBot[]}
-export type GatewaySection = GatewayPresence & {id:string; name:string; engine?: 'openclaw'; background?: boolean}
+export type GatewaySection = GatewayPresence & {id:string; name:string; engine?: 'openclaw'; background?: boolean; sleeping?: boolean}
 export type BrowseSection = Omit<GatewaySection, 'bots'> & {row:string; bots:(GatewayBot & {row:string})[]}
 export type BrowseRequest = {view:string; action:'start'|'refresh'|'stop'|'open'; row?:string}
 export type BrowseResult = {sections?:BrowseSection[]; local?:{profile:string; sid?:string}}
@@ -45,7 +46,7 @@ export type GatewayMarker = {profile: string; through: number; mutedUntil: numbe
 export type GatewaySnapshot = GatewayPresence & {
   markers: GatewayMarker[]
   syncSessions?: boolean
-  alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'>
+  alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'> & { projectNotify?: {profile:string; session:string}[] }
 }
 
 const reauthPattern =
