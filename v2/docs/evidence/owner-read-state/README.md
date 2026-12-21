@@ -1,6 +1,6 @@
 # Owner-read acceptance
 
-Fictional real-Electron two-gateway fixture, 520 × 500 CSS px at 2× scale, largest text, reduced motion, light and dark. Captured after merging main `3582b0a4b`; inspected for the Gateway B heading, readable transcript and unclipped composer. The faded first row is the existing transcript-under-header scroll treatment.
+Fictional real-Electron two-gateway fixture, 520 × 500 CSS px at 2× scale, largest text, reduced motion, light and dark. Captured after merging main `773cf8d32`; byte-identical to the inspected Gateway B heading, readable transcript and unclipped composer captures. The faded first row is the existing transcript-under-header scroll treatment.
 
 `tests/linked-owner-reads-workspace.spec.ts` verifies B-only viewing and read CAS, exactly one fake-APNs silent read from the real push add-on, unchanged A `seen`/unread/all broker Bot badges, and matching B withdrawal on blur. The JSON is the actual before/after result, including endpoint calls and silent payload; no Apple delivery is claimed.
 
