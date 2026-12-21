@@ -285,7 +285,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     const name=main?'Main chat':row.title||'Untitled chat'
     const unread=main?botUnread:row.unread??marks[sid]?.unread
     const pinned=row.pinned??marks[sid]?.pinned
-    const waiting=!!t?.prompts.length||needs.has(key)
+    const waiting=needs.has(key)
     const busy=row.running||!!t?.running||chatWorking(cards,t,sid,row.id,row.session_id)
     const draft=draftInList(key,t)
     if(!search&&!main&&!waiting&&!draft&&!busy&&['all','week','older'].includes(filter)&&
@@ -676,7 +676,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
          merged:!!(onMerge&&profileMerged?.has(row.id)),
          attention:!!(needs.has(chat)||thread?.prompts.length||thread?.unread||thread?.running||cardActive||mark?.unread),
        })
-       const waiting=needs.has(chat)||!!thread?.prompts.length||row.status==='needs_input'
+       const waiting=needs.has(chat)
        const busy=thread?.running||row.is_active||row.running||row.status==='working'||cardActive
        return {profile,row,id,pinKey,pinned,waiting,busy,unread:thread?.unread||row.unread||mark?.unread,completed:done?.[id]??automatic}
      })

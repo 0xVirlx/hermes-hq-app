@@ -197,7 +197,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
         const isMain = primaryChat(row, bot.session, threads[keyFor(bot.id)]?.sid)
         const threadKey = keyFor(bot.id, isMain ? undefined : sid)
         const thread = threads[threadKey]
-        const attention = !!thread?.prompts.length||needs.has(threadKey)
+        const attention = needs.has(threadKey)
         const draft = draftInList(threadKey, thread)
         const run = runKind(row)??runKind({id:sid,source:thread?.source||marks[sid]?.source})
         if(filter==='all'){

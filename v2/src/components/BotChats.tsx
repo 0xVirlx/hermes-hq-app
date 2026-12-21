@@ -35,8 +35,12 @@ async function pendingChoice(t:Thread){
 }
 const decisions = new WeakMap<Thread['rows'], { queued: Thread['queued']; until: number; value: Promise<number> }>()
 function needsChoice(t: Thread) {
- if (t.prompts.length) return Infinity
  if (t.readonly || t.archived) return 0
+ // A request can remain in the snapshot after its explicit gateway deadline.
+ // Do not turn that retained control record into an infinite attention claim.
+ const now = Date.now()
+ const until = Math.max(0, ...t.prompts.map(q => q.expiresAt ?? Infinity).filter(until => until > now))
+ if (until) return until
  const hit = decisions.get(t.rows)
  if (hit && hit.queued === t.queued && hit.until > Date.now()) return hit.value
  const rows = t.rows
@@ -171,7 +175,7 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
      const key=keyFor(profile,sid),thread=threads[key]
      return {sid,name:row.title||'Untitled chat',time:millis(row.last_active_at??row.started_at),
       running:!!(row.running||thread?.running||chatWorking(cards,thread,sid,row.id,row.session_id)),unread:!!(row.unread??marks[sid]?.unread),
-      pinned:!!(row.pinned??marks[sid]?.pinned),attention:!!thread?.prompts.length||needs.has(key)}
+      pinned:!!(row.pinned??marks[sid]?.pinned),attention:needs.has(key)}
    }),mode,ids)
    return {rows:map,...list}
  },[page,profile,bot.session,threads,pending,cards,needs,mode,ids])
