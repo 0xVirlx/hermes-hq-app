@@ -200,6 +200,45 @@ export class Hermes {
       }
     }
   }
+  private modelOptionsSupport = new WeakMap<GatewayClient, {
+    connection: number | undefined; unsupported: boolean; probe?: Promise<unknown>
+  }>()
+  private async modelOptions(profile: string, params: Record<string, unknown>) {
+    const client = this.client(profile)
+    const connection = this.connections.get(client)
+    const current = this.currentConnection(profile, client)
+    let support = this.modelOptionsSupport.get(client)
+    if (!support || support.connection !== connection) {
+      support = { connection, unsupported: false }
+      this.modelOptionsSupport.set(client, support)
+    }
+    if (!Object.hasOwn(params, 'picker_usage')) return client.request('model.options', params)
+    // Share the capability probe across callers, including different cache keys.
+    if (support.probe) await support.probe.catch(() => {})
+    if (!current()) throw Error('The gateway connection changed. Try again.')
+    const withoutUsage = { ...params }
+    delete withoutUsage.picker_usage
+    if (support.unsupported) {
+      return params.picker_usage === true ? { providers: [] } : client.request('model.options', withoutUsage)
+    }
+    const request = (async () => {
+      try { return await client.request('model.options', params) }
+      catch (error) {
+        const data = error instanceof JsonRpcGatewayError ? record(error.data) : {}
+        const invalid = error instanceof JsonRpcGatewayError &&
+          (error.code === 4001 || error.code === -32602 || data.error_code === 'invalid_params') ||
+          error instanceof Error && /invalid_params|extra inputs/i.test(error.message)
+        if (!invalid || !current()) throw error
+        // Hermes 1.0.2 forbids this field; 1.0.3+ accepts it. Never change caller params.
+        support.unsupported = true
+        const result = await client.request('model.options', withoutUsage)
+        return params.picker_usage === true ? { providers: [] } : result
+      }
+    })()
+    support.probe = request
+    try { return await request }
+    finally { if (support.probe === request) support.probe = undefined }
+  }
   private currentConnection(profile: string, client: GatewayClient) {
     const connection = this.connections.get(client)
     return () => this.clients.get(profile) === client && this.connections.get(client) === connection
@@ -972,7 +1011,7 @@ export class Hermes {
     const cachePolicy = CACHED_RPC_TTL[method]
     if (cachePolicy) {
       return this.readCache.get(cachePolicy.domain, profile, JSON.stringify([method, params]), cachePolicy.ttl, () =>
-        this.client(profile).request(method, params))
+        method === 'model.options' ? this.modelOptions(profile, params) : this.client(profile).request(method, params))
     }
     if (PROJECT_WRITES.has(method)) {
       try { return await this.client(profile).request(method, params) }

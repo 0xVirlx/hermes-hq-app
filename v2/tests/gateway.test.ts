@@ -60,6 +60,111 @@ function fixture(handler: (method: string, p: Params) => unknown) {
     service.profiles.rows.set(name, { name, path: '/profiles/' + name })
   return { service, clients, events }
 }
+test('model options survive a strict legacy gateway and remember the rejected parameter', async () => {
+  const catalog = { providers: [{ slug: 'fixture', models: ['fixture-model'] }] }
+  const { service, clients } = fixture((method, params) => {
+    assert.equal(method, 'model.options')
+    const accepted = new Set(['session_id', 'explicit_only', 'include_unconfigured', 'refresh'])
+    if (Object.keys(params).some(key => !accepted.has(key)))
+      throw new JsonRpcGatewayError('invalid_params', { code: 4001, data: { error_code: 'invalid_params' } })
+    return catalog
+  })
+  try {
+    assert.deepEqual(await service.rpc('default', 'model.options', { picker_usage: false, session_id: 'chat', include_unconfigured: false }), catalog)
+    assert.equal(clients[0].calls.length, 2)
+    assert.deepEqual(await service.rpc('default', 'model.options', { picker_usage: false, include_unconfigured: true }), catalog)
+    assert.equal(clients[0].calls.length, 3)
+    assert.deepEqual(await service.rpc('default', 'model.options', { picker_usage: true }), { providers: [] })
+    assert.equal(clients[0].calls.filter(call => 'picker_usage' in call.params).length, 1)
+    assert.deepEqual(clients[0].calls[1].params, { session_id: 'chat', include_unconfigured: false })
+  } finally { service.close() }
+})
+
+test('model options do not retry unrelated errors or invalid params without picker usage', async () => {
+  for (const error of [new Error('offline'), new JsonRpcGatewayError('permission denied', { code: 4003 })]) {
+    const { service, clients } = fixture(() => { throw error })
+    try {
+      await assert.rejects(service.rpc('default', 'model.options', { picker_usage: false }), e => e === error)
+      assert.equal(clients[0].calls.length, 1)
+    } finally { service.close() }
+  }
+  const error = new JsonRpcGatewayError('invalid_params', { code: 4001 })
+  const { service, clients } = fixture(() => { throw error })
+  try {
+    await assert.rejects(service.rpc('default', 'model.options', {}), e => e === error)
+    assert.equal(clients[0].calls.length, 1)
+  } finally { service.close() }
+})
+
+test('model options compatibility is isolated by profile and reset on reconnect or replacement', async () => {
+  const catalog = { providers: [{ slug: 'fixture', models: ['fixture-model'] }] }
+  let modern = false
+  const { service, clients } = fixture((_method, params) => {
+    if (!modern && Object.hasOwn(params, 'picker_usage')) throw new Error('Extra inputs are not permitted')
+    return catalog
+  })
+  try {
+    await service.rpc('default', 'model.options', { picker_usage: false })
+    await service.rpc('other', 'model.options', { picker_usage: false })
+    assert.deepEqual(clients.map(c => c.calls.length), [2, 2])
+    modern = true
+    clients[0].emit('exit')
+    await service.rpc('default', 'model.options', { picker_usage: false })
+    assert.deepEqual(clients[0].calls.at(-1)?.params, { picker_usage: false })
+    service.close()
+    await service.rpc('default', 'model.options', { picker_usage: true })
+    assert.deepEqual(clients[2].calls[0].params, { picker_usage: true })
+  } finally { service.close() }
+})
+
+test('concurrent model options share the legacy probe and usage degrades to empty', async () => {
+  const catalog = { providers: [{ slug: 'fixture', models: ['fixture-model'] }] }
+  let reject!: (error: Error) => void
+  const { service, clients } = fixture((_method, params) => {
+    if (Object.hasOwn(params, 'picker_usage')) return new Promise((_resolve, fail) => { reject = fail })
+    return catalog
+  })
+  try {
+    const usage = service.rpc('default', 'model.options', { picker_usage: true })
+    const models = service.rpc('default', 'model.options', { picker_usage: false })
+    assert.equal(clients[0].calls.length, 1)
+    reject(new JsonRpcGatewayError('Invalid params', { code: -32602 }))
+    assert.deepEqual(await usage, { providers: [] })
+    assert.deepEqual(await models, catalog)
+    assert.equal(clients[0].calls.length, 3)
+    assert.equal(clients[0].calls.filter(c => Object.hasOwn(c.params, 'picker_usage')).length, 1)
+  } finally { service.close() }
+})
+
+test('a stale model options refusal cannot retry on a new connection', async () => {
+  let reject!: (error: Error) => void
+  const { service, clients } = fixture(() => new Promise((_resolve, fail) => { reject = fail }))
+  try {
+    const pending = service.rpc('default', 'model.options', { picker_usage: false })
+    clients[0].emit('exit')
+    reject(new JsonRpcGatewayError('invalid_params', { code: 4001 }))
+    await assert.rejects(pending, /invalid_params/)
+    assert.equal(clients[0].calls.length, 1)
+  } finally { service.close() }
+})
+
+test('modern model options retain picker usage and a failed fallback is never retried again', async () => {
+  const params = { picker_usage: true, session_id: 'chat' }
+  const usage = { providers: [{ slug: 'fixture', usage: { remaining: 0.5 } }] }
+  const modern = fixture(() => usage)
+  try {
+    assert.deepEqual(await modern.service.rpc('default', 'model.options', params), usage)
+    assert.equal(modern.clients[0].calls.length, 1)
+    assert.deepEqual(modern.clients[0].calls[0].params, params)
+  } finally { modern.service.close() }
+  const legacy = fixture(() => { throw new JsonRpcGatewayError('invalid_params', { code: 4001 }) })
+  try {
+    await assert.rejects(legacy.service.rpc('default', 'model.options', params), /invalid_params/)
+    assert.equal(legacy.clients[0].calls.length, 2)
+    assert.deepEqual(params, { picker_usage: true, session_id: 'chat' })
+  } finally { legacy.service.close() }
+})
+
 test('the Bot preview reads across a page boundary before showing a reply to another Bot', async () => {
   const { service } = fixture((method, params) => {
     if (method === 'session.list') return { sessions: [{ title: 'Bot Chat', id: 'main', message_count: 4 }] }
