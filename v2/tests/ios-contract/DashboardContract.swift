@@ -18,6 +18,11 @@ import Foundation
         let choices = await engine.formats
         precondition(choices.contains { $0.first == "chart" })
         precondition(choices.contains { $0.first == "email" && $0.contains("Email triage") })
+        let legacy = #"<div></div><script id="data" type="application/json">{"total":37,"updated":"2026-05-01"}</script><script>draw()</script>"#
+        let summary = try await engine.face(legacy, title: "Proofs")
+        precondition(summary?["value"]?.string == "37" && summary?["title"]?.string == "Proofs")
+        let detail = try await engine.document(legacy, json: false, title: "Proofs")
+        precondition(detail == nil)
         try await emailDrafts(engine)
         let source = try await engine.liveSource("hq-live://usage/ab020203-bb11-4021-aadd-000000000010.tile.json")
         precondition(source == "usage")

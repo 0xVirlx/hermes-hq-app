@@ -14,9 +14,9 @@ You can switch between sources and return to your prompt while the form is open.
 
 Choose **Show preview** on a synced card to allow just that source on this device. Tap an approved card to open the full report. Each device reads live data from its own connection. A file on your Mac needs to be accessible through the same Bot’s gateway to work on iOS.
 
-Some HTML tiles need a script to draw their contents. If you see **Open to run**, open the tile and choose **Run Interactive Tile**. It runs offline without access to HQ or your chats. You can also find this action under **⋯** on iPhone and iPad. Choose **Stop** to close the interactive view.
+Approved HTML tiles that need a script to draw can now display a preview automatically. HQ draws the tile offline at the size of its space on the board. It redraws the preview when the file updates. The drawing has no access to HQ, chats, other files or the network. **Hide previews** turns off the approval on this device.
 
-On iPhone and iPad, choose **Use as Preview** while the interactive tile is showing the picture you want on the board. This keeps a still image in memory for the current board. It disappears when the file changes, you hide previews or the board closes. For a preview that loads automatically on every device, include a static fallback or use the native format below.
+To interact with a chart or its controls, open the tile and choose **Run Interactive Tile**. Choose **Stop** to close it. On iPhone and iPad, **Use as Preview** keeps the current view as a still image on this board until the file changes, you hide previews or the board closes. If an offline script cannot draw, HQ can show saved readings from the tile’s data instead.
 
 Choose **Edit** to move, resize or remove tiles, then **Done**. Removing a tile leaves the source file intact. Pages, order, sizes and source paths sync. On desktop, the tile menu also provides keyboard controls. Escape cancels a drag and **Undo tile change** reverses the last move or edit.
 
@@ -57,7 +57,7 @@ Save this example as `launch.tile.json` and add it from **File**. The first card
 }
 ```
 
-For HTML, put the same JSON inside `<script type="application/json" id="hq-tile">…</script>` and include a static fallback for other readers. Escape literal `<` in JSON strings as `\u003c`. HTML previews run offline without executable scripts. In an existing static page with one unmarked JSON block, `<span data-hq-field="count"></span>` shows the top-level string or number named `count`. Set the HTML refresh interval with `<meta name="hq-tile-refresh" content="60">`.
+For HTML, put the same JSON inside `<script type="application/json" id="hq-tile">…</script>` and include a static fallback for other readers. Escape literal `<` in JSON strings as `\u003c`. The static preview stays scriptless. If the page needs a script to draw, HQ uses a separate offline view for the approved tile. In an existing static page with one unmarked JSON block, `<span data-hq-field="count"></span>` shows the top-level string or number named `count`. Set the HTML refresh interval with `<meta name="hq-tile-refresh" content="60">`.
 
 The native document accepts a single card or 1–12 cards, up to 64,000 characters of JSON. Optional fields include `source`, an ISO timestamp in `asOf`, and `seconds` for the refresh interval. The default is 30 seconds. Choose 30–86400 whole seconds or 0 for manual refresh. Give each card a title and an optional caption.
 
