@@ -2260,7 +2260,7 @@ function desktop(id: string) {
     }
     focus()
     w.on('focus', focus)
-    w.on('focus',()=>hermes.wakeReads())
+    w.on('focus',()=>{hermes.wakeReads();emit({kind:'awake'})})
     media.bind(w.webContents.session)
     bindInlinePage(w.webContents)
     configureDesktopPermissions(w.webContents.session)
