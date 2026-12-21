@@ -64,7 +64,9 @@ test('desktop reads reach the real push add-on and send only a silent chat-speci
   type Sent = { device: string; payload: { aps: object; dispatch: { kind: string; session: string; profile: string } } }
   const sent: Sent[] = []
   const request = (q: object) => {
-    const child = spawnSync(process.env.HQ_PYTHON || 'python3', ['tests/support/push-addon.py', root, JSON.stringify(q)], { encoding: 'utf8' })
+    const child = spawnSync(process.env.HQ_PYTHON || 'python3', ['tests/support/push-addon.py', root, JSON.stringify(q)], {
+      encoding: 'utf8', env: { ...process.env, HOME: root, HERMES_HOME: root, HERMES_HQ_PUSH_DATA_DIR: root },
+    })
     expect(child.status, child.stderr).toBe(0)
     const data = JSON.parse(child.stdout)
     sent.push(...data.sent)
