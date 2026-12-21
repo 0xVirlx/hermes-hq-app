@@ -1,17 +1,17 @@
 {
   "before": {
     "seen": {
-      "default": 1797890077225,
-      "atlas": 1797886471836,
-      "scout": 1797886471836,
-      "jasper": 1797890079282,
-      "orbit": 1797886471836,
-      "tulip": 1797886471836,
-      "cove": 1797886471836,
-      "sage": 1797886471836,
-      "toast": 1797886471836,
-      "frank": 1797886471836,
-      "milo": 1797886471836
+      "default": 1797891696031,
+      "jasper": 1797891698114,
+      "atlas": 1797888090409,
+      "scout": 1797888090409,
+      "orbit": 1797888090409,
+      "tulip": 1797888090409,
+      "cove": 1797888090409,
+      "sage": 1797888090409,
+      "toast": 1797888090409,
+      "frank": 1797888090409,
+      "milo": 1797888090409
     },
     "unread": [
       "scout"
@@ -87,17 +87,17 @@
   },
   "after": {
     "seen": {
-      "default": 1797890077225,
-      "atlas": 1797886471836,
-      "scout": 1797886471836,
-      "jasper": 1797890079282,
-      "orbit": 1797886471836,
-      "tulip": 1797886471836,
-      "cove": 1797886471836,
-      "sage": 1797886471836,
-      "toast": 1797886471836,
-      "frank": 1797886471836,
-      "milo": 1797886471836
+      "default": 1797891696031,
+      "jasper": 1797891698114,
+      "atlas": 1797888090409,
+      "scout": 1797888090409,
+      "orbit": 1797888090409,
+      "tulip": 1797888090409,
+      "cove": 1797888090409,
+      "sage": 1797888090409,
+      "toast": 1797888090409,
+      "frank": 1797888090409,
+      "milo": 1797888090409
     },
     "unread": [
       "scout"
@@ -188,7 +188,7 @@
       "method": "PATCH",
       "body": {
         "profile": "jasper",
-        "request_id": "04dcb2ce-2848-47c1-983c-bbb26bc8ee03",
+        "request_id": "45e6c695-57f3-43bb-9bf1-898c4bf84732",
         "expected_revision": 1,
         "expected_generation": 1,
         "unread": false
@@ -240,7 +240,7 @@
       "body": {}
     },
     {
-      "path": "/api/plugins/hermes-hq-push/viewing/fce3b5a2-2a68-4228-a60d-cd135200246c",
+      "path": "/api/plugins/hermes-hq-push/viewing/befe4649-d70e-46ef-931c-f6061cb70599",
       "method": "PUT",
       "body": {
         "session": "jasper-main",
@@ -258,14 +258,14 @@
       "method": "PATCH",
       "body": {
         "profile": "jasper",
-        "request_id": "0fac2fa9-2075-4dad-a524-2c57e866d3a4",
+        "request_id": "c483b41b-ef82-4309-a36a-b2201bf325ec",
         "expected_revision": 1,
         "expected_generation": 1,
         "unread": false
       }
     },
     {
-      "path": "/api/plugins/hermes-hq-push/viewing/fce3b5a2-2a68-4228-a60d-cd135200246c",
+      "path": "/api/plugins/hermes-hq-push/viewing/befe4649-d70e-46ef-931c-f6061cb70599",
       "method": "DELETE",
       "body": {}
     }
