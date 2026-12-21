@@ -209,7 +209,13 @@ export type LinkedRow = {
   joined?: boolean
   streaming?: boolean
 }
+export type ConversationOwner = { account: string; generation: string; bot: string; session: string }
+// Stable across transport reconnects, but never across signed-in identities.
+export function linkedDraftKey(owner: Pick<ConversationOwner, 'account' | 'bot' | 'session'>) {
+  return 'hq.ownerDraft:' + JSON.stringify([owner.account, 'bot', owner.bot, owner.session])
+}
 export type LinkedView = {
+  owner?: ConversationOwner
   rows: LinkedRow[]
   face?: Drawing
   scope?: string
@@ -225,7 +231,9 @@ export type LinkedView = {
 }
 export type LinkedRequest =
   | ({ action: 'open'; token: string } & LinkedDestination)
-  | ({ token: string; scope?: string } & (
+  | ({ token: string; scope?: string; owner?: ConversationOwner } & (
+      | { action: 'stop' | 'read' }
+      | { action: 'model'; change: Omit<Extract<import('./modelPreferences').ModelChange, {action:'model'}>, 'profile' | 'sid' | 'generation' | 'revision'> }
       | { action: 'sessions'; more?: boolean; search?: boolean }
       | { action: 'select'; session?: string; fresh?: boolean }
       | { action: 'pick' }

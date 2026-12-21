@@ -13,9 +13,11 @@ export function openClawClient(
   id: string,
   emit: (event: DesktopEvent) => void,
   files?: Files,
+  current: () => void = () => {},
 ) {
   return new OpenClawChat(
     (handlers) => {
+      current()
       let saved = accounts.openClaw(id)
       return new OpenClawTransport(saved.base, saved.device, {
         ...handlers,

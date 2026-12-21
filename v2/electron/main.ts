@@ -138,6 +138,7 @@ import { clawHost } from './claw/host'
 import { openClawClient, openClawOperations, OpenClawSignIn } from './openClawAccount'
 import {DirectoryReader} from './gatewayDirectory'
 import { GatewaySourceBroker } from './gatewaySourceBroker'
+import { conversationClient } from './conversationClient'
 import { LinkedChats } from './linkedChat'
 import { readLinkedBots } from '../src/shared/linkedBots'
 import {BackgroundGateways} from './backgroundGateways'
@@ -403,9 +404,10 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
       reconnected: () => { void sourceBroker.reconnected(id).catch(() => sourceBroker.offline(id)) },
     })
 }
-function connectionFor(id:string):typeof clientFor {
+function connectionFor(id:string, current: () => void = () => {}):typeof clientFor {
   return id
     ? (profile='default',_start=false,rooms=false)=>clientFor(profile,false,rooms,()=>{
+        current()
         const session=accounts.session(id)
         if(session.ssh)return session.ssh.attach(profile,rooms)
         return remoteAttach(accounts.base(id),profile,session.authenticatedFetch,rooms,session.access)
@@ -770,15 +772,20 @@ function desktop(id: string) {
       ...section,
       bots: section.bots.map(({profile, name, face}) => ({profile, name, face, unread: 0, working: false})),
     })),
-    (source, notify) => {
+    (source, notify) => conversationClient(sourceBroker, alertScope(source), source, (source, check) => {
       if (source) accounts.name(source) // Validate the saved account before deriving a path.
       const path = source ? join(root, 'gateways', source) : root
       const appearance = accounts.isOpenClaw(source) ? new OpenClawProfiles(path, safeStorage) : undefined
       const sourceFiles = new Files(path, !!source, undefined, attachmentLimit.read)
-      const client = appearance ? openClawClient(accounts, source, notify, sourceFiles)
-        : new Hermes(sourceFiles, notify, connectionFor(source))
-      const fetch: import('./remoteTransport').AuthenticatedFetch = (route, init) =>
-        accounts.session(source).authenticatedFetch(route, init)
+      const deliver = (event: DesktopEvent) => { try { check(); notify(event) } catch { /* Revoked source. */ } }
+      const connect = connectionFor(source, check)
+      const ownedConnection: typeof clientFor = (...args) => { check(); return connect(...args) }
+      const client = appearance ? openClawClient(accounts, source, deliver, sourceFiles, check)
+        : new Hermes(sourceFiles, deliver, ownedConnection)
+      const fetch: import('./remoteTransport').AuthenticatedFetch = (route, init) => {
+        check()
+        return accounts.session(source).authenticatedFetch(route, init)
+      }
       const remote = source && client instanceof Hermes
         ? new RemoteFiles(gatewayHttp(client, fetch), fetch, media, profile => {
             const bot = client.profiles.rows.get(profile)
@@ -802,10 +809,15 @@ function desktop(id: string) {
           const live = await client.sessions({ profile, scope: 'live' }).catch(() => undefined)
           return live ? { ...stored, sessions: [...stored.sessions, ...live.sessions] } : stored
         },
-        answer: input => client.answer(input),
+        // OpenClaw intentionally requires decisions in its own client. Linking
+        // must not turn a roster/event into a new approval permission.
+        ...(client instanceof Hermes ? {answer: (input: Ops['answer'][0]) => client.answer(input)} : {}),
+        stop: (profile, sid, generation) => client.rpc(profile, 'session.interrupt', {session_id: sid, execution_generation: generation}),
+        model: input => client.modelChange(input),
         memo: (data, metadata) => sourceFiles.temporaryMemo(data, metadata),
         pick: async remaining => {
           const result = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'] })
+          check()
           if (result.canceled) return []
           if (result.filePaths.length > remaining) throw Error('Choose up to ' + remaining + ' more files.')
           const picked = []
@@ -840,13 +852,15 @@ function desktop(id: string) {
             return bytes
           })
         },
-        send: (input, assigned, upload) => client.send(input, assigned, upload),
+        send: (input, assigned, upload) => client.send(input, assigned, {
+          ...upload, commit: () => { check(); upload.commit() },
+        }),
         close: () => {
           client.close()
           if (source && !windows.has(source) && !directory.has(source) && !background.refreshing(source)) releaseGateway(source)
         },
       }
-    },
+    }),
     (source): boolean => readOnly || deviceReadOnly || !!windows.get(source)?.readOnly() ||
       existsSync(join(source ? join(root, 'gateways', source) : root, 'read-only')),
     (token, view) => emit({ kind: 'linkedChat', token, view }),

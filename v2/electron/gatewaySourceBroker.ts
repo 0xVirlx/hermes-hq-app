@@ -75,6 +75,33 @@ export class GatewaySourceBroker {
   constructor(private sources: () => GatewaySource[], readonly budget = new ReadBudget(), private now = Date.now,
     private updated?: (id:string, value:GatewayPresence) => void) {}
 
+  /** Acquire an operation-specific client for a main-validated conversation.
+   * Never look up a replacement after an await: a revoked lease fails closed. */
+  conversation<T>(id: string, create: (id: string, check: () => void) => T) {
+    const source = this.source(id)
+    if (!source) throw Error(unavailable)
+    const generation = this.scope(source)
+    let live = true
+    const check = () => {
+      const current = this.source(id)
+      if (!live || !current || this.scope(current) !== generation) throw Error(unavailable)
+    }
+    const release = this.retain(id)
+    let client: T
+    try { client = create(source.id, check) } catch (error) { release(); throw error }
+    return {
+      client,
+      generation: randomUUID(),
+      check,
+      async run<R>(operation: (client: T) => Promise<R>): Promise<R> {
+        check()
+        const result = await operation(client)
+        check()
+        return result
+      },
+      close() { if (live) { live = false; release() } },
+    }
+  }
   private source(id: string) { return this.sources().find(source => source.id === id) }
   private current(source: GatewaySource) {
     const next = this.source(source.id)

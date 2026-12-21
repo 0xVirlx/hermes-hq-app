@@ -25,7 +25,11 @@ import type { Attachment, Bot, Chat, DesktopEvent, Ops, Outgoing, Receipt, Threa
 import type { GatewayBot, GatewaySection } from '../src/shared/gateways'
 import type { SealedFile } from './continuity'
 
-type Client = {
+export type LinkedClient = {
+  owner?: { account: string; generation: string }
+  check?(): void
+  stop?(profile: string, sid: string, generation: number): Promise<unknown>
+  model?(input: Ops['modelChange'][0]): Promise<unknown>
   hermes?: boolean
   roster(): Promise<Bot[]>
   mainSession(bot: Bot): Promise<string | undefined>
@@ -56,7 +60,7 @@ type Link = {
   id: string
   profile: string
   token: string
-  client: Client
+  client: LinkedClient
   thread?: Thread
   early: DesktopEvent[]
   sending?: boolean
@@ -88,7 +92,7 @@ export class LinkedChats {
     private owner: string,
     private file: Pick<SealedFile<LinkedSource[]>, 'read' | 'save'>,
     private directory: (refresh: boolean, source?: string) => Promise<GatewaySection[]>,
-    private create: (id: string, emit: (event: DesktopEvent) => void) => Client,
+    private create: (id: string, emit: (event: DesktopEvent) => void) => LinkedClient,
     private readOnly: (id: string) => boolean,
     private publish: (token: string, view: LinkedView) => void,
   ) {}
@@ -196,6 +200,15 @@ export class LinkedChats {
     )
   }
 
+  private route(link: Link) {
+    return link.client.owner && { ...link.client.owner, bot: link.profile, session: link.thread?.storedId || link.thread?.sid || (link.selected ? 'new' : 'main') }
+  }
+
+  private current(link: Link) {
+    link.client.check?.()
+    return this.link === link
+  }
+
   private state(link: Link, listing = false): LinkedView {
     const thread = link.thread!
     const rows: LinkedView['rows'] = []
@@ -257,6 +270,7 @@ export class LinkedChats {
             : 'Open the original gateway to review a pending request.'
           : undefined
     return {
+      owner: this.route(link),
       rows,
       face: link.face,
       running: thread.running,
@@ -320,7 +334,7 @@ export class LinkedChats {
   private async action(link: Link, q: Exclude<LinkedRequest, { action: 'send' | 'open' | 'close' }>) {
     const thread = link.thread!
     const check = () => {
-      if (this.link !== link || link.offline || link.scope !== q.scope) throw Error(changed)
+      if (!this.current(link) || link.offline || link.scope !== q.scope) throw Error(changed)
     }
     const write = () => {
       check()
@@ -328,6 +342,36 @@ export class LinkedChats {
     }
     const profile = link.profile
     switch (q.action) {
+      case 'stop': {
+        write()
+        if (!thread.sid || !thread.running || !link.client.stop) throw Error('There is no running reply to stop.')
+        await this.verify(link)
+        write()
+        await link.client.stop(profile, thread.sid, thread.generation)
+        break
+      }
+      case 'model': {
+        write()
+        if (!thread.sid || thread.running || thread.prompts.length || !link.client.model) throw Error('Reopen the chat to change its model.')
+        await this.verify(link)
+        write()
+        // Construct the complete target here, never spread renderer-owned scope fields.
+        const { model, provider, effort, confirm } = q.change
+        const result = record(await link.client.model({action:'model', model, provider, effort, confirm,
+          profile, sid:thread.sid, generation:thread.generation, revision:thread.revision ?? 0}))
+        if (result.warning) throw Error('Review this model change in the original gateway.')
+        break
+      }
+      case 'read': {
+        await this.verify(link)
+        check()
+        const chat = await link.client.open({profile, ...(thread.sid ? {sid:thread.sid} : {})})
+        check()
+        checkChat(chat, profile)
+        if (chat.sid !== thread.sid) throw Error(changed)
+        link.thread = {...emptyThread(profile), ...chat}
+        break
+      }
       case 'sessions': {
         if (q.more && !link.history?.next) break
         await this.bot(link)
@@ -549,6 +593,8 @@ export class LinkedChats {
     const link = this.link
     if (!link?.thread || q.token !== link.token || q.scope !== link.scope || !this.includes(link))
       throw Error(changed)
+    link.client.check?.()
+    if (link.client.owner && !isDeepStrictEqual(q.owner, this.route(link))) throw Error(changed)
     if (link.directory && q.action !== 'sessions' && q.action !== 'select') throw Error(changed)
     if (link.sending) throw Error('Wait for the reply to finish.')
     if (q.action !== 'send') {

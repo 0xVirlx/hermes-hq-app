@@ -13,6 +13,7 @@ import {
   Minimize2,
   Pencil,
   Plus,
+  Square,
   X,
 } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -20,6 +21,7 @@ import { maxChatFiles } from '../shared/attachmentLimit'
 import { memoFallback } from '../shared/voiceMemo'
 import type { MemoClip } from '../voice'
 import {
+  linkedDraftKey,
   unconfirmedDelivery,
   type LinkedBot,
   type LinkedRequest,
@@ -95,7 +97,7 @@ function MainChat({
 }) {
   const { name } = bot
   const { commandSend, spellcheck, hideChatIntro } = useHQ((s) => s.prefs)
-  const [draft, edit] = useState(() => readDraft(draftKey))
+  const [draft, edit] = useState<Draft>({ text: '' })
   const latest = useRef(draft.text)
   const activeKey = useRef(draftKey)
   const [choosing, choose] = useState(!!target.directory)
@@ -123,10 +125,10 @@ function MainChat({
       // Keep any later failure or uncertain receipt with the assigned chat.
       if (
         inFlight.current !== null &&
-        activeKey.current === keyFor({ id: '', title: '' }) &&
+        activeKey.current === keyFor({ id: '', title: '' }, event.view.owner && {...event.view.owner, session:'new'}) &&
         event.view.session?.id
       ) {
-        const key = keyFor(event.view.session)
+        const key = keyFor(event.view.session, event.view.owner)
         saveDraft(key, readDraft(activeKey.current))
         saveDraft(activeKey.current, { text: '' })
         activeKey.current = key
@@ -141,7 +143,7 @@ function MainChat({
     record(undefined)
     takes.current.clear()
     activeKey.current = draftKey
-    const saved = readDraft(draftKey)
+    const saved: Draft = { text: '' }
     latest.current = saved.text
     edit(saved)
     choose(!!target.directory)
@@ -149,7 +151,13 @@ function MainChat({
     window.hq
       .call('linkedChat', { action: 'open', ...target, token })
       .then((value) => {
-        if (current.current === token) show(value)
+        if (current.current === token) {
+          activeKey.current = keyFor(value?.session, value?.owner)
+          const saved = readDraft(activeKey.current)
+          latest.current = saved.text
+          edit(saved)
+          show(value)
+        }
       })
       .catch((err) => {
         if (current.current === token) fail(errorText(err))
@@ -192,8 +200,9 @@ function MainChat({
         : next,
     )
   }
-  function keyFor(session?: LinkedView['session']) {
-    return session ? draftKey + ':' + JSON.stringify(session.id) : draftKey
+  function keyFor(session?: LinkedView['session'], owner = view?.owner) {
+    return owner ? linkedDraftKey(owner)
+      : session ? draftKey + ':' + JSON.stringify(session.id) : draftKey
   }
   async function act(request: OmitOps<LinkedRequest>) {
     if (operating.current || inFlight.current !== null) return
@@ -202,10 +211,10 @@ function MainChat({
     wait(true)
     fail('')
     try {
-      const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, token })
+      const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, owner: view?.owner, token })
       if (current.current !== token || !next) return
       if (request.action === 'select') {
-        activeKey.current = keyFor(next.session)
+        activeKey.current = keyFor(next.session, next.owner)
         const saved = readDraft(activeKey.current)
         latest.current = saved.text
         edit(saved)
@@ -266,13 +275,14 @@ function MainChat({
         action: 'send',
         token,
         scope: source.scope,
+        owner: source.owner,
         text,
         memoId,
       })
       if (current.current !== token) return
       if (memoId) takes.current.delete(memoId)
       inFlight.current = null
-      const key = keyFor(next?.session)
+      const key = keyFor(next?.session, next?.owner)
       if (key !== activeKey.current) {
         saveDraft(activeKey.current, { text: '' })
         activeKey.current = key
@@ -536,12 +546,12 @@ function MainChat({
                     onClick={() => record({ token: current.current, scope: view?.scope })}
                   />
                   <Button
-                    icon={ArrowUp}
+                    icon={working ? Square : ArrowUp}
                     size={20}
                     className="send"
-                    disabled={!canSend}
-                    label="Send message"
-                    onClick={() => void send()}
+                    disabled={working ? busy || !!sending || !view?.writable : !canSend}
+                    label={working ? 'Stop reply' : 'Send message'}
+                    onClick={() => working ? void act({action:'stop'}) : void send()}
                   />
                 </div>
               </div>
