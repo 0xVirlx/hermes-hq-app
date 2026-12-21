@@ -283,6 +283,10 @@ export function remoteTasks(http: GatewayHttp, known: (profile: string) => boole
   }
   return {
     ops,
+    // Combined Tasks may inspect a disabled/missing service to show its actual
+    // status. This remains an authenticated primary-profile GET, not a grant
+    // for any mutation. Available reads share the ordinary Tasks flight.
+    readSnapshot: () => enabled ? session('default').read() : session('default', false, true).list(),
     reset() { generation++; publish(false) },
     async probe() {
       const turn = ++generation

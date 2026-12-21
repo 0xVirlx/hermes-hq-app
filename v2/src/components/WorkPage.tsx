@@ -1,3 +1,5 @@
+import { TaskSourcePicker } from './TaskSourcePicker'
+import { CombinedTasks } from './CombinedTasks'
 import { PageHeading } from './PageHeading'
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Maximize2, Search, SquarePen } from 'lucide-react'
@@ -45,6 +47,13 @@ export default function WorkPage({
   const bot = groupFiles ? active : bots.find((b) => b.id === profile && !b.members)
   const title = useRef<HTMLHeadingElement>(null)
   const [taskTitle, setTaskTitle] = useState<HTMLSpanElement | null>(null)
+  const [taskSource, setTaskSource] = useState(() => localStorage.getItem('hq.tasks.source') || 'single')
+  const taskSources = useHQ(s => s.host?.platform === 'darwin' && s.host.canSwitchGateways && !window.hq.utility)
+  const combined = page === 'tasks' && taskSources && taskSource !== 'single' && !route.task
+  const changeTaskSource = (source: string) => guardWorkspace(() => {
+    localStorage.setItem('hq.tasks.source', source)
+    setTaskSource(source)
+  })
   useLayoutEffect(() => {
     // The workspace can finish loading after the user has opened More again.
     if (document.querySelector('#workspace-more:popover-open')) return
@@ -79,7 +88,8 @@ export default function WorkPage({
       case 'tiles':
         return <Tiles bot={bot} protect={protect} />
       case 'tasks':
-        return <Tasks bot={bot} protect={protect} titleSlot={taskTitle} showSearch={showSearch} />
+        return combined ? <CombinedTasks source={taskSource} titleSlot={taskTitle} /> :
+          <Tasks bot={bot} protect={protect} titleSlot={taskTitle} showSearch={showSearch} />
       case 'projects':
         return <Projects {...props} />
       case 'memory':
@@ -99,7 +109,8 @@ export default function WorkPage({
       aria-label={label}
     >
       <header className="work-header window-drag">
-        <PageHeading ref={title} title={label} scope={page === 'tasks' || page === 'tiles' ? 'Shared across Bots' : undefined} />
+        <PageHeading ref={title} title={label} scope={page === 'tasks' || page === 'tiles' ? 'Shared across Bots' : undefined}
+          source={page === 'tasks' && taskSources ? <TaskSourcePicker value={route.task ? 'single' : taskSource} change={changeTaskSource} /> : undefined} />
         {page === 'tasks' && <span ref={setTaskTitle} className="task-header-view" />}
         {showSearch && page !== 'tasks' && <Button icon={Search} label="Search" onClick={() => modal('search')} plain />}
         {panel ? (

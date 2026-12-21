@@ -3282,7 +3282,7 @@ export function receive(ev: DesktopEvent) {
     command(ev.action, ev.profile, ev.sid)
     return
   }
-  if (ev.kind === 'voice'||ev.kind==='boardChanged') return
+  if (ev.kind === 'combinedTasksChanged' || ev.kind === 'voice'||ev.kind==='boardChanged') return
   if (ev.kind === 'refresh') {
     if (ev.rooms) {
       if (ev.profile === 'default') {

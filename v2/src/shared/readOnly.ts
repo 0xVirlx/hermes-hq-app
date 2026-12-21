@@ -5,6 +5,7 @@ export const readOnlyMessage='Read-only gateway. Open Gateways to allow changes.
 // A newly introduced IPC or RPC is never allowed implicitly. A read that
 // supports an edit payload is tested with the actual arguments at dispatch.
 const reads=new Set<keyof Ops>([
+  'combinedTaskClose', 'combinedTaskSources', 'combinedTaskRead', 'combinedTaskOpen',
   'historyThumbnail',
   'commandHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',

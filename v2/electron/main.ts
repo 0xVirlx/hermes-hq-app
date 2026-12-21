@@ -72,6 +72,9 @@ import { DockIcon } from './dockIcon'
 import { taskDocuments } from './taskDocuments'
 import { taskChats } from './taskChat'
 import { remoteTasks } from './remoteTasks'
+import { CombinedTaskReads, type TaskSource } from './combinedTasks'
+import { normalizeTaskList } from '../src/shared/tasks'
+import { repeatRules } from '../src/shared/taskActions'
 import { createOwnedChat } from './ownedChat'
 import { agentOperations, chatLinkStore, documentStore, localRoster, reminderStore } from './agent'
 import { Hermes } from './gateway'
@@ -349,6 +352,48 @@ if (!startupHardware) app.disableHardwareAcceleration()
 const index = join(__dirname, '../renderer/index.html')
 const entry = pathToFileURL(index).href
 
+const combinedReads = new CombinedTaskReads()
+const taskIncarnations = new WeakMap<object, string>()
+function taskSources(): TaskSource[] {
+  const roots = [{ id: '', name: 'This Mac', engine: undefined }, ...accounts.list().gateways]
+  return roots.map(({ id, name, engine }) => {
+    if (engine === 'openclaw') return { id, name, incarnation: 'unsupported:' + id, unsupported: true,
+      current: () => accounts.list().gateways.some(row => row.id === id && row.engine === 'openclaw'),
+      read: async () => { throw Error('unsupported') }, open: async () => { throw Error('unsupported') } }
+    const open = windows.get(id)
+    if (open) return open.taskSource(name)
+    if (!id) return { id, name, incarnation: 'local-closed', current: () => !windows.has(id),
+      read: async () => { throw Error('offline') }, open: async () => { throw Error('offline') } }
+    const session = accounts.session(id)
+    const fetch = session.authenticatedFetch
+    let incarnation = taskIncarnations.get(fetch)
+    if (!incarnation) { incarnation = randomUUID(); taskIncarnations.set(fetch, incarnation) }
+    const current = () => {
+      try { return !windows.has(id) && accounts.session(id).authenticatedFetch === fetch }
+      catch { return false }
+    }
+    return { id, name, incarnation, current,
+      read: async () => {
+        if (!current()) throw Error('unavailable')
+        const answer = await responseJSON(await fetch('/api/plugins/hermes-hq-push/tasks', {
+          method: 'GET', headers: { accept: 'application/json' }, redirect: 'error',
+          credentials: 'omit', signal: AbortSignal.timeout(25000),
+        }))
+        if (!current() || !Number.isSafeInteger(answer.rev) || answer.unchanged === true || !Array.isArray(answer.tasks))
+          throw Error('unavailable')
+        return normalizeTaskList({ repeats: repeatRules, ...answer })
+      },
+      open: async task => {
+        if (!current()) throw Error('unavailable')
+        openDesktop(id)
+        windows.get(id)?.openTask(task, () => {
+          try { return accounts.session(id).authenticatedFetch === fetch }
+          catch { return false }
+        })
+      },
+    }
+  })
+}
 const directory=new Map<string, DirectoryReader>()
 const background=new BackgroundGateways(connectionFor,updateBadge,directoryFor)
 function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/shared/gateways').GatewayMarker>) {
@@ -552,6 +597,9 @@ function desktop(id: string) {
     else watcher.close()
   })
   function emit(event: DesktopEvent) {
+    if (event.kind === 'remoteTasks' || event.kind === 'connection' && event.profile === 'default') {
+      for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
+    }
     if (event.kind === 'remoteTasks' || event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
         event.kind === 'macPushChanged' || event.kind === 'guideBookmark')
       utilities.send(event)
@@ -631,7 +679,14 @@ function desktop(id: string) {
   let summary:GatewayPresence={state:'connecting',bots:[]}
   let markers:Ops['gatewayPresence'][0]['markers']=[]
   let destination:GatewaySelection|undefined
+  let combinedTaskDestination: { id: string; valid: () => boolean } | undefined
   const deliverSelection=()=>{
+    if (combinedTaskDestination && !combinedTaskDestination.valid()) combinedTaskDestination = undefined
+    if (combinedTaskDestination && summary.state === 'online' && navigation.ready && (!id || taskAccess)) {
+      const task = combinedTaskDestination.id
+      combinedTaskDestination = undefined
+      emit({ kind: 'navigate', action: 'task', profile: 'default', task })
+    }
     if(!destination || summary.state!=='online' || !summary.bots.some(bot=>bot.profile===destination?.profile))return
     if (gatewayTabs.sharing(id))
       emit({kind:'gatewayTabPage',...destination})
@@ -1053,6 +1108,28 @@ function desktop(id: string) {
   }
 
   const localAgent = agentOperations(hermes.profiles)
+  const combinedTasks = combinedReads.view(taskSources)
+  const taskWindowIncarnation = randomUUID()
+  function taskSource(name: string): TaskSource {
+    const lease = syncScope('default', false)
+    const incarnation = JSON.stringify([taskWindowIncarnation, lease])
+    const current = () => !!lease && windows.get(id)?.hermes === hermes && summary.state === 'online' &&
+      syncScope('default', false) === lease
+    return { id, name, incarnation, current,
+      read: async () => {
+        if (!current()) throw Error('unavailable')
+        const list = await (remoteTaskStore ? remoteTaskStore.readSnapshot() : localAgent.tasks({ profile: 'default' }))
+        if (!current()) throw Error('unavailable')
+        return list
+      },
+      open: async task => {
+        if (!current()) throw Error('unavailable')
+        show()
+        combinedTaskDestination = { id: task, valid: current }
+        deliverSelection()
+      },
+    }
+  }
   let taskAccess = false, primaryOnline = false
   let taskProbe: string | undefined
   const taskScope = (write: boolean) => primaryOnline && win && !win.isDestroyed() ? syncScope('default', write) : undefined
@@ -1060,6 +1137,7 @@ function desktop(id: string) {
     if (available === taskAccess) return
     taskAccess = available
     emit({ kind: 'remoteTasks', available })
+    if (available) deliverSelection()
   }, remoteTaskPage(hermes, remoteRequest)) : undefined
   function retireTasks() {
     taskProbe = undefined
@@ -1428,7 +1506,10 @@ function desktop(id: string) {
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
     gatewayPresence: state=>{
+      const previousState = summary.state
       summary=safePresence(state, true)
+      if (summary.state !== previousState)
+        for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
       // Wake only windows with stale linked identities. No roster travels in the signal.
       if (windows.size > 1 && summary.state === 'online') {
         const roster = new Map(summary.bots.map(b => [b.profile, b]))
@@ -1445,6 +1526,10 @@ function desktop(id: string) {
       updateBadge()
       deliverSelection()
     },
+    combinedTaskClose: () => combinedTasks.clear(),
+    combinedTaskSources: () => combinedTasks.catalog(),
+    combinedTaskRead: ({ token }) => combinedTasks.read(token),
+    combinedTaskOpen: ({ token, id: task, rev }) => combinedTasks.open(token, task, rev),
     gatewayDirectory: async ({refresh})=>(await gatewayDirectory(refresh===true))
       .map(section => ({...section, ...safePresence(section)})),
     linkedBots: async q => {
@@ -1500,6 +1585,7 @@ function desktop(id: string) {
         throw Error('The gateway changed. Close its window and try again.')
       assertPhoneIdle(removedPhone)
       accounts.remove(other)
+      for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: other })
       for (const window of windows.values()) window.linked.invalidate(other)
       removedPhone.clear()
       notificationRoutes?.forget(other)
@@ -2318,6 +2404,8 @@ function desktop(id: string) {
       }
     })
     const closeViews = () => {
+      combinedTasks.clear()
+      combinedTaskDestination = undefined
       files.thumbnails?.clear()
       continuity.endRestore()
       linked.close()
@@ -2391,6 +2479,8 @@ function desktop(id: string) {
     shortcutWindow,
     resumeAlert:(route:RestoredAlert|string)=>{pendingAlert=route;deliverAlert()},
     navigation:()=>navigation,
+    taskSource,
+    openTask: (task: string, valid: () => boolean) => { combinedTaskDestination = { id: task, valid }; deliverSelection() },
     presence:()=>summary,
     linked,
     select:(chat:GatewaySelection)=>{destination=chat;deliverSelection()},
@@ -2405,6 +2495,8 @@ function desktop(id: string) {
     utilities,
     owns: (web: Electron.WebContents) => web === win?.webContents||utilities.has(web),
     refresh: () => {
+      combinedTasks.clear()
+      combinedTaskDestination = undefined
       continuity.endRestore()
       linked.invalidate(id)
       primaryOnline = false
@@ -2421,6 +2513,8 @@ function desktop(id: string) {
       emit({ kind: 'navigate', action: 'reauthenticated' })
     },
     shutdown: () => {
+      combinedTasks.clear()
+      combinedTaskDestination = undefined
       continuity.endRestore()
       linked.close()
       reveal.clear()

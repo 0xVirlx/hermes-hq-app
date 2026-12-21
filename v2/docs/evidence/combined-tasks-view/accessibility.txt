@@ -1,0 +1,16 @@
+Native macOS accessibility tree, isolated fictional Electron fixture.
+Accessibility support enabled; no VoiceOver speech was started.
+Selected rows from the actual AXUIElement traversal:
+
+AXPopUpButton |  | Task sources, Combined Tasks |
+AXGroup |  | Tasks on This Mac |
+AXHeading | This Mac |  |
+AXButton | Open Choose the finish for the prototype This Mac · With jasper ·Brushed or satin brass? |  |
+AXButton | Open Print the review drawings This Mac · Design Medium priority |  |
+AXButton | Open Pick up the samples This Mac · Design |  |
+AXButton | Open Review the lighting plan This Mac |  |
+AXStaticText |  |  | Offline
+
+The complete fixture traversal visited 354 elements. The test asserted that
+Task sources, the task title and its gateway were present in this native tree.
+Keyboard checks also exercised source-menu Return, Escape and focus restoration.

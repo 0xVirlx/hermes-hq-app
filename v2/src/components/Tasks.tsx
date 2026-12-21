@@ -13,7 +13,6 @@ import {
   Circle,
   CircleCheck,
   ClipboardCheck,
-  Flag,
   MessageCircle,
   Plus,
   RefreshCw,
@@ -46,7 +45,7 @@ import { TaskScheduleMenu } from './TaskScheduleMenu'
 import type { Bot } from '../shared/types'
 import { useDetachAction } from '../utilityWindows'
 import { get, set, modal, guardWorkspace, selectBot, setDraft, startDraft, toast, useHQ } from '../store'
-import { Face } from './Face'
+import { TaskRowCopy } from './TaskRowCopy'
 import { ReminderImport } from './ReminderImport'
 import { anchor, Menu, menuGroups, type Action, type MenuPoint, Button, Feedback, Row, Section, Select, Spinner, useMedia, useResource } from './ui'
 import './tasks.css'
@@ -718,28 +717,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                           : open(t)
                       }
                     >
-                      <span className="sr-only">Open </span>
-                      <span className="task-copy">
-                        <span className="task-name">{t.title}</span>
-                        {(description || (!done && (t.status_note || t.status !== 'open'))) && (
-                          <small className="task-update">
-                            {face && <Face size={15} still bot={face} />}
-                            {description && <span className="task-meta">{description}</span>}
-                            {!done && (t.status_note || t.status !== 'open') && (
-                              <span className={'task-status ' + t.status}>
-                                {t.status_note || status[t.status]}
-                              </span>
-                            )}
-                          </small>
-                        )}
-                      </span>
-                      {!done && !!t.priority && (
-                        <Flag
-                          className={'task-priority level-' + t.priority}
-                          size={14}
-                          aria-label={priority[t.priority] + ' priority'}
-                        />
-                      )}
+                      <TaskRowCopy task={t} description={description} face={face} />
                       {due && (
                         <small className={done || selection ? 'task-due' : 'sr-only'}>
                           {dates.label(t.due)}
