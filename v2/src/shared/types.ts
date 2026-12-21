@@ -405,6 +405,8 @@ export type RpcInput<M extends RpcName> = RpcMap[M]['params'] &
   (M extends 'profiles.describe' ? { refresh?: boolean } : unknown)
 export type RpcOutput<M extends RpcName> = RpcMap[M]['result']
 export type HostInfo = {
+  /** Renderer-only, account-scoped positive GBrain status results. */
+  gbrainInstalled?: Record<string, boolean>
   appUpdate?: 'downloading' | 'ready'
   guideBookmark?: string
   readOnly?:boolean

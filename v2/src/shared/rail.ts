@@ -58,6 +58,7 @@ export function defaultRail(host?:HostInfo):Pins {
 
 export function railAvailable(id:string,host?:HostInfo){
  if(id==='device-access')return host?.platform==='darwin'&&!isOpenClaw(host)
+ if(id==='plugin-page.hermes-hq-gbrain')return !isOpenClaw(host)&&Object.values(host?.gbrainInstalled??{}).some(value=>value===true)
  if(isGatewayTool(id))return !isOpenClaw(host)
  if(isOpenClaw(host)&&Object.hasOwn(clawPlaces,id))return canOpenAgent(host,'system',clawPlaces[id])
  return isWork(id)?!!workRoute(host,id):id==='bots'||isDivider(id)||builtIn.includes(id)||!!host?.nativeWorkspace&&nativeIds.includes(id)&&(!isOpenClaw(host)||id.startsWith('openclaw:')||id==='workspace-gateways')

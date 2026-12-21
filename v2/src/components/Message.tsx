@@ -681,7 +681,7 @@ export const Bubble = memo(function Bubble({
     const s = get()
     const t = s.threads[key]
     if (chatKey || !t || !privateBrainChat(t) || t.readonly || t.archived || t.cachedAt ||
-      s.host?.engine === 'openclaw' || s.host?.readOnly || s.status !== 'online' ||
+      s.host?.engine === 'openclaw' || s.host?.readOnly || s.status !== 'online' || s.host?.gbrainInstalled?.[t.profile] !== true ||
       !s.bots.some(b => b.id === t.profile && !b.hidden && !b.members && !b.gatewayReadOnly) ||
       m.pending || m.delivery || m.protectedTurn || m.decision || m.update || m.commentary ||
       !['user', 'assistant'].includes(m.role) || !m.text.trim()) return []

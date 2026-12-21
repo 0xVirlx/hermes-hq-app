@@ -39,6 +39,8 @@ export type GBrainItem = {
   id?: string
 }
 export type GBrainData = {
+  /** Only the authenticated status route can prove server installation. */
+  installed?: boolean
   ready: boolean
   enabled: boolean
   canSave: boolean

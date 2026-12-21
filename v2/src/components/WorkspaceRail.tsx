@@ -1,3 +1,4 @@
+import {useGBrainDiscovery} from './brainAvailability'
 import { PageHeading } from './PageHeading'
 import { ArrowRightLeft, CodeXml, Globe } from 'lucide-react'
 import { SiDiscord } from 'react-icons/si'
@@ -30,6 +31,7 @@ const moreLinks = [
 ]
 
 export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact: boolean }) {
+  useGBrainDiscovery()
   const { badgeCount: count, groups } = usePluginNotices()
   const updates = count ? count + (count === 1 ? ' plugin update available' : ' plugin updates available') : undefined
   const drawer = useHQ((s) => s.sidebarOpen)
@@ -115,6 +117,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     }}
   }
   function toolRow(id: string, detail?: string) {
+    if (!railAvailable(id, host)) return null
     const { label, icon } = railItem(id)
     const Icon = pinIcon(id, icon)
     const pinned = pins.includes(id)

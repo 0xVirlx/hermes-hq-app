@@ -56,7 +56,10 @@ export function InstallPlugin({
     try {
       const result = await managePlugin(q)
       show(result)
-      if (result.outcome === 'done') done()
+      if (result.outcome === 'done') {
+        window.dispatchEvent(new Event('hq-gbrain-changed'))
+        done()
+      }
     } catch (e) {
       fail(errorText(e))
       show(undefined)

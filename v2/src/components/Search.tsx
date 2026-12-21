@@ -1,3 +1,4 @@
+import { railAvailable } from '../shared/rail'
 import { viewingActions } from './chatViewing'
 import { appProviders, marketplaceGroup, openRail, providerDetail, railItem } from '../rail'
 import { clawPinLabels, clawPlaces, clawSearchText, type ClawSection } from '../shared/clawSections'
@@ -410,6 +411,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         else hits.push(connection)
       }
       if(!openClaw)for(const id of gatewayTools){
+        if (!railAvailable(id, host)) continue
         if (markets.some(item => item.id === id) || appProviders.some(provider => provider === id)) continue
         const {label,icon}=railItem(id)
         const name=id==='import-sessions'?'Import coding chats':label
