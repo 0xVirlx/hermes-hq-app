@@ -11,7 +11,14 @@ export function conversationClient(broker: GatewaySourceBroker, account: string,
     get(target, key) {
       if (key === 'owner') return { account, generation: lease.generation }
       if (key === 'check') return lease.check
-      if (key === 'close') return () => { lease.close(); target.close() }
+      if (key === 'retire') return target.retire?.bind(target)
+      if (key === 'close') return () => {
+        // Synchronously fence desired reports, drain their withdrawals while the
+        // original adapter is still alive, then release the broker lease.
+        const done = () => { lease.close(); target.close() }
+        if (target.retire) void target.retire().then(done, done)
+        else done()
+      }
       const method = Reflect.get(target, key)
       if (typeof method !== 'function') return method
       return async (...args: unknown[]) => {

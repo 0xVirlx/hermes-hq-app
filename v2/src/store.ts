@@ -69,6 +69,7 @@ import type {
 import {autoReadKey,autoReadable} from './shared/voicePreferences'
 import {playCompletionSound,shouldPlayCue,completionSound,changeCue} from './completionSound'
 import {allowsProjectAlert,projectAlertKey} from './shared/projectChats'
+import { botUnreadChats } from './shared/ownerActivity'
 import { chatOrigin, mergeSession, runKind, type SessionOrigin } from './shared/sessionVisibility'
 import { record, errorText, isHeadMirror, keyFor, mainBotProfile, millis, roomAuthor, roomBot, string } from './shared/identity'
 import { DeferredChat, emptyThread, eventIn, isStreamDelta, streamDelta, streamEvents, mergeMessages, queueCancellation, short, updateQuestion } from './shared/messages'
@@ -3121,6 +3122,20 @@ function showOpeningPage(id: string, profile: string, sid: string, rows: Message
 }
 
 export function receive(ev: DesktopEvent) {
+  if (ev.kind === 'ownerRead') {
+    const s = get(), bot = s.bots.find(b => b.id === ev.profile)
+    for (const [key,thread] of Object.entries(s.threads))
+      if (thread.profile===ev.profile && thread.requested && (thread.storedId===ev.sid || thread.sid===ev.sid) &&
+          Math.max(0,...thread.rows.map(row=>row.time || 0))<=ev.through) {
+        noteSeen(key);update(key,{unread:false});clearNotices({profile:ev.profile,sid:ev.sid})
+      }
+    if (bot?.session === ev.sid && ev.through >= (bot.unreadAt ?? bot.lastActive)) {
+      clearNotices({profile:ev.profile,sid:ev.sid})
+      pref({seen:{...s.prefs.seen,[ev.profile]:Math.max(s.prefs.seen[ev.profile] ?? 0,ev.through)},
+        unread:s.prefs.unread.filter(id=>id!==ev.profile)})
+    }
+    return
+  }
   if (ev.kind === 'openingHistory') return showOpeningPage(ev.id, ev.profile, ev.sid, ev.rows)
   if (ev.kind === 'linkedChat' || ev.kind === 'linkedBotsChanged' || ev.kind === 'gatewayDirectoryChanged') return
   if (ev.kind === 'usageChanged' && ev.accounts) {
@@ -3687,7 +3702,7 @@ export function start() {
   let signature=''
   const stopPresence=useHQ.subscribe((s,old)=>{
     if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
-      s.prefs.newChatKey===old.prefs.newChatKey && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush))return
+      s.prefs.newChatKey===old.prefs.newChatKey && s.prefs.synced===old.prefs.synced && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush))return
     publish=setTimeout(()=>{
       publish=undefined
       const state=get()
@@ -3706,13 +3721,13 @@ export function start() {
       }))
       const alerts=state.host?.macPush?{notifications:state.prefs.notifications,disabledAlerts:state.prefs.disabledAlerts}:undefined
       const main = mainBotProfile(state.bots, state.prefs.newChatKey?.profile)
-      const data={state:state.status,markers,alerts,bots:visible.map(b=>{
+      const data={state:state.status,markers,alerts,syncSessions:state.prefs.synced.includes('sessions'),bots:visible.map(b=>{
         const own=chats.get(b.id) ?? []
         const needs=own.find(t=>t.prompts.length || t.groupActions?.length)
         const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head
         return {profile:b.id,name:b.name,working:own.some(t=>t.running),
           face:b.members ? undefined : {shape:b.shape,color:b.color,head},
-          attention:needs?.sid,unread:!isMuted(state.prefs,b.id)&&hasUnread(b,state.prefs)?1:0}
+          attention:needs?.sid,unread:isMuted(state.prefs,b.id)?0:botUnreadChats(hasUnread(b,state.prefs),b.session,own)}
       })}
       const next=JSON.stringify(data)
       if(signature!==next) {

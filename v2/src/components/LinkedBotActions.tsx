@@ -184,7 +184,7 @@ export function useLinkedBotRows(localPins: number) {
           history={history}
           className="bot-button"
           title={title}
-          aria-label={pin ? title + ' · Pinned Bot' : title}
+          aria-label={(pin ? title + ' · Pinned Bot' : title) + (bot.activity?.unread ? ' · Unread' : '')}
           onKeyDown={keyboardContext}
           ref={(el) => {
             if (el) buttons.current.set(id, el)
@@ -195,6 +195,7 @@ export function useLinkedBotRows(localPins: number) {
         >
           <span className="bot-portrait">
             <LinkedFace bot={bot} size={tile ? 60 : 40} />
+            {tile && !!bot.activity?.unread && <span className="badge" aria-hidden="true" />}
           </span>
           <span className="bot-text">
             <span className="bot-name">{bot.name}</span>
@@ -203,6 +204,7 @@ export function useLinkedBotRows(localPins: number) {
               {!tile && ' · @' + bot.profile}
             </small>
           </span>
+          {!tile && !!bot.activity?.unread && <span className="unread-dot" aria-hidden="true" />}
         </LinkedButton>
         <Button
           icon={MoreHorizontal}

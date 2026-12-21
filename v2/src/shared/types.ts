@@ -298,6 +298,7 @@ export type DesktopEvent =
   | {kind:'noticeError'; detail:string}
   | { kind: 'upload'; message: string; file: string; state: NonNullable<Attachment['upload']> }
   | { kind: 'releaseTools' }
+  | { kind: 'ownerRead'; profile:string; sid:string; through:number }
   | { kind: 'awake' }
   | { kind: 'audioInterrupted' }
   | { kind: 'usageChanged'; profile: string; accounts?: boolean }

@@ -12,6 +12,7 @@ export class ChatViewing {
   private revision = 0
   private pending: Promise<void> = Promise.resolve()
   private retired = false
+  private routes = new Map<string,string>()
   constructor(
     private http: GatewayHttp,
     private visible: () => boolean,
@@ -22,7 +23,7 @@ export class ChatViewing {
   }
   private slot() {
     return { device: randomUUID(), desired: undefined as ViewingChat | undefined,
-      reported: undefined as { chat: ViewingChat; owner: string } | undefined }
+      reported: undefined as { chat: ViewingChat; owner: string; path:string } | undefined }
   }
   update(chats: ViewingChat[]) {
     if (this.retired) return this.pending
@@ -42,10 +43,21 @@ export class ChatViewing {
         if (slot.reported && (!current() || !same(slot.reported.chat, chat) || slot.reported.owner !== owner))
           await this.withdraw(slot)
         if (!current()) continue
-        slot.reported = { chat: chat!, owner: owner! }
+        let path = (this.routes.get(owner!) ?? route) + slot.device
+        slot.reported = { chat: chat!, owner: owner!, path }
+        const put = () => this.http({ profile: 'default', path, method: 'PUT', timeout: 5000,
+          current, body: { session: chat!.session, profile: chat!.profile, ttl: 45 } })
         try {
-          await this.http({ profile: 'default', path: route + slot.device, method: 'PUT', timeout: 5000,
-            current, body: { session: chat!.session, profile: chat!.profile, ttl: 45 } })
+          try { await put() } catch (error) {
+            if ((error as {status?:number}).status !== 404 || !path.startsWith(route) || !current()) throw error
+            path = '/api/plugins/dispatch-push/viewing/' + slot.device
+            slot.reported = { chat: chat!, owner: owner!, path }
+            // Authentication and fallback are separate awaits; neither can
+            // inherit a formerly visible chat's admission.
+            if (!current()) continue
+            await put()
+          }
+          this.routes.set(owner!, path.slice(0, -slot.device.length))
         } catch { /* Optional add-on; a failed report must never block the chat. */ }
         if (!current()) await this.withdraw(slot)
       }
@@ -60,7 +72,7 @@ export class ChatViewing {
     const current = () => this.scope(old.chat) === old.owner
     if (!current()) return
     try {
-      await this.http({ profile: 'default', path: route + slot.device, method: 'DELETE', timeout: 5000, current })
+      await this.http({ profile: 'default', path: old.path, method: 'DELETE', timeout: 5000, current })
     } catch { /* The lease also expires after 45 seconds. */ }
   }
   clear() { return this.update([]) }

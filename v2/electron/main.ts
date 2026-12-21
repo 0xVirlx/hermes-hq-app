@@ -141,6 +141,7 @@ import {DirectoryReader} from './gatewayDirectory'
 import { GatewaySourceBroker } from './gatewaySourceBroker'
 import { conversationClient } from './conversationClient'
 import { LinkedChats } from './linkedChat'
+import { gatewayUnreadCount, linkedActivity } from '../src/shared/ownerActivity'
 import { readLinkedBots } from '../src/shared/linkedBots'
 import {BackgroundGateways} from './backgroundGateways'
 import {safePresence,type GatewayPresence,type GatewaySection} from '../src/shared/gateways'
@@ -262,7 +263,7 @@ const gatewayTabs = new GatewayTabs(root, safeStorage, () => accounts.list(), (s
   windows.get(snapshot.id)?.emit({ kind: 'gatewayTabs', snapshot }),
 )
 function updateBadge(){
-  const count=background.unread+[...windows.values()].flatMap(w=>w.presence().bots).reduce((sum,b)=>sum+b.unread,0)
+  const count=gatewayUnreadCount(sourceBroker.sections())
   if(mac && app.isReady())app.setBadgeCount(Math.min(count,9999))
 }
 const shortcuts = new MacShortcuts(foreground => {
@@ -353,6 +354,7 @@ const entry = pathToFileURL(index).href
 
 const directory=new Map<string, DirectoryReader>()
 const directoryGeneration = new Map<string, string>()
+const ownerSessionSync = new Map<string,boolean>()
 const directoryMarkers = new Map<string, ReadonlyMap<string, import('../src/shared/gateways').GatewayMarker>>()
 const sourceBroker = new GatewaySourceBroker(() => {
   const roots = [{id:'', name:'Local Hermes', engine:undefined}, ...accounts.list().gateways]
@@ -366,7 +368,7 @@ const sourceBroker = new GatewaySourceBroker(() => {
         if (directoryGeneration.get(id) !== generation) forgetReader(id)
         let reader = directory.get(id)
         if (!reader) {
-          reader = directoryFor(id, directoryMarkers.get(id))
+          reader = directoryFor(id, directoryMarkers.get(alertScope(id)))
           directory.set(id, reader)
           directoryGeneration.set(id, generation)
         }
@@ -381,13 +383,16 @@ const sourceBroker = new GatewaySourceBroker(() => {
       },
     }
   })
-}, undefined, undefined, (id,value) => background.report(id,value))
+}, undefined, undefined, (id,value) => {
+  background.report(id,value)
+  updateBadge()
+  for (const window of windows.values()) window.emit({kind:'linkedBotsChanged'})
+})
 accounts.onDirectoryChange = () => sourceBroker.changed()
 const background=new BackgroundGateways(connectionFor,updateBadge,(id, markers) => {
-  directoryMarkers.set(id, markers)
+  directoryMarkers.set(alertScope(id), markers)
   const release = sourceBroker.retain(id)
   return {read: () => sourceBroker.read(id), close: () => {
-    directoryMarkers.delete(id)
     release()
   }}
 })
@@ -426,7 +431,7 @@ function forgetReader(id:string){
 async function gatewayDirectory(refresh:boolean, linkedSource?:string):Promise<GatewaySection[]>{
   const sections = sourceBroker.sections().filter(s => linkedSource === undefined || s.id === linkedSource)
     .map(s => background.refreshing(s.id) ? {...s, background:true} : s)
-  if (!refresh) return sections.map(s => !windows.has(s.id) && !background.refreshing(s.id)
+  if (!refresh) return sections.map(s => s.state==='connecting' && !windows.has(s.id) && !background.refreshing(s.id)
     ? {...s, state:'closed' as const, bots:[]} : s)
   return Promise.all(sections.map(async source => ({...source, ...await sourceBroker.read(source.id)})))
 }
@@ -762,6 +767,16 @@ function desktop(id: string) {
   // current Hermes home so changing HERMES_HOME cannot redirect a message.
   const localSource = 'local:' + alertScope('')
   const linkFile = new SealedFile<import('../src/shared/linkedBots').LinkedSource[]>(dataRoot, safeStorage, 'linked-bots-' + alertScope(id))
+  const linkHolds = new Map<string, () => void>()
+  const retainLinked = (sources: import('../src/shared/linkedBots').LinkedSource[]) => {
+    const wanted = new Set(sources.map(s=>s.id))
+    for (const [source,release] of linkHolds) if (!wanted.has(source)) {release();linkHolds.delete(source)}
+    for (const source of wanted) if (!linkHolds.has(source)) {
+      linkHolds.set(source,sourceBroker.retain(source))
+      void sourceBroker.read(source).catch(()=>{})
+    }
+    updateBadge()
+  }
   const linked: LinkedChats = new LinkedChats(id,
     {
       read: () => readLinkedBots(linkFile.read()).map(s => s.id === localSource ? { ...s, id: '' } : s),
@@ -793,7 +808,53 @@ function desktop(id: string) {
             if (bot) return JSON.stringify([source, profile, bot.path])
           }) : undefined
       if (remote) sourceFiles.trackRemote = remote.track.bind(remote)
+      const ownerHttp = client instanceof Hermes ? gatewayHttp(client, source ? fetch : undefined) : undefined
+      let intent: () => boolean = () => false
+      let viewedProfile: string | undefined
+      const admitted = () => {
+        try {
+          check()
+          const owner = sourceBroker.sections().find(s=>s.id===source)
+          return intent() && !!viewedProfile && !!owner && owner.state!=='offline' && owner.state!=='closed' &&
+            (owner.state!=='online' || owner.bots.some(bot=>bot.profile===viewedProfile)) &&
+            !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused() && !away
+        } catch { return false }
+      }
+      const reports = ownerHttp && new ChatViewing(ownerHttp, admitted, chat => {
+        check()
+        const connection = client instanceof Hermes && client.connectionId(chat.profile)
+        return connection ? JSON.stringify([alertScope(source), connection]) : undefined
+      })
       return {
+        viewing: async (visible, current, chat) => {
+          intent = current
+          viewedProfile = visible ? chat?.profile : undefined
+          await reports?.update(visible && chat ? [chat] : [])
+        },
+        retire: async () => { intent = () => false; await reports?.retire() },
+        markRead: async (profile, sid, through, current, main) => {
+          const allowed = () => current() && admitted()
+          if (!ownerHttp || !(client instanceof Hermes) || !allowed()) return
+          if (main && ownerSessionSync.get(alertScope(source)) === true) {
+            const syncAllowed = () => allowed() && ownerSessionSync.get(alertScope(source)) === true
+            const result = await gatewayReadMark(ownerHttp, {profile,sid,intent:{through,unread:false}},
+              () => client.mainSession(profile), syncAllowed)
+            if (result.moved) return
+            if (!result.unsupported && result.watermark && result.watermark > 0) through = result.watermark
+          }
+          if (!allowed()) return
+          windows.get(source)?.emit({kind:'ownerRead',profile,sid,through})
+          if (main) {
+            const scope = alertScope(source)
+            const baseline = new Map(directoryMarkers.get(scope))
+            const previous = baseline.get(profile)
+            baseline.set(profile,{profile,through:Math.max(previous?.through ?? 0,through),
+              mutedUntil:previous?.mutedUntil ?? 0,unread:false})
+            directoryMarkers.set(scope,baseline)
+            forgetReader(source)
+            await sourceBroker.read(source)
+          }
+        },
         hermes: client instanceof Hermes,
         roster: async () => {
           const bots = await client.roster({})
@@ -858,6 +919,7 @@ function desktop(id: string) {
         }),
         close: () => {
           client.close()
+          updateBadge()
           if (source && !windows.has(source) && !directory.has(source) && !background.refreshing(source)) releaseGateway(source)
         },
       }
@@ -865,6 +927,7 @@ function desktop(id: string) {
     (source): boolean => readOnly || deviceReadOnly || !!windows.get(source)?.readOnly() ||
       existsSync(join(source ? join(root, 'gateways', source) : root, 'read-only')),
     (token, view) => emit({ kind: 'linkedChat', token, view }),
+    () => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused() && !away && !readOnly && !deviceReadOnly,
   )
   const folders = new Folders(profile => hermes.profiles.rows.get(profile)?.path ? localOwnerRoot(profile) : undefined)
   const favoriteFolders = new FavoriteFolders(folders, remoteFolders, localOwnerRoot,
@@ -1426,17 +1489,16 @@ function desktop(id: string) {
       if (summary.state !== state.state) sourceGeneration = randomUUID()
       summary=safePresence(state, true)
       sourceBroker.changed(id)
-      // Wake only windows with stale linked identities. No roster travels in the signal.
-      if (windows.size > 1 && summary.state === 'online') {
-        const roster = new Map(summary.bots.map(b => [b.profile, b]))
-        for (const other of windows.values())
-          if (other.linked.needsRefresh(id, roster)) other.emit({ kind: 'linkedBotsChanged' })
-      }
+      // Activity is ephemeral owner metadata, never copied into local read preferences.
+      for (const other of windows.values())
+        if (other !== windows.get(id)) other.emit({ kind: 'linkedBotsChanged' })
       deliverAlert()
       markers=Array.isArray(state.markers)?state.markers.slice(0,500).filter(m=>
         typeof m?.profile==='string' && m.profile.length<=512 && Number.isFinite(m.through) &&
         Number.isFinite(m.mutedUntil) && typeof m.unread==='boolean'
       ).map(({profile,through,mutedUntil,unread})=>({profile,through,mutedUntil,unread})):[]
+      directoryMarkers.set(alertScope(id), new Map(markers.map(marker=>[marker.profile,marker])))
+      ownerSessionSync.set(alertScope(id),state.syncSessions === true)
       push?.presence({...safePresence(summary),markers,alerts:state.alerts})
       updateBadge()
       deliverSelection()
@@ -1447,7 +1509,7 @@ function desktop(id: string) {
           !['start','refresh','stop','open'].includes(q.action) ||
           Object.keys(q).some(key => !['action','view','row'].includes(key))) throw Error('Choose an available gateway row.')
       const window = sender.id
-      if (q.action === 'stop') { sourceBroker.stop(window, q.view); return {} }
+      if (q.action === 'stop') { sourceBroker.stop(window, q.view); updateBadge(); return {} }
       if (q.action === 'start') {
         return {sections: sourceBroker.start(window, q.view, sections => {
           if (!sender.isDestroyed()) sender.send('hq:event', {kind:'gatewayDirectoryChanged', view:q.view, sections})
@@ -1466,7 +1528,11 @@ function desktop(id: string) {
       .map(section => ({...section, ...safePresence(section)})),
     linkedBots: async q => {
       const target = q.edit ?? q.info
-      if (!target) return linked.list(q)
+      if (!target) {
+        const result = await linked.list(q)
+        if (win?.isVisible() && !win.isMinimized()) retainLinked(result.sources)
+        return {...result,sources:linkedActivity(result.sources,sourceBroker.sections())}
+      }
       // Only the two source-owned destinations are available. Recheck membership
       // on delivery too, since a cold window can finish launching after unlink.
       const { id: source, profile } = target
@@ -2196,6 +2262,8 @@ function desktop(id: string) {
     sessions.set(id, end)
   }
   function call(key: keyof Ops, payload: never, sender: Electron.WebContents) {
+    if (key === 'linkedChat' && record(payload).action === 'viewing' && sender !== win?.webContents)
+      throw Error('Open the conversation window.')
     if (key === 'chatViewing') {
       if (sender !== win?.webContents) throw Error('Open the conversation window.')
       return viewing.update(payload)
@@ -2268,9 +2336,9 @@ function desktop(id: string) {
     const presented = publishWindowVisibility(w)
     const awake=()=>{away=powerMonitor.getSystemIdleState(1)==='locked';hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
-    w.on('blur',()=>{shells.blur();void viewing.clear()})
-    w.on('hide',()=>void viewing.clear())
-    w.on('minimize',()=>void viewing.clear())
+    w.on('blur',()=>{shells.blur();void viewing.clear();void linked.clearViewing()})
+    w.on('hide',()=>{void viewing.clear();void linked.clearViewing();retainLinked([])})
+    w.on('minimize',()=>{void viewing.clear();void linked.clearViewing();retainLinked([])})
     w.on('hide',lockShells)
     w.on('minimize',lockShells)
     const stopVoice = () => {
@@ -2280,7 +2348,7 @@ function desktop(id: string) {
     }
     const awayFromMac = () => {
       away = true
-      void viewing.clear()
+      void viewing.clear();void linked.clearViewing()
       stopVoice()
     }
     const backAtMac = () => { away = false; emit({kind:'awake'}) }
@@ -2343,11 +2411,12 @@ function desktop(id: string) {
     })
     const browseWindow = w.webContents.id
     const closeViews = () => {
+      retainLinked([])
       sourceBroker.stop(browseWindow)
       sourceGeneration = randomUUID()
       summary = {state:'connecting', bots:[]}
       if (windows.has(id)) sourceBroker.changed(id)
-      void viewing.clear()
+      void viewing.clear();void linked.clearViewing()
       files.thumbnails?.clear()
       continuity.endRestore()
       linked.close()
@@ -2458,7 +2527,7 @@ function desktop(id: string) {
       viewing = makeViewing()
       emit({ kind: 'navigate', action: 'reauthenticated' })
     },
-    retireViewing: () => viewing.retire(),
+    retireViewing: () => Promise.all([viewing.retire(), linked.retireViewing()]),
     shutdown: () => {
       continuity.endRestore()
       linked.close()

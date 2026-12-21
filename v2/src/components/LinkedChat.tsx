@@ -29,7 +29,8 @@ import {
   type LinkedDestination,
   type LinkedView,
 } from '../shared/linkedBots'
-import { modal, useHQ } from '../store'
+import { offVisibilityChange, onVisibilityChange, windowHidden } from '../windowVisibility'
+import { get, modal, useHQ } from '../store'
 import { useDraftSize } from './DraftTools'
 import { Face, faceSize } from './Face'
 import { HistoryWindow, useTranscriptScroll } from './HistoryWindow'
@@ -168,6 +169,38 @@ function MainChat({
       void window.hq.call('linkedChat', { action: 'close', token }).catch(() => {})
     }
   }, [target, attempt, draftKey])
+  const viewingCover = useHQ(s => [s.modal, !!s.gatewayOpen, !!s.discardWork].join(':'))
+  const reading = useRef(view)
+  reading.current = view
+  useEffect(() => {
+    if (!view?.owner) return
+    const token = current.current
+    let signature = ''
+    const report = (heartbeat = false) => {
+      const view = reading.current
+      if (!view?.owner) return
+      const s = get()
+      const visible = !choosing && !recorder && !busy && !windowHidden() && document.hasFocus() &&
+        s.modal === 'linkedChat' && !s.gatewayOpen && !s.discardWork && !view.disconnected && !!view.writable
+      const next = String(visible)
+      if (!heartbeat && signature === next) return
+      signature = next
+      void window.hq.call('linkedChat', {action:'viewing',visible,token,owner:view.owner,scope:view.scope}).catch(() => {signature=''})
+    }
+    const change = () => report()
+    const off = window.hq.listen(event => {if(event.kind === 'awake')report(true)})
+    window.addEventListener('focus', change)
+    window.addEventListener('blur', change)
+    onVisibilityChange(change)
+    const timer = setInterval(() => report(true), 15000)
+    report()
+    return () => {
+      clearInterval(timer);off()
+      window.removeEventListener('focus',change);window.removeEventListener('blur',change);offVisibilityChange(change)
+      void window.hq.call('linkedChat',{action:'viewing',visible:false,token,owner:view.owner,scope:view.scope}).catch(()=>{})
+    }
+  }, [view?.owner?.account, view?.owner?.generation, view?.owner?.bot, view?.owner?.session,
+    view?.scope, view?.disconnected, view?.writable, view?.running, choosing, recorder, busy, viewingCover])
   const ticket = view?.approval?.ticket
   useEffect(() => {
     review('')

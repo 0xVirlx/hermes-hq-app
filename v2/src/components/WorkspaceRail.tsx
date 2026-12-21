@@ -36,7 +36,8 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
   const unread = useHQ(
     (s) =>
       (!!s.workspace || !!s.sessionPanel || compact) &&
-      s.bots.some((b) => !b.hidden && !isMuted(s.prefs,b.id) && hasUnread(b, s.prefs)),
+      (s.bots.some((b) => !b.hidden && !isMuted(s.prefs,b.id) && hasUnread(b, s.prefs)) ||
+        !!s.linkedBots?.some(source=>source.bots.some(bot=>(bot.activity?.unread ?? 0)>0))),
   )
   const host = useHQ((s) => s.host)
   const native = host?.nativeWorkspace

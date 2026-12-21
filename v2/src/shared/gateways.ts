@@ -44,6 +44,7 @@ export type BrowseResult = {sections?:BrowseSection[]; local?:{profile:string; s
 export type GatewayMarker = {profile: string; through: number; mutedUntil: number; unread: boolean}
 export type GatewaySnapshot = GatewayPresence & {
   markers: GatewayMarker[]
+  syncSessions?: boolean
   alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'>
 }
 

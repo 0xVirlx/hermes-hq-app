@@ -23,6 +23,8 @@ export type LinkedBot = {
   name: string
   face?: Drawing
   individual: boolean
+  /** Ephemeral owner-broker projection; never stored in the link file. */
+  activity?: {unread:number; working:boolean}
   order?: number
   pinOrder?: number
 }
@@ -233,6 +235,7 @@ export type LinkedRequest =
   | ({ action: 'open'; token: string } & LinkedDestination)
   | ({ token: string; scope?: string; owner?: ConversationOwner } & (
       | { action: 'stop' | 'read' }
+      | { action: 'viewing'; visible: boolean }
       | { action: 'model'; change: Omit<Extract<import('./modelPreferences').ModelChange, {action:'model'}>, 'profile' | 'sid' | 'generation' | 'revision'> }
       | { action: 'sessions'; more?: boolean; search?: boolean }
       | { action: 'select'; session?: string; fresh?: boolean }

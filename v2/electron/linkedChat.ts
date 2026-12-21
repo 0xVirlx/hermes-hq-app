@@ -40,6 +40,9 @@ export type LinkedClient = {
   save?(profile: string, sid: string, file: Attachment, check: () => void): Promise<void>
   answer?(input: Ops['answer'][0]): Promise<unknown>
   send(input: Outgoing, assigned: (sid: string) => void, upload: Upload): Promise<Receipt>
+  viewing?(visible: boolean, current: () => boolean, chat?: {profile:string; session:string}): Promise<unknown>
+  markRead?(profile: string, sid: string, through: number, current: () => boolean, main: boolean): Promise<unknown>
+  retire?(): Promise<unknown>
   close(): void
 }
 type Link = {
@@ -67,6 +70,7 @@ type Link = {
   awaitingReceipt?: boolean
   offline?: boolean
   readOnly?: boolean
+  readThrough?: {session:string; through:number}
   timer?: ReturnType<typeof setTimeout>
 }
 const changed = 'This link changed. Reopen the Bot from the list.'
@@ -88,6 +92,43 @@ export class LinkedChats {
   private presence = 0
   private reads = new Map<string, symbol>()
   private saved?: LinkedSource[]
+  private viewingRevision = 0
+  private viewing = false
+  async clearViewing() {
+    this.viewing = false
+    ++this.viewingRevision
+    try { await this.link?.client.viewing?.(false, () => false) } catch { /* Revoked owners expire their leases. */ }
+  }
+  async retireViewing() {
+    this.viewing = false
+    ++this.viewingRevision
+    await this.link?.client.retire?.()
+  }
+  private async reportViewing(link: Link, visible: boolean) {
+    const revision = ++this.viewingRevision
+    this.viewing = visible === true
+    const thread = link.thread!
+    const session = thread.storedId || thread.sid
+    const scope = link.scope
+    const current = () => {
+      try { return this.viewing && revision === this.viewingRevision && this.current(link) && this.focused() &&
+        !link.directory && this.writable(link) && !link.awaitingReceipt && link.scope===scope &&
+        (link.thread?.storedId || link.thread?.sid)===session && !!session }
+      catch { return false }
+    }
+    if (!current()) { await link.client.viewing?.(false, () => false); return }
+    await link.client.viewing?.(true, current, {profile:link.profile, session:session!})
+    if (!current()) return
+    // Only the canonical main chat has a supported CAS read-mark contract.
+    // Never pass a side session to the main-chat endpoint.
+    const through = Math.max(0, ...thread.rows.map(row => row.time || 0))
+    if (link.client.markRead && through && !(link.readThrough?.session===session && link.readThrough.through>=through)) {
+      await this.bot(link)
+      if (!current()) return
+      await link.client.markRead(link.profile, session!, through, current, !link.selected)
+      if (current()) link.readThrough = {session:session!,through}
+    }
+  }
   constructor(
     private owner: string,
     private file: Pick<SealedFile<LinkedSource[]>, 'read' | 'save'>,
@@ -95,6 +136,7 @@ export class LinkedChats {
     private create: (id: string, emit: (event: DesktopEvent) => void) => LinkedClient,
     private readOnly: (id: string) => boolean,
     private publish: (token: string, view: LinkedView) => void,
+    private focused: () => boolean = () => false,
   ) {}
 
   async list({ refresh, source, change, placement }: Ops['linkedBots'][0]) {
@@ -388,6 +430,8 @@ export class LinkedChats {
         break
       }
       case 'select': {
+        await this.clearViewing()
+        link.readThrough = undefined
         const previous = JSON.stringify([!!link.selected, thread.sid])
         const selected = q.fresh
           ? { id: '', title: 'New chat', created: true }
@@ -595,6 +639,11 @@ export class LinkedChats {
       throw Error(changed)
     link.client.check?.()
     if (link.client.owner && !isDeepStrictEqual(q.owner, this.route(link))) throw Error(changed)
+    if (q.action === 'viewing') {
+      if (typeof q.visible !== 'boolean') throw Error(changed)
+      await this.reportViewing(link, q.visible)
+      return this.state(link)
+    }
     if (link.directory && q.action !== 'sessions' && q.action !== 'select') throw Error(changed)
     if (link.sending) throw Error('Wait for the reply to finish.')
     if (q.action !== 'send') {
@@ -775,6 +824,8 @@ export class LinkedChats {
   }
 
   close() {
+    this.viewing = false
+    ++this.viewingRevision
     const link = this.link
     this.link = undefined
     clearTimeout(link?.timer)
