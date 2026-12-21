@@ -207,6 +207,7 @@ final class DashboardReading {
     private(set) var generation = 0
     private(set) var failed = false
     private(set) var legacy = false
+    var frame: InteractiveTile.Frame?
     private var failures = 0
     private var attempt = 0
     private var consumers: [UUID: DashboardSource] = [:]
@@ -280,6 +281,7 @@ final class DashboardReading {
     private func reset() {
         cancelLoads()
         document = nil
+        frame = nil
         checked = nil
         failed = false
         failures = 0

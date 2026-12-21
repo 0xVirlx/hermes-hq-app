@@ -96,6 +96,30 @@ extension PhoneDock {
         XCTAssertFalse(message.exists)
         shot(appearance + " page report")
         app.buttons["Done"].firstMatch.tap()
+        let offline = all["pin-card-Offline chart"].firstMatch
+        XCTAssertTrue(offline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        offline.tap()
+        let run = app.buttons["Run Interactive Tile"].firstMatch
+        XCTAssertTrue(run.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        let chart = app.staticTexts["Chart ready undefined"].firstMatch
+        XCTAssertFalse(chart.exists)
+        shot(appearance + " interactive tile")
+        run.tap()
+        XCTAssertTrue(chart.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Stop"].firstMatch.exists)
+        app.buttons["Use as Preview"].firstMatch.tap()
+        XCTAssertTrue(run.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.buttons["sheet.close"].firstMatch.tap()
+        XCTAssertTrue(offline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        checkFeatureInk(offline, "Chosen interactive preview") { r, g, b in r > 215 && g > 80 && g < 150 && b < 45 }
+        let plain = all["pin-card-Static chart"].firstMatch
+        XCTAssertTrue(plain.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        checkFeatureInk(plain, "Static HTML preview") { r, g, b in r > 200 && g < 90 && b > 140 }
+        plain.tap()
+        XCTAssertTrue(app.staticTexts["Orders 42"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Totals 37"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(run.exists)
+        app.buttons["sheet.close"].firstMatch.tap()
         let filesPage = all["dashboard.page.Files"].firstMatch
         XCTAssertTrue(filesPage.waitForExistence(timeout: 5))
         filesPage.tap()

@@ -203,8 +203,11 @@ def studio():
         message['content'] = line
     if os.getenv('HQ_SIM_TILES') == '1' or os.getenv('HQ_SIM_TOOLBARS') == '1':
         pins = []
-        for name, path in [('Studio launch', '/fixture/studio.html'), ('New leads', '/fixture/leads.tile.json'),
-                           ('Scheduled jobs', 'hq-live://jobs/00000000-0000-4000-a000-000000000000.tile.json')]:
+        sources = [('Studio launch', '/fixture/studio.html'), ('New leads', '/fixture/leads.tile.json'),
+                   ('Scheduled jobs', 'hq-live://jobs/00000000-0000-4000-a000-000000000000.tile.json')]
+        if os.getenv('HQ_SIM_TILES') == '1':
+            sources += [('Offline chart', '/fixture/offline.html'), ('Static chart', '/fixture/static.html')]
+        for name, path in sources:
             pins.append(dict(id='default\x1f' + path, kind='file', value=path, label=name, title=name,
                              profile='default', sessionId='', sessionTitle='', pinnedAt=time.time(), size='small', page='main'))
         key = 'hermes-hq-sync.pins'
@@ -564,6 +567,15 @@ def handler(gateway):
                             dict(id='studio-333', label='Ivy', value='Launch plan')]),
                         dict(kind='text',title='Briefing',text='Design review is on Friday.')],source='Studio')
                     raw = ('<script type="application/json" id="hq-tile">' + json.dumps(report) + '</script>').encode()
+                elif name == '/fixture/offline.html':
+                    raw = (b'<main>Loading...</main><script>document.querySelector("main").textContent='
+                           b'"Chart ready " + typeof window.hermes;document.body.style.background="#ff7300"</script>')
+                elif name == '/fixture/static.html':
+                    raw = (b'<body style="background:#f020bb;color:black"><h1>Orders 42</h1>'
+                           b'<p data-hq-field="label"></p><script type="application/json">{"label":"Totals 37"}</script></body>')
+                else:
+                    raw = None
+                if raw is not None:
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/html')
                     self.send_header('Content-Length', str(len(raw)))

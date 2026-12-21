@@ -165,3 +165,23 @@ test('mobile HTML fallback binds a single JSON object as text only, leaving mark
       ['42','<em>x</em>','-','-','-'] : ['-','-','-','-','-'])
   }
 })
+
+test('script-disabled WebKit restores fields from file data and distinguishes interactive tiles from static ones', () => {
+  const swift = readFileSync('native/DashboardViews.swift', 'utf8')
+  const binding = swift.split('static let binding = #"""')[1].split('"""#')[0]
+  const read = (raw: string, innerText = '', graphic = false) => {
+    const slot = { matches: () => true, getAttribute: () => 'count', textContent: '' }
+    const body = { innerText, querySelector: () => graphic, querySelectorAll: () => [slot] }
+    const run = runInNewContext('(function(){' + binding + '})()', { raw, document: { body } })
+    return { run, value: slot.textContent }
+  }
+  const block = '<script type="application/json">{"count":"<b>42</b>"}</script>'
+  const script = '<script>throw Error("never evaluate file contents")</script>'
+  assert.deepEqual(read(block), { run: false, value: '<b>42</b>' })
+  assert.equal(read(block + block).value, '')
+  assert.equal(read(block.replace('<script', '<script id="hq-tile"')).value, '')
+  assert.equal(read(script).run, true)
+  assert.equal(read(script, 'Loading…').run, true)
+  assert.equal(read(script, 'Orders 42').run, false)
+  assert.equal(read(script, '', true).run, false)
+})

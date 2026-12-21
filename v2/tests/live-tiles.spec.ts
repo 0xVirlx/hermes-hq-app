@@ -131,6 +131,30 @@ test('a submitted tile request survives reopening on a second client and can pin
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(1)
 })
 
+test('a script-drawn tile offers an offline run instead of an empty or loading preview', async ({ hq: { page, dir, server } }) => {
+  const path = join(dir, 'Chart.html')
+  const script = '<script>document.body.textContent="Chart ready " + typeof window.hermes</script>'
+  await writeFile(path, '<title>Chart</title><style>body{margin:0}</style><main>Loading...</main>' + script)
+  const pin = { id: 'chart', title: 'Chart', profile: 'atlas', kind: 'file', value: path, label: 'Chart.html',
+    sessionId: 'atlas-main', sessionTitle: 'Agenda', pinnedAt: 1 }
+  server.profiles[0].ui_meta[syncKey] = { v: 1, at: 8, data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] } }
+  await jasper(page)
+  const tiles = await openTiles(page)
+  await tiles.getByRole('button', { name: 'Show preview for Chart' }).click()
+  await expect(tiles.getByText('Open to run')).toBeVisible()
+  await tiles.getByRole('button', { name: 'Open Chart' }).click()
+  const preview = page.getByRole('dialog', { name: 'Chart' })
+  await expect(preview.getByText('Run this interactive tile to see its contents.')).toBeVisible()
+  await expect(preview.locator('iframe')).toHaveCount(0)
+  await preview.getByRole('button', { name: 'Run interactive tile' }).click()
+  const frame = preview.frameLocator('iframe')
+  await expect(frame.getByText('Chart ready undefined')).toBeVisible()
+  await writeFile(path, '<p>Sales 42</p>' + script)
+  await preview.getByRole('button', { name: 'Refresh preview' }).click()
+  await expect(frame.getByText('Sales 42')).toBeVisible()
+  await expect(frame.locator('script')).toHaveCount(0)
+})
+
 test('interactive HTML is opt-in for one file version and runs without a chat bridge',async({hq:{page,dir,server}})=>{
   const path=join(dir,'Offline.html')
   const html='<button onclick="this.textContent=typeof window.hq+typeof window.hermes">Count</button><script>document.body.dataset.ran="yes"</script>'

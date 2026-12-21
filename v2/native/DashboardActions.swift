@@ -87,6 +87,19 @@ extension ArtifactsViewController {
         return reading
     }
 
+    // Keep an explicitly chosen frame on this board only. Always request
+    // the ordinary picture too, so refreshes still discover changed files.
+    func dashboardPinPicture(_ pin: ArtifactPin, traits: UITraitCollection, pixels: CGFloat, shape: PageSnapshots.Shape) -> UIImage? {
+        let picture = pinPictures.picture(pin, traits: traits, pixels: pixels, shape: shape)
+        guard let reading = dashboardReadings[pin.id], let frame = reading.frame,
+              reading.legacy, reading.approved, reading.ownsSource, let path = pin.gatewayPath else { return picture }
+        guard PageSnapshots.shared.lastHash(path: path, context: pinPictures.context(pin)) == frame.hash else {
+            reading.frame = nil
+            return picture
+        }
+        return frame.image
+    }
+
     func createDashboard(_ request: NewTileRequest) {
         guard canPresentDashboard, services?.readOnlyGateway == false,
               services?.bots.contains(where: { $0.id == request.bot.id }) == true,
