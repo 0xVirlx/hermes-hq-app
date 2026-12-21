@@ -545,6 +545,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   gatewayCancel: [undefined, void]
   gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
   gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]
+  chatViewing: [import('./chatViewing').ViewingChat[], void]
   gatewayPresence: [import('./gateways').GatewaySnapshot,void]
   gatewayBackground: [{enabled?:boolean},boolean]
   gatewayDirectory: [{refresh:boolean},import('./gateways').GatewaySection[]]
