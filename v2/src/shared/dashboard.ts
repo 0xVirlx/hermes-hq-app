@@ -204,6 +204,38 @@ export function legacyMetrics(value: unknown, title: string): Card | undefined {
     ? { kind: 'metric', title: items[0].label, value: items[0].value }
     : { kind: 'metrics', title, items }
 }
+// Older self-contained tiles put their readings in #data and build the
+// entire view in a script. Only use this face when the static view is empty.
+// Never walk arbitrary config, reveal IDs, or interpret data as markup.
+export function legacyTileFace(raw: string, title: string): Card | undefined {
+  const blocks = [...raw.matchAll(/<script\b([^>]{0,2048})>([\s\S]*?)<\/script\s*>/gi)].filter(
+    ([, attrs]) => /(?:^|\s)type\s*=\s*(?:"application\/json"|'application\/json'|application\/json)(?=\s|$)/i.test(attrs),
+  )
+  if (blocks.length !== 1 || blocks[0][2].length > 64000 ||
+      !/(?:^|\s)id\s*=\s*(?:"data"|'data'|data)(?=\s|$)/i.test(blocks[0][1])) return
+  try {
+    const data = JSON.parse(blocks[0][2])
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return
+    if (Array.isArray(data.points))
+      return { kind: 'chart', title, points: array(data.points, 120, 2).map(number), style: 'line' }
+    if (Array.isArray(data.items) && data.items.length) {
+      const items = data.items.slice(0, 4).map((entry: unknown) => {
+        const row = object(entry)
+        return { label: words(row.label, 60), value: scalar(row.value) }
+      })
+      return { kind: 'list', title, items }
+    }
+    const values = Object.entries(data).filter(([key, value]) =>
+      typeof value === 'number' && !/(?:id|key|token|secret|password|timestamp|updated|asOf|epoch)$/i.test(key),
+    )
+    const metrics = legacyMetrics(Object.fromEntries(values.slice(0, 6)), title)
+    if (metrics?.kind === 'metric') return { ...metrics, title, caption: metrics.title }
+    return metrics
+  } catch {
+    return
+  }
+}
+
 export function dashboardFile(data: Dashboard, title: string) {
   const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   const summary = data.cards

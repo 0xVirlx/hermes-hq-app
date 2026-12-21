@@ -18,11 +18,11 @@ import WebKit
         return String(data: bytes, encoding: .utf8)
     }
 
-    static func prepare(_ web: WKWebView, file: URL) async -> Bool {
-        guard let raw = await source(file), !Task.isCancelled, !web.isLoading else { return false }
+    static func prepare(_ web: WKWebView, file: URL) async -> String? {
+        guard let raw = await source(file), !Task.isCancelled, !web.isLoading else { return nil }
         let result = try? await web.callAsyncJavaScript(
             binding, arguments: ["raw": raw], in: nil, contentWorld: .defaultClient)
-        return result as? Bool == true
+        return result as? Bool == true ? raw : nil
     }
 
     static let binding = #"""
@@ -50,20 +50,129 @@ import WebKit
             }
           }
         }
-        return scripted && !body.querySelector('img,svg,video,button,input,select,textarea,[data-hermes-send]') &&
-          /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(body.innerText.trim())
+        if (!scripted || body.querySelector('img,svg > *,video,button,input,select,textarea,[data-hermes-send]')) return false
+        if (body.querySelector('canvas,svg:empty')) return true
+        return /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(body.innerText.trim())
         """#
 
-    static func picture(size: CGSize, dark: Bool) -> UIImage? {
-        let face = VStack(spacing: 6) {
-            Image(systemName: "play.rectangle").font(.hq(.title2))
-            Text("Open to run").font(.hq(.subheadline, weight: .semibold))
+    // A fresh opaque offline document per draw. No file URL, page prelude,
+    // message handlers or interaction. The shared snapshot queue bounds concurrency.
+    @MainActor final class Drawing {
+        private var web: InlinePageWebView?
+        private var completion: CheckedContinuation<UIImage?, Never>?
+        private var timeout: Task<Void, Never>?
+
+        func render(_ html: String, in window: UIWindow, size: CGSize, dark: Bool,
+                    allowed: @escaping @MainActor () -> Bool) async -> UIImage? {
+            guard html.utf8.count < 2_097_152, allowed(), !Task.isCancelled else { return nil }
+            return await withCheckedContinuation { continuation in
+                completion = continuation
+                let page = InlinePageWebView(html: html, drawingAllowed: allowed, painted: { [weak self] in
+                    self?.capture(allowed)
+                }) { [weak self] in self?.finish(nil) }
+                page.overrideUserInterfaceStyle = dark ? .dark : .light
+                page.frame = CGRect(origin: CGPoint(x: -10_000, y: 0), size: size)
+                page.isUserInteractionEnabled = false
+                page.accessibilityElementsHidden = true
+                page.scrollView.isScrollEnabled = false
+                page.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+                web = page
+                window.addSubview(page)
+                // Never wait indefinitely on a busy page, even during capture.
+                timeout = Task { [self] in
+                    try? await Task.sleep(for: .seconds(4))
+                    guard !Task.isCancelled else { return }
+                    finish(nil)
+                }
+            }
+        }
+
+        private func capture(_ allowed: @escaping @MainActor () -> Bool) {
+            guard let web, allowed() else { finish(nil); return }
+            // Let layout, delayed chart draws and fonts settle. Keep the check
+            // in a separate content world, with no page-controlled callback.
+            let probe = #"""
+                for (let attempt = 0; attempt < 14; attempt++) {
+                  await new Promise(resolve => setTimeout(resolve, attempt ? 150 : 360))
+                  const body = document.body
+                  if (body && (body.querySelector('svg > *,canvas,img') ||
+                    !/^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(body.innerText.trim()))) {
+                    await new Promise(resolve => setTimeout(resolve, 100))
+                    return true
+                  }
+                }
+                return false
+                """#
+            web.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak web] result in
+                guard let self, let web, self.web === web else { return }
+                guard (try? result.get()) as? Bool == true, allowed() else { finish(nil); return }
+                let config = WKSnapshotConfiguration()
+                config.rect = web.bounds
+                config.afterScreenUpdates = true
+                web.takeSnapshot(with: config) { [weak self] image, _ in
+                    self?.finish(allowed() ? image : nil)
+                }
+            }
+        }
+
+        private func finish(_ image: UIImage?) {
+            timeout?.cancel()
+            timeout = nil
+            web?.invalidate()
+            web?.removeFromSuperview()
+            web = nil
+            completion?.resume(returning: image)
+            completion = nil
+        }
+    }
+
+    // Reflow the chosen state at the actual tile dimensions. snapshotWidth
+    // alone would preserve the full sheet's portrait aspect ratio.
+    static func capture(_ web: InlinePageWebView, size: CGSize, edges: [NSLayoutConstraint]) async -> UIImage? {
+        let cover = web.snapshotView(afterScreenUpdates: false)
+        if let cover {
+            cover.frame = web.frame
+            web.superview?.addSubview(cover)
+        }
+        NSLayoutConstraint.deactivate(edges)
+        let dimensions = [web.widthAnchor.constraint(equalToConstant: size.width),
+                          web.heightAnchor.constraint(equalToConstant: size.height)]
+        NSLayoutConstraint.activate(dimensions)
+        web.superview?.layoutIfNeeded()
+        defer {
+            NSLayoutConstraint.deactivate(dimensions)
+            NSLayoutConstraint.activate(edges)
+            web.superview?.layoutIfNeeded()
+            cover?.removeFromSuperview()
+        }
+        try? await Task.sleep(for: .milliseconds(180))
+        guard !Task.isCancelled, web.window != nil, !web.isLoading else { return nil }
+        let config = WKSnapshotConfiguration()
+        config.rect = web.bounds
+        config.afterScreenUpdates = true
+        return try? await web.takeSnapshot(configuration: config)
+    }
+
+    static func picture(size: CGSize, dark: Bool, title: String, raw: String) async -> UIImage? {
+        let card = try? await DashboardEngine.shared.face(raw, title: title)
+        let face = Group {
+            if let card {
+                DashboardCard(card: card)
+            } else {
+                VStack(spacing: 6) {
+                    Text(title).font(.hq(.subheadline, weight: .semibold)).lineLimit(2)
+                    Label("Open to run", systemImage: "play.rectangle").font(.hq(.footnote))
+                }
+            }
         }
         .foregroundStyle(Color.hqLabel)
+        .padding(14)
         .frame(width: size.width, height: size.height)
         .background(Color.hqGroupedCard)
         .environment(\.colorScheme, dark ? .dark : .light)
-        return ImageRenderer(content: face).uiImage
+        let renderer = ImageRenderer(content: face)
+        renderer.scale = 2
+        return renderer.uiImage
     }
 }
 

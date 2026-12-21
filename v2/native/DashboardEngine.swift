@@ -44,6 +44,11 @@ actor DashboardEngine {
         try call("emailDraft", [document.raw, index, ids, action.rawValue, folder])
     }
 
+    func face(_ raw: String, title: String) throws -> JSONValue? {
+        let result = try call("face", [raw, title])
+        return result.isEmpty ? nil : try JSONValue.parse(Data(result.utf8))
+    }
+
     func document(_ raw: String, json: Bool, title: String) throws -> DashboardDocument? {
         let result = try call("read", [raw, json, title])
         if result.isEmpty { return nil }
@@ -301,6 +306,10 @@ final class DashboardReading {
 
     private var botAvailable: Bool {
         !pin.dashboardLive || services?.bots.contains(where: { $0.id == pin.profile }) == true
+    }
+
+    func permitsDrawing(_ token: Int) -> Bool {
+        legacy && activity.visible && authorized(token)
     }
 
     func authorized(_ token: Int) -> Bool {

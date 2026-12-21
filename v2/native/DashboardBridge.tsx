@@ -6,6 +6,7 @@ import {
   nativeFormats,
   liveTileSource,
   legacyMetrics,
+  legacyTileFace,
 } from '../src/shared/dashboard'
 import { NativeTile } from '../src/components/NativeTile'
 import { protectedEnvelope, reportDocument } from '../src/components/reportDocument'
@@ -21,6 +22,10 @@ export function emailDraft(
   folder: string,
 ) {
   return makeEmailDraft(parseDashboard(raw).cards[index], ids, action, folder)
+}
+export function face(raw: string, title: string) {
+  const card = legacyTileFace(raw, title)
+  return card ? JSON.stringify(card) : ''
 }
 export function read(raw: string, json: boolean, title: string) {
   if (!json) {

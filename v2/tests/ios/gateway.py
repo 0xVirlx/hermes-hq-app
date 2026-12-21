@@ -206,10 +206,12 @@ def studio():
         sources = [('Studio launch', '/fixture/studio.html'), ('New leads', '/fixture/leads.tile.json'),
                    ('Scheduled jobs', 'hq-live://jobs/00000000-0000-4000-a000-000000000000.tile.json')]
         if os.getenv('HQ_SIM_TILES') == '1':
-            sources += [('Offline chart', '/fixture/offline.html'), ('Static chart', '/fixture/static.html')]
+            sources += [('Offline chart', '/fixture/offline.html'), ('Static chart', '/fixture/static.html'),
+                        ('Studio trend', '/fixture/trend.html')]
         for name, path in sources:
             pins.append(dict(id='default\x1f' + path, kind='file', value=path, label=name, title=name,
-                             profile='default', sessionId='', sessionTitle='', pinnedAt=time.time(), size='small', page='main'))
+                             profile='default', sessionId='', sessionTitle='', pinnedAt=time.time(),
+                             size='medium' if name == 'Studio trend' else 'small', page='main'))
         key = 'hermes-hq-sync.pins'
         data['profiles']['default']['ui_meta'][key] = dict(v=1, at=int(time.time()*1000), by='HQ Bot',
             data=dict(pins=pins, pages=[dict(id='main', name='Main'),dict(id='files', name='Files')]))
@@ -415,6 +417,7 @@ def handler(gateway):
     work = pages['handler'](gateway).route
     slow_usage = os.path.isfile('UITests/usage-placement.txt') and not (
         os.path.isfile('UITests/usage-empty.txt') or os.path.isfile('UITests/limits.txt'))
+    trend_reads = []
     picker_started = threading.Event()
     release_picker = threading.Event()
 
@@ -568,8 +571,22 @@ def handler(gateway):
                         dict(kind='text',title='Briefing',text='Design review is on Friday.')],source='Studio')
                     raw = ('<script type="application/json" id="hq-tile">' + json.dumps(report) + '</script>').encode()
                 elif name == '/fixture/offline.html':
-                    raw = (b'<main>Loading...</main><script>document.querySelector("main").textContent='
-                           b'"Chart ready " + typeof window.hermes;document.body.style.background="#ff7300"</script>')
+                    raw = (b'<title>Offline chart</title><style>body{margin:0;background:#222;color:white}'
+                           b'@media(min-aspect-ratio: 9/10) and (max-aspect-ratio: 11/10){body.safe{background:#ff7300}body.saved{background:#9834f5}}'
+                           b'</style><main>Loading...</main><script>document.querySelector("main").textContent='
+                           b'"Chart ready " + typeof window.hermes; if(!window.hermes && !window.hq && !window.RTCPeerConnection)document.body.className="safe";'
+                           b'document.querySelector("main").onclick=()=>document.body.className="saved"</script>')
+                elif name == '/fixture/trend.html':
+                    if not trend_reads:
+                        trend_reads.append(time.monotonic())
+                    first = trend_reads[0]
+                    color = '#16c290' if time.monotonic() - first >= 22 else '#236ff0'
+                    raw = (b'<title>Studio trend</title><meta name="hq-tile-refresh" content="30">'
+                           b'<main></main><script type="application/json" id="data">{"points":[1,9,2,6,4,8],"color":"'
+                           + color.encode() + b'"}</script><script>'
+                           b'const d=JSON.parse(document.getElementById("data").textContent);'
+                           b'if(innerWidth>innerHeight*1.5){document.body.style.background=d.color;}'
+                           b'document.querySelector("main").textContent="Studio trend " + d.points.join(" / ");</script>')
                 elif name == '/fixture/static.html':
                     raw = (b'<body style="background:#f020bb;color:black"><h1>Orders 42</h1>'
                            b'<p data-hq-field="label"></p><script type="application/json">{"label":"Totals 37"}</script></body>')

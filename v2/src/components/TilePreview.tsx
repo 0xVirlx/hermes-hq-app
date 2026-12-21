@@ -7,6 +7,7 @@ import {TileFeedback} from './TileFeedback'
 import { EmailTile } from './EmailTile'
 import {embeddedData,useTileData} from './tileData'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { legacyTileFace } from '../shared/dashboard'
 import {tileIntent} from '../shared/tileIntent'
 import {placeTone} from '../icons/catalog'
 import {keyFor,errorText} from '../shared/identity'
@@ -28,7 +29,7 @@ export function staticPage(source: string) {
       /^(?:module|(?:text|application)\/(?:java|ecma)script)?$/i.test(script.type.trim()) &&
       !script.src && script.textContent?.trim(),
   )
-  const hasContent = root.querySelector('img,svg,video,button,input,select,textarea,[data-hermes-send]')
+  const hasContent = root.querySelector('img,svg > *,video,button,input,select,textarea,[data-hermes-send]')
   const remove =
     'script,iframe,frame,object,embed,link,meta,base,template,form,input,textarea,video,audio,source,foreignObject,animate,animateMotion,animateTransform,set'
   root.querySelectorAll(remove).forEach((el) => el.remove())
@@ -36,7 +37,7 @@ export function staticPage(source: string) {
   if (scripted && !hasContent) {
     const visible = root.cloneNode(true) as DocumentFragment
     visible.querySelectorAll('style,title,[hidden]').forEach((el) => el.remove())
-    needsRun = /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(visible.textContent?.trim() || '')
+    needsRun = !!root.querySelector('canvas,svg:empty') || /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(visible.textContent?.trim() || '')
   }
   const actions:{label:string;text:string;refresh?:boolean}[]=[]
   for(const el of root.querySelectorAll('[data-hq-control]'))el.removeAttribute('data-hq-control')
@@ -118,6 +119,8 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         : undefined,
     [preview,data],
   )
+  const face = useMemo(() => !full && page?.needsRun && preview?.data && fitsPage(preview.data)
+    ? legacyTileFace(preview.data, tileName(pin)) : undefined, [full, page, preview, pin])
   const [approval, approve] = useState<{ identity: string; source: string }>()
   const identity = JSON.stringify([pin.profile,pin.id,pin.value,pin.pinnedAt])
   const source = full && page && !result.error && preview?.data && fitsPage(preview.data) ? preview.data : undefined
@@ -264,7 +267,11 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   )
   else if (interactive) view = <InlinePage source={source} name={tileName(pin)} />
   else if (page?.needsRun && preview.data && fitsPage(preview.data))
-    view = <small>{full ? 'Run this interactive tile to see its contents.' : 'Open to run'}</small>
+    view = full ? <small>Run this interactive tile to see its contents.</small> : (
+      <InlinePage key={preview.data} source={preview.data} name={tileName(pin)}
+        previewFallback={face ? <NativeTile data={{ cards: [face], seconds: 0 }} full={false} /> :
+          <small>{tileName(pin)} · Open to run</small>} />
+    )
   else if (page)
     view = (
       <iframe
