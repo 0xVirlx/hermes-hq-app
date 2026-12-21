@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, Fixture, jasper, test } from './support/fixture'
@@ -70,6 +70,8 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     await jasper(remote)
     await remote.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.synced=['sessions'];p.unread=['jasper'];p.seen={jasper:0};localStorage.setItem('hq.settings',JSON.stringify(p))})
     await remote.reload();await jasper(remote)
+    // Finish B's ordinary setup read before creating the unread test interval.
+    await expect.poll(()=>read).toBe(true)
     const b=await remote.evaluate(async()=> (await window.hq.call('gatewayList',undefined)).active)
     const quiet=await app.evaluate(({BrowserWindow})=>({loaded:!!process.env.Q_ELECTRON_QUIET_LOADED,
       windows:BrowserWindow.getAllWindows().map(w=>({opacity:w.getOpacity(),focusable:w.isFocusable(),focused:w.isFocused()}))}))
@@ -83,32 +85,45 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     await page.getByTitle('Jasper · @jasper · Gateway B',{exact:true}).click()
     await expect(page.locator('dialog.linked-chat').getByRole('textbox',{name:'Message Jasper'})).toBeEnabled()
     // Compare the reading interval, not host-chat selection during setup.
-    const before=await page.evaluate(()=>JSON.parse(localStorage.getItem('hq.settings')||'{}'))
+    // Opening the host Bot is setup, and its settings save is debounced. Flush
+    // through the production lifecycle hook on BOTH sides of the interval:
+    // otherwise a delayed setup save looks like a cross-owner read.
+    const snapshot=()=>page.evaluate(()=>{
+      window.dispatchEvent(new Event('pagehide'))
+      return JSON.parse(localStorage.getItem('hq.settings')||'{}')
+    })
+    const before=await snapshot()
+    read=false
+    const setupPatchCount=calls.filter(c=>c.method==='PATCH').length
     expect(before.unread).toContain('scout')
     const badgeBefore=await page.evaluate(async()=> (await window.hq.call('gatewayDirectory',{refresh:false})).find(s=>s.id==='')!.bots)
     expect(badgeBefore.find(bot=>bot.profile==='scout')?.unread).toBe(1)
     // Controlled fixture focus starts only after B covers A; it never activates
     // a real Mac window and cannot accidentally report the host conversation.
     await page.evaluate(()=>{document.hasFocus=()=>true})
+    const host=await app.browserWindow(page)
     await app.evaluate(({BrowserWindow,powerMonitor})=>{
       powerMonitor.emit('user-did-become-active')
-      const windows=BrowserWindow.getAllWindows();windows[0].isFocused=()=>true
-      windows.slice(1).forEach(w=>{w.isFocused=()=>false;w.emit('blur')})
-      windows[0].emit('focus')
+      BrowserWindow.getAllWindows().forEach(w=>{w.isFocused=()=>false;w.emit('blur')})
     })
+    await host.evaluate(w=>{w.isFocused=()=>true;w.emit('focus')})
     await expect.poll(()=>calls.filter(c=>c.method==='PUT').length).toBeGreaterThan(0)
-    await expect.poll(()=>calls.filter(c=>c.method==='PATCH').length).toBe(1)
+    await expect.poll(()=>calls.filter(c=>c.method==='PATCH').length-setupPatchCount).toBe(1)
     await expect.poll(()=>sent.filter(s=>s.payload.dispatch.kind==='read').length).toBe(1)
     expect(sent.find(s=>s.payload.dispatch.kind==='read')!.payload).toMatchObject({aps:{'content-available':1},dispatch:{kind:'read',session:'jasper-main',profile:'jasper'}})
     expect(local.filter(c=>c.method==='PATCH'||c.path.includes('/viewing/'))).toEqual([])
-    const after=await page.evaluate(()=>JSON.parse(localStorage.getItem('hq.settings')||'{}'))
+    const after=await snapshot()
+    const badgeAfter=await page.evaluate(async()=> (await window.hq.call('gatewayDirectory',{refresh:false})).find(s=>s.id==='')!.bots)
+    const proof=()=>JSON.stringify({before:{seen:before.seen,unread:before.unread,bots:badgeBefore},after:{seen:after.seen,unread:after.unread,bots:badgeAfter},aWrites:local.filter(c=>c.method==='PATCH'||c.path.includes('/viewing/')),bCalls:calls.slice(),silentReads:sent.filter(s=>s.payload.dispatch.kind==='read')},null,2)
     expect(after.unread).toEqual(before.unread);expect(after.seen).toEqual(before.seen)
-    expect(await page.evaluate(async()=> (await window.hq.call('gatewayDirectory',{refresh:false})).find(s=>s.id==='')!.bots)).toEqual(badgeBefore)
+    expect(badgeAfter).toEqual(badgeBefore)
     const put=calls.find(c=>c.method==='PUT')!
     expect(put.body).toEqual({session:'jasper-main',profile:'jasper',ttl:45})
     await page.evaluate(()=>{document.hasFocus=()=>false;window.dispatchEvent(new Event('blur'))})
-    await app.evaluate(({BrowserWindow})=>{const w=BrowserWindow.getAllWindows()[0];w.isFocused=()=>false;w.emit('blur')})
+    await host.evaluate(w=>{w.isFocused=()=>false;w.emit('blur')})
     await expect.poll(()=>calls.some(c=>c.method==='DELETE'&&c.path===put.path)).toBe(true)
+    writeFileSync(info.outputPath('owner-read-proof.json'),proof())
+    await info.attach('owner-read-proof',{path:info.outputPath('owner-read-proof.json'),contentType:'application/json'})
     expect(app.windows()).toHaveLength(2)
     await resize(520,500)
     for(const colorScheme of ['light','dark'] as const){await page.emulateMedia({colorScheme,reducedMotion:'reduce'});await page.screenshot({path:info.outputPath('owner-read-'+colorScheme+'.png')})}
