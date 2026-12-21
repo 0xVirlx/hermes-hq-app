@@ -1,3 +1,4 @@
+import { isTaskRow } from '../shared/taskChatIndex'
 import { PageActionField } from './PageActionField'
 import { chatWorking } from '../shared/kanbanCards'
 import { threadMeta } from '../threadViews'
@@ -122,6 +123,8 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
  const [limit,more]=useState(1)
  const {version,pending,localRevision}=useSessionChanges()
  const needs=useAttention(undefined,visible)
+ const tasks=useHQ(s=>s.taskChats)
+ const sideUnread=useHQ(s=>s.sideUnread)
  const threads=useHQ(threadMeta)
  const cards=useHQ(s=>s.chatCards)
  const p=useHQ(s=>s.prefs.sessionPrefs)
@@ -315,6 +318,9 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
      })
    const mainThreadSid=threads[keyFor(profile)]?.sid
    if(filter!=='archived'){
+    for(const task of tasks.get(profile)??[]){
+     if(task.id!==bot.session&&task.id!==mainThreadSid&&!pendingSet.has(pairKey(profile,task.id)))rows.set(task.id,task)
+    }
     for(const [key,t] of threadsByProfile.get(profile)??[]){
      if(t.branch||t.archived||t.readonly||t.error)continue
      const sid=t.sid??(key===keyFor(profile)?bot.session:key.endsWith('::draft-new')?'draft-new':undefined)
@@ -336,7 +342,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     const snippetTitle=suppressProfileSnippet && ((row as {snippetTitle?:boolean}).snippetTitle || (!!row.title && !!row.preview && row.title===row.preview))
     const cleanTitle=snippetTitle?undefined:row.title
     const name=main?'Main chat':cleanTitle||'Untitled chat'
-    const unread=main?botUnread:row.unread??marks[sid]?.unread
+    const unread=main?botUnread:!!(sideUnread.get(profile)?.has(sid)||t?.unread||(row.unread??marks[sid]?.unread))
     const pinned=row.pinned??marks[sid]?.pinned
     const waiting=!!t?.prompts.length||needs.has(key)
     const busy=row.running||!!t?.running||chatWorking(cards,t,sid,row.id,row.session_id)
@@ -355,7 +361,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
       excerpt:hit?.excerpt,rank:local?-1:hit!.rank,suppressSnippet:suppressProfileSnippet}]
    })
   }).sort((a,b)=>a.rank-b.rank||(p.sortBy?compare(a,b):Number(b.waiting)-Number(a.waiting)||Number(b.busy)-Number(a.busy)||Number(!!b.pinned)-Number(!!a.pinned)||b.time-a.time))
- },[bots,results,pendingSet,hits,term,list.retainedProfiles,claw,filter,threads,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,dayStamp])
+ },[bots,results,pendingSet,hits,term,list.retainedProfiles,claw,filter,threads,tasks,sideUnread,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,dayStamp])
  const {filtered:entries,control}=useSessionFilters(sourceRows,list.loading)
  const {today,yesterday}=useMemo(()=>{
    return {today:dayStamp,yesterday:new Date(Date.parse(dayStamp)-86400000).toISOString().slice(0,10)}
@@ -443,12 +449,12 @@ const AllChatRow = memo(function AllChatRow({c, group, workspace, active, readOn
     const nav=nextNavigationGeneration()
     const startKey=get().key
     const scope=gatewayScope(get().host,get().gatewayTabs?.id)
-    if(c.unread&&!c.main&&!readOnly&&!c.busy)
+    if(c.unread&&!c.main&&!readOnly&&!c.busy&&!isTaskRow(c.row))
       await changeSession(c.bot.id,c.row,'read',{scope,navigation:nav}).catch(toast)
     if(!mountedRef.current||currentNavigationGeneration()!==nav||get().key!==startKey||gatewayScope(get().host,get().gatewayTabs?.id)!==scope)return
     await selectBot(c.bot.id, c.main ? undefined : c.sid, false, c.row, workspace)
   }
-  const context=c.main||c.sid==='draft-new'?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>openMenu(e,c.bot,{...c.row,pinned:c.pinned,unread:c.unread,running:c.busy},shortcutAction(c.bot,c.sid),c.archived,chats.map(item=>sessionOrderKey(item.bot.id,item.row.id)))
+  const context=c.main||isTaskRow(c.row)||c.sid==='draft-new'?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>openMenu(e,c.bot,{...c.row,pinned:c.pinned,unread:c.unread,running:c.busy},shortcutAction(c.bot,c.sid),c.archived,chats.map(item=>sessionOrderKey(item.bot.id,item.row.id)))
   const word=c.excerpt&&text.split(/\s+/).find(part=>searchText(c.excerpt!).includes(searchText(part)))
   const working=c.busy&&!c.waiting&&!c.archived
   if (workspace) {

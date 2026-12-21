@@ -3,7 +3,7 @@ import {emptyThread} from './shared/messages'
 import {keyFor} from './shared/identity'
 import type {Message,ReplyLink,Thread} from './shared/types'
 import {acceptsBusy,addThreadLink,anchoredAt,canQueueToThread,createdThread,isAnchor,replyRef,threadBody,threadLinks,threadNote,threadOrigin,threadsFor,type ThreadInfo} from './shared/threads'
-import {get,loadChat,openReply,pref,send,set,setDraft,toast,update} from './store'
+import {get,loadChat,openReply,pref,send,set,setDraft,setSideUnread,toast,update} from './store'
 
 export function saveLink(ref:string,link:ReplyLink){
  const origin=threadOrigin(ref)
@@ -42,7 +42,8 @@ export function linkOf(t:Pick<Thread, 'profile' | 'sid' | 'requested'>){
 }
 export function noteSeen(key:string){
  const t=get().threads[key]
- if(!t?.sid)return
+ if(!t?.sid||t.error||t.loading||t.cachedAt)return
+ if(t.requested)setSideUnread(t.profile,t.requested)
  if(t.unread)update(key,{unread:false})
  const link=linkOf(t)
  if(link){

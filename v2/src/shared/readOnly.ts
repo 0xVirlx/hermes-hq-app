@@ -8,7 +8,7 @@ const reads=new Set<keyof Ops>([
   'historyThumbnail','verifySession','replyAudience','settingsIndex','menuCommands',
   'commandHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
-  'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskReminders','reminderSchedule','taskPage','tasks',
+  'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskChatIndex','taskReminders','reminderSchedule','taskPage','tasks',
   'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','replyImage','artifactPreview','tilePreview','tileWindow','getGroupFile',
   'toolOutput','modelContext','modelControls','recentChats','keepChats','clearChats','draftIndex','draftFiles','restoreFiles','recoveryList',
   'recoveryRemove','recoveryCheck','recoveryReview','recoveryDraft','gatewayRename','gatewayList','sshInspect','sshConnect','cancelSetup','gatewayProbe','gatewayAdd','openClawFind','openClawInspect','openClawAdd','gatewayCancel',

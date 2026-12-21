@@ -119,6 +119,7 @@ const sections: Record<SettingsTab, Section> = {
     aliases: 'texting',
     controls: [
       ['Completion sound','reply finished tone bell'],
+      ['Completion volume','reply sound loudness quieter louder'],
       ['Desktop notifications', 'alerts banners'],
       ['Reply banners in HQ','peek in app notifications replies'],
       ['Outside Chats','other apps replies alerts'],
@@ -279,7 +280,7 @@ function settingsMatches(
           focus = 'Desktop look'
         if (!prefs.showSteps && (name === 'Live tool calls' || name === 'Show completed tool summaries'))
           focus = 'Show tool steps'
-        if (!prefs.notifications && tab === 'Notifications' && name !== 'Completion sound')
+        if (!prefs.notifications && tab === 'Notifications' && name !== 'Completion sound' && name !== 'Completion volume')
           focus = 'Desktop notifications'
         matches.push({ tab, name, focus })
       }

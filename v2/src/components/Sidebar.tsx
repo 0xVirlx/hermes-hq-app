@@ -148,7 +148,7 @@ function unreadSideChats(threads: ReturnType<typeof threadMeta>) {
 
 export function botStatusActions(bot: Bot, inChat = false): Action[] {
   const { prefs, threads, host } = get()
-  const unread = hasUnread(bot, prefs) || hasUnreadSideChat(bot.id, threads)
+  const unread = hasUnread(bot, prefs) || get().sideUnread.has(bot.id) || hasUnreadSideChat(bot.id, threads)
   const target = bot.members ? 'group' : 'Bot'
   return [
     {
@@ -266,6 +266,7 @@ const BotPortrait = memo(function BotPortrait({ bot, tile, unread, main }: { bot
   return (
     <span className="bot-portrait">
       {bot.members ? <GroupFace bot={bot} size={size} /> : <Face bot={portrait} working={working} pose={pose} size={size} />}
+      {tile && working && unread && <span className="unread-dot" />}
       {(unread || working || main) && (
         <span aria-hidden="true" className={`badge ${working ? 'busy' : !unread ? 'main-star' : ''}`}>
           {!working && !unread ? '★' : ''}
@@ -309,7 +310,7 @@ const BotRow = memo(function BotRow({
       }
     }),
   )
-  const sideUnread = useHQ((s) => unreadSideChats(threadMeta(s)).has(bot.id))
+  const sideUnread = useHQ((s) => s.sideUnread.has(bot.id) || unreadSideChats(threadMeta(s)).has(bot.id))
   const unread = ownUnread || sideUnread
   const swipe = useBotSwipe(() => modal('sessions', bot.id))
   const working = rowState.running || rowState.cardActive
@@ -441,7 +442,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const unreadKey = useHQ((s) => {
     const side = unreadSideChats(threadMeta(s))
     return s.bots
-      .filter((b) => !b.hidden && (hasUnread(b, s.prefs) || side.has(b.id)))
+      .filter((b) => !b.hidden && (hasUnread(b, s.prefs) || s.sideUnread.has(b.id) || side.has(b.id)))
       .map((b) => b.id)
       .join('\0')
   })

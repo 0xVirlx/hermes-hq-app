@@ -1,6 +1,7 @@
 import { forgetMetadata, cacheKey, sessionMarks, type Mark } from './sessionMetadata'
 export { sessionMarks, sessionListMarks } from './sessionMetadata'
 import { gatewayScope, invalidateSessionCache } from './sessionReads'
+import {isTaskRow} from './shared/taskChatIndex'
 import {ordinaryChat} from './shared/sessionVisibility'
 import { readDraftTitle } from './draftTitle'
 import {threadLinks} from './shared/threads'
@@ -17,6 +18,7 @@ import {
   selectBot,
   set,
   setDraft,
+  setSideUnread,
   toast,
 } from './store'
 import { removeTabDestination } from './windowTabSync'
@@ -91,6 +93,8 @@ function remember(profile: string, sid: string, action: SideAction, row?: Sessio
     else delete map[sid]
   }
   saveMarks(profile, map)
+  if (action === 'read' || action === 'delete' || action === 'archive') setSideUnread(profile, sid)
+  if (action === 'unread' && ordinaryChat(row ?? {id:sid})) setSideUnread(profile, sid, true)
   // Tabs and the sidebar follow the open copy of this chat.
   if (action === 'read' || action === 'unread')
     for (const [key, t] of Object.entries(get().threads))
@@ -294,6 +298,14 @@ export async function markAllRead(profile: string, rows: SessionRow[], cursor?: 
       const sid = storedId(row)!
       try {
         assertIdle(profile, sid, 'read')
+        if (isTaskRow(row)) {
+          // Tasks owns the hidden session. Only acknowledge its device-local badge.
+          setSideUnread(profile, sid)
+          const key = keyFor(profile, sid)
+          set(s => s.threads[key]?.unread
+            ? { threads: { ...s.threads, [key]: { ...s.threads[key], unread: false } } } : {})
+          continue
+        }
         await window.hq.call('sessionAction', { profile, sid, action: 'read', listed:reviewStamp(row) })
         if (!stillCurrent()) return
         remember(profile, sid, 'read', row, originScope)

@@ -70,6 +70,7 @@ const calls: Record<string, unknown[][]> = {
   openAgent: [],
   sessions: [],
   sessionAction: [],
+  setSideUnread: [],
   clawSide: [],
   browser: [],
   pick: [],
@@ -223,6 +224,7 @@ const virtualModules = new Map<string, string>([
     `
     export const useHQ = (sel) => sel(globalThis.__mockStore.state)
     export const get = () => globalThis.__mockStore.state
+    export const setSideUnread = (...args) => globalThis.__mockStore.calls.setSideUnread.push(args)
     export const navigationGeneration = () => globalThis.__mockStore.getNav()
     export const bumpNavigation = () => globalThis.__mockStore.bumpNav()
     export const set = (patch) => {
@@ -687,6 +689,8 @@ test('M-63: changeSession blocks local marks, thread mutations, and undo state o
   assert.ok(mockState.threads['otto::agent:otto:s1'])
   assert.equal(useSessionChanges.getState().restore, undefined)
 
+  assert.deepEqual(calls.setSideUnread, [])
+
   // 4) Same gateway and same navigation generation -> mutates mark/thread and returns true.
   const d4 = deferred<any>()
   sessionActionImpl = () => d4.promise
@@ -694,6 +698,7 @@ test('M-63: changeSession blocks local marks, thread mutations, and undo state o
   const p4 = changeSession('otto', row, 'read', { scope: scopeA, navigation: nav4 })
   d4.resolve({})
   assert.equal(await p4, true)
+  assert.deepEqual(calls.setSideUnread, [['otto', row.id]])
   assert.equal(mockState.threads['otto::agent:otto:s1'].unread, false)
 })
 

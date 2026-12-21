@@ -444,6 +444,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
         return
       }
       const linked=await window.hq.call('taskChat',{profile,id:task.id,rev:task.rev,bot:target,watcher})
+      refreshTaskReminders()
       if (!panel?.isConnected || get().key !== opening) {
         if (sending) toast(unsent)
         return
