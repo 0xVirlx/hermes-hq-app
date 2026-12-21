@@ -62,7 +62,7 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     // installStudio's fake fetch only accepts Studio. The relay uses the native
     // fetch saved by the fixture below, never the Internet.
     await jasper(page)
-    await page.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.unread=['jasper'];localStorage.setItem('hq.settings',JSON.stringify(p))})
+    await page.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.unread=['jasper'];p.interfaceStyle={...p.interfaceStyle,scale:'largest'};localStorage.setItem('hq.settings',JSON.stringify(p))})
     await page.reload();await jasper(page)
     await page.evaluate(address=>window.hq.call('gatewayAdd',{address,name:'Gateway B'}),base)
     await expect.poll(()=>app.windows().length).toBe(2)
@@ -71,6 +71,9 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     await remote.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.synced=['sessions'];p.unread=['jasper'];p.seen={jasper:0};localStorage.setItem('hq.settings',JSON.stringify(p))})
     await remote.reload();await jasper(remote)
     const b=await remote.evaluate(async()=> (await window.hq.call('gatewayList',undefined)).active)
+    const quiet=await app.evaluate(({BrowserWindow})=>({loaded:!!process.env.Q_ELECTRON_QUIET_LOADED,
+      windows:BrowserWindow.getAllWindows().map(w=>({opacity:w.getOpacity(),focusable:w.isFocusable(),focused:w.isFocused()}))}))
+    if(quiet.loaded)expect(quiet.windows).toEqual([{opacity:0,focusable:false,focused:false},{opacity:0,focusable:false,focused:false}])
     await page.getByRole('button',{name:'Search',exact:true}).click()
     const search=page.getByRole('dialog',{name:'Search'}).getByRole('combobox')
     await search.fill('Add Bots from gateways');await search.press('Enter')
