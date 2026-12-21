@@ -1,3 +1,4 @@
+import { ChatViewing } from './chatViewing'
 import {
   app,
   BrowserWindow,
@@ -926,6 +927,11 @@ function desktop(id: string) {
     if (owner && primary && connection)
       return JSON.stringify([owner,profile,primary,connection,accessRevision])
   }
+  const makeViewing = () => new ChatViewing(service,
+    () => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused() && !away && !claw && !readOnly && !deviceReadOnly,
+    target => syncScope(target.profile, false),
+  )
+  let viewing = makeViewing()
   const pluginChanges = new Map<string,number>()
   const cardScope = (profile:string) => {
     const scope = syncScope(profile)
@@ -1822,6 +1828,7 @@ function desktop(id: string) {
       }
       await updateProjectReview(service,q)
     },
+    chatViewing: chats => viewing.update(chats),
     readMark:q=>{
       hermes.client(q.profile)
       const scope=syncScope(q.profile,!!q.intent)
@@ -2189,6 +2196,10 @@ function desktop(id: string) {
     sessions.set(id, end)
   }
   function call(key: keyof Ops, payload: never, sender: Electron.WebContents) {
+    if (key === 'chatViewing') {
+      if (sender !== win?.webContents) throw Error('Open the conversation window.')
+      return viewing.update(payload)
+    }
     const viewer = key === 'watchBrowser' ? 'watchBrowser' :
       key === 'screenOpen' || key === 'screenControl' || key === 'screenClose' ? 'screen' : undefined
     if (viewer && !utilities.ownsViewer(viewer,sender,string(record(payload).profile)))
@@ -2255,9 +2266,11 @@ function desktop(id: string) {
     })
     win = w
     const presented = publishWindowVisibility(w)
-    const awake=()=>{hermes.wakeReads();emit({kind:'awake'})}
+    const awake=()=>{away=powerMonitor.getSystemIdleState(1)==='locked';hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
-    w.on('blur',()=>shells.blur())
+    w.on('blur',()=>{shells.blur();void viewing.clear()})
+    w.on('hide',()=>void viewing.clear())
+    w.on('minimize',()=>void viewing.clear())
     w.on('hide',lockShells)
     w.on('minimize',lockShells)
     const stopVoice = () => {
@@ -2267,16 +2280,17 @@ function desktop(id: string) {
     }
     const awayFromMac = () => {
       away = true
+      void viewing.clear()
       stopVoice()
     }
-    const backAtMac = () => { away = false }
+    const backAtMac = () => { away = false; emit({kind:'awake'}) }
     powerMonitor.on('lock-screen',awayFromMac)
     powerMonitor.on('unlock-screen',backAtMac)
     powerMonitor.on('user-did-resign-active',awayFromMac)
     powerMonitor.on('user-did-become-active',backAtMac)
     powerMonitor.on('lock-screen',lockShells)
     powerMonitor.on('suspend',lockShells)
-    powerMonitor.on('suspend',stopVoice)
+    powerMonitor.on('suspend',awayFromMac)
     w.once('closed',()=>{
       powerMonitor.removeListener('lock-screen',awayFromMac)
       powerMonitor.removeListener('unlock-screen',backAtMac)
@@ -2284,7 +2298,7 @@ function desktop(id: string) {
       powerMonitor.removeListener('user-did-become-active',backAtMac)
       powerMonitor.removeListener('lock-screen',lockShells)
       powerMonitor.removeListener('suspend',lockShells)
-      powerMonitor.removeListener('suspend',stopVoice)
+      powerMonitor.removeListener('suspend',awayFromMac)
     })
     powerMonitor.on('resume',awake)
     w.once('closed',()=>powerMonitor.removeListener('resume',awake))
@@ -2302,7 +2316,7 @@ function desktop(id: string) {
     }
     focus()
     w.on('focus', focus)
-    w.on('focus',()=>hermes.wakeReads())
+    w.on('focus',()=>{hermes.wakeReads();emit({kind:'awake'})})
     media.bind(w.webContents.session)
     bindInlinePage(w.webContents)
     configureDesktopPermissions(w.webContents.session)
@@ -2333,6 +2347,7 @@ function desktop(id: string) {
       sourceGeneration = randomUUID()
       summary = {state:'connecting', bots:[]}
       if (windows.has(id)) sourceBroker.changed(id)
+      void viewing.clear()
       files.thumbnails?.clear()
       continuity.endRestore()
       linked.close()
@@ -2384,8 +2399,10 @@ function desktop(id: string) {
       macAccess.close()
       closeViews()
       appGroups.close()
-      hermes.close()
-      releaseGateway(id)
+      void viewing.retire().finally(() => {
+        hermes.close()
+        if (!windows.has(id) && !directory.has(id) && !background.refreshing(id)) releaseGateway(id)
+      })
       if (!id) void quitReminders?.suspend().catch(() => console.warn('Could not schedule task reminders.'))
       background.closed(id,markers)
       sourceBroker.changed(id)
@@ -2421,7 +2438,9 @@ function desktop(id: string) {
     files,
     utilities,
     owns: (web: Electron.WebContents) => web === win?.webContents||utilities.has(web),
-    refresh: () => {
+    refresh: async () => {
+      const oldViewing = viewing
+      await oldViewing.retire()
       sourceGeneration = randomUUID()
       summary = {state:'connecting', bots:[]}
       sourceBroker.changed(id)
@@ -2436,8 +2455,10 @@ function desktop(id: string) {
       clawTools?.clear()
       claw?.close()
       hermes.close()
+      viewing = makeViewing()
       emit({ kind: 'navigate', action: 'reauthenticated' })
     },
+    retireViewing: () => viewing.retire(),
     shutdown: () => {
       continuity.endRestore()
       linked.close()
@@ -2700,6 +2721,7 @@ else {
   app.on('window-all-closed', () => {
     if(!mac||!app.isPackaged)app.quit()
   })
+  let retiringViewing=false,viewingRetired=false
   let handingOff=false,handedOff=false
   app.on('before-quit', (event) => {
     if (!quitConfirmed) {
@@ -2709,6 +2731,17 @@ else {
       }
       quitConfirmed = true
       for (const desktop of windows.values()) desktop.prepareToQuit()
+    }
+    if (!viewingRetired) {
+      event.preventDefault()
+      if (!retiringViewing) {
+        retiringViewing = true
+        void Promise.all([...windows.values()].map(desktop => desktop.retireViewing())).finally(() => {
+          viewingRetired = true
+          app.quit()
+        })
+      }
+      return
     }
     if(quitReminders&&!handedOff){
       event.preventDefault()

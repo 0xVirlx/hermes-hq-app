@@ -181,7 +181,7 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
    const route=path+(params.size?'?'+params.toString():'')
    const headers:Record<string,string>={accept:asset?'*/*':'application/json'}
    if(body!==undefined)headers['content-type']='application/json'
-   const init:RequestInit={method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
+   const init:import('./requestAdmission').GuardedRequestInit={current,method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
    const receive=async(response:Response)=>{
      const result=await read(response)
      note?.(response.status)

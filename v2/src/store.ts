@@ -14,6 +14,7 @@ import { handleIssue } from './shared/botHandle'
 import { prepareTextDrafts, renamePreferences } from './shared/profileRename'
 import {transcript, wholeChat, transcriptFilename, defaultTranscript, type TranscriptOptions} from './shared/transcript'
 import {localMark,startReadSync} from './readSync'
+import {startChatViewing} from './chatViewing'
 import {splitLinks,withLinks} from './shared/draftLinks'
 import { draftTitleKey, readDraftTitle } from './draftTitle'
 import { chatTitle } from './shared/sessionReview'
@@ -3667,6 +3668,7 @@ export function start() {
   window.addEventListener('pagehide', flushPersistence)
   window.addEventListener('beforeunload', flushPersistence)
   window.addEventListener('storage', storageChanged)
+  const stopViewing=startChatViewing(get,useHQ.subscribe)
   const stopMarks=startReadSync(get,pref,useHQ.subscribe)
   const stopSync=startSync(get,set,pref,useHQ.subscribe)
   const stopDeliveries = watchDeliveries(get, useHQ.subscribe)
@@ -3867,6 +3869,7 @@ export function start() {
     hostInitialized=false
     stopDeliveries()
     stopSync()
+    stopViewing()
     stopMarks()
     stopContinuity()
     stopBudget()
