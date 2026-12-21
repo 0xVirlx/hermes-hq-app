@@ -32,7 +32,7 @@ import {busyMode,typedSend,type BusyMode} from './shared/busyMode'
 import {syncNames,type AdvancedPreferences,type SyncName,type SyncStatus} from './shared/sync'
 import { watchDeliveries,markDelivery } from './deliveries'
 import {readOnlyMessage} from './shared/readOnly'
-import {linkOf,noteSeen,returnNote,saveLink,setLink} from './sideThreads'
+import {linkOf,mainFor,noteSeen,returnNote,saveLink,setLink} from './sideThreads'
 import {createdThread,replyRef,threadKey,type ThreadInfo} from './shared/threads'
 import { lockedSession } from './sessionChanges'
 import {alertsOn,categories,computerCall,changeMute,cleanMutes,CreditClaims,creditKey,eventNotice,isForeground,isMuted,type ClearNotices,type NotificationPrefs} from './shared/notifications'
@@ -1674,7 +1674,7 @@ async function readRoom(profile:string,previous?:Thread):Promise<Chat>{
 async function historyPage(profile: string, sid: string, cursor: string) {
   return profile.startsWith('room:')
     ? roomPage(sid, Number(cursor))
-    : window.hq.call('history', { profile, sid, cursor })
+    : window.hq.call('history', { profile, sid, cursor, ...(mainFor({profile, sid, requested: sid}) && {sideThread: true}) })
 }
 let requestN = 0
 const loading = new Map<string, number>()
@@ -1919,6 +1919,7 @@ export async function loadChat(key: string, quiet = false, connect?: 'retry' | '
     const chat = profile.startsWith('room:')
       ? await readRoom(profile, quiet ? thread : undefined)
       : await window.hq.call('open', { profile, sid: thread.sid || requested, connect, showCards: get().prefs.richCards,
+          ...(hermes && mainFor({profile, sid: thread.sid || requested, requested}) && {sideThread: true}),
           ...(opening && { opening }), ...(historyToken && { historyToken }), ...(background && hermes && { background }) })
     if (loading.get(key) !== id) return
     if (chat.subscriptionOnly) {

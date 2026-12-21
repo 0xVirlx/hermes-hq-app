@@ -113,6 +113,14 @@ fi
 if [[ "${HQ_SIM_MEMO:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/memo.txt
 fi
+if [[ "${HQ_SIM_MORE:-0}" == watcher ]]; then
+  touch UITests/task-watcher.txt
+  export HQ_SIM_MORE=1
+fi
+if [[ "${HQ_SIM_MORE:-0}" == limits ]]; then
+  touch UITests/limits.txt
+  export HQ_SIM_MORE=usage
+fi
 if [[ "${HQ_SIM_MORE:-0}" == usage || "${HQ_SIM_MORE:-0}" == usage-empty ]]; then
   if [[ "$HQ_SIM_MORE" == usage-empty ]]; then touch UITests/usage-empty.txt; fi
   touch UITests/usage-placement.txt
@@ -392,6 +400,8 @@ elif Path("UITests/main-bot.txt").exists():
         raise SystemExit("Expected one reply in Ivy’s primary chat and no new session.")
 elif state["prompts"]:
     raise SystemExit("Opening or editing a draft submitted a prompt without Send.")
+elif Path("UITests/task-watcher.txt").exists() and created:
+    raise SystemExit("Opening a watched task created a chat before Send.")
 elif Path("UITests/page-inputs.txt").exists() and created:
     raise SystemExit("Opening a draft from Bots created a session before Send.")
 PYTHON

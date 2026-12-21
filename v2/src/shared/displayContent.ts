@@ -8,7 +8,7 @@ function phase(row: Fields) {
   return string(row.phase).trim().toLowerCase()
 }
 
-function commentary(row: Fields) {
+export function commentary(row: Fields) {
   return phase(row) === 'commentary' || row.channel === 'commentary' || row.display_kind === 'commentary'
 }
 

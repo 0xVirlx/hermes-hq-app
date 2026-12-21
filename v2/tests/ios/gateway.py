@@ -10,6 +10,12 @@ onboarding = runpy.run_path('windows/ci/fixtures/onboarding-gateway.py')
 sessions = runpy.run_path('windows/ci/fixtures/sessions-gateway.py')
 pages = runpy.run_path('windows/ci/fixtures/pages-fixture-gateway.py')
 pages['reseed']()
+if os.path.isfile('UITests/task-watcher.txt'):
+    task = pages['TASKS']['t_cleaning']
+    task.update(title='Review the studio proof', section='design', created_by='default')
+    pages['TASKS'].clear()
+    pages['TASKS'][task['id']] = task
+    pages['TSTATE']['sections'] = [dict(id='design', name='Design', bot='ivy')]
 work_routes = ('/api/plugins/kanban', pages['TASKS_ROUTE'], pages['GOALS_ROUTE'], '/api/cron/jobs')
 settings = onboarding['settings']
 seed = settings.seed
@@ -270,7 +276,24 @@ def start_helper(stored, child, goal):
     data.update(tool_count=3, last_tool='read_file')
 
 
+# Returning to Favorites after a preference change must keep the same plan deadline.
+plan_started = time.time()
+
+
+def openai_plan():
+    def reset(hours):
+        return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(plan_started + hours * 3600))
+    return dict(slug='openai', name='OpenAI', authenticated=True,
+                usage=dict(windows=[dict(label='Session', used_percent=28, resets_at=reset(3)),
+                                    dict(label='Weekly', used_percent=42, resets_at=reset(64))],
+                           model_shares=[dict(model_id='studio-large', percent=65),
+                                         dict(model_id='studio-mini', percent=35)]))
+
+
 def rpc(method, params):
+    # The Favorites card and chat sheet use the RPC equivalent of More's HTTP catalog.
+    if method == 'model.options' and os.path.isfile('UITests/limits.txt'):
+        return dict(provider='openai', providers=[openai_plan()])
     if os.getenv('HQ_SIM_DRAWER') == '1' and method == 'session.active_list':
         # The drawer shows primary chats only while they need attention.
         with settings.LOCK:
@@ -378,7 +401,8 @@ def handler(gateway):
     route = sessions['handler'](gateway).route
 
     work = pages['handler'](gateway).route
-    slow_usage = os.path.isfile('UITests/usage-placement.txt') and not os.path.isfile('UITests/usage-empty.txt')
+    slow_usage = os.path.isfile('UITests/usage-placement.txt') and not (
+        os.path.isfile('UITests/usage-empty.txt') or os.path.isfile('UITests/limits.txt'))
     picker_started = threading.Event()
     release_picker = threading.Event()
 
@@ -488,15 +512,15 @@ def handler(gateway):
                     ]))
                 return self.reply(200, dict(provider='openai', providers=[
                     dict(slug='anthropic', name='Anthropic', authenticated=True, models=['demo'],
-                         usage=None if slow_usage and not picker_started.is_set() else dict(windows=[],
+                         usage=None if slow_usage and not release_picker.is_set() else dict(windows=[],
                                     last_known=dict(as_of=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 180)),
                                                     expires_at=reset(4), reason='throttled', retry_at=reset(0.2),
                                                     windows=[dict(label='Weekly', used_percent=81)]))),
-                    dict(slug='openai', name='OpenAI', authenticated=True,
-                         usage=dict(windows=[dict(label='Session', used_percent=28, resets_at=reset(3)),
-                                             dict(label='Weekly', used_percent=42, resets_at=reset(64))],
-                                    model_shares=[dict(model_id='studio-large', percent=65),
-                                                  dict(model_id='studio-mini', percent=35)])),
+                    # Codex can warm in the background. Claude stays unavailable until the next refresh.
+                    dict(slug='openai-codex', name='Codex', authenticated=slow_usage, models=['demo'],
+                         usage=dict(windows=[dict(label='Session', used_percent=37, resets_at=reset(2))])
+                         if picker_started.is_set() else None),
+                    openai_plan(),
                     dict(slug='google', name='Google', authenticated=True,
                          usage=dict(on_demand=True, display_mode='persistent', precision=1,
                                     summary_label='Monthly allowance')),

@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { errorText } from '../shared/identity'
-import { taskChatTarget, taskRequest, type HQTask, type TaskDocumentInput, type TaskFields } from '../shared/tasks'
+import { taskChatTarget, taskRequest, taskWatcher, type HQTask, type TaskDocumentInput, type TaskFields } from '../shared/tasks'
 import { taskCalendar, quickTask } from '../shared/taskSchedule'
 import { repeatLabel, type TaskChange, type TaskSection } from '../shared/taskActions'
 import { TaskGoals } from './TaskGoals'
@@ -80,6 +80,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
     disabled: editing,
   })
   const [menu, showMenu] = useState<MenuPoint>()
+  const readOnly = useHQ(s => s.host?.readOnly)
   const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly && s.host.gatewayName === undefined)
   const canChat = useHQ(s => !s.host?.readOnly && s.host?.engine !== 'openclaw')
   const sidebar = useHQ((s) => s.taskSidebar)
@@ -418,20 +419,32 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
     focus()
   }
   async function reviewTaskChat(task: HQTask, reply=false) {
-    const target=taskChatTarget(task,id=>roster.has(id))
-    if (!target || task.status==='done' || !canChat) return
+    const watcher = taskWatcher(task, lists)
+    const target=taskChatTarget(task,id=>roster.has(id),lists)
+    if (!target || !canChat || task.status==='done') return
     const panel = root.current
     const opening = get().key
     wait(true)
     fail('')
     try {
-      const linked=await window.hq.call('taskChat',{profile,id:task.id,rev:task.rev,bot:target})
+      if (!mac && watcher) {
+        // Gateways without linked task chats can still open a reviewed draft.
+        const fresh = await window.hq.call('tasks', { profile })
+        if (!panel?.isConnected || get().key !== opening) return
+        const latest = fresh.tasks.find(t => t.id === task.id)
+        if (fresh.enabled === false || !latest || latest.rev !== task.rev || latest.chat ||
+            taskWatcher(latest, fresh.sections) !== watcher)
+          throw Error('This task or its Bot changed. Refresh Tasks and review it again.')
+        startDraft(target, taskRequest(latest, reply, true))
+        return
+      }
+      const linked=await window.hq.call('taskChat',{profile,id:task.id,rev:task.rev,bot:target,watcher})
       if (!panel?.isConnected || get().key !== opening) return
       const chat=linked.chat
       if (!chat || chat.profile!==target) throw Error('Refresh Tasks and check the assigned Bot.')
       data.reload()
       edit(value=>value?.id===task.id && value.rev===task.rev ? linked : value)
-      const note=taskRequest(linked,reply)
+      const note=taskRequest(linked,reply,!!watcher)
       if (window.hq.utility) {
         await window.hq.windowAction({action:'focusOwner',intent:{type:'chat',profile:chat.profile,sid:chat.session_id,note}})
         return
@@ -677,7 +690,8 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                 const assigned = t.who !== 'me'
                 const face = assigned ? roster.get(t.bot || 'default') : undefined
                 const waiting = t.status === 'needs_you' || t.status === 'ready'
-                const responder = waiting && roster.get(t.chat?.profile || t.bot || '')
+                const watching = taskWatcher(t, lists)
+                const responder = waiting && (!readOnly || t.chat) && roster.get(t.chat?.profile || watching || t.bot || '')
                 const listName = t.section && listNames.get(t.section)
                 const description = [
                   assigned && (t.who === 'together' ? 'With ' : '') + name(t.bot || 'default'),
@@ -772,7 +786,7 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                         disabled={pending}
                         onClick={() => {
                           if (t.chat) void selectBot(t.chat.profile, t.chat.session_id)
-                          else if (canChat && t.bot && t.who !== 'me')
+                          else if (canChat && (watching || (t.bot && t.who !== 'me')))
                             guardWorkspace(() => void reviewTaskChat(t, true))
                           else
                             startDraft(
@@ -905,8 +919,12 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
       </div>
     )
   const owner = value.who || 'me'
-  const helper = roster.get(owner === 'me' ? canChat && current && current.who==='me'
-    ? taskChatTarget(current,id=>roster.has(id)) || profile : profile : value.bot || 'default')
+  const personal = owner === 'me' && current?.who === 'me' ? current : undefined
+  const watcher = personal && taskWatcher(personal, lists)
+  const recipient = personal && canChat
+    ? taskChatTarget(personal, id => roster.has(id), lists)
+    : profile
+  const helper = roster.get(owner === 'me' ? recipient || '' : value.bot || 'default')
   if (list && !current && !dirty && view.startsWith('list:') && !section)
     return <div className="tasks-empty" role="status">
       <h3>This task list is unavailable.</h3>
@@ -1506,8 +1524,13 @@ export function Tasks({ bot, protect, titleSlot, showSearch }: Props) {
                     {helper.name} can work on assigned tasks in the background and use model credits.
                   </p>
                 )}
+                {watcher && !dirty && (
+                  <p className="task-owner-note">
+                    {roster.has(watcher) ? 'Watched by ' + name(watcher) : 'The Bot watching this list is unavailable.'}
+                  </p>
+                )}
                 <div className="task-actions">
-                  {current && helper && !(canChat && current.chat) && (
+                  {current && helper && !readOnly && !(canChat && current.chat) && (
                     <button
                       type="button"
                       className="secondary"

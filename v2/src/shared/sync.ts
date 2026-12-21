@@ -111,7 +111,7 @@ export const hqSettingKeys=new Set((
   'hqn.appearance hqn.theme.skin hqn.theme.openClawSkin hqn.theme.chosen hqn.theme.desktopLook hqn.theme.skinBeforeLook '+
   'hqn.theme.highContrast hqn.theme.bubbleCorners hqn.theme.bubbleStyle hqn.theme.glassBubbles hqn.theme.topEdge '+
   'hqn.theme.desktopCorners hqn.theme.desktopRadius hqn.theme.desktopComposer hqn.theme.messageColour '+
-  'hqn.theme.plainReplies hqn.workingRing hqn.head.style hqn.inAppTips hqn.introSplash hqn.fileBrowser '+
+  'hqn.theme.plainReplies hqn.workingRing hqn.usageBars hqn.head.style hqn.inAppTips hqn.introSplash hqn.fileBrowser '+
   'hqn.reactions hqn.reactions.touched hq.chat.toolCallStyle hq.chat.toolCallsAfterReply hq.chat.showFileChanges hq.chat.fileChanges '+
   'hqn.thinkingDrive hqn.newChatKeyBot hqn.newChatKeyMode hqn.newChatKeyProject hqn.shortcutDefaultBot hqn.newChatAsksProject '+
   'hqn.sendWhileBusy hqn.composerStyle hq.models.waitForCatalog hqn.completionSoundOn hqn.completionSoundVariant hq.voice.sendOnRelease '+

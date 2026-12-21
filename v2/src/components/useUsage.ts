@@ -1,3 +1,4 @@
+import { usageBarsKey, usageDirection } from '../shared/allowance'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
 import type {
@@ -336,4 +337,8 @@ export function useUsage(
     },
     limits: { loading, error: failed ? 'Couldn’t load limits.' : undefined, reload },
   }
+}
+
+export function useUsageDirection() {
+  return useHQ(s => usageDirection(s.prefs.appearance[usageBarsKey]))
 }

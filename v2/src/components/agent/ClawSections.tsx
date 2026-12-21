@@ -1,3 +1,5 @@
+import { allowance } from '../../shared/allowance'
+import { useUsageDirection } from '../useUsage'
 import { isClawTool } from '../../shared/clawTools'
 import { ClawUsageReport } from './ClawUsageReport'
 import { ClawPanelView } from './ClawPanelView'
@@ -44,7 +46,12 @@ export function ClawSections({
     [profile, section, query],
   )
   const filter = memory ? '' : text.toLowerCase().trim()
-  const rows = response.value?.filter(
+  const direction = useUsageDirection()
+  const rows = response.value?.map(r => !r.allowances ? r : {
+    ...r, detail: [r.detail, ...r.allowances.map(w =>
+      [w.label, allowance(w.left, Number.isInteger(w.left) ? 0 : 1, direction).text].filter(Boolean).join(' · '),
+    )].filter(Boolean).join(' · '),
+  }).filter(
     (r) => !filter || (r.name + ' ' + r.detail).toLowerCase().includes(filter),
   )
   const choose = (s: ClawSection) => {

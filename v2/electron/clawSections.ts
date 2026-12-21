@@ -77,15 +77,11 @@ export async function clawSection(
         ),
       )
     case 'usage':
-      return rows((await request('usage.status')).providers).map((p) =>
-        detail(
-          string(p.displayName) || string(p.provider),
-          p.plan,
-          ...rows(p.windows).map((w) =>
-            typeof w.usedPercent === 'number' ? line(w.label, w.usedPercent + '% used') : '',
-          ),
-        ),
-      )
+      return rows((await request('usage.status')).providers).map((p) => ({
+        ...detail(string(p.displayName) || string(p.provider), p.plan),
+        allowances: rows(p.windows).flatMap(w => typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)
+          ? [{label: clean(w.label), left: 100 - w.usedPercent}] : []),
+      }))
     case 'logs': {
       const data = await request('logs.tail', { limit: 100 })
       if (!Array.isArray(data.lines)) return []

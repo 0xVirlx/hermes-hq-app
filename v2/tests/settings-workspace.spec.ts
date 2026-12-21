@@ -124,7 +124,8 @@ test('billing search opens Usage and only shows plan details supplied by the pro
 test('Usage settings displays allowances from non-Nous providers when reported by the catalog', async ({
   hq: { page, server },
 }) => {
-  await jasper(page)
+  // Install the catalog before the first read. A key without limits no
+  // longer schedules a second read that could pick up a late fixture.
   const answer = server.answer.bind(server)
   server.answer = (profile, method, params) => {
     if (method === 'usage.bars') return { available: false }
@@ -144,6 +145,7 @@ test('Usage settings displays allowances from non-Nous providers when reported b
     }
     return answer(profile, method, params)
   }
+  await jasper(page)
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   const input = page.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
   await input.fill('billing')

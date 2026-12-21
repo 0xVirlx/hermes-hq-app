@@ -1,3 +1,4 @@
+import { planLeft, spentLine } from './allowance'
 import type {
   ModelOptionProvider,
   PlanGauge,
@@ -16,6 +17,7 @@ type Window = {
   stale?: boolean
   expiresAt?: number
   detail?: string
+  usedDetail?: string
 }
 type Note = { label: string; resetsAt?: number; expiresAt?: number }
 export type ProviderLimits = {
@@ -55,6 +57,19 @@ export function activePlanWindows(groups: ProviderLimits[], now: number) {
     const windows = group.windows.filter((w) => !w.resetsAt || w.resetsAt > now)
     return windows.length ? [{ ...group, windows }] : []
   })
+}
+
+function claudeSubscription(row: ModelOptionProvider) {
+  return !row.is_user_defined && ['anthropic', 'claude', 'claude-code', 'claude-subscription',
+    'claude-subscription-directsdk-experimental'].includes(row.slug.toLowerCase())
+}
+
+// A missing Claude reading may mean a throttled request. Leave another
+// attempt to the next ordinary refresh. API keys may have no quota at all.
+export function canWarmUsage(row: ModelOptionProvider) {
+  if (row.authenticated === false || row.is_user_defined || onDemand(row) || claudeSubscription(row))
+    return false
+  return !!row.usage || ['nous', 'nous-portal', 'openai-codex', 'codex'].includes(row.slug.toLowerCase())
 }
 
 export function onDemand(row: ModelOptionProvider) {
@@ -126,10 +141,12 @@ function addBalance(group: ProviderLimits, bars: UsageModel, now: number) {
     : label(bars.plan_bar?.remaining_display || bars.subscription_remaining_display)
   const topup = label(bars.topup_bar?.remaining_display || bars.topup_remaining_display)
   group.balance = (!expired && label(bars.total_spendable_display)) || remaining || topup
-  if (plan && Number.isFinite(plan.fill_fraction)) {
+  const left = plan ? planLeft(plan) : undefined
+  if (plan && left != null) {
     group.windows.push({
       label: label(bars.plan_name) || 'Plan allowance',
-      left: percent(100 * plan.fill_fraction),
+      left: 100 * left,
+      usedDetail: remaining && spentLine(left, label(plan.spent_display), label(plan.total_display)),
       resetsAt,
       detail:
         remaining &&
@@ -258,7 +275,8 @@ export function providerLimits({
           login.status = 'Rate limited'
           login.notes.push({ label: login.status, resetsAt })
         } else if (!login.windows.length) {
-          login.status = account.state === 'unavailable' ? 'Signed out' : 'Not reported'
+          login.status = account.state === 'unavailable' ? 'Signed out'
+            : account.state === 'unknown' && claudeSubscription(row) ? 'Limits unavailable' : 'Not reported'
           login.notes.push({ label: login.status })
         }
         result.push(login)
@@ -332,10 +350,19 @@ export function providerLimits({
           left: bucket.left,
           resetsAt: bucket.resetsAt,
           expiresAt: bucket.expiresAt,
+          usedDetail: (bucket.limit - bucket.remaining).toLocaleString() + ' of ' + bucket.limit.toLocaleString() + ' used',
           detail: bucket.remaining.toLocaleString() + ' of ' + bucket.limit.toLocaleString() + ' left',
         })
       }
       if (!group.windows.length && !group.balance) group.status ??= 'Rate limits'
+    }
+    if (
+      row.authenticated === true && claudeSubscription(row) && !onDemand(row) &&
+      !accounts.length && !usage?.unavailable && !usage?.last_known && !plan &&
+      !group.windows.length && !group.notes.length
+    ) {
+      group.status = 'Limits unavailable'
+      group.notes.push({ label: group.status })
     }
     if (group.windows.length || group.notes.length) result.push(group)
   }

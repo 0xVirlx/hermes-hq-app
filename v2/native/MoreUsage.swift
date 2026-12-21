@@ -206,6 +206,7 @@ final class UsageToolbar {
     private var slots: Int?
     private let accounts = UsageAccounts()
     private let popoverPolicy = UsagePopoverPolicy()
+    private weak var usageSheet: UIViewController?
     private weak var popover: UIViewController?
     private var observers: [NSObjectProtocol] = []
     private var sceneObservers: [NSObjectProtocol] = []
@@ -248,6 +249,14 @@ final class UsageToolbar {
         engine.currentAccount = { [weak self] in self?.context?.account.id }
         engine.onChange = { [weak self] in self?.update() }
         let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UsageBarDirection.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.usageSheet?.title = UsageBarDirection.chosen.panelTitle
+                self.slots = nil
+                self.layout()
+            }
+        })
         observers.append(center.addObserver(forName: Self.placementChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyPlacement() }
         })
@@ -670,7 +679,7 @@ final class UsageToolbar {
                 self.engine.refresh(reason: .manual)
             }
         }
-        let title = "Usage remaining"
+        let title = UsageBarDirection.chosen.panelTitle
         // Anchor to the bar, since the individual buttons are replaced by a catalog refresh.
         let bar = host.navigationController?.navigationBar
         let anchored = bar != nil && host.traitCollection.verticalSizeClass != .compact
@@ -695,6 +704,7 @@ final class UsageToolbar {
             }
             host.present(page, animated: !HQMotion.reduced)
         } else {
+            usageSheet = page
             let sheet = ChatSheet.wrap(page, title: title, detents: [.large()])
             let reload = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { _ in refresh() })
             reload.accessibilityLabel = "Refresh usage"
@@ -720,7 +730,13 @@ private final class UsageAccounts {
     var updatedAt: Date?
 }
 
+private extension UsageBarDirection {
+    var panelTitle: String { self == .used ? "Allowance used" : "Usage remaining" }
+    var sortTitle: String { self == .used ? "Most used first" : "Lowest first" }
+}
+
 private struct UsageAccountsList: View {
+    @AppStorage(UsageBarDirection.key) private var direction: UsageBarDirection = .left
     let accounts: UsageAccounts
     let anchored: Bool
     let refresh: () -> Void
@@ -784,7 +800,7 @@ private struct UsageAccountsList: View {
     private var header: some View {
         HStack(spacing: dp(4)) {
             if anchored {
-                Text("Usage remaining")
+                Text(direction.panelTitle)
                     .font(Font.hq(.headline))
                     .accessibilityAddTraits(.isHeader)
             }
@@ -792,7 +808,7 @@ private struct UsageAccountsList: View {
             if accounts.blocks.count > 1 {
                 Button { lowestFirst.toggle() } label: {
                     ViewThatFits(in: .horizontal) {
-                        Label("Lowest first", systemImage: "arrow.up.arrow.down")
+                        Label(direction.sortTitle, systemImage: "arrow.up.arrow.down")
                             .fixedSize()
                         Image(systemName: "arrow.up.arrow.down")
                     }
@@ -802,7 +818,7 @@ private struct UsageAccountsList: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Lowest first")
+                .accessibilityLabel(direction.sortTitle)
                 .accessibilityAddTraits(lowestFirst ? .isSelected : [])
                 .accessibilityIdentifier("more.usage.sort")
             }
@@ -824,7 +840,7 @@ private struct UsageAccountsList: View {
 
     @ViewBuilder private func providerRow(_ block: UsageBlock) -> some View {
         if block.gauges.isEmpty {
-            UsageSummary(block: block)
+            UsageSummary(block: block, direction: direction)
                 .padding(dp(6))
                 .accessibilityElement(children: .combine)
         } else {
@@ -832,14 +848,14 @@ private struct UsageAccountsList: View {
             Button {
                 choice = active ? nil : block.id
             } label: {
-                UsageSummary(block: block)
+                UsageSummary(block: block, direction: direction)
                     .padding(.horizontal, dp(6))
                     .padding(.vertical, dp(10))
                     .frame(minHeight: 48)
                     .background(active ? Color.hqFill3 : Color.clear, in: RoundedRectangle(cornerRadius: dp(12)))
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel(block.meterSummary)
+            .accessibilityLabel(block.meterSummary(direction))
             .accessibilityHint("Show usage and reset details")
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityIdentifier("more.usage.provider." + block.id)
@@ -918,8 +934,8 @@ private extension UsageBlock {
         }
     }
 
-    var meterSummary: String {
-        let readings: [String] = gauges.map { $0.meterTitle + " " + $0.leftText }
+    func meterSummary(_ direction: UsageBarDirection) -> String {
+        let readings: [String] = gauges.map { $0.meterTitle + " " + $0.text(direction) }
         return ([meterName] + readings + notes).joined(separator: ", ")
     }
 
@@ -933,6 +949,7 @@ private extension UsageBlock {
 
 private struct UsageSummary: View {
     let block: UsageBlock
+    let direction: UsageBarDirection
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -970,13 +987,14 @@ private struct UsageSummary: View {
 
     @ViewBuilder private func meter(_ gauge: UsageGauge) -> some View {
         let label = Text(gauge.meterTitle).foregroundStyle(Color.hqLabel2).font(Font.hq(.footnote))
-        let figure = Text(UsageLimitsModel.percent(gauge.left, precision: gauge.precision))
+        let fill = direction.fill(left: gauge.left)
+        let figure = Text(gauge.figure(direction))
             .font(Font.hq(.subheadline, weight: .semibold))
             .monospacedDigit()
             .fixedSize()
             .foregroundStyle(gauge.warning || gauge.low ? gauge.meterColor : Color.hqLabel)
-            .contentTransition(.numericText(value: gauge.left))
-        let fraction = appeared || reduceMotion ? gauge.left : 0
+            .contentTransition(.numericText(value: fill))
+        let fraction = appeared || reduceMotion ? fill : 0
         let bar = UsageTicks()
             .fill(Color.hqFill3)
             .overlay {
@@ -1054,7 +1072,7 @@ private struct UsageWindowRow: View {
 
     private var summary: String {
         let reset = gauge.resetsAt.map { "Resets " + (exact ? $0.formatted(date: .abbreviated, time: .shortened) : UsageDates.until($0, now: now)) } ?? gauge.reset
-        return [gauge.meterTitle, gauge.leftText, UsageLimitsModel.percent(1 - gauge.left, precision: gauge.precision) + " used", reset]
+        return [gauge.meterTitle, gauge.text(.left), gauge.text(.used), reset]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -1066,7 +1084,7 @@ private struct UsageWindowRow: View {
                 Text(gauge.meterTitle)
                     .font(Font.hq(.headline))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(UsageLimitsModel.percent(1 - gauge.left, precision: gauge.precision) + " used")
+                Text(gauge.text(.used))
                     .font(Font.hq(.subheadline))
                     .fixedSize()
             }
@@ -1184,11 +1202,11 @@ private final class UsageButton: UIButton {
             let block = entries[0]
             let limits = block.gauges.map { gauge in
                 let reset = gauge.resetsAt.map { "Resets " + UsageLimitsModel.clock($0, now: Date()) } ?? gauge.reset
-                return [gauge.meterTitle, gauge.leftText, reset].compactMap { $0 }.joined(separator: " · ")
+                return [gauge.meterTitle, gauge.text(.chosen), reset].compactMap { $0 }.joined(separator: " · ")
             }
             return ([block.meterName] + limits + block.notes).joined(separator: ", ")
         }.joined(separator: "\n")
-        accessibilityHint = "Shows usage remaining for all providers"
+        accessibilityHint = "Shows usage limits for all providers"
         if blocks.count > 1 {
             accessibilityCustomActions = marks.map { entries in
                 let block = entries.count == 1 ? entries[0] : nil
@@ -1245,9 +1263,10 @@ private final class UsageButton: UIButton {
             track.stroke()
             guard !gauges.isEmpty else { break }
             let gauge = gauges[gauges.count - 1 - index]
-            guard gauge.left > 0 else { continue }
+            let fill = UsageBarDirection.chosen.fill(left: gauge.left)
+            guard fill > 0 else { continue }
             let arc = UIBezierPath(arcCenter: center, radius: radius, startAngle: -.pi / 2,
-                                   endAngle: .pi * (2 * gauge.left - 0.5), clockwise: true)
+                                   endAngle: .pi * (2 * fill - 0.5), clockwise: true)
             arc.lineWidth = track.lineWidth
             arc.lineCapStyle = .round
             let color = gauge.low ? HQPalette.red : gauge.warning ? HQPalette.orange : HQPalette.green

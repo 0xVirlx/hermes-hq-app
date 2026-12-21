@@ -1,3 +1,5 @@
+import { allowance } from '../../shared/allowance'
+import { useUsageDirection } from '../useUsage'
 import { windowHidden } from '../../windowVisibility'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
@@ -487,10 +489,13 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
     )
   }
   const query = filter.trim().toLowerCase()
+  const direction = useUsageDirection()
   const groups = panel?.groups
     .map((group) => ({
       ...group,
-      rows: group.rows.filter(
+      rows: group.rows.map(entry => entry.allowanceLeft == null ? entry : {
+        ...entry, detail: allowance(entry.allowanceLeft, Number.isInteger(entry.allowanceLeft) ? 0 : 1, direction).text,
+      }).filter(
         (entry) =>
           !query ||
           [group.title, entry.title, entry.detail, entry.body, ...(entry.actions || []).map((a) => a.label)]

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { openClawLimits } from '../electron/clawSections'
-import { primaryWindow, providerLimits } from '../src/shared/usageLimits'
+import { canWarmUsage, primaryWindow, providerLimits } from '../src/shared/usageLimits'
 import type { ModelOptionProvider, UsageModel } from '../vendor/hermes/gateway-contract.generated'
 
 const now = Date.parse('2026-11-25T12:00:00Z')
@@ -276,4 +276,28 @@ test('OpenClaw limits keep separate plans, valid reset units and bounded windows
   const over = openClawLimits({ providers: Array(200).fill({ windows: Array(100).fill({ usedPercent: 1 }) }) })
   assert.equal(over.groups.length, 64)
   assert.ok(over.groups.every(g => g.windows.length === 24))
+})
+
+test('a missing Claude read keeps the signed-in provider visible without inventing a limit', () => {
+  const row = { slug: 'anthropic', name: 'Claude', authenticated: true, models: ['example'] }
+  assert.equal(canWarmUsage(row), false)
+  assert.equal(canWarmUsage({ ...row, slug: 'openrouter' }), false)
+  assert.equal(canWarmUsage({ ...row, slug: 'openai-codex' }), true)
+  const read = (provider: ModelOptionProvider) =>
+    providerLimits({ now, providers: [provider], current: provider.slug })
+  for (const usage of [undefined, { windows: [] }]) {
+    const groups = read({ ...row, usage })
+    assert.equal(groups.length, 1)
+    assert.deepEqual(groups[0].windows, [])
+    assert.deepEqual(groups[0].notes, [{ label: 'Limits unavailable' }])
+  }
+  assert.deepEqual(read({ ...row, authenticated: false }), [])
+  assert.deepEqual(read({ ...row, is_user_defined: true }), [])
+  assert.deepEqual(read({ ...row, usage: { windows: [], unavailable: true, show_unavailable: false } }), [])
+  assert.deepEqual(read({ ...row, slug: 'openrouter', usage: { windows: [] } }), [])
+  const pool = read({ ...row, usage: { windows: [], accounts: [
+    { id: 'one', state: 'unknown', windows: [] },
+    { id: 'two', state: 'unavailable', windows: [] },
+  ] } })
+  assert.deepEqual(pool.map((p) => p.status), ['Limits unavailable', 'Signed out'])
 })
