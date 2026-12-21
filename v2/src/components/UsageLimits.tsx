@@ -113,11 +113,13 @@ function Limits({ profile, sid, entry }: {
   return <RailMeters groups={groups} loading={loading} failed={failed} reload={reload} />
 }
 
-function RailMeters({ groups, loading, reload, failed }: {
+function RailMeters({ groups, loading, reload, failed, refreshing, delayed }: {
   groups: ProviderLimits[]
   loading: boolean
   reload: () => void
   failed: boolean
+  refreshing?: boolean
+  delayed?: boolean
 }) {
   const rail = useRef<HTMLElement>(null)
   const restore = useRef(false)
@@ -128,23 +130,56 @@ function RailMeters({ groups, loading, reload, failed }: {
         rail.current?.querySelector<HTMLButtonElement>('.limit-meter')?.focus({ preventScroll: true })
     }
   }, [groups.length])
+  const title = failed
+    ? 'Couldn’t load limits. Try refreshing.'
+    : loading
+      ? 'Loading usage limits…'
+      : delayed
+        ? 'Provider limits are still updating. Refresh to check again.'
+        : refreshing
+          ? 'Provider is refreshing usage limits. Refresh usage limits.'
+          : 'No limits reported. Refresh usage limits.'
   return (
     <section ref={rail} className="rail-limits" aria-label="Usage limits">
       {groups.length ? (
-        <MeterList groups={groups} reload={reload} loading={loading} />
+        <>
+          <MeterList groups={groups} reload={reload} loading={loading} />
+          {!loading && delayed && (
+            <>
+              <Button
+                icon={RefreshCw}
+                label="Refresh usage limits"
+                busy={loading}
+                aria-disabled={loading}
+                title={title}
+                onClick={() => { if (!loading) reload() }}
+              />
+              <span className="sr-only" role="status">
+                Provider limits are still updating. Try refreshing again.
+              </span>
+            </>
+          )}
+        </>
       ) : (
-        <Button
-          icon={RefreshCw}
-          label="Refresh usage limits"
-          busy={loading}
-          aria-disabled={loading}
-          onFocus={() => { restore.current = true }}
-          onBlur={() => { restore.current = false }}
-          title={
-            failed ? 'Couldn’t load limits. Try refreshing.' : 'No limits reported. Refresh usage limits.'
-          }
-          onClick={() => { if (!loading) reload() }}
-        />
+        <>
+          <Button
+            icon={RefreshCw}
+            label="Refresh usage limits"
+            busy={loading}
+            aria-disabled={loading}
+            onFocus={() => { restore.current = true }}
+            onBlur={() => { restore.current = false }}
+            title={title}
+            onClick={() => { if (!loading) reload() }}
+          />
+          {!loading && (refreshing || delayed) && (
+            <span className="sr-only" role="status">
+              {delayed
+                ? 'Provider limits are still updating. Try refreshing again.'
+                : 'Updating provider limits…'}
+            </span>
+          )}
+        </>
       )}
     </section>
   )
@@ -177,7 +212,18 @@ function OpenClawLimits({ profile, entry }: { profile: string; entry: ProfileUsa
   const groups = activePlanWindows(result.value?.groups ?? [], now)
     .sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a)))
   if (!groups.length && !result.error && !result.value?.refreshing && !result.loading) return null
-  return <RailMeters groups={groups} failed={!!result.error} loading={result.loading} reload={reload} />
+  const refreshing = !!result.value?.refreshing && !result.refreshExhausted
+  const delayed = !!result.value?.refreshing && !!result.refreshExhausted
+  return (
+    <RailMeters
+      groups={groups}
+      failed={!!result.error}
+      loading={result.loading}
+      refreshing={refreshing}
+      delayed={delayed}
+      reload={reload}
+    />
+  )
 }
 
 export function UsageLimits() {

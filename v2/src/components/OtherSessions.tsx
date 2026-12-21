@@ -5,12 +5,13 @@ import { draftInList, listDraftTitle } from '../sessionMetadata'
 import { MutedBot } from './BotMute'
 import { placeTone } from '../icons/catalog'
 import {orderedGroups,useSessionFilters,sessionFolder,sessionOrder,statusOf,details,metrics} from './SessionView'
-import {useChatMenu} from './SessionMenu'
+import {isLegacyColorUnambiguous,resolveSessionColorKey,useChatMenu} from './SessionMenu'
 import { ChatColor } from './SessionMarks'
 import {archivedPage,sessionIndex} from '../sessionPage'
 import {projectInRecent} from '../shared/projectChats'
 import {primaryChat,visibleSource,outsideChat,mergeSession,runKind,sessionOrderKey} from '../shared/sessionVisibility'
-import { useEffect, useId, useMemo, useState } from 'react'
+import {protectedChat} from '../shared/sessionReview'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ArchiveRestore,
   Ellipsis,
@@ -29,7 +30,9 @@ import type { Bot, Thread } from '../shared/types'
 import { get, selectBot, startDraft, toast, useHQ } from '../store'
 import {
   changeSession,
+  currentNavigationGeneration,
   markAllRead,
+  nextNavigationGeneration,
   sessionListMarks,
   type SessionRow,
   type SideAction,
@@ -37,9 +40,9 @@ import {
 import { useSessionChanges } from '../sessionChanges'
 import { Button, Feedback, Row, Section, Select, useResource } from './ui'
 import {useAttention,shortcutAction} from './BotChats'
-import {AllChats,ChatProjects,SessionWorking,sessionDetail} from './ChatDirectory'
+import {AllChats,ChatProjects,SessionWorking,sessionDetail,useDayKey} from './ChatDirectory'
 import {fetchSessionsPage,useGatewayScope} from './sessionDirectory'
-import {pairKey} from '../sessionReads'
+import {gatewayScope,pairKey} from '../sessionReads'
 import './sessions.css'
 
 const filters = {
@@ -71,24 +74,36 @@ function sourceLabel(source: string | null) {
 export function OtherSessions({bot,t}:{bot:Bot;t:Thread}){
   const claw = useHQ(s=>s.host?.engine==='openclaw')
   const hidden=useHQ(s=>s.prefs.hideSessionProjects)
+  const owner = useGatewayScope()
   const [choice,pick]=useState('bot')
   const scope=choice==='projects'&&(claw||hidden)?'bot':choice
   const heading=<div className="session-scope segment-strip" role="group" aria-label="Session list">
     {([['bot',bot.name],['all','All Bots'],['projects','Projects']] as const).filter(([id])=>(!claw&&!hidden)||id!=='projects').map(([id,label])=><button
       key={id} className="ellipsis" aria-pressed={scope===id} onClick={()=>pick(id)}>{label}</button>)}
   </div>
-  return <>{heading}{scope==='bot'?<SingleBot key={bot.id} bot={bot} t={t}/>:scope==='projects'?<ChatProjects bot={bot}/>:<AllChats/>}</>
+  return <>{heading}{scope==='bot'?<SingleBot key={owner+':'+bot.id} bot={bot} t={t}/>:scope==='projects'?<ChatProjects bot={bot}/>:<AllChats/>}</>
 }
 function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
-  const claw = useHQ(s=>s.host?.engine==='openclaw')
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const host = useHQ((s) => s.host)
+  const allowLegacyColor = useHQ((s) => isLegacyColorUnambiguous(s.host, s.bots.length))
+  const claw = host?.engine==='openclaw'
+  const mac = host?.platform === 'darwin'
+  const online = useHQ((s) => s.status === 'online')
   const p=useHQ(s=>s.prefs.sessionPrefs)
+  const colorMap = record(p.colors)
   const sources=useHQ(s=>s.prefs.sessionSources)
   const flat=useHQ(s=>s.prefs.flatSessions)
   const membership=useHQ(s=>s.prefs.projectMembership)
   const includeProjects=useHQ(s=>s.prefs.projectsInRecent!==false)
   const show=details(p)
   const groupId = useId()
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [query, type] = useState('')
   const [page, load] = useState<PageRequest>({ query: '', previous: [], filter: 'all' })
   const [failure, fail] = useState<string>()
@@ -113,6 +128,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       }),
     [language, timezone],
   )
+  const dayStamp = useDayKey(date)
   const q = query.trim()
   const filter = page.filter
   const unsent = keyFor(bot.id, 'draft-new')
@@ -133,7 +149,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       if(!cursor)break
     }
     return {rows,cursor,query:page.query,partial:false}
-  },[bot.id,includeArchive,archiveLimit,page.query,version,sources?.runs])
+  },[owner,bot.id,includeArchive,archiveLimit,page.query,version,sources?.runs])
   const extraRows=includeArchive&&extra.value?.query===page.query?extra.value?.rows:undefined
   const searching = q !== page.query
   useEffect(() => {
@@ -245,12 +261,13 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     threads,
     cards,
     needs,
+    dayStamp,
   ])
   const {filtered:sessions,control,count}=useSessionFilters(sourceRows,busy)
   const {today, ordered} = useMemo(() => {
     const map = new Map<string, typeof sessions>()
     const now = Date.now()
-    const todayStr = date.format(now)
+    const todayStr = dayStamp
     const weekAgo = now - 7 * 24 * 60 * 60 * 1000
     for (const entry of sessions) {
       const label = flat?'':p.sortBy&&(!p.groupBy||p.groupBy==='date')?'Recent':p.groupBy==='status'?statusOf(entry):p.groupBy==='project'?sessionFolder(entry.row):
@@ -266,7 +283,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       bucket.push(entry)
     }
     return { today: todayStr, ordered: orderedGroups(map, p), size: map.size }
-  }, [sessions, flat, p, bot.id, date])
+  }, [sessions, flat, p, bot.id, date, dayStamp])
   const groupCount = ordered.length
   const eligible = sessions.filter((s) => !s.isMain && !s.row.running).map((s) => s.row)
   const clearUnread = async () => {
@@ -336,7 +353,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       </div>
       {(result?.partial||includeArchive&&extra.value?.partial) && (
         <div className="session-index-note" role="status">
-          The full index is unavailable. Showing changes saved on this Mac.
+          The full index is unavailable. Showing changes saved on this {mac ? 'Mac' : 'computer'}.
         </div>
       )}
       {failure && <Feedback loading={false} error={failure} reload={refresh} />}
@@ -375,8 +392,18 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
             const detail = row.running && !attention && !fromArchive ? <><SessionWorking label="Running"/> · {metadata}</> : metadata
             const editing = edits.includes(keyFor(bot.id, sid))
             const visit = async () => {
-              if (!readOnly && !isMain && row.unread && !row.running) await changeSession(bot.id, row, 'read').catch(toast)
-              if (get().key !== activeKey) return
+              const nav = nextNavigationGeneration()
+              const startKey = get().key
+              const scope = gatewayScope(get().host, get().gatewayTabs?.id)
+              if (!readOnly && !isMain && row.unread && !row.running)
+                await changeSession(bot.id, row, 'read', { scope, navigation: nav }).catch(toast)
+              if (
+                !mountedRef.current ||
+                currentNavigationGeneration() !== nav ||
+                get().key !== startKey ||
+                gatewayScope(get().host, get().gatewayTabs?.id) !== scope
+              )
+                return
               // The chosen chat is excluded from the list. Leave the rest of the Bot's chats in reach.
               if (mac) type('')
               await selectBot(bot.id, isMain ? undefined : sid, false, row)
@@ -398,7 +425,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
                   right={isMain ? undefined : <></>}
                 >
                   <span className="ellipsis" title={title} id={label}>
-                    <MutedBot profile={bot.id}/><ChatColor id={row.id}/>{title}
+                    <MutedBot profile={bot.id}/><ChatColor id={resolveSessionColorKey(colorMap, bot.id, row.id, host, allowLegacyColor)}/>{title}
                   </span>
                 </Row>
                 {!isMain &&
@@ -408,7 +435,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
                       plain
                       label="Restore chat"
                       aria-describedby={label}
-                      disabled={readOnly || editing || row.running}
+                      disabled={readOnly || !online || editing || row.running || protectedChat(row)}
                       onClick={() => void run(row, 'restore')}
                     />
                   ) : (

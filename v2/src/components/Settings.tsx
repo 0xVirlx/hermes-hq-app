@@ -114,6 +114,7 @@ const launchOptions: [NonNullable<Preferences['launchPage']>, string][] = [
   ['inbox', 'Inbox'],
   ['jobs', 'Jobs'],
 ]
+const hermesOnlyAlerts = new Set<Category>(['groups', 'computer', 'tasks', 'inbox'])
 
 function General({ leave, bot, go }: PageProps) {
   const notices = usePluginNotices()
@@ -132,6 +133,8 @@ function General({ leave, bot, go }: PageProps) {
     }
   }
   const zones = Intl.supportedValuesOf('timeZone')
+  const allowedLaunch = launchOptions.filter(([id]) => id === 'chat' || canOpenWork(host, id))
+  const launchValue = allowedLaunch.some(([id]) => id === p.launchPage) ? p.launchPage! : 'chat'
   return (
     <>
       <GatewayDirectory />
@@ -168,8 +171,8 @@ function General({ leave, bot, go }: PageProps) {
           right={
             <Select
               label="Open at launch"
-              value={p.launchPage || 'chat'}
-              options={launchOptions.filter(([id]) => id === 'chat' || canOpenWork(host, id))}
+              value={launchValue}
+              options={allowedLaunch}
               change={(value) => pref({ launchPage: value as typeof p.launchPage })}
             />
           }
@@ -775,7 +778,9 @@ export function SettingsContent(props: PageProps) {
           </Row>
         </Section>
         <Section title="Notify me about">
-          {(Object.keys(categories) as Category[]).map(key=><Row key={key}
+          {(Object.keys(categories) as Category[])
+            .filter((key) => !claw || !hermesOnlyAlerts.has(key))
+            .map(key=><Row key={key}
             detail={key==='inbox'?'Turn on Inbox notifications separately for each Bot.':key==='tasks'?(scheduled?'With permission, macOS can deliver the next 60 local reminders after you close the window or quit.':'Local reminders run while HQ Bot is open.'):undefined}
             right={<Toggle label={categories[key]} on={!p.disabledAlerts.includes(key)} disabled={!notify}
             change={()=>pref({disabledAlerts:toggle(p.disabledAlerts,key)})}/>}>{categories[key]}</Row>)}

@@ -56,8 +56,12 @@ function identity(encoded: string) {
   return { key, publicKey, id }
 }
 
+function terminalError(code: string, message: string) {
+  return Object.assign(new OpenClawError(code, message), { retryable: false as const, nonRetryable: true as const })
+}
+
 function invalidCredentials() {
-  return new OpenClawError('INVALID_CREDENTIALS', 'Check the OpenClaw sign-in details and try again.')
+  return terminalError('INVALID_CREDENTIALS', 'Check the OpenClaw sign-in details and try again.')
 }
 
 function secret(value: unknown): value is string {
@@ -70,7 +74,9 @@ const chatScopes = ['operator.read', 'operator.write', 'operator.approvals', 'op
 export const clientCapabilities = ['agent-kind', 'tool-events', 'approvals', 'exec-approvals', 'terminal-offset-seq',
   'usage-refreshing', 'skill-curator-live-inventory', 'terminal-session-metadata', 'terminal-upload-path-style']
 const managementScopes = [...chatScopes,'operator.admin']
-const deviceScopes = [...chatScopes, 'operator.sessions.read', 'operator.sessions.write']
+const deviceScopes = [...chatScopes, 'operator.sessions.read', 'operator.sessions.write', 'operator.pairing']
+const sameScopes = (a?: string[], b?: string[]) =>
+  a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((s) => b.includes(s)) && b.every((s) => a.includes(s)))
 
 export function isOpenClawCredentials(value: unknown): value is OpenClawCredentials {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -139,7 +145,7 @@ function connectParams(credentials: OpenClawCredentials, challenge: Record<strin
     signedAt < 0 ||
     signedAt > Date.now() + 300000
   )
-    throw new OpenClawError(
+    throw terminalError(
       'BAD_CHALLENGE',
       'OpenClaw sent an invalid sign-in challenge. Check the gateway and its clock.',
     )
@@ -214,7 +220,7 @@ function gatewayError(rawError: unknown, connecting: boolean) {
     const id = detail?.requestId ?? detail?.pairingRequestId
     const safe =
       typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(id) && id.toLowerCase() !== 'latest'
-    return new OpenClawError(
+    return terminalError(
       'PAIRING_REQUIRED',
       'Review and approve this device' +
         (safe ? ' (request ' + id + ')' : '') +
@@ -222,7 +228,7 @@ function gatewayError(rawError: unknown, connecting: boolean) {
     )
   }
   if (code === 'AUTH_RATE_LIMITED' || error?.code === 'RATE_LIMITED')
-    return new OpenClawError('RATE_LIMITED', 'OpenClaw is limiting requests. Wait a moment and try again.')
+    return terminalError('RATE_LIMITED', 'OpenClaw is limiting requests. Wait a moment and try again.')
   if (error?.code === 'UNAVAILABLE' || code === 'UNAVAILABLE') {
     if (reason === 'startup-sidecars')
       return new OpenClawError(
@@ -243,21 +249,31 @@ function gatewayError(rawError: unknown, connecting: boolean) {
     code === 'OPERATOR_ACCESS_DENIED' ||
     (!connecting && error?.code === 'FORBIDDEN')
   )
-    return new OpenClawError('FORBIDDEN', 'Check this device’s chat permissions in OpenClaw.')
+    return terminalError('FORBIDDEN', 'Check this device’s chat permissions in OpenClaw.')
+  if (code === 'PROTOCOL_MISMATCH' || code === 'PROTOCOL_VERSION_MISMATCH' || detail?.expectedProtocol)
+    return protocolError()
+  if (code === 'AUTH_BOOTSTRAP_TOKEN_INVALID' || code === 'BOOTSTRAP_TOKEN_INVALID')
+    return terminalError(
+      'BOOTSTRAP_TOKEN_INVALID',
+      'This setup code is invalid, expired or already used. Get a new code from OpenClaw.',
+    )
+  if (code === 'DEVICE_TOKEN_REQUIRED')
+    return terminalError(
+      'DEVICE_TOKEN_REQUIRED',
+      'OpenClaw requires a paired device token. Sign in again to reconnect.',
+    )
+  if (code === 'INVALID_CREDENTIALS') return invalidCredentials()
+  if (
+    [code, error?.code].some(
+      (c) => typeof c === 'string' && /^(?:AUTH_|UNAUTHORIZED|FORBIDDEN|DEVICE_AUTH_)/.test(c),
+    )
+  )
+    return terminalError(
+      'UNAUTHORIZED',
+      'OpenClaw refused this sign-in. Check your token, password or paired device.',
+    )
   if (connecting) {
-    if (code === 'PROTOCOL_MISMATCH' || code === 'PROTOCOL_VERSION_MISMATCH' || detail?.expectedProtocol)
-      return protocolError()
-    if (code === 'AUTH_BOOTSTRAP_TOKEN_INVALID' || code === 'BOOTSTRAP_TOKEN_INVALID')
-      return new OpenClawError(
-        'BOOTSTRAP_TOKEN_INVALID',
-        'This setup code is invalid, expired or already used. Get a new code from OpenClaw.',
-      )
-    if (typeof code === 'string' && /^(?:AUTH_|UNAUTHORIZED|FORBIDDEN|DEVICE_AUTH_)/.test(code))
-      return new OpenClawError(
-        'UNAUTHORIZED',
-        'OpenClaw refused this sign-in. Check your token, password or paired device.',
-      )
-    return new OpenClawError(
+    return terminalError(
       'CONNECT_FAILED',
       'Couldn’t sign in. Check that this address serves an OpenClaw gateway.',
     )
@@ -275,7 +291,7 @@ function gatewayError(rawError: unknown, connecting: boolean) {
 }
 
 function protocolError() {
-  return new OpenClawError('PROTOCOL_MISMATCH', 'HQ needs an OpenClaw gateway that supports protocol 4.')
+  return terminalError('PROTOCOL_MISMATCH', 'HQ needs an OpenClaw gateway that supports protocol 4.')
 }
 
 function connectionLost() {
@@ -590,11 +606,13 @@ export class OpenClawTransport {
           ? this.current.management ? managementScopes : chatScopes
           : deviceScopes.filter((scope) => granted.includes(scope))
     const management=this.current.management&&scopes?.includes('operator.admin')
-    const downgraded=this.current.deviceToken&&this.current.management&&!management
-    if (secret(token) && (token !== this.current.deviceToken || downgraded)) {
+    const nextToken = secret(token) ? token : this.current.deviceToken
+    const scopesChanged = granted !== undefined && !sameScopes(scopes, this.current.scopes)
+    const managementChanged = Boolean(this.current.management) !== Boolean(management)
+    if (secret(nextToken) && (nextToken !== this.current.deviceToken || (this.current.deviceToken && (scopesChanged || managementChanged)))) {
       const next = {
         privateKey: this.current.privateKey,
-        deviceToken: token,
+        deviceToken: nextToken,
         ...(management?{management:true as const}:{}),
         ...(this.current.tlsFingerprint ? { tlsFingerprint: this.current.tlsFingerprint } : {}),
         ...(scopes ? { scopes } : {}),
@@ -602,7 +620,7 @@ export class OpenClawTransport {
       try {
         this.callbacks.onCredentials?.(structuredClone(next))
       } catch {
-        throw new OpenClawError(
+        throw terminalError(
           'SAVE_FAILED',
           'HQ couldn’t save the OpenClaw sign-in. Unlock Keychain and try again.',
         )
@@ -687,15 +705,28 @@ export class OpenClawTransport {
         if (selfRotation) {
           if (receipt.tokenDelivery !== 'in-band' || receipt.role !== 'operator' ||
             (receipt.deviceId != null && receipt.deviceId !== target) || !secret(token))
-            return reject(new OpenClawError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+            return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+          let nextScopes = this.current.scopes
+          let nextManagement = this.current.management
+          if (receipt.scopes !== undefined) {
+            if (!Array.isArray(receipt.scopes) || receipt.scopes.some((s) => typeof s !== 'string' || !s))
+              return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+            const returned = receipt.scopes as string[]
+            const allowed = nextScopes ?? (nextManagement ? managementScopes : chatScopes)
+            const effective = returned.includes('operator.admin')
+              ? (nextManagement ? managementScopes : chatScopes)
+              : deviceScopes.filter((s) => returned.includes(s))
+            nextScopes = effective.filter((s) => allowed.includes(s))
+            nextManagement = nextManagement && nextScopes.includes('operator.admin') ? true : undefined
+          }
           const next: OpenClawCredentials = {
             privateKey:this.current.privateKey, deviceToken:token,
-            ...(this.current.scopes ? {scopes:this.current.scopes} : {}),
-            ...(this.current.management ? {management:true} : {}),
+            ...(nextScopes ? {scopes:nextScopes} : {}),
+            ...(nextManagement ? {management:true} : {}),
             ...(this.current.tlsFingerprint ? {tlsFingerprint:this.current.tlsFingerprint} : {}),
           }
           try { this.callbacks.onCredentials?.(structuredClone(next)) }
-          catch { return reject(new OpenClawError('SAVE_FAILED','HQ couldn’t save the new device grant. Sign in again.')) }
+          catch { return reject(terminalError('SAVE_FAILED','HQ couldn’t save the new device grant. Sign in again.')) }
           this.current=next
         }
         resolve(receipt as T)

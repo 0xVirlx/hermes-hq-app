@@ -296,6 +296,13 @@ def assemble(src, mobile, *, profile=False):
             BASE / 'native/phase2-chat.patch',
             BASE / 'native/phase2-ext.patch',
             BASE / 'native/phase2-usage-test.patch', cwd=BASE)
+    else:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            '--exclude=*/OpenClawBrowserView.swift',
+            '--exclude=*/OpenClawConnection.swift',
+            BASE / 'native/phase1-claw.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/phase1-claw-mac.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1265-helper-status.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1261-scheduled-replies.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1293-usage.patch',
@@ -320,6 +327,9 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1288-gateway-alerts.patch', cwd=BASE)
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1288-mobile-policy.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/openclaw-audit-fixes.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+        BASE / ('native/openclaw-audit-fixes-mobile.patch' if mobile else 'native/openclaw-audit-fixes-mac.patch'), cwd=BASE)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'

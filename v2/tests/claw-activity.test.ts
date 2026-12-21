@@ -59,7 +59,9 @@ test('Audit falls back only on unknown methods, omits unsupported legacy filters
     }),
   })
   const list = await a.visit(await a.open('activity'), 'Audit history')
-  const filtered = await a.visit(list, 'Filter events', { kind: 'message', status: 'succeeded' })
+  const kindOptions = a.actions(list).find((action) => action.label === 'Filter events')!.fields[0].options!
+  assert.equal(kindOptions.some(([id]) => id === 'message'), false)
+  const filtered = await a.visit(list, 'Filter events', { kind: 'all', status: 'succeeded' })
   const second = await a.visit(filtered, 'Earlier events')
   assert.deepEqual(a.sent('audit.list').at(-1), { limit: 60, status: 'succeeded', cursor: 'events2' })
   const run = await a.visit(second, 'Inspect run')

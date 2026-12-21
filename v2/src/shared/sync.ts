@@ -80,7 +80,7 @@ export function mergeDocument(name:SyncName,baseline:SyncValue|undefined,local:S
       }else if(name==='sessions'&&k==='questionDismissals')out[k]=combined.slice(-256)
       else out[k]=recent?combined.slice(0,3):combined
     }else if(baseline===undefined && right!==undefined)continue
-    else if(left!==null && typeof left==='object' && !Array.isArray(left) && right && typeof right==='object'){
+    else if(left!==null && typeof left==='object' && !Array.isArray(left) && right && typeof right==='object' && !Array.isArray(right)){
       const merged={...record(right)},before=record(was),now=record(left)
       for(const id of new Set([...Object.keys(before),...Object.keys(now)])){
         if(sameValue(before[id],now[id]))continue

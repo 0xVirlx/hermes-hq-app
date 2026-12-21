@@ -154,7 +154,8 @@ export function useStatus(entry: ProfileUsage, enabled = true) {
     schedule()
     return () => window.clearTimeout(timer)
   }, [entry, result.value, result.loading])
-  return result
+  const refreshExhausted = !result.loading && !!result.value?.refreshing && entry.statusTries >= usageDelays.length
+  return { ...result, refreshExhausted }
 }
 
 export function readProfileCatalog(entry: ProfileUsage) {

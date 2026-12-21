@@ -203,7 +203,7 @@ function settingsMatches(
   for (const tab of Object.keys(sections) as SettingsTab[]) {
     if (openClaw && tab === 'Device Access') continue
     const { aliases, controls, bot } = sections[tab]
-    if (remote && tab === 'Voice & microphone') {
+    if ((remote || openClaw) && tab === 'Voice & microphone') {
       if (term) {
         for (const [name, aliases] of controls ?? []) {
           if (openClaw && !['Read replies aloud', 'Memo playback speed'].includes(name)) continue
@@ -235,7 +235,12 @@ function settingsMatches(
       })
       continue
     }
-    const fields = controls?.filter(([label, other]) => matchWords(label + ' ' + other, term))
+    const fields = controls?.filter(([label, other]) =>
+      matchWords(
+        label + ' ' + (openClaw && label === 'Open at launch' ? 'startup destination last chat sessions' : other),
+        term,
+      ),
+    )
     if (fields?.length) {
       for (const [name] of fields) {
         if (name === 'Follow gateway theme' && !openClaw) continue
@@ -257,6 +262,10 @@ function settingsMatches(
             'Dictation button',
             'Voice chat button',
             'Outside Chats',
+            notificationCategories.groups,
+            notificationCategories.computer,
+            notificationCategories.tasks,
+            notificationCategories.inbox,
           ].includes(name)
         )
           continue
