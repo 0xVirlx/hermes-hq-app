@@ -281,6 +281,9 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     if(filter==='all'?!visibleSource(origin,sources):!ordinaryChat(origin))return []
     const archived=filter==='archived'||archivedIds.has(sid)
     const main=primaryChat(row,bot.session,mainThreadSid)
+    // Native Sessions excludes Hermes Bot Chats. The Bot row and chat drawer
+    // remain their home; OpenClaw's primary sessions are ordinary listed chats.
+    if(workspace&&!claw&&main)return []
     const key=keyFor(profile,main?undefined:sid),t=threads[key]
     const name=main?'Main chat':row.title||'Untitled chat'
     const unread=main?botUnread:row.unread??marks[sid]?.unread
@@ -301,7 +304,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
       excerpt:hit?.excerpt,rank:local?-1:hit!.rank}]
    })
   }).sort((a,b)=>a.rank-b.rank||(p.sortBy?compare(a,b):Number(b.waiting)-Number(a.waiting)||Number(b.busy)-Number(a.busy)||Number(!!b.pinned)-Number(!!a.pinned)||b.time-a.time))
- },[bots,results,pendingSet,hits,term,filter,threads,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision])
+ },[bots,results,pendingSet,hits,term,filter,threads,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,workspace,claw])
  const {filtered:entries,control}=useSessionFilters(sourceRows,list.loading)
  const dates = useSessionDates()
  const {today,yesterday}=useMemo(()=>{
@@ -662,7 +665,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
      const botRow=botMap.get(profile)
      const mainSid=threads[keyFor(profile)]?.sid
      const profileMerged=merged.value?.results.get(profile)
-     return rows.map(row=>{
+     return rows.filter(row=>!workspace||!primaryChat(row,botRow?.session,mainSid)).map(row=>{
        const id=JSON.stringify([key,profile,row.id])
        const pinKey=sessionOrderKey(profile,row.id)
        const mark=markMap[row.id]
@@ -681,7 +684,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
        return {profile,row,id,pinKey,pinned,waiting,busy,unread:thread?.unread||row.unread||mark?.unread,completed:done?.[id]??automatic}
      })
    }).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned) || millis(b.row.last_active??b.row.started_at)-millis(a.row.last_active??a.row.started_at))
- },[rowsByProfile,key,botMap,threads,merged.value,localPins,pinSet,cards,days,onMerge,needs,done,localRevision])
+ },[rowsByProfile,key,botMap,threads,merged.value,localPins,pinSet,cards,days,onMerge,needs,done,localRevision,workspace])
  const show=useMemo(()=>details(p),[p])
  const singleBot=useMemo(()=>new Set(entries.map(entry=>entry.profile)).size===1,[entries])
  const today=useMemo(()=>dates.day.format(Date.now()),[dates])
