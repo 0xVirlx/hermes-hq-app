@@ -514,7 +514,11 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       i = next.indexOf(section)
     next.splice(i, 1)
     next.splice(Math.max(0, i + by), 0, section)
-    pref({ sections: next })
+    // Reorder only visible slots; a filter must not delete an empty or unshown user section.
+    const visible = new Set(next)
+    const saved = [...new Set([...prefs.sections, ...next])]
+    let position = 0
+    pref({ sections: saved.map(id => visible.has(id) ? next[position++] : id) })
   }
   function drop(e: DragEvent, target?: Bot, section?: string, pin = false) {
     const id = e.dataTransfer.getData('application/x-hq-bot')
