@@ -28,7 +28,7 @@ export class ChatViewing {
   update(chats: ViewingChat[]) {
     if (this.retired) return this.pending
     if (!Array.isArray(chats) || chats.length > 2 || chats.some(c =>
-      !c || !/^[A-Za-z0-9_.-]{1,64}$/.test(c.profile) || !/^[A-Za-z0-9_.:@-]{1,200}$/.test(c.session)))
+      !c || c.profile==='all' || !/^[A-Za-z0-9_.-]{1,64}$/.test(c.profile) || !/^[A-Za-z0-9_.:@-]{1,200}$/.test(c.session)))
       throw Error('Choose a saved Bot conversation.')
     const revision = ++this.revision
     this.slots.forEach((s, i) => { s.desired = chats[i] && { ...chats[i] } })

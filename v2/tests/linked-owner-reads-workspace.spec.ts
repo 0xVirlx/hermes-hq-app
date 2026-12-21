@@ -71,13 +71,6 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     await remote.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.synced=['sessions'];p.unread=['jasper'];p.seen={jasper:0};localStorage.setItem('hq.settings',JSON.stringify(p))})
     await remote.reload();await jasper(remote)
     const b=await remote.evaluate(async()=> (await window.hq.call('gatewayList',undefined)).active)
-    // Controlled fixture focus never activates a real Mac window.
-    await page.evaluate(()=>{document.hasFocus=()=>true})
-    await app.evaluate(({BrowserWindow,powerMonitor})=>{
-      powerMonitor.emit('user-did-become-active')
-      const windows=BrowserWindow.getAllWindows();windows[0].isFocused=()=>true
-      windows.slice(1).forEach(w=>{w.isFocused=()=>false;w.emit('blur')})
-    })
     await page.getByRole('button',{name:'Search',exact:true}).click()
     const search=page.getByRole('dialog',{name:'Search'}).getByRole('combobox')
     await search.fill('Add Bots from gateways');await search.press('Enter')
@@ -85,8 +78,18 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     await picker.getByRole('switch',{name:/Jasper.*Gateway B/}).click()
     await page.getByRole('button',{name:'Done',exact:true}).click()
     const before=await page.evaluate(()=>JSON.parse(localStorage.getItem('hq.settings')||'{}'))
+    const badgeBefore=await page.evaluate(async()=> (await window.hq.call('gatewayDirectory',{refresh:false})).find(s=>s.id==='')!.bots)
     await page.getByTitle('Jasper · @jasper · Gateway B',{exact:true}).click()
     await expect(page.locator('dialog.linked-chat').getByRole('textbox',{name:'Message Jasper'})).toBeEnabled()
+    // Controlled fixture focus starts only after B covers A; it never activates
+    // a real Mac window and cannot accidentally report the host conversation.
+    await page.evaluate(()=>{document.hasFocus=()=>true})
+    await app.evaluate(({BrowserWindow,powerMonitor})=>{
+      powerMonitor.emit('user-did-become-active')
+      const windows=BrowserWindow.getAllWindows();windows[0].isFocused=()=>true
+      windows.slice(1).forEach(w=>{w.isFocused=()=>false;w.emit('blur')})
+      windows[0].emit('focus')
+    })
     await expect.poll(()=>calls.filter(c=>c.method==='PUT').length).toBeGreaterThan(0)
     await expect.poll(()=>calls.filter(c=>c.method==='PATCH').length).toBe(1)
     await expect.poll(()=>sent.filter(s=>s.payload.dispatch.kind==='read').length).toBe(1)
@@ -94,6 +97,7 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     expect(local.filter(c=>c.method==='PATCH'||c.path.includes('/viewing/'))).toEqual([])
     const after=await page.evaluate(()=>JSON.parse(localStorage.getItem('hq.settings')||'{}'))
     expect(after.unread).toEqual(before.unread);expect(after.seen).toEqual(before.seen)
+    expect(await page.evaluate(async()=> (await window.hq.call('gatewayDirectory',{refresh:false})).find(s=>s.id==='')!.bots)).toEqual(badgeBefore)
     const put=calls.find(c=>c.method==='PUT')!
     expect(put.body).toEqual({session:'jasper-main',profile:'jasper',ttl:45})
     await page.evaluate(()=>{document.hasFocus=()=>false;window.dispatchEvent(new Event('blur'))})

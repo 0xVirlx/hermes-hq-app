@@ -437,6 +437,7 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
       }
     } : undefined, {
       offline: () => sourceBroker.offline(id),
+      changed: () => { void sourceBroker.reconnected(id).catch(() => sourceBroker.offline(id)) },
       reconnected: () => { void sourceBroker.reconnected(id).catch(() => sourceBroker.offline(id)) },
     }, () => sleeping(id))
 }
@@ -1827,6 +1828,12 @@ function desktop(id: string) {
       if (windows.has(other) || identity!==JSON.stringify([other,accounts.base(other),accounts.identity(other)]))
         throw Error('The gateway changed. Close its window and try again.')
       assertPhoneIdle(removedPhone)
+      await Promise.all([...windows.values()].map(window=>window.linked.retireViewing(other)))
+      if (windows.has(other) || identity!==JSON.stringify([other,accounts.base(other),accounts.identity(other)]))
+        throw Error('The gateway changed. Close its window and try again.')
+      const removedScope = alertScope(other)
+      directoryMarkers.delete(removedScope)
+      ownerSessionSync.delete(removedScope)
       accounts.remove(other)
       for (const window of windows.values()) window.linked.invalidate(other)
       removedPhone.clear()

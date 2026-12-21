@@ -88,8 +88,9 @@ test('owner routing keeps duplicate Jasper sends, stops, approvals and reload dr
       request:{agentId:'main',command:'echo fictional-proof',allowedDecisions:['deny','allow-once']}})
     // Preserve the adapter's deliberate approval restriction. An owner handle
     // is not a new capability grant (Hermes decisions are covered separately).
-    await expect(chat).toContainText('Open the original gateway to review a pending request.')
-    await expect(chat.getByRole('region',{name:'Review approval'})).toHaveCount(0)
+    await expect(chat).toContainText('Respond in OpenClaw.')
+    await expect(chat.getByRole('button',{name:'Allow once',exact:true})).toHaveCount(0)
+    await expect(chat.getByRole('button',{name:'Deny',exact:true})).toHaveCount(0)
     expect(b.calls.filter(c=>c.method==='approval.resolve')).toEqual([])
     expect(a.calls.filter(c=>c.method==='approval.resolve')).toEqual([])
     await resize(520,500)

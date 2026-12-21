@@ -14,12 +14,13 @@ export class DirectoryReader{
   private flight?: Promise<GatewayPresence>
   private idle?:ReturnType<typeof setTimeout>
   private disposed=false
-  private changes?: {offline():void; reconnected():void}
+  private changes?: {offline():void; reconnected():void; changed?():void}
+  private changeTimer?: ReturnType<typeof setTimeout>
   private sleeping: () => boolean
   constructor(private create:(profile:string)=>GatewayClient,
     private markers?: ReadonlyMap<string, GatewayMarker>,
     private openClaw?: () => AgentDirectory,
-    changes?: {offline():void; reconnected():void} | (() => boolean),
+    changes?: {offline():void; reconnected():void; changed?():void} | (() => boolean),
     sleeping: () => boolean = () => false) {
       this.changes = typeof changes==='function' ? undefined : changes
       this.sleeping = typeof changes==='function' ? changes : sleeping
@@ -37,6 +38,10 @@ export class DirectoryReader{
       this.changes?.offline()
     })
     c.on?.('event', event => {
+      if (this.disposed || this.sleeping() || this.clients.get(profile)!==c) return
+      if (event.type==='sessions.changed' && this.changes?.changed) {
+        this.changeTimer ??= setTimeout(()=>{this.changeTimer=undefined;if(!this.disposed && !this.sleeping())this.changes?.changed?.()},150)
+      }
       if (lost && !this.disposed && this.clients.get(profile) === c && event.type === 'gateway.ready') {
         lost = false
         this.changes?.reconnected()
@@ -101,6 +106,8 @@ export class DirectoryReader{
   }
   private current?: AgentDirectory
   private reset(){
+    clearTimeout(this.changeTimer)
+    this.changeTimer=undefined
     this.current?.close()
     this.current=undefined
     this.clients.forEach(c=>c.kill())

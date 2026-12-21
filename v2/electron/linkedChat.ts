@@ -120,7 +120,8 @@ export class LinkedChats {
     ++this.viewingRevision
     try { await this.link?.client.viewing?.(false, () => false) } catch { /* Revoked owners expire their leases. */ }
   }
-  async retireViewing() {
+  async retireViewing(source?: string) {
+    if (source !== undefined && this.link?.id !== source) return
     this.viewing = false
     ++this.viewingRevision
     await this.link?.client.retire?.()
@@ -135,7 +136,7 @@ export class LinkedChats {
       try { return this.viewing && revision === this.viewingRevision && this.current(link) && this.focused() &&
         !link.directory && this.writable(link) && !link.awaitingReceipt && link.scope===scope &&
         !link.thread?.loading && !link.thread?.error && !link.thread?.cachedAt && !link.thread?.subscriptionOnly &&
-        (link.thread?.storedId || link.thread?.sid)===session && !!session }
+        (link.thread?.storedId || link.thread?.sid)===session && !!link.thread?.sid && !!session }
       catch { return false }
     }
     if (!current()) { await link.client.viewing?.(false, () => false); return }
@@ -147,7 +148,7 @@ export class LinkedChats {
     if (link.client.markRead && through && !(link.readThrough && link.readThrough.session===session && link.readThrough.through>=through)) {
       await this.bot(link)
       if (!current()) return
-      await link.client.markRead(link.profile, session!, through, current, !link.selected)
+      await link.client.markRead(link.profile, thread.sid!, through, current, !link.selected)
       if (current()) link.readThrough = {session:session!,through}
     }
   }
