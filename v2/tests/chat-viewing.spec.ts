@@ -2,21 +2,27 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ElectronApplication, Page } from '@playwright/test'
 import { test, expect, jasper } from './support/fixture'
 import { services } from './support/services'
 
 test.use({ withAgent: true })
-// These tests own both window focus and power-state transitions. The runner's
-// physical console may be locked; never rely on it for fictional read presence.
-test.beforeEach(async ({ hq: { app } }) => {
-  await app.evaluate(({ app, BrowserWindow, powerMonitor }) => {
-    app.focus({ steal: true })
+// Control fixture focus without taking focus from the Mac's actual foreground
+// app. Native visibility still uses the real window; production guards are intact.
+async function front(app: ElectronApplication, page: Page, active: boolean, signal = true) {
+  await page.evaluate(active => { document.hasFocus = () => active }, active)
+  await app.evaluate(({ BrowserWindow }, { active, signal }) => {
     const window = BrowserWindow.getAllWindows()[0]
-    window.show(); window.focus()
-    powerMonitor.emit('user-did-become-active')
-  })
+    window.isFocused = () => active
+    if (signal) window.emit(active ? 'focus' : 'blur')
+  }, { active, signal })
+}
+
+test.beforeEach(async ({ hq: { app, page } }) => {
+  await front(app, page, true, false)
+  await app.evaluate(({ powerMonitor }) => { powerMonitor.emit('user-did-become-active') })
 })
-test('only a visible focused chat reports cross-device read presence, without push opt-in', async ({ hq: { page, server, resize } }) => {
+test('only a visible focused chat reports cross-device read presence, without push opt-in', async ({ hq: { app, page, server, resize } }) => {
   await resize(1300, 840)
   const calls = services(server, ({ path }) => path.includes('/viewing/') ? { ok: true, ttl: 45 } : 404)
   await jasper(page)
@@ -26,11 +32,13 @@ test('only a visible focused chat reports cross-device read presence, without pu
   expect(put.body).toEqual({ session: 'jasper-main', profile: 'jasper', ttl: 45 })
   expect(calls.some(c => c.path.includes('/devices/'))).toBe(false)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await front(app, page, false)
   await expect.poll(() => calls.some(c => c.method === 'DELETE' && c.path === put.path)).toBe(true)
   const covered = calls.length
   await page.waitForTimeout(500)
   expect(calls.slice(covered).filter(c => c.method === 'PUT')).toHaveLength(0)
   await page.keyboard.press('Escape')
+  await front(app, page, true)
   await expect.poll(() => calls.filter(c => c.method === 'PUT' && c.body.session === 'jasper-main').length).toBeGreaterThan(1)
 })
 
@@ -39,13 +47,19 @@ test('native hide and screen lock withdraw presence and reject stale renderer re
   const calls = services(server, ({ path }) => path.includes('/viewing/') ? { ok: true } : 404)
   await jasper(page)
   await expect.poll(() => calls.filter(c => c.method === 'PUT').length).toBeGreaterThan(0)
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.isFocused())!.hide())
+  await front(app, page, false, false)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide())
   await expect.poll(() => calls.filter(c => c.method === 'DELETE').length).toBeGreaterThan(0)
   const hidden = calls.length
   await page.evaluate(() => window.hq.call('chatViewing', [{ profile: 'jasper', session: 'jasper-main' }]))
   expect(calls.slice(hidden).some(c => c.method === 'PUT')).toBe(false)
   const puts = calls.filter(c => c.method === 'PUT').length
-  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.show(); w.focus() })
+  await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].show() })
+  await page.waitForFunction(() => !document.documentElement.hasAttribute('data-window-hidden'))
+  // Retained Chromium focus need not generate a DOM focus event on restore.
+  // Drain a rejected admission before delivering only the native focus event.
+  await page.evaluate(() => window.hq.call('chatViewing', [{ profile: 'jasper', session: 'jasper-main' }]))
+  await front(app, page, true)
   await expect.poll(() => calls.filter(c => c.method === 'PUT').length).toBeGreaterThan(puts)
   const deletes = calls.filter(c => c.method === 'DELETE').length
   await app.evaluate(({ powerMonitor }) => { powerMonitor.emit('lock-screen') })
@@ -58,7 +72,7 @@ test('native hide and screen lock withdraw presence and reject stale renderer re
   await expect.poll(() => calls.filter(c => c.method === 'PUT').length).toBeGreaterThan(beforeUnlock)
 })
 
-test('desktop reads reach the real push add-on and send only a silent chat-specific read to the phone', async ({ hq: { page, server, resize } }) => {
+test('desktop reads reach the real push add-on and send only a silent chat-specific read to the phone', async ({ hq: { app, page, server, resize } }) => {
   test.skip(!process.env.HQ_PUSH_FIXTURE_SOURCE, 'Optional installed push add-on contract fixture')
   const root = mkdtempSync(join(tmpdir(), 'hq-read-addon-'))
   type Sent = { device: string; payload: { aps: object; dispatch: { kind: string; session: string; profile: string } } }
@@ -86,6 +100,7 @@ test('desktop reads reach the real push add-on and send only a silent chat-speci
     expect(read.payload.dispatch).toMatchObject({ kind: 'read', session: 'jasper-main', profile: 'jasper' })
     expect(calls.some(c => c.path.includes('/devices/'))).toBe(false)
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await front(app, page, false)
     await expect.poll(() => calls.some(c => c.method === 'DELETE')).toBe(true)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
