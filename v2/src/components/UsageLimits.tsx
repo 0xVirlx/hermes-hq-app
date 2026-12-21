@@ -6,7 +6,7 @@ import { threadFor, useStatus, useUsage, useUsageProfile } from './useUsage'
 import { RefreshCw } from 'lucide-react'
 import { useHQ } from '../store'
 import { providerMark } from '../shared/header-model'
-import { activePlanWindows, onDemand, type ProviderLimits } from '../shared/usageLimits'
+import { activePlanWindows, canWarmUsage, type ProviderLimits } from '../shared/usageLimits'
 import { usageAccounts, UsageMeter } from './UsageMeter'
 import { Button } from './ui'
 import './UsageLimits.css'
@@ -75,7 +75,7 @@ function Limits({ profile, sid, entry }: {
   useEffect(() => {
     if (!catalog.value || catalog.loading) return
     const manualPending = entry.manualWarm && !entry.warmTries
-    const ordinary = rows.filter((p) => p && !p.is_user_defined && p.authenticated !== false && !onDemand(p))
+    const ordinary = rows.filter(canWarmUsage)
     const cold = ordinary.some((p) =>
       (!p.usage && !p.plan_usage && p.limit?.scope !== 'account') ||
       (Array.isArray(p.usage?.accounts) && p.usage.accounts.some((a) => a?.state === 'unknown' && !a.windows?.length)),

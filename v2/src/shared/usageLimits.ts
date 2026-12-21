@@ -57,6 +57,19 @@ export function activePlanWindows(groups: ProviderLimits[], now: number) {
   })
 }
 
+export function isClaude(row: ModelOptionProvider) {
+  return ['anthropic', 'claude', 'claude-code', 'claude-subscription',
+    'claude-subscription-directsdk-experimental'].includes(row.slug.toLowerCase())
+}
+
+// Missing usage is not a pending refresh signal. Only these subscription
+// backends use the legacy cold-catalog readback; never amplify provider failures.
+export function canWarmUsage(row: ModelOptionProvider) {
+  return row.authenticated !== false && !row.is_user_defined && !onDemand(row) &&
+    !row.usage?.unavailable && !row.usage?.last_known && row.limit?.scope !== 'account' &&
+    ['nous', 'nous-portal', 'openai-codex', 'codex'].includes(row.slug.toLowerCase())
+}
+
 export function onDemand(row: ModelOptionProvider) {
   return (
     row.authenticated !== false &&
@@ -327,6 +340,12 @@ export function providerLimits({
         })
       }
       if (!group.windows.length && !group.balance) group.status ??= 'Rate limits'
+    }
+    if (!accounts.length && !group.windows.length && !group.notes.length &&
+        isClaude(row) && !row.is_user_defined && row.models?.length &&
+        !onDemand(row) && usage?.show_unavailable !== false) {
+      group.status = 'Unavailable'
+      group.notes.push({ label: 'Usage temporarily unavailable' })
     }
     if (group.windows.length || group.notes.length) result.push(group)
   }

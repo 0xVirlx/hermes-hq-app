@@ -15,7 +15,9 @@ export function usageRows(value: ModelOptionsResult): ModelOptionProvider[] {
   if (!Array.isArray(value?.providers)) return []
   return value.providers
     .filter(Boolean)
-    .map(({ slug, name, authenticated, is_user_defined, is_current, aliases, limit, usage, plan_usage }) => ({
+    .map(({ slug, name, models, authenticated, is_user_defined, is_current, aliases, limit, usage, plan_usage }) => ({
+      // Eligibility only; do not retain the full model inventory in the rail cache.
+      models: models?.length ? [models[0]] : [],
       slug,
       name,
       authenticated,
