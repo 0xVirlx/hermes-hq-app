@@ -2145,9 +2145,12 @@ export async function returnToCall(scope: import('./shared/phone').PhoneScope, i
     openPhone(key, undefined, id)
 }
 export function newChat() {
+  newChatFor(get().active)
+}
+// Row menus supply their Bot, not the focused chat; all entry points share the same guards and draft path.
+export function newChatFor(profile: string) {
   if(get().host?.readOnly)return toast(readOnlyMessage)
-  if (get().workEdit) return guardWorkspace(newChat)
-  const profile = get().active
+  if (get().workEdit) return guardWorkspace(() => newChatFor(profile))
   if (profile.startsWith('room:')) return modal('group')
   startDraft(profile)
 }

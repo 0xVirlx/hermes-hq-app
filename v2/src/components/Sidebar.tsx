@@ -65,6 +65,7 @@ import {
   modal,
   navigate,
   newChat,
+  newChatFor,
   openAgent,
   pref,
   requestCloseBotInfo,
@@ -174,6 +175,9 @@ function botActions(bot: Bot): Action[] {
   const details = botInfoActions(bot)
   const organize: Action[] = []
   if (!bot.members) {
+    if (!host?.readOnly) details.push({
+      label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: () => newChatFor(bot.id),
+    })
     details.push(
       { label: 'Edit Bot', icon: Pencil, action: () => modal('edit', bot.id) },
       { label: 'Share', icon: navigationIcons.share, action: () => modal('share', bot.id) },
