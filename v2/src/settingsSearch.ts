@@ -153,7 +153,7 @@ const sections: Record<SettingsTab, Section> = {
   'Tile Model':{aliases:'dashboard tiles scheduled jobs default fallback model pause resume automatic updates',bot:true},
   'Check-ins':{aliases:'proactivity proactive suggestions check ins nudges quiet hours schedule find items teammates watch',bot:true},
   'Vault & keys': { aliases: 'passwords', bot: true },
-  Usage: { aliases: 'usage & billing plan cost allowance tokens Nous invoices credits payment method renewal auto reload', bot: true },
+  Usage: { aliases: 'usage & billing plan cost allowance tokens Nous OpenRouter invoices credits payment method renewal auto reload', bot: true },
 }
 
 type Match = { tab: SettingsTab; name: string; bot?: boolean; focus?: string; open?: 'skills' | 'connectors' }

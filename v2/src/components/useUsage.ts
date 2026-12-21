@@ -1,17 +1,21 @@
 import { usageBarsKey, usageDirection } from '../shared/allowance'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
-import type {
-  ModelOptionProvider,
-  PlanGauge,
-  SessionStats,
-} from '../../vendor/hermes/gateway-contract.generated'
+import type { ModelOptionProvider, PlanGauge } from '../../vendor/hermes/gateway-contract.generated'
 import { gatewayStatus, usageSource } from '../gatewayUsage'
-import { activePlanWindows, matchesProvider, onDemand, providerLimits } from '../shared/usageLimits'
+import {
+  activePlanWindows,
+  matchesProvider,
+  onDemand,
+  openRouterRow,
+  openRouterUsage,
+  providerLimits,
+} from '../shared/usageLimits'
 import { useHQ, type State } from '../store'
 import {
   demandLifetime,
-  MeterRead,
+  type MeterRead,
+  SessionReading,
   ProfileUsage,
   RailUsage,
   resetDeadline,
@@ -162,7 +166,7 @@ export function readProfileCatalog(entry: ProfileUsage) {
   )
 }
 
-const noSession = new MeterRead<SessionStats>()
+const noSession = new SessionReading()
 
 // The session-specific model picker has prices, previews and menu data that
 // may outlive a login. Only the current profile's usage catalog supplies meters.
@@ -210,7 +214,7 @@ export function useUsage(
   const active = quick && provider ? rows.find((p) => matchesProvider(p, provider)) : undefined
   const requested = quick ? !!active && onDemand(active) : rows.some(onDemand)
   // Wait for the profile catalog before starting supplements. A replacement
-  // provider set detaches both slots, even if the provider count is unchanged.
+  // provider set detaches old readings, even if the provider count is unchanged.
   const demand = useReading(
     entry.demand,
     live && requested,
@@ -238,6 +242,14 @@ export function useUsage(
         ),
       )
     },
+  )
+  const router = useReading(
+    session.openRouter,
+    live && !!sid && !quick && !!openRouterRow(rows, provider),
+    async () => openRouterUsage(await window.hq.rpc(profile, 'session.account_usage', { session_id: sid! })),
+    undefined,
+    sid,
+    catalog.loading && session.openRouter.pending,
   )
   const now = Date.now()
   const liveGauge =
@@ -279,6 +291,7 @@ export function useUsage(
         stats: stats.value,
         gauge: liveGauge,
         bars: settings ? undefined : balance,
+        openRouter: router.value,
         now,
       })
     : activePlanWindows(status.value?.groups ?? [], now)
@@ -319,7 +332,7 @@ export function useUsage(
   }, [expiry, reset, entry])
 
   const reload = () => entry.refresh(true)
-  const loading = catalog.loading || demand.loading || bars.loading || status.loading
+  const loading = catalog.loading || demand.loading || bars.loading || status.loading || router.loading
   const failed = catalog.error || bars.error || demand.error || status.error
   return {
     source,

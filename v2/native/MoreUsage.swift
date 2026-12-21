@@ -29,6 +29,46 @@ nonisolated enum UsageTiming {
     }
 }
 
+// The catalog carries percentage caps. Prepaid keys can have only a
+// balance, supplied separately in the session's /usage account lines.
+nonisolated enum OpenRouterUsage {
+    static func provider(in options: ModelOptions, current: String) -> ModelProviderRow? {
+        let rows = options.providers.filter { $0.slug == "openrouter" }
+        let route = current.isEmpty ? options.provider : current
+        guard rows.count == 1, let row = rows.first, row.matches(route.lowercased()),
+              !row.isUserDefined, row.authenticated != false, row.usage?.accounts?.isEmpty != false else { return nil }
+        return row
+    }
+
+    static func notes(_ report: JSONValue) -> [String] {
+        guard report["nous_route"]?.bool == false, let input = report["lines"]?.array else { return [] }
+        let lines = input.compactMap(\.string).filter { $0.utf8.count <= 256 }
+        let providers = lines.filter { $0.lowercased().hasPrefix("provider:") }
+        guard providers.count == 1, providers.first?.lowercased() == "provider: openrouter" else { return [] }
+        var notes: [String] = []
+        if let line = lines.first(where: { $0.wholeMatch(of: /Credits balance: \$[0-9]{1,15}\.[0-9]{2}/) != nil }) {
+            notes.append(String(line.dropFirst("Credits balance: ".count)) + " credits left")
+        }
+        if let spend = lines.first(where: {
+            $0.wholeMatch(of: /API key usage: \$[0-9]{1,15}\.[0-9]{2} total(?: • \$[0-9]{1,15}\.[0-9]{2} (?:today|this week|this month)){0,3}/) != nil
+        }) {
+            notes.append(String(spend.dropFirst("API key usage: ".count))
+                .replacingOccurrences(of: " total", with: " spent on this key"))
+        }
+        return notes
+    }
+
+    static func merge(_ notes: [String], into blocks: inout [UsageBlock]) {
+        guard !notes.isEmpty else { return }
+        if let index = blocks.firstIndex(where: { $0.provider == "openrouter" }) {
+            blocks[index].notes += notes
+        } else {
+            blocks.insert(UsageBlock(id: "openrouter", provider: "openrouter", title: "OpenRouter",
+                                     account: nil, current: true, gauges: [], notes: notes), at: 0)
+        }
+    }
+}
+
 // One generation covers the initial catalog and its cold readbacks. A
 // changed provider within those readbacks supersedes only its supplement.
 @MainActor
@@ -44,16 +84,26 @@ final class UsageSupplements {
     private var barsRead: Int?
     private(set) var bars: UsageBlock?
     private(set) var barsExpiry: Date?
+    private var routerTask: Task<Void, Never>?
+    private var routerProvider: ModelProviderRow.UsageIdentity?
+    private var routerRead: Int?
+    private(set) var routerNotes: [String] = []
+    private(set) var routerExpiry: Date?
     private var current = false
-    var refreshing: Bool { demandTask != nil || barsTask != nil }
+    var refreshing: Bool { demandTask != nil || barsTask != nil || routerTask != nil }
     var now: () -> Date = { Date() }
 
     isolated deinit {
         demandTask?.cancel()
         barsTask?.cancel()
+        routerTask?.cancel()
     }
 
     func cancel(except generation: Int? = nil) {
+        if routerRead != generation {
+            routerTask?.cancel()
+            routerTask = nil
+        }
         if demandRead != generation {
             demandTask?.cancel()
             demandTask = nil
@@ -66,6 +116,10 @@ final class UsageSupplements {
 
     func forget() {
         cancel()
+        routerProvider = nil
+        routerRead = nil
+        routerNotes = []
+        routerExpiry = nil
         providers = []
         demandRead = nil
         demand = nil
@@ -78,6 +132,10 @@ final class UsageSupplements {
     }
 
     func expire(at date: Date) {
+        if let routerExpiry, routerExpiry <= date {
+            routerNotes = []
+            self.routerExpiry = nil
+        }
         if let demandExpiry, demandExpiry <= date {
             demand = nil
             self.demandExpiry = nil
@@ -86,6 +144,34 @@ final class UsageSupplements {
         if let barsExpiry, barsExpiry <= date {
             bars = nil
             self.barsExpiry = nil
+        }
+    }
+
+    func loadOpenRouter(_ row: ModelProviderRow?, generation: Int,
+                        request: @escaping @MainActor () async throws -> JSONValue,
+                        valid: @escaping @MainActor () -> Bool,
+                        changed: @escaping @MainActor () -> Void) {
+        if routerProvider != row?.usageIdentity {
+            routerTask?.cancel()
+            routerTask = nil
+            routerRead = nil
+            routerProvider = row?.usageIdentity
+            routerNotes = []
+            routerExpiry = nil
+        }
+        guard row != nil, routerRead != generation else { return }
+        routerTask?.cancel()
+        routerRead = generation
+        routerTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            guard valid() else { self?.routerTask = nil; return }
+            let report = try? await request()
+            guard !Task.isCancelled, let self, self.routerRead == generation else { return }
+            self.routerTask = nil
+            guard valid() else { return }
+            self.routerNotes = report.map(OpenRouterUsage.notes) ?? []
+            self.routerExpiry = self.routerNotes.isEmpty ? nil : self.now().addingTimeInterval(15 * 60)
+            changed()
         }
     }
 
@@ -211,6 +297,8 @@ final class UsageToolbar {
     private var observers: [NSObjectProtocol] = []
     private var sceneObservers: [NSObjectProtocol] = []
     private var usageAccount: String?
+    private var usageSession: String?
+    private var usageProvider = ""
     private let extras = UsageSupplements()
     private var manualDemandRefresh = false
     private var bypassCache = false
@@ -380,6 +468,8 @@ final class UsageToolbar {
         bypassCache = true
         manualDemandRefresh = false
         usageAccount = nil
+        usageSession = nil
+        usageProvider = ""
         openClawAccount = nil
         openClawUpdatedAt = nil
         openClawProvider = ""
@@ -448,15 +538,25 @@ final class UsageToolbar {
             refreshOpenClaw(force: changed)
             return
         }
-        let last = tabs?.chatOnShow?.session.profile ?? MoreChatFolderRecord.read(account: account)?.profile
+        let chat = tabs?.chatOnShow?.session
+        let live = chat as? LiveChatSession
+        let recent = chat == nil ? MoreChatFolderRecord.read(account: account) : nil
+        let last = chat?.profile ?? recent?.profile
         let profile = context.bots.first { $0.id == last }?.id ?? MainChatBot.resolve(in: context.services)?.id
         let normalized = SidebarUsage.normalizeProfile(profile)
-        let changed = usageAccount != account || engine.profileKey != normalized
+        let sameProfile = SidebarUsage.normalizeProfile(last) == normalized
+        let session = sameProfile && (live == nil || live?.account.id == account)
+            ? live?.readSessionId ?? live?.runtimeSessionId ?? recent?.sessionId : nil
+        let provider = live?.modelState.provider ?? ""
+        let changed = usageAccount != account || engine.profileKey != normalized ||
+            usageSession != session || usageProvider != provider
         if onlyIfChanged && !changed { return }
         if changed {
             let bypass = bypassCache
             accountsChanged(refresh: false)
             usageAccount = account
+            usageSession = session
+            usageProvider = provider
             bypassCache = bypass
         }
         guard active else { return }
@@ -485,6 +585,14 @@ final class UsageToolbar {
             }
             guard valid(), let self else { throw CancellationError() }
             self.bypassCache = false
+            if let session, !session.isEmpty {
+                let router = OpenRouterUsage.provider(in: options, current: provider)
+                self.extras.loadOpenRouter(router, generation: generation, request: {
+                    var params: [String: JSONValue] = ["session_id": .string(session)]
+                    if let profile = api.profile, !profile.isEmpty { params["profile"] = .string(profile) }
+                    return try await api.client.call("session.account_usage", .object(params), timeout: .seconds(20))
+                }, valid: valid, changed: { [weak self] in self?.update() })
+            }
             self.extras.load(options, generation: generation, manual: self.manualDemandRefresh,
                 picker: { try await api.pickerUsage() },
                 credits: {
@@ -586,6 +694,9 @@ final class UsageToolbar {
             return
         }
         var combined = UsageTiming.current(engine.blocks, now: now)
+        if let expiry = extras.routerExpiry, expiry > now {
+            OpenRouterUsage.merge(extras.routerNotes, into: &combined)
+        }
         if let nous = extras.bars, let expiry = extras.barsExpiry, expiry > now,
            !combined.contains(where: { $0.provider == "nous" }) {
             if nous.current { combined.insert(nous, at: 0) } else { combined.append(nous) }
@@ -594,7 +705,7 @@ final class UsageToolbar {
     }
 
     private func publish(_ blocks: [UsageBlock], now: Date) {
-        let dates = openClawAccount == nil ? [extras.demandExpiry, extras.barsExpiry, engine.noteDeadline] : []
+        let dates = openClawAccount == nil ? [extras.demandExpiry, extras.barsExpiry, extras.routerExpiry, engine.noteDeadline] : []
         schedule(UsageTiming.next(blocks, extra: dates, now: now))
         guard blocks != accounts.blocks else { return }
         accounts.blocks = blocks
@@ -958,7 +1069,7 @@ private struct UsageSummary: View {
     @State private var appeared = false
 
     var body: some View {
-        let stacked = typeSize > .large || block.meterName.count > 14
+        let stacked = typeSize > .large || block.meterName.count > 9 || block.gauges.isEmpty
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: dp(8)))
             : AnyLayout(HStackLayout(spacing: dp(8)))
         VStack(alignment: .leading, spacing: dp(5)) {
@@ -970,12 +1081,14 @@ private struct UsageSummary: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(width: stacked ? nil : dp(112), alignment: .leading)
-                VStack(spacing: dp(5)) {
-                    ForEach(block.windows) { window in
-                        meter(window.gauge)
+                if !block.gauges.isEmpty {
+                    VStack(spacing: dp(5)) {
+                        ForEach(block.windows) { window in
+                            meter(window.gauge)
+                        }
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
             }
             ForEach(block.notes.filter { $0 != block.account }, id: \.self) { note in
                 UsageNoteRow(note: note)

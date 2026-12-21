@@ -375,6 +375,7 @@ export const allowedMethods = [
   'profiles.get_asset',
   'model.options',
   'session.stats',
+  'session.account_usage',
   'usage.bars',
   'connectors.catalog',
   'connectors.list',

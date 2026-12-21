@@ -121,7 +121,8 @@ if [[ "${HQ_SIM_MORE:-0}" == limits ]]; then
   touch UITests/limits.txt
   export HQ_SIM_MORE=usage
 fi
-if [[ "${HQ_SIM_MORE:-0}" == usage || "${HQ_SIM_MORE:-0}" == usage-empty ]]; then
+if [[ "${HQ_SIM_MORE:-0}" == usage || "${HQ_SIM_MORE:-0}" == usage-empty || "${HQ_SIM_MORE:-0}" == usage-openrouter ]]; then
+  if [[ "$HQ_SIM_MORE" == usage-openrouter ]]; then touch UITests/usage-openrouter.txt; fi
   if [[ "$HQ_SIM_MORE" == usage-empty ]]; then touch UITests/usage-empty.txt; fi
   touch UITests/usage-placement.txt
   export HQ_SIM_MORE=1

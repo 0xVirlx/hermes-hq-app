@@ -223,6 +223,8 @@ def session_row(profile, chat):
 
 def resumed(profile, chat):
     result = base_resume(profile, chat)
+    if os.path.isfile('UITests/usage-openrouter.txt'):
+        result['info'].update(model='studio', provider='openrouter')
     if os.getenv('HQ_SIM_PARITY') == '1':
         result['info'].update(model='claude-sonnet-4', provider='anthropic')
     if name_chat:
@@ -294,6 +296,13 @@ def rpc(method, params):
     # The Favorites card and chat sheet use the RPC equivalent of More's HTTP catalog.
     if method == 'model.options' and os.path.isfile('UITests/limits.txt'):
         return dict(provider='openai', providers=[openai_plan()])
+    if method == 'session.account_usage' and os.path.isfile('UITests/usage-openrouter.txt'):
+        with settings.LOCK:
+            profile, chat = settings.find_chat(params.get('session_id'))
+            if not chat or profile != params.get('profile', 'default'):
+                raise settings.RPCFailure(4000, 'invalid_params')
+        return dict(nous_route=False, lines=['Provider: openrouter', 'Credits balance: $12.34',
+                                            'API key usage: $7.66 total • $0.20 today'])
     if os.getenv('HQ_SIM_DRAWER') == '1' and method == 'session.active_list':
         # The drawer shows primary chats only while they need attention.
         with settings.LOCK:
@@ -493,6 +502,9 @@ def handler(gateway):
                     dict(slug='openai', name='OpenAI', authenticated=True, models=['gpt-5', 'gpt-5-mini']),
                     dict(slug='ollama', name='Ollama', authenticated=True, models=['llama-local'])]))
             if os.getenv('HQ_SIM_MORE') == '1' and path == '/api/model/options' and self.authed(path):
+                if os.path.isfile('UITests/usage-openrouter.txt'):
+                    return self.reply(200, dict(provider='openrouter', providers=[
+                        dict(slug='openrouter', name='OpenRouter', authenticated=True, models=['studio'])]))
                 if os.path.isfile('UITests/usage-empty.txt'):
                     return self.reply(200, dict(provider='ollama', providers=[
                         dict(slug='ollama', name='Ollama', authenticated=True, models=['llama-local'])]))

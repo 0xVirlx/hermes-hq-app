@@ -1036,7 +1036,7 @@ index 731a856..cae8028 100644
 +                    "channels.status", "gateway.identity.get", "logs.tail", "agents.files.list", "agents.files.get"].contains(method)
 +        }
 +        return ["profiles.list", "profiles.describe", "profiles.get_asset", "session.list", "session.active_list",
-+                "session.events.since", "session.context_breakdown", "session.control.read", "session.stats",
++                "session.events.since", "session.context_breakdown", "session.control.read", "session.stats", "session.account_usage",
 +                "session.foreign.list", "session.foreign.preview", "session.worktrees", "projects.list", "projects.tree",
 +                "projects.project_sessions", "rollback.list", "rollback.diff", "groups.list", "groups.log", "groups.state",
 +                "groups.capabilities", "inbox.list", "subagent.list", "subagent.tail", "bot_delivery.list", "delegation.status",

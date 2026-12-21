@@ -213,6 +213,19 @@ extension PhoneDock {
         }
 
         // The untouched installation must offer usage before Settings is ever opened.
+        if Bundle(for: PhoneDock.self).url(forResource: "usage-openrouter", withExtension: "txt") != nil {
+            let reading = app.buttons.matching(NSPredicate(
+                format: "identifier == %@ AND value CONTAINS %@", "more.usage.stack", "$12.34 credits left")).firstMatch
+            tap(reading)
+            let summary = all.matching(NSPredicate(format: "label CONTAINS %@", "$7.66 spent on this key")).firstMatch
+            XCTAssertTrue(summary.waitForExistence(timeout: 8))
+            XCTAssertTrue(summary.label.contains("OpenRouter"))
+            XCTAssertTrue(summary.label.contains("$0.20 today"))
+            XCTAssertFalse(summary.label.contains("% left"))
+            shot("OpenRouter prepaid usage")
+            tap(app.buttons["sheet.close"].firstMatch)
+            return
+        }
         checkButton("More")
         checkPanel()
         shot("Usage on More before changing settings")

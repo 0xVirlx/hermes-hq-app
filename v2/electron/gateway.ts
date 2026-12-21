@@ -837,6 +837,12 @@ export class Hermes {
   async rpc(profile: string, method: RpcName, params: Record<string, unknown>) {
     if (!allowedMethods.includes(method)) throw new Error('This Hermes action is unavailable.')
     if ('profile' in params) throw new Error('Profile selection must match the active connection.')
+    if (method === 'session.account_usage') {
+      const sid = params.session_id
+      if (typeof sid !== 'string' || !this.hasChat(profile, sid))
+        throw Error('Open the matching conversation first.')
+      return this.client(profile).request(method, { session_id: sid })
+    }
     if (method === 'prompt.recheck_detached_hold' || method === 'prompt.resolve_unknown') {
       const { session_id, admission_id, execution_generation } = params
       if (typeof session_id !== 'string' || !this.hasChat(profile, session_id) ||

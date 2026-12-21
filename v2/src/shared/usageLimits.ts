@@ -4,6 +4,7 @@ import type {
   PlanGauge,
   ProviderUsage,
   ProviderUsageWindow,
+  SessionAccountUsage,
   SessionStats,
   UsageModel,
 } from '../../vendor/hermes/gateway-contract.generated'
@@ -181,11 +182,43 @@ export function matchesProvider(row: Pick<ModelOptionProvider, 'slug' | 'aliases
   return row.slug.toLowerCase() === target || list(row.aliases).some((a) => a.toLowerCase() === target)
 }
 
+// Hermes only puts capped keys in usage.windows. Its session report also
+// includes prepaid credits and spending, as CLI lines alongside other text.
+export function openRouterUsage(report: SessionAccountUsage) {
+  if (report?.nous_route !== false || !Array.isArray(report.lines)) return
+  const lines = report.lines.filter((line) => typeof line === 'string' && line.length <= 256)
+  const providers = lines.filter((line) => /^Provider:/i.test(line))
+  if (providers.length !== 1 || !/^Provider: openrouter$/i.test(providers[0])) return
+  const balance = lines
+    .find((line) => /^Credits balance: \$\d{1,15}\.\d{2}$/.test(line))
+    ?.slice('Credits balance: '.length)
+  const spend = lines
+    .find((line) =>
+      /^API key usage: \$\d{1,15}\.\d{2} total(?: • \$\d{1,15}\.\d{2} (?:today|this week|this month)){0,3}$/.test(line),
+    )
+    ?.slice('API key usage: '.length)
+    .replace(' total', ' spent on this key')
+  if (balance || spend) return { balance, spend }
+}
+
+export function openRouterRow(rows: ModelOptionProvider[], current: string) {
+  const matches = rows.filter((row) => row.slug === 'openrouter')
+  const row = matches[0]
+  if (
+    matches.length === 1 &&
+    matchesProvider(row, current) &&
+    row.authenticated !== false &&
+    !row.is_user_defined &&
+    !row.usage?.accounts?.length
+  ) return row
+}
+
 export function providerLimits({
   providers,
   current,
   demand,
   bars,
+  openRouter,
   stats,
   gauge,
   now,
@@ -194,6 +227,7 @@ export function providerLimits({
   current: string
   demand?: ModelOptionProvider[]
   bars?: UsageModel
+  openRouter?: ReturnType<typeof openRouterUsage>
   stats?: Pick<SessionStats, 'provider' | 'rate_limit' | 'plan_gauge'>
   gauge?: PlanGauge | null
   now: number
@@ -210,6 +244,7 @@ export function providerLimits({
     rows.find((p) => p.slug.toLowerCase() === slug.trim().toLowerCase()) ??
     rows.find((p) => matchesProvider(p, slug))
   const active = route(current) ?? rows.find((p) => p.is_current)
+  const router = openRouter && openRouterRow(catalog, current)
   const rateRow = rate && route(rate.provider)
   rows.sort((a, b) => Number(b === active) - Number(a === active))
 
@@ -333,6 +368,11 @@ export function providerLimits({
           resetsAt,
         })
       else if (bars?.available && !plan) addBalance(group, bars, now)
+    }
+    if (openRouter && row === router) {
+      group.balance = openRouter.balance
+      if (group.balance) group.notes.push({ label: group.balance + ' credits left' })
+      if (openRouter.spend) group.notes.push({ label: openRouter.spend })
     }
     if (rate && row === rateRow) {
       for (const bucket of rate.windows) {

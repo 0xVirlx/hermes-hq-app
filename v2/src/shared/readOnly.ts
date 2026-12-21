@@ -22,7 +22,7 @@ const queries=new Set<RpcName>([
   'profiles.describe','profiles.get_asset','projects.list','projects.tree','projects.project_sessions','session.context_breakdown',
   'session.control.read','rollback.list','rollback.diff','inbox.list','subagent.tail','learning.frames','insights.get',
   'bot_delivery.list','delegation.status','session.foreign.list','session.foreign.preview','subagent.list','process.list','plugins.list','mcp.servers.status','commands.catalog','setup.status','setup.runtime_check','mcp.catalog',
-  'model.options','session.stats','usage.bars','connectors.catalog','connectors.list','connectors.operation.status',
+  'model.options','session.stats','session.account_usage','usage.bars','connectors.catalog','connectors.list','connectors.operation.status',
   'connectors.tools','vault.list','vault.sources','display.status','display.thumbnail','groups.list','groups.log',
   'groups.state','groups.capabilities'
 ])
