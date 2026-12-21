@@ -9,7 +9,7 @@ import {conversationText} from '../src/shared/busyMode'
 import { recentChats } from './shareChats'
 import { sameChat } from '../src/shared/macShare'
 import { primaryChat, ordinaryChat, outsideChat } from '../src/shared/sessionVisibility'
-import { readTranscriptPage } from './transcriptPage'
+import { dashboardTranscriptPage, readTranscriptPage } from './transcriptPage'
 import { projectDirectory, projectKey } from '../src/shared/projectChats'
 import {ThreadSeeds,startSideThread} from './threadSessions'
 import {seededInput} from '../src/shared/threads'
@@ -363,6 +363,8 @@ export class Hermes {
     const prior = this.clients.get(profile)
     if (prior) return prior
     const c = this.makeClient(profile, start)
+    c.dashboardHistory = (sid, limit, cursor) =>
+      dashboardTranscriptPage(this.displayHistory.source, profile, sid, limit, cursor)
     this.clients.set(profile, c)
     this.connections.set(c, ++this.nextConnection)
     this.clientState.set(c, 'connecting')
@@ -1515,7 +1517,8 @@ export class Hermes {
         throw Error('The conversation changed. Reopen it before continuing.')
       // Retain the first attach fence so events during the optional read
       // are replayed. Discard any result from another snapshot or page.
-      if (!reuse) await this.displayHistory.open(profile,result,snapshot,omit_messages =>
+      // The standalone page already came from the dashboard display projection.
+      if (!reuse && !client.standaloneDashboard) await this.displayHistory.open(profile,result,snapshot,omit_messages =>
         client.request<W.CanonicalSnapshot>('session.resume',{session_id:sid,omit_messages}))
       if (!current()) throw Error('The connection changed. Reopen the chat.')
       this.files.track(result.rows, info.cwd ?? undefined,profile,sid)
@@ -1569,7 +1572,7 @@ export class Hermes {
         archived: info.archived ?? false,
         seq: snapshot.last_sequence,
         epoch: snapshot.replay_epoch,
-        generation: snapshot.execution_generation,
+        generation: snapshot.execution_generation ?? 0,
         held: snapshot.queue_held ?? false,
         interruptedReply: interruptedReply(pending),
         queued: pending.filter((p) => p.status === 'queued' && p.display_kind !== 'hidden'),
@@ -2186,7 +2189,7 @@ export class Hermes {
     return {
       sid,
       status: receipt.status,
-      run: receipt.admission_id,
+      run: receipt.admission_id ?? (client.standaloneDashboard ? id : ''),
       generation: receipt.execution_generation ?? undefined,
       ...(!input.sid?{cwd:this.chatDirectory(profile,sid),modelSession:this.conversation.supported(profile,sid),autoGuidance:this.conversation.supportsAuto(profile,sid)}:{}),
     }
