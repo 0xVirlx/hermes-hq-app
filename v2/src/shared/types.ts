@@ -240,6 +240,8 @@ export interface Chat extends Page {
 }
 export type ReplyLink = { sid: string; cut?: string; created?:number; seeded?:boolean; unread?:boolean; pendingNote?:boolean; seen?:number }
 export interface Thread extends Chat {
+  /** Last accepted live event, never a successful history read. */
+  lastActivityAt?: number
   faceResult?:{state:'success'|'failure';until:number}
   unread?:boolean
   busyThread?:{key:string;at:number;optedOut?:boolean}

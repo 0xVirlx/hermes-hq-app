@@ -481,7 +481,10 @@ export function waitingText(name: string, calls: Message[], seconds: number) {
 }
 
 export function waitClock(seconds: number) {
-  return seconds < 10 ? '' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+  if (seconds < 10) return ''
+  const tail = String(seconds % 60).padStart(2, '0')
+  if (seconds >= 3600) return Math.floor(seconds / 3600) + ':' + String(Math.floor(seconds / 60) % 60).padStart(2, '0') + ':' + tail
+  return Math.floor(seconds / 60) + ':' + tail
 }
 
 export function workSummary(rows: Message[]) {

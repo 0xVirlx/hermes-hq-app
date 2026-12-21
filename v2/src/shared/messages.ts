@@ -498,6 +498,7 @@ export function eventIn(
     return chat
   let next = {
     ...chat,
+    lastActivityAt: now,
     seq: seq ?? chat.seq,
     epoch: event.epoch ?? chat.epoch,
     generation: event.generation ?? chat.generation,
