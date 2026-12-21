@@ -201,3 +201,14 @@
              }
              if let next {
                  Text(next).font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+--- a/Tests/Pages/TasksTriageTests.swift
++++ b/Tests/Pages/TasksTriageTests.swift
+@@ -288,4 +288,7 @@
+         let created = Mutex<String?>(nil)
+-        model.onCreated = { (task: TodoTask?) in created.withLock { $0 = task?.id } }
++        model.onCreated = { task, recipient in
++            #expect(recipient == nil)
++            created.withLock { $0 = task.id }
++        }
+         model.add()
+         for _ in 0..<40 where created.withLock({ $0 }) == nil {

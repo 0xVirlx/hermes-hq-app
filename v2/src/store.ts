@@ -3686,7 +3686,7 @@ export function receive(ev: DesktopEvent) {
     }
     // A new sign-in or device grant can arrive while Gateways or Settings is still open.
     // Reconnect without dismissing settings, changing the selection or clearing a draft.
-    if (ev.action === 'reauthenticated' && isOpenClaw(get().host)) {
+    if (ev.action === 'reauthenticated') {
       reconnectPaused = false
       void loadRoster('retry')
       return
