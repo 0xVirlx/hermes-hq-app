@@ -567,15 +567,18 @@
                  Section {
                      let all = model.rankedIdeas
                      let shown = allIdeas ? all : Array(all.prefix(NewTileModel.firstIdeas))
-@@ -213,6 +271,7 @@
+@@ -213,6 +271,10 @@
                          Button {
                              PagesHaptics.selection()
                              model.what = idea.words
++                            if idea.symbol == "envelope.badge" {
++                                model.format = "email"; model.size = .medium
++                            } else if model.format == "email" { model.format = "auto" }
 +                            focused = true
                          } label: {
                              HStack(spacing: dp(8)) {
                                  Label { Text(idea.words).foregroundStyle(Color.hqLabel) } icon: {
-@@ -229,8 +288,9 @@
+@@ -229,8 +291,9 @@
                                  }
                              }
                          }
@@ -586,7 +589,7 @@
                          Button {
                              PagesHaptics.selection()
                              withAnimation(HQMotion.reduced ? nil : .default) { allIdeas = true }
-@@ -245,18 +305,35 @@
+@@ -245,18 +308,35 @@
                  .hqSheetRows()
              }
              Section {
@@ -626,7 +629,7 @@
                  if model.pages.count > 1 {
                      Picker("Page", selection: $model.pageId) {
                          ForEach(model.pages) { page in
-@@ -265,10 +342,10 @@
+@@ -265,10 +345,10 @@
                      }
                      .accessibilityIdentifier("tile.new.page")
                  }
@@ -759,3 +762,12 @@
 +        }
 +    }
 +}
+--- a/HermesKit/Pages/TilePendingMakers.swift
++++ b/HermesKit/Pages/TilePendingMakers.swift
+@@ -90,5 +90,5 @@
+         Idea(words: "Today’s calendar and the next meeting", symbol: "calendar",
+              keywords: ["calendar", "schedule", "meeting", "assistant", "agenda", "google", "outlook"]),
+-        Idea(words: "Unread emails that need a reply", symbol: "envelope.badge",
++        Idea(words: "Unread emails I can select to trash or file", symbol: "envelope.badge",
+              keywords: ["mail", "email", "gmail", "inbox", "outlook", "assistant"]),
+         Idea(words: "Weather here for the next 12 hours", symbol: "cloud.sun.fill",

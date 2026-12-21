@@ -1,6 +1,7 @@
 // Only this built-in bundle runs in JavaScriptCore. Documents are arguments, never program text.
 import {
   parseDashboard,
+  emailDraft as makeEmailDraft,
   tileInstructions,
   nativeFormats,
   liveTileSource,
@@ -12,6 +13,15 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 export { protectedEnvelope, tileInstructions, liveTileSource }
 export const formats = () => JSON.stringify(Object.entries(nativeFormats))
+export function emailDraft(
+  raw: string,
+  index: number,
+  ids: string[],
+  action: 'trash' | 'file',
+  folder: string,
+) {
+  return makeEmailDraft(parseDashboard(raw).cards[index], ids, action, folder)
+}
 export function read(raw: string, json: boolean, title: string) {
   if (!json) {
     const scripts = [...raw.matchAll(/<script\b([^>]{0,2048})>([\s\S]*?)<\/script\s*>/gi)].filter((m) =>

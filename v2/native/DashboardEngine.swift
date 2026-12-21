@@ -39,6 +39,11 @@ actor DashboardEngine {
     func instructions(_ format: String) throws -> String { try call("tileInstructions", [format]) }
     func liveSource(_ path: String) throws -> String { try call("liveTileSource", [path]) }
 
+    func emailDraft(_ document: DashboardDocument, index: Int, ids: [String],
+                    action: DashboardEmailAction, folder: String) throws -> String {
+        try call("emailDraft", [document.raw, index, ids, action.rawValue, folder])
+    }
+
     func document(_ raw: String, json: Bool, title: String) throws -> DashboardDocument? {
         let result = try call("read", [raw, json, title])
         if result.isEmpty { return nil }
@@ -69,6 +74,38 @@ actor DashboardEngine {
         try Task.checkCancellation()
         let box = try AES.GCM.seal(data, using: SymmetricKey(data: bytes))
         return [Data(nonce), Data(box.nonce), Data(salt), box.ciphertext + box.tag].map { $0.base64EncodedString() }
+    }
+}
+
+nonisolated enum DashboardEmailAction: String, Sendable {
+    case trash, file
+}
+
+nonisolated struct DashboardEmailSelection: Equatable {
+    private(set) var index: Int?
+    private(set) var ids: [String] = []
+    var action: DashboardEmailAction?
+    var folder = ""
+
+    mutating func toggle(_ id: String, in section: Int) {
+        guard index == nil || index == section else { return }
+        if let position = ids.firstIndex(of: id) {
+            ids.remove(at: position)
+            if ids.isEmpty { self = Self() }
+        } else {
+            index = section
+            ids.append(id)
+        }
+    }
+
+    var destination: String {
+        action == .file ? folder.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    }
+
+    var folderTooLong: Bool { folder.utf16.count > 120 }
+
+    var canReview: Bool {
+        !ids.isEmpty && (action == .trash || (action == .file && !destination.isEmpty && !folderTooLong))
     }
 }
 
@@ -253,6 +290,11 @@ final class DashboardReading {
     var ownsSource: Bool {
         guard let client, services?.gateway === client, services?.account?.id == account else { return false }
         return isCurrent()
+    }
+
+    var canSelectEmail: Bool {
+        approved && !failed && services?.readOnlyGateway == false &&
+            services?.bots.contains(where: { $0.id == pin.profile && !$0.hidden }) == true && ownsSource
     }
 
     private var botAvailable: Bool {
