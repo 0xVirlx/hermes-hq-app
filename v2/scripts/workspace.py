@@ -226,6 +226,7 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-chat-regressions.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-access-regressions.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-work-regressions.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-task-help.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-reply-photos.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-inline-page.patch', cwd=BASE)
         for name in ('InlinePagePlayer.swift', 'InlinePageWebView.swift'):

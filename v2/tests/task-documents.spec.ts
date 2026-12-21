@@ -210,7 +210,7 @@ test('a new task owns one hidden chat and a reviewed first request while other d
   expect((await find()).chat).toBeUndefined()
   await panel.getByRole('button',{name:'Open '+unique}).click()
   await expect(action('Continue task chat')).toHaveCount(0)
-  await action('Ask Atlas').click()
+  await action('Review draft').click()
   await expect(editor).toHaveValue(request)
   expect(created()).toHaveLength(2)
   expect(created()[1].profile).toBe('atlas')

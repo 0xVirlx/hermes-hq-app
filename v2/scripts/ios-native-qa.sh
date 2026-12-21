@@ -151,7 +151,11 @@ fi
 if [[ "${HQ_SIM_TOOLBARS:-0}" == 1 ]]; then
   touch UITests/toolbars.txt
 fi
-if [[ -f UITests/toolbars.txt || "${HQ_SIM_PAGE_INPUTS:-0}" == 1 || "${HQ_SIM_PAGE_INPUTS:-0}" == toggle || "${HQ_SIM_MAIN_BOT:-0}" == 1 ]]; then
+if [[ "${HQ_SIM_TASK_HELP:-0}" == 1 || "${HQ_SIM_TASK_HELP:-0}" == saved ]]; then
+  touch UITests/task-help.txt
+  if [[ "$HQ_SIM_TASK_HELP" == saved ]]; then touch UITests/saved-task.txt; fi
+fi
+if [[ -f UITests/toolbars.txt || -f UITests/task-help.txt || "${HQ_SIM_PAGE_INPUTS:-0}" == 1 || "${HQ_SIM_PAGE_INPUTS:-0}" == toggle || "${HQ_SIM_MAIN_BOT:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/page-inputs.txt
   if [[ "${HQ_SIM_PAGE_INPUTS:-0}" == toggle ]]; then touch UITests/page-toggle.txt; fi
   if [[ "${HQ_SIM_MAIN_BOT:-0}" == 1 ]]; then touch UITests/main-bot.txt; fi
@@ -395,6 +399,11 @@ elif Path("UITests/questions.txt").exists():
         raise SystemExit("Expected one quiet dismissal on the original live prompt.")
     if responses[1].get('prompt_id') != 'delivery' or responses[1].get('answer') != 'Please explain the context and options in chat first before asking me to choose.':
         raise SystemExit("Expected an explicit request for context on the second prompt.")
+elif Path("UITests/task-help.txt").exists():
+    prompts = state["prompts"]
+    if created != ["ivy"] or len(prompts) != 1 or prompts[0]["profile"] != "ivy" or not all(
+            word in prompts[0]["text"] for word in ("ask me which parts", "Review the samples", "(Task id ")):
+        raise SystemExit("Expected exactly one shared task request in a new chat with Ivy.")
 elif Path("UITests/main-bot.txt").exists():
     submitted = [(p["profile"], p["session"], p["text"]) for p in state["prompts"]]
     if created or submitted != [("ivy", state["profiles"]["ivy"]["chat"], "Check the new samples")]:
