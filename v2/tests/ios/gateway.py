@@ -522,6 +522,10 @@ def handler(gateway):
                     report = dict(cards=[
                         dict(kind='progress',title='Launch checklist',value=18,max=25,shape='ring'),
                         dict(kind='chart',title='Weekly signups',points=[4,8,3,12,9],labels=['M','T','W','T','F']),
+                        dict(kind='list', title='Studio mail', selection='email', mailbox='studio@example.test', items=[
+                            dict(id='studio-111', label='Mira', value='Print proofs'),
+                            dict(id='studio-222', label='Noah', value='Studio visit'),
+                            dict(id='studio-333', label='Ivy', value='Launch plan')]),
                         dict(kind='text',title='Briefing',text='Design review is on Friday.')],source='Studio')
                     raw = ('<script type="application/json" id="hq-tile">' + json.dumps(report) + '</script>').encode()
                     self.send_response(200)

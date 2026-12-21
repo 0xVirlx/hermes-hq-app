@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct DashboardCard: View {
     let card: JSONValue
     var full = false
+    var selectedIDs: [String] = []
+    var toggleEmail: ((String) -> Void)?
     @Environment(\.dynamicTypeSize) private var textSize
     private var heading: String { card["title"]?.string ?? "" }
     private var kind: String { card["kind"]?.string ?? "" }
@@ -43,6 +45,11 @@ struct DashboardCard: View {
             case "chart": plot
             case "progress": progress
             case "text": Text(card["text"]?.string ?? "").font(.hq(full ? .body : .callout))
+            case "list" where card["selection"]?.string == "email":
+                if full { emailRows }
+                else if card["items"]?.array?.isEmpty == true {
+                    Text("No emails to review.").font(.hq(.callout))
+                } else { rows }
             default: rows
             }
             if let caption = card["caption"]?.string {
@@ -106,6 +113,42 @@ struct DashboardCard: View {
             ProgressView(value: ratio).tint(Self.ink(card))
         }
         Text("\(value.formatted()) of \(maximum.formatted())").font(.hq(.caption)).foregroundStyle(Color.hqLabel2)
+    }
+
+    @ViewBuilder private var emailRows: some View {
+        let items = card["items"]?.array ?? []
+        Text(card["mailbox"]?.string ?? "").font(.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+        if items.isEmpty {
+            Text("No emails to review.").font(.hq(.body))
+        } else if toggleEmail != nil {
+            Text("Select messages to prepare a draft in chat.").font(.hq(.footnote))
+        }
+        ForEach(items.indices, id: \.self) { i in
+            let item = items[i]
+            let sender = item["label"]?.string ?? ""
+            let subject = item["value"]?.string ?? ""
+            let details = VStack(alignment: .leading, spacing: 2) {
+                Text(sender).font(.hq(.subheadline, weight: .semibold))
+                Text(subject).font(.hq(.body)).foregroundStyle(Color.hqLabel2)
+            }
+            if let toggleEmail, let id = item["id"]?.string {
+                let selected = selectedIDs.contains(id)
+                Button { toggleEmail(id) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? Color.hqTintText : Color.hqLabel2)
+                        details
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(sender + ", " + subject)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            } else {
+                details
+            }
+        }
     }
 
     @ViewBuilder private var rows: some View {
@@ -279,28 +322,139 @@ struct DashboardReview {
     }
 }
 
+private struct DashboardEmailActions: View {
+    @Binding var selection: DashboardEmailSelection
+    let failed: Bool
+    let clear: () -> Void
+    let review: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(selection.ids.count) selected").fontWeight(.semibold)
+                Spacer()
+                Button(action: clear) { Text("Clear selection").frame(minHeight: 44) }
+            }
+            if selection.action == .file {
+                LabeledContent("File in") {
+                    TextField("Folder or label", text: $selection.folder)
+                        .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
+                        .autocorrectionDisabled().submitLabel(.done)
+                        .accessibilityIdentifier("dashboard.email.folder")
+                }
+                if selection.folderTooLong {
+                    Text("Use 120 characters or fewer.").foregroundStyle(Color.hqRed)
+                }
+            }
+            if failed {
+                Text("Couldn’t prepare the draft. Check your selection and try again.").foregroundStyle(Color.hqRed)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { actions.fixedSize(); Spacer(); reviewButton.fixedSize() }
+                VStack(alignment: .leading) {
+                    ViewThatFits(in: .horizontal) {
+                        actions.fixedSize()
+                        VStack(alignment: .leading) {
+                            choice(.trash, "Trash", symbol: "trash")
+                            choice(.file, "File", symbol: "folder")
+                        }
+                    }
+                    reviewButton
+                }
+            }
+        }
+        .font(.hq(.subheadline))
+        .padding(.horizontal).padding(.bottom, 8)
+        .background(Color.hqGroupedCard)
+    }
+
+    private var actions: some View {
+        HStack {
+            choice(.trash, "Trash", symbol: "trash")
+            choice(.file, "File", symbol: "folder")
+        }
+    }
+
+    private func choice(_ action: DashboardEmailAction, _ title: String, symbol: String) -> some View {
+        let selected = selection.action == action
+        return Button { selection.action = action } label: {
+            Label(title, systemImage: selected ? "checkmark" : symbol)
+        }
+        .buttonStyle(.bordered).controlSize(.regular)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var reviewButton: some View {
+        Button("Review in chat", action: review)
+            .buttonStyle(.borderedProminent).controlSize(.large).disabled(!selection.canReview)
+    }
+}
+
 struct DashboardReport: View {
     let reading: DashboardReading
     var review: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var height
     @State private var exporting = false
     @State private var reviewDraft = DashboardReview()
+    @State private var email = DashboardEmailSelection()
+    @State private var emailWork: Task<Void, Never>?
+    @State private var emailError = false
+    @State private var emailChanged = false
     @State private var discard = false
     @FocusState private var editing: Int?
     private var dirty: Bool { reviewDraft.dirty }
     private var reviewing: Bool { reviewDraft.snapshot != nil }
+    private var canSelectEmail: Bool {
+        review != nil && !reviewing && reading.canSelectEmail
+    }
+    private var inlineActions: Bool { height == .compact || textSize.isAccessibilitySize }
     private var shouldWatch: Bool {
-        phase == .active && reading.activity.isActive && reading.approved && !reviewing && !exporting
+        phase == .active && reading.activity.isActive && reading.approved && !reviewing && !exporting && email.index == nil
     }
 
     @State private var refresh: Task<Void, Never>?
 
     private func reload() {
         refresh?.cancel()
+        emailChanged = false
+        clearEmail()
         refresh = Task {
             guard !reviewing else { return }
             await reading.load()
+        }
+    }
+
+    private func clearEmail() {
+        emailWork?.cancel()
+        emailWork = nil
+        email = DashboardEmailSelection()
+        emailError = false
+    }
+
+    private func reviewEmail(_ document: DashboardDocument) {
+        let token = reading.generation
+        guard let review, let index = email.index, let action = email.action, email.canReview,
+              emailWork == nil, canSelectEmail, !reading.loading, reading.authorized(token),
+              reading.document?.raw == document.raw else { return }
+        emailError = false
+        emailWork = Task { [selection = email] in
+            defer { if !Task.isCancelled { emailWork = nil } }
+            do {
+                await reading.load()
+                guard !Task.isCancelled, reading.authorized(token), canSelectEmail,
+                      reading.document?.raw == document.raw else { return }
+                let prompt = try await DashboardEngine.shared.emailDraft(
+                    document, index: index, ids: selection.ids, action: action, folder: selection.destination)
+                // A face can refresh the shared reading while JavaScriptCore is busy.
+                guard !Task.isCancelled, email == selection, canSelectEmail, !reading.loading,
+                      reading.authorized(token), reading.document?.raw == document.raw else { return }
+                review(prompt)
+            } catch {
+                if !Task.isCancelled { emailError = true }
+            }
         }
     }
 
@@ -336,6 +490,7 @@ struct DashboardReport: View {
                     }
                 }.padding()
             }
+            .accessibilityIdentifier("dashboard.report")
             .background(Color.hqGroupedPage)
             .navigationTitle(reading.pin.name).navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(dirty)
@@ -344,26 +499,44 @@ struct DashboardReport: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { if dirty { discard = true } else { dismiss() } }.keyboardShortcut(.cancelAction)
+                    Button("Done") { if dirty { discard = true } else { clearEmail(); dismiss() } }.keyboardShortcut(.cancelAction)
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("Refresh", systemImage: "arrow.clockwise", action: reload)
-                        .disabled(reviewing || reading.loading).keyboardShortcut("r")
+                        .disabled(reviewing || reading.loading || email.index != nil).keyboardShortcut("r")
                     Button("Save password-protected report", systemImage: "lock") { exporting = true }
-                        .disabled(displayed == nil || failed)
+                        .disabled(displayed == nil || failed || emailWork != nil)
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if dirty, let review, displayed != nil {
+                if emailChanged, !failed, displayed != nil {
+                    Label("The list changed. Select your emails again.", systemImage: "arrow.clockwise")
+                        .font(.hq(.subheadline)).padding().background(Color.hqGroupedCard)
+                } else if dirty, let review, displayed != nil {
                     Button("Review in chat") {
-                        review(reviewDraft.notes)
+                        let pin = reading.pin
+                        review("About my tile \(pin.name) at \(pin.value)\n" + reviewDraft.notes)
                     }.buttonStyle(.borderedProminent).padding()
+                } else if !inlineActions, email.index != nil, canSelectEmail, let displayed {
+                    emailActions(displayed)
                 }
             }
             .sheet(isPresented: $exporting) {
                 if let document = displayed?.document { ProtectDashboard(reading: reading, document: document) }
             }
-            .onDisappear { refresh?.cancel() }
+            .onDisappear { refresh?.cancel(); clearEmail() }
+            .onChange(of: reading.document?.raw) {
+                if email.index != nil { emailChanged = true }
+                clearEmail()
+            }
+            .onChange(of: reviewing) { if reviewing { emailChanged = false } }
+            .onChange(of: reading.generation) {
+                // Backgrounding cancels reads even if this source stays approved.
+                emailWork?.cancel()
+                emailWork = nil
+            }
+            .onChange(of: canSelectEmail) { if !canSelectEmail { clearEmail() } }
+            .onChange(of: email) { emailError = false }
             .onChange(of: editing) { _, index in
                 if index == nil { reviewDraft.finishEditing() }
             }
@@ -373,10 +546,26 @@ struct DashboardReport: View {
         }
     }
 
+    private func emailActions(_ displayed: DashboardReview.Snapshot) -> some View {
+        DashboardEmailActions(selection: $email, failed: emailError, clear: clearEmail) {
+            reviewEmail(displayed.document)
+        }
+        .disabled(reading.loading || emailWork != nil)
+    }
+
     private func section(_ displayed: DashboardReview.Snapshot, _ index: Int) -> some View {
         let card = displayed.document.cards[index]
+        let isEmail = card["kind"]?.string == "list" && card["selection"]?.string == "email"
+        let toggle: ((String) -> Void)? = isEmail && canSelectEmail ? { id in
+            guard emailWork == nil, !reading.loading, canSelectEmail,
+                  reading.document?.raw == displayed.document.raw else { return }
+            emailChanged = false
+            email.toggle(id, in: index)
+        } : nil
         return VStack(alignment: .leading, spacing: 12) {
-            DashboardCard(card: card, full: true)
+            DashboardCard(card: card, full: true, selectedIDs: email.index == index ? email.ids : [], toggleEmail: toggle)
+                .disabled(isEmail && (reading.loading || emailWork != nil || (email.index != nil && email.index != index)))
+            if inlineActions, email.index == index, canSelectEmail { emailActions(displayed) }
             if review != nil {
                 if reviewDraft.comments[index] != nil {
                     TextField(
@@ -392,6 +581,7 @@ struct DashboardReport: View {
                         editing = index
                     }
                     .accessibilityLabel("Comment on " + (card["title"]?.string ?? "section"))
+                    .disabled(email.index != nil)
                 }
             }
         }.padding()

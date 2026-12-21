@@ -85,11 +85,15 @@ extension PhoneDock {
         checkFeatureInk(tile, "Teal progress ring") { r, g, b in min(g, b) > r + 30 && abs(b - g) < 45 }
         XCTAssertTrue(String(describing: all["pin-card-New leads"].firstMatch.value).contains("148"))
         XCTAssertTrue(String(describing: all["pin-card-Scheduled jobs"].firstMatch.value).contains("Scheduled jobs"))
+        let message = app.buttons["Mira, Print proofs"].firstMatch
+        XCTAssertFalse(message.exists)
         menu.tap()
         let monitor = app.buttons["Page report"].firstMatch
         XCTAssertTrue(monitor.waitForExistence(timeout: 5))
         monitor.tap()
         XCTAssertTrue(app.staticTexts["Weekly signups"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["studio@example.test"].firstMatch.exists)
+        XCTAssertFalse(message.exists)
         shot(appearance + " page report")
         app.buttons["Done"].firstMatch.tap()
         let filesPage = all["dashboard.page.Files"].firstMatch
@@ -188,10 +192,70 @@ extension PhoneDock {
         app.typeText("List blockers")
         let review = app.buttons["Review in chat"].firstMatch
         XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertFalse(message.exists, "An email draft must not displace a pending comment")
         review.tap()
         let composer = app.textViews["composer.text"]
         XCTAssertTrue(composer.waitForExistence(timeout: 8))
         XCTAssertTrue(String(describing: composer.value).contains("List blockers"))
         XCTAssertEqual(result, .completed, "The card should expose the loaded section to VoiceOver")
+        if !tile.isHittable {
+            let back = app.buttons["BackButton"].firstMatch
+            XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            back.tap()
+        }
+        XCTAssertTrue(tile.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        tile.tap()
+        checkDashboardEmail(app, appearance: appearance, shot: shot)
+    }
+
+    @MainActor private func checkDashboardEmail(_ app: XCUIApplication, appearance: String, shot: (String) -> Void) {
+        let report = app.scrollViews["dashboard.report"].firstMatch
+        XCTAssertTrue(report.waitForExistence(timeout: 8))
+        let first = app.buttons["Mira, Print proofs"].firstMatch
+        let last = app.buttons["Ivy, Launch plan"].firstMatch
+        let clear = app.buttons["Clear selection"].firstMatch
+        let review = app.buttons["Review in chat"].firstMatch
+        let folder = app.textFields["dashboard.email.folder"].firstMatch
+        for _ in 0..<4 where !last.isHittable { report.swipeUp() }
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(review.exists)
+        first.tap()
+        XCTAssertTrue(first.isSelected)
+        XCTAssertFalse(review.isEnabled)
+        XCTAssertFalse(app.buttons["Comment on Studio mail"].firstMatch.isEnabled)
+        first.tap()
+        XCTAssertFalse(clear.exists)
+        first.tap()
+        app.buttons["Trash"].firstMatch.tap()
+        XCTAssertTrue(review.isEnabled)
+        XCTAssertFalse(folder.exists)
+        clear.tap()
+        XCTAssertFalse(first.isSelected)
+        XCTAssertFalse(review.exists)
+        first.tap()
+        XCTAssertFalse(app.buttons["Refresh"].firstMatch.isEnabled)
+        if !last.isHittable { report.swipeUp() }
+        last.tap()
+        XCTAssertTrue(app.staticTexts["2 selected"].firstMatch.exists)
+        if !last.isHittable { report.swipeUp() }
+        shot(appearance + " email choices")
+        app.buttons["File"].firstMatch.tap()
+        XCTAssertFalse(review.isEnabled)
+        folder.tap()
+        dismissKeyboardTutorial(app)
+        folder.typeText("Receipts")
+        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertTrue(review.isEnabled)
+        shot(appearance + " email selection")
+        review.tap()
+        let composer = app.textViews["composer.text"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 8))
+        let draft = composer.value as? String ?? ""
+        for word in ["studio@example.test", "studio-111", "studio-333", "Receipts"] {
+            XCTAssertTrue(draft.contains(word), word)
+        }
+        XCTAssertFalse(draft.contains("studio-222"))
+        XCTAssertFalse(draft.contains("About my tile"))
+        XCTAssertFalse(draft.contains("List blockers"))
     }
 }

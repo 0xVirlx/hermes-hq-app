@@ -353,7 +353,7 @@ if "question.resolve" in methods or any(method.endswith(".approval.resolve") for
 if methods.intersection({"update.run", "update.hold", "plugins.install", "plugins.setEnabled", "plugins.uninstall", "skills.install", "skills.update"}):
     raise SystemExit("Browsing the OpenClaw marketplace changed an installation.")
 PYTHON
-elif [[ "$result" == 0 && ( -f UITests/parity.txt || -f UITests/name-chat.txt || -f UITests/setup.txt || -f UITests/page-inputs.txt || -f UITests/questions.txt || -f UITests/more.txt || -f UITests/gbrain.txt ) ]]; then
+elif [[ "$result" == 0 && ( -f UITests/parity.txt || -f UITests/name-chat.txt || -f UITests/setup.txt || -f UITests/page-inputs.txt || -f UITests/questions.txt || -f UITests/tiles.txt || -f UITests/more.txt || -f UITests/gbrain.txt ) ]]; then
   # Check the fixture's history, including hidden turns that have no user bubble.
   python3 -B - "$port" <<'PYTHON'
 import http.client, json, sys

@@ -22,6 +22,14 @@ To keep approved cards in view while chatting, use **Page options → Open dashb
 
 <img src="tiles-iphone.png" height="410" alt="iPhone board with token usage, launch progress, leads and jobs"> <img src="tiles-add-iphone.png" height="410" alt="Add Tile on iPhone with a prompt, Bot portraits and suggested ideas"> <img src="tiles-ipad.png" height="410" alt="iPad in dark mode showing the launch report over the board">
 
+## Select emails to trash or file
+
+Open **Add Tile → Ask a Bot** and choose a Bot with access to your mail. Pick **Unread emails I can select to trash or file**, or describe the messages you want and set **Format** to **Email triage**. Review the request in chat, send it, then choose **Add to Tiles** on the reply.
+
+Open the tile and select one or more messages. Choose **Trash** to move them to Trash or **File** to enter an existing folder or label. **Review in chat** opens an unsent draft for the tile’s Bot. Check the mailbox, action and selected message IDs before sending. Only the Bot can make the change, and it needs permission from your mail provider. Check its reply for the result.
+
+Selection stays on this device. **Clear** deselects all messages. If the file changes during review, refresh and check the messages again. The tile shows the last report the Bot wrote. Ask the Bot to update it for a fresh view of your mailbox.
+
 ## Read and share a report
 
 Open a tile for its full contents. **As of** comes from the data source. **Checked** records the last successful read. A linked job has its own run status. When a refresh fails, the open preview keeps its last successful data and offers a retry. Rereading a file does not generate fresh data. A scheduled Bot update can use model tokens.
@@ -55,9 +63,25 @@ The native document accepts a single card or 1–12 cards, up to 64,000 characte
 | `chart` | 2–120 numeric points, optional matching labels and a bar or line style. |
 | `progress` | A nonnegative value, positive max and a bar or ring shape. |
 | `metrics`, `list`, `status` | Items with label, value and optional tone. Up to 6 metrics or 24 rows. |
+| `list` with `selection: "email"` | One `mailbox` address or account ID and 0–24 items. Give each item a unique provider message `id`, sender as `label` and subject as `value`. |
 | `text` | Up to 3,000 characters of text. |
 
 Use `good`, `bad` or `neutral` for tone.
+
+For email selection, use the provider's stable ID for each individual message. Thread IDs, row numbers and subject lines can refer to the wrong mail. Ordinary lists and exported reports provide no mail actions.
+
+```json
+{
+  "kind": "list",
+  "title": "Inbox",
+  "selection": "email",
+  "mailbox": "studio@example.com",
+  "items": [
+    { "id": "m-01", "label": "Paper House", "value": "Your print order is ready" },
+    { "id": "m-02", "label": "Studio team", "value": "Friday design review" }
+  ]
+}
+```
 
 ## Optional Bot tools
 
