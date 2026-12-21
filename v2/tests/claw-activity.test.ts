@@ -100,6 +100,13 @@ test('Image listing accepts only scoped lookups, pages four at a time and never 
   )
   const panel = await a.open('activity')
   await assert.rejects(a.visit(panel, 'Find artifacts', { agentId: 'main' }), /session or run/)
+  for (const badAgent of ['a'.repeat(65), 'bad agent', '../main', 'constructor']) {
+    await assert.rejects(
+      a.visit(panel, 'Find artifacts', { agentId: badAgent, sessionKey }),
+      /valid agent ID/,
+    )
+  }
+  assert.equal(a.sent('artifacts.list').length, 0)
   const results = await a.visit(panel, 'Find artifacts', { agentId, sessionKey, images: 'true' })
   const older = await a.visit(results, 'Older pictures')
   assert.deepEqual(a.sent('artifacts.list')[1], {

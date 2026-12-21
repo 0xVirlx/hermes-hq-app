@@ -645,7 +645,63 @@ test(
     assert.equal(msg, 'live-frame')
     assert.deepEqual(resolved, [`wss://127.0.0.1:${port}/desktop/observe`])
     assert.equal(resolved[0].includes('secret-stream-token'), false)
-    assert.equal(proxyOpens, 1)
-    assert.equal(sawUrl, '/desktop/observe?token=secret-stream-token')
+  assert.equal(proxyOpens, 1)
+  assert.equal(sawUrl, '/desktop/observe?token=secret-stream-token')
   },
 )
+
+test('UNAVAILABLE errors preserve retry metadata without leaking raw text and retry only startup reads once', async (t) => {
+  const counts = new Map<string, number>()
+  const url = await fake(t, (ws, { method, id }) => {
+    if (method === 'connect') return ok(ws, id, hello)
+    const n = (counts.get(method) ?? 0) + 1
+    counts.set(method, n)
+    if (method === 'plugin.demo.list' && n === 2) return ok(ws, id, { items: ['ready'] })
+    const startup = method !== 'tools.invoke'
+    send(ws, {
+      type: 'res',
+      id,
+      ok: false,
+      error: {
+        code: 'UNAVAILABLE',
+        message: 'secret-plugin-internal-error',
+        retryable: true,
+        retryAfterMs: startup ? 60 : 1000,
+        details: startup ? { reason: 'startup-sidecars', method } : { reason: 'plugin-reload' },
+      },
+    })
+  })
+  const client = new OpenClawTransport(url, createOpenClawCredentials())
+  t.after(() => client.close())
+  await client.connect()
+
+  // Idempotent startup read retries once and succeeds when startup finishes.
+  assert.deepEqual(await client.request('plugin.demo.list'), { items: ['ready'] })
+  assert.equal(counts.get('plugin.demo.list'), 2)
+
+  // Persistent startup UNAVAILABLE on a read stops after 1 retry and surfaces clean startup copy.
+  await assert.rejects(client.request('skills.status'), (err: unknown) => {
+    const e = err as { code?: string; retryable?: boolean; retryAfterMs?: number; reason?: string; message?: string }
+    assert.equal(e.code, 'UNAVAILABLE')
+    assert.equal(e.retryable, true)
+    assert.equal(e.retryAfterMs, 60)
+    assert.equal(e.reason, 'startup-sidecars')
+    assert.match(e.message ?? '', /starting its plugins/i)
+    assert.doesNotMatch(e.message ?? '', /secret-plugin/)
+    return true
+  })
+  assert.equal(counts.get('skills.status'), 2)
+
+  // Non-read mutations and tool invocations NEVER retry, even when retryable: true.
+  for (const method of ['chat.send', 'tools.invoke', 'sessions.patch']) {
+    await assert.rejects(client.request(method), (err: unknown) => {
+      const e = err as { code?: string; retryable?: boolean; retryAfterMs?: number; message?: string }
+      assert.equal(e.code, 'UNAVAILABLE')
+      assert.equal(e.retryable, true)
+      assert.equal(e.retryAfterMs, method === 'tools.invoke' ? 1000 : 60)
+      assert.doesNotMatch(e.message ?? '', /secret-plugin/)
+      return true
+    })
+    assert.equal(counts.get(method), 1)
+  }
+})

@@ -19,6 +19,7 @@ export function hiddenMessage(row: Fields, interim = false) {
     !!meta.model_only ||
     row.model_only === true ||
     row.modelOnly === true ||
+    record(row.__openclaw).silentTurnActivity === true ||
     row.channel === 'analysis' ||
     phase(row) === 'analysis' ||
     ((interim || commentary(row)) && (meta.commentary_withheld === true || row.commentary_withheld === true))

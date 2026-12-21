@@ -195,6 +195,16 @@ function gatewayError(rawError: unknown, connecting: boolean) {
   const error = record(rawError)
   const detail = record(error.details)
   const code = detail?.code ?? error?.code
+  const retryable = error.retryable === true || detail.retryable === true
+  const rawRetryAfter = error.retryAfterMs ?? detail.retryAfterMs
+  const retryAfterMs =
+    typeof rawRetryAfter === 'number' && Number.isSafeInteger(rawRetryAfter) && rawRetryAfter > 0
+      ? Math.min(rawRetryAfter, 60000)
+      : undefined
+  const reason =
+    typeof detail.reason === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(detail.reason)
+      ? detail.reason
+      : undefined
   if (!connecting && detail.state === 'rebuilding')
     return new OpenClawError('WIKI_REBUILDING', 'The wiki is rebuilding. Refresh in a moment.')
   if (!connecting && detail.state === 'compile-required')
@@ -213,6 +223,21 @@ function gatewayError(rawError: unknown, connecting: boolean) {
   }
   if (code === 'AUTH_RATE_LIMITED' || error?.code === 'RATE_LIMITED')
     return new OpenClawError('RATE_LIMITED', 'OpenClaw is limiting requests. Wait a moment and try again.')
+  if (error?.code === 'UNAVAILABLE' || code === 'UNAVAILABLE') {
+    if (reason === 'startup-sidecars')
+      return new OpenClawError(
+        'UNAVAILABLE',
+        'OpenClaw is still starting its plugins. Wait a moment and try again.',
+        { retryable: true, retryAfterMs, reason },
+      )
+    return new OpenClawError(
+      'UNAVAILABLE',
+      retryable
+        ? 'OpenClaw is temporarily busy or reloading. Wait a moment and try again.'
+        : 'This OpenClaw feature is temporarily unavailable. Try again in a moment.',
+      { retryable, retryAfterMs, reason },
+    )
+  }
   if (
     code === 'AUTH_SCOPE_MISMATCH' ||
     code === 'OPERATOR_ACCESS_DENIED' ||
@@ -346,6 +371,15 @@ export function classifyOpenClawConnectError(err: unknown, address: string): Ope
       )
   }
   return gatewayError(undefined, true)
+}
+
+function idempotentReadMethod(method: string) {
+  return (
+    method === 'chat.history' ||
+    method === 'health' ||
+    method === 'status' ||
+    /(?:\.(?:list|get|status|inspect|snapshot|options|defaults|schema|search|diff))$/.test(method)
+  )
 }
 
 function limit(value: unknown, fallback: number, maximum: number) {
@@ -586,6 +620,41 @@ export class OpenClawTransport {
   }
 
   async request<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 30000,
+    progress?: (detail:string)=>void,
+  ): Promise<T> {
+    const startedAt = Date.now()
+    try {
+      return await this.sendRequest<T>(method, params, timeoutMs, progress)
+    } catch (error) {
+      // Only retry pure read RPCs once when the gateway reports startup plugin loading.
+      // Never replay mutations, sends, aborts or tool invocations.
+      if (
+        error instanceof OpenClawError &&
+        error.code === 'UNAVAILABLE' &&
+        error.retryable &&
+        error.reason === 'startup-sidecars' &&
+        idempotentReadMethod(method)
+      ) {
+        const socket = this.socket
+        const delayMs = Math.min(Math.max(error.retryAfterMs ?? 250, 50), 2000)
+        const remaining = timeoutMs - (Date.now() - startedAt) - delayMs
+        if (this.ready && socket && remaining > 500) {
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, delayMs)
+            t.unref?.()
+          })
+          if (this.ready && this.socket === socket)
+            return this.sendRequest<T>(method, params, Math.max(500, timeoutMs - (Date.now() - startedAt)), progress)
+        }
+      }
+      throw error
+    }
+  }
+
+  private async sendRequest<T = unknown>(
     method: string,
     params: Record<string, unknown> = {},
     timeoutMs = 30000,

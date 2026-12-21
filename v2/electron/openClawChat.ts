@@ -93,7 +93,7 @@ const title = (r: Fields) =>
   label(r.subject) ||
   label(r.title)
 const agentID = (id: string) =>
-  /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(id) && !Object.hasOwn(Object.prototype, id)
+  /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(id) && !Object.hasOwn(Object.prototype, id)
 const matches = sessionOf
 const mainTitle = 'Bot Chat'
 const sessionTitle = (r: Fields, main: boolean) =>
@@ -1161,12 +1161,32 @@ export class OpenClawChat {
     if (method === 'session.interrupt') {
       const chat = this.chat(profile, string(params.session_id), true)
       if (!chat.run || params.execution_generation !== chat.generation) throw Error(changed)
+      const runId = chat.run.id
       const result = await this.request('chat.abort', {
         sessionKey: chat.sid,
         agentId: profile,
-        runId: chat.run.id,
+        runId,
       })
-      const interrupted = result.aborted !== false && result.ok !== false
+      const noActiveRun =
+        result.aborted === false || result.status === 'no-active-run' || result.abortedRunId === null
+      const interrupted = !noActiveRun && result.ok !== false
+      if (noActiveRun) {
+        const data = await this.read(profile, chat.sid, { limit: 90 })
+        if (this.opened.get(chat.sid) === chat && chat.run?.id === runId) {
+          const info = record(data.sessionInfo)
+          const pending = record(data.inFlightRun)
+          const currentIds = list(info.activeRunIds)
+          const activeRun = label(pending.runId) || (currentIds.length === 1 ? label(currentIds[0]) : '')
+          if (!activeRun || info.hasActiveRun === false || this.finished.has(activeRun)) {
+            this.finish(chat)
+            this.publish(chat, 'session.replay_gap', {})
+          } else if (activeRun !== runId) {
+            this.finish(chat)
+            this.start(chat, activeRun)
+            this.publish(chat, 'session.replay_gap', {})
+          }
+        }
+      }
       return { status: interrupted ? 'interrupted' : 'not_interrupted', interrupted }
     }
     throw Error(unavailable)

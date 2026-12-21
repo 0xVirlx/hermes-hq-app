@@ -269,7 +269,7 @@ export class ClawAnalytics {
     })
     const logs=rows(history?.logs).slice(-50).flatMap(d=>{
       const role=text(d.role)
-      if(!['user','assistant'].includes(role)||d.hidden===true||d.internal===true)return []
+      if(!['user','assistant'].includes(role)||d.hidden===true||d.internal===true||record(d.__openclaw).silentTurnActivity===true)return []
       const content=safe(messageText(d,role==='user'),16000)
       return content?[{role,content,tokens:count(d.tokens),cost:number(d.cost)}]:[]
     })

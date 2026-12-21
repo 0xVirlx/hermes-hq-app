@@ -1292,3 +1292,164 @@ test('roster resolves gateway image references in bounded batches and ignores fo
   assert.equal(bots.filter(b=>b.avatarRevision).length,8)
   assert.equal(bots.find(b=>b.id==='bot1')?.photo,false)
 })
+
+test('OpenClaw history hides silentTurnActivity rows while preserving restored rows and physical offsets', async () => {
+  const { chat, mock } = fixture()
+  await chat.roster()
+  mock['chat.history'] = () => ({
+    sessionKey: sid,
+    sessionId: 'silent-1',
+    messages: [
+      { role: 'user', content: 'Heartbeat check', __openclaw: { seq: 1, silentTurnActivity: true } },
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', name: 'check_inbox', id: 'c1', arguments: {} }],
+        __openclaw: { seq: 2, silentTurnActivity: true },
+      },
+      { role: 'toolResult', toolCallId: 'c1', content: '0 unread', __openclaw: { seq: 3, silentTurnActivity: true } },
+      { role: 'user', content: 'What is on the schedule?', __openclaw: { seq: 4 } },
+      { role: 'assistant', content: 'Lunch at noon.', __openclaw: { seq: 5, silentTurnActivity: false } },
+    ],
+    totalMessages: 10,
+    nextOffset: 5,
+    hasMore: true,
+  })
+  const opened = await chat.open(base)
+  assert.deepEqual(
+    opened.rows.map((r) => [r.role, r.text]),
+    [
+      ['user', 'What is on the schedule?'],
+      ['assistant', 'Lunch at noon.'],
+    ],
+  )
+  assert.doesNotMatch(JSON.stringify(opened.rows), /Heartbeat|check_inbox|0 unread/)
+  assert.equal(opened.next, '5')
+})
+
+test('OpenClaw model catalog and reasoning selection allow advertised adaptive and persistent levels only', async () => {
+  const { chat, calls, mock } = fixture()
+  mock['models.list'] = () => ({
+    models: [
+      {
+        id: 'openai/gpt-6.3-astra',
+        provider: 'openai',
+        reasoning: true,
+        thinkingLevels: [{ id: 'off' }, { id: 'high' }, { id: 'persistent' }],
+      },
+      {
+        id: 'google/gemini-2.5-pro',
+        provider: 'google',
+        reasoning: true,
+        thinkingLevels: ['off', 'adaptive'],
+      },
+    ],
+  })
+  await chat.roster()
+  const opened = await chat.open(base)
+  const options = await chat.rpc(profile, 'model.options', { session_id: sid })
+  assert.ok('providers' in options && options.providers)
+  const openai = options.providers.find((p) => p.slug === 'openai')
+  const google = options.providers.find((p) => p.slug === 'google')
+  assert.deepEqual(openai?.capabilities?.['gpt-6.3-astra']?.reasoning_efforts, ['none', 'high', 'persistent'])
+  assert.deepEqual(google?.capabilities?.['gemini-2.5-pro']?.reasoning_efforts, ['none', 'adaptive'])
+
+  await assert.rejects(
+    chat.modelChange({
+      ...base,
+      generation: opened.generation,
+      revision: opened.revision!,
+      action: 'model',
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      effort: 'adaptive',
+    }),
+    /reasoning effort/,
+  )
+  await chat.modelChange({
+    ...base,
+    generation: opened.generation,
+    revision: opened.revision!,
+    action: 'model',
+    provider: 'openai',
+    model: 'gpt-6.3-astra',
+    effort: 'persistent',
+  })
+  assert.equal(calls.at(-1)?.params.thinkingLevel, 'persistent')
+
+  const refreshed = await chat.open(base)
+  await chat.modelChange({
+    ...base,
+    generation: refreshed.generation,
+    revision: refreshed.revision!,
+    action: 'model',
+    provider: 'google',
+    model: 'gemini-2.5-pro',
+    effort: 'adaptive',
+  })
+  assert.equal(calls.at(-1)?.params.thinkingLevel, 'adaptive')
+})
+
+test('chat.abort no-active-run refreshes history before clearing stale run state and never auto-resends', async () => {
+  for (const abortResponse of [
+    { aborted: false },
+    { ok: true, status: 'no-active-run' },
+    { ok: true, abortedRunId: null },
+  ]) {
+    const { chat, calls, mock, events } = fixture()
+    await chat.roster()
+    await chat.open(base)
+    const sent = await chat.send(send)
+    mock['chat.abort'] = () => abortResponse
+    mock['chat.history'] = () => ({
+      sessionKey: sid,
+      sessionId: 'backing-1',
+      messages: [{ role: 'assistant', content: 'Already finished.' }],
+      sessionInfo: { hasActiveRun: false },
+    })
+    events.length = 0
+    const beforeHistoryCalls = calls.filter((c) => c.method === 'chat.history').length
+    const res = await chat.rpc(profile, 'session.interrupt', {
+      session_id: sid,
+      execution_generation: sent.generation,
+    })
+    assert.deepEqual(res, { status: 'not_interrupted', interrupted: false })
+    assert.equal(calls.filter((c) => c.method === 'chat.history').length, beforeHistoryCalls + 1)
+    assert.equal(calls.filter((c) => c.method === 'chat.send').length, 1)
+    assert.ok(events.some((e) => e.kind === 'chat' && e.type === 'session.replay_gap' && e.sid === sid))
+    // Stale run was cleared after fresh history confirmed hasActiveRun: false, so sending a new user turn works.
+    const next = await chat.send({ ...send, id: 'sample-2', text: 'Next message' })
+    assert.equal(next.status, 'started')
+    chat.close()
+  }
+
+  // If the follow-up chat.history read fails, do not blindly clear the active run.
+  const { chat, mock } = fixture()
+  await chat.roster()
+  await chat.open(base)
+  const sent = await chat.send(send)
+  mock['chat.abort'] = () => ({ status: 'no-active-run' })
+  mock['chat.history'] = () => {
+    throw Error('history unavailable')
+  }
+  await assert.rejects(
+    chat.rpc(profile, 'session.interrupt', { session_id: sid, execution_generation: sent.generation }),
+    /history unavailable/,
+  )
+  await assert.rejects(chat.send({ ...send, id: 'sample-blocked', text: 'Still active' }), /Wait/)
+})
+
+test('OpenClaw roster enforces strict 64-character agentId ceiling', async () => {
+  const ok64 = 'a'.repeat(64)
+  const tooLong65 = 'b'.repeat(65)
+  const { chat, mock } = fixture()
+  mock['agents.list'] = () => ({
+    defaultId: ok64,
+    mainKey: 'main',
+    agents: [{ id: ok64, name: 'Sixty Four' }, { id: tooLong65, name: 'Too Long' }],
+  })
+  const bots = await chat.roster()
+  assert.deepEqual(
+    bots.map((b) => b.id),
+    [ok64],
+  )
+})
