@@ -46,6 +46,8 @@ import type { SealedFile } from './continuity'
 export type LinkedClient = {
   owner?: { account: string; generation: string }
   check?(): void
+  http?: import('./gatewayHttp').GatewayHttp
+  readMark?(profile: string, sid: string, through: number, current: () => boolean): Promise<unknown>
   stop?(profile: string, sid: string, generation: number): Promise<unknown>
   model?(input: Ops['modelChange'][0]): Promise<unknown>
   hermes?: boolean
@@ -96,6 +98,7 @@ type Link = {
   awaitingReceipt?: boolean
   offline?: boolean
   readOnly?: boolean
+  readThrough?: string
   timer?: ReturnType<typeof setTimeout>
 }
 const changed = 'This link changed. Reopen the Bot from the list.'
@@ -125,6 +128,7 @@ export class LinkedChats {
     private readOnly: (id: string) => boolean,
     private publish: (token: string, view: LinkedView) => void,
     private sidebarReads?: OwnerReads<SidebarBatch>,
+    private retireViewing?: (token: string) => Promise<void>,
   ) {}
 
   private offers = new Map<string, { ticket: string; keys: Set<string>; current: () => boolean }>()
@@ -1160,6 +1164,44 @@ export class LinkedChats {
     for (const event of link.early.splice(0)) this.event(link, event)
   }
 
+  hasOpen() { return !!this.link }
+
+  viewing(q: import('../src/shared/types').Viewing): import('./ownedViewing').ViewingOwner {
+    const link = this.link
+    const claim = q.linked
+    const valid = () => {
+      try {
+        return !!link && this.current(link) && this.writable(link) && !link.directory &&
+          !!link.client.hermes && !!link.client.http && !!claim && claim.token === link.token &&
+          claim.scope === link.scope && q.profile === link.profile && q.session === this.route(link)?.session &&
+          isDeepStrictEqual(claim.owner, this.route(link)) && !!link.thread?.sid && !!link.thread.storedId &&
+          !link.thread.subscriptionOnly && !link.thread.loading && !link.thread.error
+      } catch { return false }
+    }
+    if (!link || !valid()) throw Error(changed)
+    const identity = link.client.owner!
+    const key = link.token + ':' + JSON.stringify([link.scope, q.profile, q.session, identity])
+    return {
+      key,
+      http: request => link.client.http!(request),
+      // Withdrawal needs transport authority, not continued selection of this view.
+      owner: profile => {
+        try { link.client.check?.(); return profile === link.profile ? JSON.stringify(identity) : undefined }
+        catch { return undefined }
+      },
+      current: valid,
+      read: async visible => {
+        const current = () => valid() && visible()
+        if (!current() || !link.client.readMark || !link.thread || link.selected) return
+        const through = Math.max(0, ...link.thread.rows.map(row => row.time ?? 0))
+        const stamp = JSON.stringify([q.session, through])
+        if (!through || link.readThrough === stamp) return
+        await link.client.readMark(q.profile, q.session, through, current)
+        if (current()) link.readThrough = stamp
+      },
+    }
+  }
+
   uses(source: string) {
     return this.link?.id === source
   }
@@ -1208,6 +1250,10 @@ export class LinkedChats {
     clearTimeout(link?.timer)
     link?.upload?.abort()
     if (link) for (const release of link.memos.values()) release()
-    link?.client.close()
+    if (link) {
+      const finish = () => link.client.close()
+      if (this.retireViewing) void this.retireViewing(link.token).then(finish, finish)
+      else finish()
+    }
   }
 }

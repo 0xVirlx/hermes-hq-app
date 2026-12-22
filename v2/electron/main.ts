@@ -116,7 +116,7 @@ import {channelSetup} from './channelSetup'
 import * as serviceSettings from './serviceSettings'
 import * as maintenance from './maintenance'
 import {mergedChats,reviewProject,updateProjectReview} from './projectReview'
-import { ViewingLease } from './viewing'
+import { OwnedViewing } from './ownedViewing'
 import {gatewayReadMark} from './readMark'
 import {scopedHistory} from './scopedHistory'
 import {ScreenShots} from './screenShots'
@@ -964,6 +964,10 @@ function desktop(id: string) {
       if (remote) sourceFiles.trackRemote = remote.track.bind(remote)
       return {
         hermes: client instanceof Hermes,
+        http: client instanceof Hermes ? gatewayHttp(client, source ? fetch : undefined) : undefined,
+        readMark: client instanceof Hermes ? (profile, sid, through, current) => gatewayReadMark(
+          gatewayHttp(client, source ? fetch : undefined), {profile, sid, intent: {unread: false, through}},
+          () => client.mainSession(profile, true), () => { check(); return current() }) : undefined,
         roster: async () => {
           const bots = await client.roster({})
           return appearance ? appearance.apply(bots) : bots
@@ -1045,6 +1049,7 @@ function desktop(id: string) {
       existsSync(join(source ? join(root, 'gateways', source) : root, 'read-only')),
     (token, view) => emit({ kind: 'linkedChat', token, view }),
     sidebarReads,
+    token => viewing?.release(token) ?? Promise.resolve(),
   )
   const folders = new Folders(profile => hermes.profiles.rows.get(profile)?.path ? localOwnerRoot(profile) : undefined)
   const favoriteFolders = new FavoriteFolders(folders, remoteFolders, localOwnerRoot,
@@ -1231,10 +1236,13 @@ function desktop(id: string) {
     prepare: (path, message, writable) => shares.forShortcut(path, message, { root: dataRoot, files, writable }),
   }
   let away = false, suspended = false, switchedUser = false
-  const makeViewing = () => !claw ? new ViewingLease(service, () =>
-    canWriteAccount() && !away && !suspended && !switchedUser &&
+  const viewingActive = () => !away && !suspended && !switchedUser &&
     !!win?.isFocused() && win.isVisible() && !win.isMinimized() &&
-    powerMonitor.getSystemIdleState(120) === 'active', profile => syncScope(profile, false)) : undefined
+    powerMonitor.getSystemIdleState(120) === 'active'
+  const makeViewing = () => new OwnedViewing(viewingActive, {
+    key: 'host', http: service, owner: profile => syncScope(profile, false),
+    current: () => !claw && canWriteAccount() && !linked.hasOpen(),
+  })
   let viewing = makeViewing()
   const macTasks = new MacTasks({
     native:macNative,
@@ -1864,7 +1872,17 @@ function desktop(id: string) {
       pairing.clear()
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
-    gatewayViewing: targets => viewing?.update(targets),
+    gatewayViewing: targets => {
+      if (!Array.isArray(targets) || targets.length > 2) throw Error('Choose a visible conversation.')
+      if (!targets.length) return viewing?.update([])
+      if (targets.some(target => target.linked)) {
+        if (targets.length !== 1) throw Error('Choose one linked conversation.')
+        return viewing?.update(targets, linked.viewing(targets[0]))
+      }
+      if (linked.hasOpen()) return viewing?.update([])
+      return viewing?.update(targets, {key:'host',http:service,owner:profile=>syncScope(profile,false),
+        current:()=>!claw&&canWriteAccount()&&!linked.hasOpen()})
+    },
     gatewayPresence: state=>{
       const previous = summary
       summary=safePresence(state, true)
@@ -2777,6 +2795,7 @@ function desktop(id: string) {
     const awake=()=>{suspended=false;hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
     const withdraw = () => { void viewing?.update() }
+    w.on('focus', () => emit({kind:'viewingRefresh'}))
     w.on('blur', withdraw)
     w.on('hide', withdraw)
     w.on('minimize', withdraw)

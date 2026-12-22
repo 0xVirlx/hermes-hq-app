@@ -275,6 +275,7 @@ export interface State {
   restoringFiles?: 'index' | ReadonlySet<string>
   linkedBots?: LinkedSource[]
   linkedTarget?: LinkedDestination
+  linkedViewing?: import('./shared/types').Viewing
   gatewayRename?: import('./shared/gatewaySessions').SessionDispatch
   windowTabs: WindowTab[]
   windowHistory: WindowHistory

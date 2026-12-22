@@ -175,6 +175,16 @@ function MainChat({
       void window.hq.call('linkedChat', { action: 'close', token }).catch(() => {})
     }
   }, [target, attempt, draftKey])
+  const visibility = useHQ(s => s.modal === 'linkedChat' && s.linkedTarget === target && !s.gatewayOpen)
+  useEffect(() => {
+    const owner = view?.owner
+    const session = owner?.session
+    if (!visibility || choosing || view?.blocked || !view?.writable || !owner || !session) return
+    const value = {profile: owner.bot, session, linked: {token: current.current, scope: view.scope, owner}}
+    useHQ.setState({linkedViewing: value})
+    return () => { if (useHQ.getState().linkedViewing === value) useHQ.setState({linkedViewing: undefined}) }
+  }, [visibility, choosing, view?.blocked, view?.writable, view?.owner?.account, view?.owner?.generation,
+    view?.owner?.bot, view?.owner?.session, view?.session?.id, view?.scope])
   const ticket = view?.approval?.ticket
   useEffect(() => {
     review('')
