@@ -91,7 +91,7 @@ for (const sourceSync of [true, false]) test(sourceSync
     // through the production lifecycle hook on BOTH sides of the interval:
     // otherwise a delayed setup save looks like a cross-owner read.
     const snapshot=()=>page.evaluate(()=>{
-      window.dispatchEvent(new Event('pagehide'))
+      window.dispatchEvent(new Event('beforeunload'))
       return JSON.parse(localStorage.getItem('hq.settings')||'{}')
     })
     const before=await snapshot()
@@ -122,6 +122,7 @@ for (const sourceSync of [true, false]) test(sourceSync
     expect(badgeAfter).toEqual(badgeBefore)
     const put=calls.find(c=>c.method==='PUT')!
     expect(put.body).toEqual({session:'jasper-main',profile:'jasper',ttl:45})
+    expect(calls.some(c=>c.method==='DELETE'&&c.path===put.path)).toBe(false)
     await page.evaluate(()=>{document.hasFocus=()=>false;window.dispatchEvent(new Event('blur'))})
     await host.evaluate(w=>{w.isFocused=()=>false;w.emit('blur')})
     await expect.poll(()=>calls.some(c=>c.method==='DELETE'&&c.path===put.path)).toBe(true)
