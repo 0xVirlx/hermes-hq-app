@@ -24,6 +24,19 @@ Three consecutive executions passed for each source-sync setting (6 cases). In t
 
 `owner-read-light.png` and `owner-read-dark.png` are final fictional-data captures from that execution, 520 × 500 CSS px at 2× scale, largest interface text and reduced motion. Both were inspected: Gateway B attribution, transcript and composer remain readable; controls are not clipped and no private data appears. The faded first transcript row is the existing under-header scroll treatment.
 
-Focused regression also passed ordinary main/reply viewing, native hide/lock, real add-on contract, Combined Sessions owner edits and draft preservation, linked owner routing and standalone dashboard connection (7 GUI cases). Focused units passed 31 cases. Full gate comparison is recorded in the handoff receipt, not inferred from these focused passes.
+Focused regression also passed ordinary main/reply viewing, native hide/lock, real add-on contract, Combined Sessions owner edits and draft preservation, linked owner routing and standalone dashboard connection (7 GUI cases). Focused units passed 31 cases.
+
+## Full gates against the exact clean base
+
+| Gate | Clean main `eaac12c6a` | Read port |
+| --- | --- | --- |
+| Node pass / fail / skip | 1826 / 4 / 9 | 1834 / 4 / 9 |
+| Electron design pass / fail / skip | 295 / 2 / 8 | 297 / 2 / 8 |
+
+Both revisions pass the 8 PR-rule tests and 116 design-rule tests. Full gates remain nonzero: Node failures match at `agent.test.ts:107`, `agent.test.ts:154`, `jobs.test.ts:49` and `reviewed-delivery.test.ts:39`; design failures match at `jobs-workspace.spec.ts:183` (scheduler blueprint save) and `library-workspace.spec.ts:121` (locale-dependent workbook formatting). No new failure identity was observed. `npm run check` builds successfully on both, then stops at those same four Node failures before the all-E2E stage.
+
+The previously intermittent teardown cases at `placement-workspace.spec.ts:574` and `session-panel-workspace.spec.ts:98` passed in these full runs on both revisions. They did not recur; they are not classified as either a proven product regression or a proven baseline failure.
+
+Fresh Mac `workspace.assemble` passed; its native/script inputs are unchanged by the subsequent sync-opt-in guard. This proves archive/patch/XcodeGen assembly, not compilation. Tracked-tree leak and whitespace checks passed.
 
 No simulator, installed-app deployment, physical Apple delivery or spoken VoiceOver acceptance is claimed. The embedded All Gateways acceptance remains pending the mode's setting-scope decision.
