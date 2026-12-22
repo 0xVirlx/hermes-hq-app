@@ -445,7 +445,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         </div>
         {inHeader && <div className="header-activity">{indicator}</div>}
       </header>
-      {!starting&&!bot.members&&prefs.sessionStrip&&!find&&<ChatTabs bot={bot} t={t}/>}
+      {!starting&&!bot.members&&prefs.sessionStrip&&!find&&<ChatTabs bot={bot} sid={t.sid}/>}
       {at && botActions && (
         <Menu
           at={at}

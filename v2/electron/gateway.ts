@@ -61,6 +61,10 @@ import { compressionReceipt } from './compression'
 
 const TITLE = 'Bot Chat'
 const HISTORY_PAGE_SIZE = 90
+function previewStamp(row: W.CanonicalSessionListRow) {
+  return JSON.stringify([storedId(row), row.message_count, row.last_active_at, row.running,
+    hash(string(row.preview)), hash(string(row.last_reply))])
+}
 const CACHED_RPC_TTL: Partial<Record<RpcName, { domain: string; ttl: number }>> = {
   'projects.list': { domain: 'projects', ttl: 0 },
   'projects.tree': { domain: 'projects', ttl: 0 },
@@ -168,6 +172,8 @@ export class Hermes {
   private clientBootstrapFailed = new WeakSet<GatewayClient>()
   private previewVersion = new Map<string, number>()
   private remoteSessionsMissing = false
+  // Set once the shared list is cut short. Every later read would download it only to discard it.
+  private remoteSessionsPartial = false
   invalidateProfiles(profile?: string) {
     this.readCache.invalidateDomain('profiles', profile)
   }
@@ -339,7 +345,11 @@ export class Hermes {
     return { ...q, expiresAt: this.deadline(profile, sid, p.prompt_id, record(p)) }
   }
   private creating = new Map<string, Promise<string>>()
-  private previewCache = new Map<string, { stamp: string; preview: Partial<Bot> }>()
+  private previewCache = new Map<string, {
+    stamp: string
+    preview: Partial<Bot>
+    opening?: { rows: Message[]; version?: number; until: number }
+  }>()
   private finishedProcesses = new Map<string, string>()
   profiles = new Profiles(() => this.client('default'))
   constructor(
@@ -395,6 +405,7 @@ export class Hermes {
     this.readCache.invalidateAll()
     this.previewVersion.clear()
     this.remoteSessionsMissing = false
+    this.remoteSessionsPartial = false
     this.commands.clear()
     this.commandHistory.disconnect()
     this.finishedProcesses.clear()
@@ -1113,7 +1124,7 @@ export class Hermes {
     return candidates[0]
   }
   private async remoteAllSessions(): Promise<Record<string, unknown> | undefined> {
-    if (!this.remote || this.remoteSessionsMissing) return
+    if (!this.remote || this.remoteSessionsMissing || this.remoteSessionsPartial) return
     const remote = this.remote
     const gate = reachability(this.peekClient('default') ?? remote)
     try {
@@ -1168,8 +1179,10 @@ export class Hermes {
     if (Array.isArray(data.errors) && data.errors.some((e) => string(record(e).profile) === profile)) return
     const rawRows = data.sessions
     const hasTotal = Number.isSafeInteger(data.total)
-    if (hasTotal && Number(data.total) > rawRows.length) return
-    if (rawRows.length >= 200 && !hasTotal) return
+    if (hasTotal ? Number(data.total) > rawRows.length : rawRows.length >= 200) {
+      this.remoteSessionsPartial = true
+      return
+    }
     // Refuse unscoped responses when rows exist so we never bleed across profiles.
     if (rawRows.length && rawRows.every((raw) => {
       const r = record(raw)
@@ -1352,17 +1365,18 @@ export class Hermes {
       const row = await this.registry(profile, false, false),
         sid = storedId(row)
       if (!sid || !row) return {}
-      const stamp = JSON.stringify([sid, row.message_count, row.last_active_at, row.running,
-        hash(string(row.preview)), hash(string(row.last_reply))])
+      const stamp = previewStamp(row)
       const saved = this.previewCache.get(profile)
       if (saved?.stamp === stamp) return saved.preview
       const historyVersion = this.historyVersion.get(profile)
       // Fold the raw pages together. A silent answer can sit on a different
       // page from the routine that woke the Bot. No extra reads for unread state.
       const history: W.StoredTranscriptRow[] = []
+      let identified = true
       const load = async (limit: number, cursor?: string) => {
         const { source } = await this.storedPage(profile, sid, limit, cursor)
         if (source.reset) throw Error('The conversation changed. Refresh the Bot list.')
+        if (source.session_id !== sid) identified = false
         history.unshift(...source.rows)
         const rows = toMessages(history, undefined, undefined, {
           submitted: (id, text) => this.conversation.matches(profile, sid, id, text),
@@ -1387,7 +1401,13 @@ export class Hermes {
         unreadAt: unreadTime(rows, !!next),
         lastActive: Math.max(rows.at(-1)?.time ?? 0, millis(row.last_active_at)),
       }
-      if (historyVersion === this.historyVersion.get(profile) && version === (this.previewVersion.get(profile) ?? 0)) this.previewCache.set(profile, { stamp, preview })
+      if (historyVersion === this.historyVersion.get(profile) && version === (this.previewVersion.get(profile) ?? 0)) {
+        // Keep only inert text from the already fetched sidebar preview. This
+        // never substitutes for a subscription or a freshly loaded transcript.
+        const recent = identified && !row.running ? publicRows(rows.slice(-8)).filter(r => r.text) : []
+        const opening = recent.length ? { rows: recent, version: historyVersion, until: Date.now() + 60_000 } : undefined
+        this.previewCache.set(profile, { stamp, preview, opening })
+      }
       return preview
     })
   }
@@ -1513,7 +1533,8 @@ export class Hermes {
       }
       this.client(profile, connect === 'start')
     }
-    const sid = explicit || storedId(await this.registry(profile, linked))
+    const main = explicit ? undefined : await this.registry(profile, linked)
+    const sid = explicit || storedId(main)
     const base = { running: false, generation: 0, prompts: [], queued: [], rows: [] }
     if (!sid) return base
     const client = this.client(profile)
@@ -1523,6 +1544,15 @@ export class Hermes {
     let timer: ReturnType<typeof setTimeout> | undefined
     const key = keyFor(profile, sid)
     const version = this.historyVersion.get(profile)
+    // Wait for the canonical lookup before painting anything. In particular,
+    // a renamed Bot, changed conversation or linked account cannot reuse it.
+    const cached = opening && main && !linked && !background ? this.previewCache.get(profile) : undefined
+    const recent = cached?.opening
+    const showRecent = main && recent && recent.version === version && recent.until > Date.now() &&
+      cached?.stamp === previewStamp(main) && current()
+    if (opening && showRecent) {
+      this.emit({ kind: 'openingHistory', id: opening, profile, sid, rows: recent.rows })
+    }
     const saved = this.historyChecks.get(key)
     const check = historyToken && saved?.token === historyToken && saved.until > Date.now() &&
       saved.current() && this.hasChat(profile, sid) ? saved : undefined
