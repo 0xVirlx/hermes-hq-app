@@ -92,7 +92,7 @@ index 9817581..ba825af 100644
              // [tasks] The list changed on the computer: read it again (the alert still shows).
 diff --git a/App/Notifications/ReplyCatchUp.swift b/App/Notifications/ReplyCatchUp.swift
 new file mode 100644
-index 0000000..04f838b
+index 0000000..4d7c358
 --- /dev/null
 +++ b/App/Notifications/ReplyCatchUp.swift
 @@ -0,0 +1,165 @@
@@ -223,7 +223,7 @@ index 0000000..04f838b
 +    }
 +
 +    static func conditions() -> String {
-+        "lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled) refresh=\(refresh)"
++        "lowPower=\(PowerState.detail().lowPower) refresh=\(refresh)"
 +    }
 +
 +    static func rememberRefresh() {
