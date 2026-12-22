@@ -1,0 +1,795 @@
+diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
+index d291658..de7b4b8 100644
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -135,7 +135,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+     /// Access wake-up (kind "device").
+     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+-        let opened = PushSeal.trustedOpened(userInfo, ownedKeys: PushSealKeys.owned(), locked: PushSealKeys.locked())
++        AppLog.note("notify", "push start \(ReplyWake.conditions())")
++        let keys = PushSealKeys.owned()
++        let opened = PushSeal.trustedOpened(userInfo, ownedKeys: keys, locked: PushSealKeys.locked())
++        let wake = ReplyWake(opened, hadSeal: userInfo["seal"] != nil,
++                             reads: ReplyReads(userInfo, keys: keys), completion: completionHandler)
++        let completionHandler = wake.done
+         guard NotificationPrefs.load().enabled, NotificationRules.account(opened) != nil else {
+             completionHandler(.noData)
+             return
+@@ -149,17 +154,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+             }
+             return
+         }
+-        // Issue 784: a chat was read on another device (the add-on's silent kind "read"): its alerts leave this one.
+-        if let remote = opened["dispatch"] as? [String: Any], remote["kind"] as? String == "read",
+-           let session = remote["session"] as? String, let owner = remote["account"] as? String,
+-           let profile = remote["profile"] as? String {
+-            let done = UnsafeTransfer(completionHandler)
+-            Task { @MainActor in
+-                await NotificationHub.shared.withdrawDeliveredNow(thread: session, owner: owner, profile: profile)
+-                done.value(.newData)
+-            }
+-            return
+-        }
++        // A read is not a request settlement. ReplyWake already has its authenticated cutoff, if any.
++        if PushAlertDiagnostics.kind(opened) == "read" { completionHandler(.noData); return }
+         // [tile-widgets] Any other wake-up (the add-on's kind "widgets", none sent yet: docs/spec/1x-pages.md §5.8
+         // rule 10): the Home Screen widgets brought up to date, at most once every 10 minutes.
+         guard let remote = opened["dispatch"] as? [String: Any], remote["settled"] as? Bool == true,
+@@ -171,7 +167,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+         // Completed only once the saved answer is dropped (iOS may suspend a background launch right after), on main.
+         let done = UnsafeTransfer(completionHandler)
+         Task { @MainActor in
+-            await NotificationHub.shared.settle(request: request, owner: remote["account"] as? String)
++            wake.settled = await NotificationHub.shared.settle(request: request, owner: remote["account"] as? String)
+             done.value(.newData)
+         }
+     }
+@@ -495,6 +491,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, LaunchHost {
+         if returned { MainTrail.set("return", "was") }    // HangWatch's context: "return was 8s ago"
+         AppLog.note("app", returned ? "active" : "active (not a return)")
+         if returned {
++            ReplyWake.rememberRefresh()
++            Task { await ReplyCatchUp.run() }
+             model?.client?.wakeReads()                  // [offline] §6.1: the next read may probe at once
+             launch?.appBecameActive()                   // [offline] §3.7: the offline screen retries at once
+         }
+diff --git a/App/Notifications/NotificationHub.swift b/App/Notifications/NotificationHub.swift
+index 9817581..1f76f3e 100644
+--- a/App/Notifications/NotificationHub.swift
++++ b/App/Notifications/NotificationHub.swift
+@@ -693,8 +693,8 @@ import UIKit
+     }
+ 
+     /// An approval answered anywhere (the plugin's silent settle push): its alert, saved answer and notice go.
+-    func settle(request: String, owner: String? = nil) async {
+-        guard let owner = owner ?? unambiguousLegacyOwner?() else { return }
++    @discardableResult func settle(request: String, owner: String? = nil) async -> Int {
++        guard !request.isEmpty, let owner = owner ?? unambiguousLegacyOwner?() else { return 0 }
+         PushRegistrar.shared.withdraw(request, owner: owner)
+         withdrawnNotices.insert(withdrawalKey("request-" + owner + ":" + request, owner: owner))
+         if withdrawnNotices.count > 512 { withdrawnNotices = Set(withdrawnNotices.sorted().suffix(256)) }
+@@ -705,6 +705,7 @@ import UIKit
+             return NotificationRules.account(info) == owner && ((remote?["request"] as? String) ?? (info["request"] as? String)) == request
+         }.map { $0.request.identifier }
+         center.removeDeliveredNotifications(withIdentifiers: ids)
++        return ids.count
+     }
+ 
+     /// UX study #257: requests the app held that went (answered here or elsewhere, withdrawn, expired): their local
+@@ -742,7 +743,7 @@ import UIKit
+         let ids = await deliveredRequests().filter {
+             let content = $0.content
+             var info = PushSeal.trustedOpened(content.userInfo, ownedKeys: keys, locked: locked)
+-            guard !info.isEmpty else { return false }
++            guard ReplyAlert.isReply(info) else { return false }
+             if NotificationRules.account(info) == nil {
+                 if let accountId = info["gatewayAccountId"] as? String {
+                     if expectedAccount == accountId { info["account"] = owner }
+@@ -805,10 +806,8 @@ import UIKit
+             // Issue 784: a chat read on another device reached the app on screen as a presented push (silent from the
+             // add-on; a simulator only delivers it with words): its alerts go, and nothing shows.
+             if remote["kind"] as? String == "read" {
+-                if let session = remote["session"] as? String, let owner = remote["account"] as? String,
+-                   let profile = remote["profile"] as? String {
+-                    Task { await self.withdrawDeliveredNow(thread: session, owner: owner, profile: profile) }
+-                }
++                let reads = ReplyReads(content.userInfo, keys: PushSealKeys.owned())
++                Task { await ReplyCatchUp.run(reads) }
+                 return []
+             }
+             // [tasks] The list changed on the computer: read it again (the alert still shows).
+diff --git a/App/Notifications/ReplyCatchUp.swift b/App/Notifications/ReplyCatchUp.swift
+new file mode 100644
+index 0000000..785a0d5
+--- /dev/null
++++ b/App/Notifications/ReplyCatchUp.swift
+@@ -0,0 +1,157 @@
++import UIKit
++import UserNotifications
++
++/// The saved session is sufficient; a background launch need not have a window, active client or widget writer.
++@MainActor enum ReplyCatchUp {
++    typealias Accounts = () -> [StoredAccount]
++    typealias Fetch = (StoredAccount, String) async -> Data?
++
++    private static func saved() -> [StoredAccount] { (try? AccountVault.app.load()?.accounts) ?? [] }
++
++    static func owner(_ account: StoredAccount) -> String {
++        PushPolicy.owner(url: account.url, username: account.username)
++    }
++
++    private static func account(_ tag: String, in accounts: [StoredAccount]) -> StoredAccount? {
++        let matches = accounts.filter { $0.resolvedEngine == .hermes && $0.hasSession && owner($0) == tag }
++        return matches.count == 1 ? matches.first : nil
++    }
++
++    // GET /api/sessions/{id} can resolve a prefix. Require the exact segment and serving profile, and the same
++    // positive Unix-seconds watermark used by BotStore. A missing row, null, unread=false or a phone date isn't one.
++    private struct Row: Decodable {
++        let id, session_id, profile_name: String?
++        let profile: String
++        let last_read_at: Double
++
++        func cutoff(for chat: ReplyChat) -> Int64? {
++            guard (id ?? session_id) == chat.session, session_id == nil || session_id == chat.session,
++                  profile == chat.profile, profile_name == nil || profile_name == chat.profile,
++                  last_read_at.isFinite, last_read_at > 0, last_read_at < 100_000_000_000 else { return nil }
++            return Int64(last_read_at * 1_000_000)
++        }
++    }
++
++    static func confirmed(_ alerts: [ReplyAlert], accounts: Accounts, fetch: Fetch,
++                          observed: (ReplyChat, Int64, Int) -> Void = { _, _, _ in }) async -> [String] {
++        var result: [String] = []
++        let groups = Dictionary(grouping: alerts.filter { $0.sent != nil }, by: \.chat)
++        // Bounded work per wake, rotating through larger inventories. Deduplicate per chat, including retries.
++        let deadline = ContinuousClock.now + .seconds(7)
++        for (chat, group) in groups.shuffled().prefix(8) {
++            guard !Task.isCancelled, ContinuousClock.now < deadline else { break }
++            let path = "/api/sessions/\(chat.session)?profile=\(chat.profile)"
++            guard let stored = account(chat.owner, in: accounts()), let data = await fetch(stored, path),
++                  !Task.isCancelled, stored == account(chat.owner, in: accounts()),
++                  let row = try? JSONDecoder().decode(Row.self, from: data), let cutoff = row.cutoff(for: chat) else { continue }
++            // No row id in the REST watermark. Keep ties rather than losing a reply sent in the same tick.
++            let read = group.filter { ($0.sent ?? .max) < cutoff }
++            observed(chat, cutoff, group.count - read.count)
++            result += read.map(\.id)
++        }
++        return Task.isCancelled ? [] : result
++    }
++
++    @discardableResult static func run(_ reads: ReplyReads = ReplyReads(),
++                                       progress: (ReplyOutcome) -> Void = { _ in }) async -> Int {
++        let center = UNUserNotificationCenter.current()
++        let delivered = await center.deliveredNotifications()
++        var outcome = ReplyOutcome(inventory: true)
++        defer { progress(outcome) }
++        guard !delivered.isEmpty, !Task.isCancelled else { return 0 }
++        let keys = PushSealKeys.owned()
++        let alerts = delivered.compactMap { ReplyAlert.parse($0.request, keys: keys) }.filter { $0.sent != nil }
++        let fast = alerts.filter(reads.covers).map(\.id)
++        if !fast.isEmpty { center.removeDeliveredNotifications(withIdentifiers: fast) }
++        outcome.withdrawn = fast.count
++        outcome.keptNewer = alerts.filter(reads.matches).count - fast.count
++        progress(outcome)
++        // A delayed hint is never permission to clear beyond its fence. Other chats (or a legacy wake with no
++        // cutoff) still get a server pass. Old replies with no trusted send time wait for an explicit local visit.
++        let remaining = alerts.filter { !reads.matches($0) }
++        guard !remaining.isEmpty else { return fast.count }
++        let ids = await confirmed(remaining, accounts: saved, fetch: { stored, path in
++            let answer = await AccountREST.call(stored, method: "GET", path: path, body: nil, timeout: 3)
++            return answer.status == 200 ? answer.data : nil
++        }, observed: { chat, cutoff, kept in
++            outcome.keptNewer += kept
++            AppLog.note("notify", "reply mark session=\(AppLog.tag(chat.session)) cutoffSec=\(PushAlertDiagnostics.seconds(cutoff)) keptNewer=\(kept)")
++        })
++        guard !ids.isEmpty, !Task.isCancelled else { return fast.count }
++        // Verify the exact delivery is still present. Date is only an identity check, never compared to a read mark.
++        let current = await center.deliveredNotifications()
++        let accounts = saved()
++        let unchanged = current.compactMap { item -> String? in
++            let id = item.request.identifier
++            guard ids.contains(id), let alert = remaining.first(where: { $0.id == id }),
++                  account(alert.chat.owner, in: accounts) != nil,
++                  delivered.contains(where: { $0.request.identifier == id && $0.date == item.date }) else { return nil }
++            return id
++        }
++        guard !Task.isCancelled else { return fast.count }
++        if !unchanged.isEmpty { center.removeDeliveredNotifications(withIdentifiers: unchanged) }
++        outcome.withdrawn += unchanged.count
++        AppLog.note("notify", "reply catch-up \(outcome.description)")
++        return outcome.withdrawn
++    }
++}
++
++/// Start alongside the existing push handler, not behind a widget throttle or task refresh. Join both before
++/// telling iOS it can suspend the app. Bound the join even if a system callback never arrives.
++@MainActor final class ReplyWake {
++    private var completion: ((UIBackgroundFetchResult) -> Void)?
++    private var result: UIBackgroundFetchResult?
++    private var outcome = ReplyOutcome()
++    private var finished = false
++    private var work: Task<Void, Never>?
++    private let summary: String
++    var settled = 0
++
++    private static var refresh: String {
++        switch UIApplication.shared.backgroundRefreshStatus {
++        case .available: "available"
++        case .denied: "denied"
++        case .restricted: "restricted"
++        @unknown default: "unknown"
++        }
++    }
++
++    static func conditions() -> String {
++        "lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled) refresh=\(refresh)"
++    }
++
++    static func rememberRefresh() {
++        let status = refresh
++        Task.detached(priority: .utility) {
++            if PushAlertDiagnostics.lastRefresh(PushAlertDiagnostics.counts()) != status {
++                PushAlertDiagnostics.record("refresh.\(status)")
++            }
++        }
++    }
++
++    init(_ opened: [AnyHashable: Any], hadSeal: Bool, reads: ReplyReads, completion: @escaping (UIBackgroundFetchResult) -> Void) {
++        self.completion = completion
++        let unsealed = hadSeal && opened[PushSeal.openedProofKey] != nil
++        summary = PushAlertDiagnostics.summary(opened, unsealed: unsealed, reads: reads)
++        Self.rememberRefresh()
++        work = Task {
++            await ReplyCatchUp.run(reads) { self.outcome = $0 }
++            finished = true
++            finish()
++        }
++        DispatchQueue.main.asyncAfter(deadline: .now() + 22) { [weak self] in self?.finish(expired: true) }
++    }
++
++    func done(_ value: UIBackgroundFetchResult) { result = value; finish() }
++
++    private func finish(expired: Bool = false) {
++        guard let completion, expired || (result != nil && finished) else { return }
++        self.completion = nil
++        if expired { work?.cancel() }
++        outcome.withdrawn += settled
++        AppLog.note("notify", "push end \(summary) \(outcome.description) expired=\(expired) \(Self.conditions())")
++        // iOS can suspend the process at completion, well before the usual five-second log flush.
++        DiagnosticLog.shared.flush()
++        completion(outcome.withdrawn > 0 && result == .noData ? .newData : (result ?? .failed))
++    }
++}
+diff --git a/App/Widgets/WidgetRefresh.swift b/App/Widgets/WidgetRefresh.swift
+index 500cdcd..ff40cf6 100644
+--- a/App/Widgets/WidgetRefresh.swift
++++ b/App/Widgets/WidgetRefresh.swift
+@@ -103,7 +103,8 @@ import UIKit
+         }
+         lastPushed = now
+         Task { @MainActor in
+-            switch await refresh(reason: "pushed refresh") {
++            // ReplyWake already reconciles every push, including throttled ones.
++            switch await refreshWidgets(reason: "pushed refresh") {
+             case .changed: done(.newData)
+             case .unchanged: done(.noData)
+             case .failed: done(.failed)
+@@ -121,6 +122,12 @@ import UIKit
+     /// Also renews any saved Nous session that has sat untouched for ≥ 4 h so Portal's 24 h rotating refresh token
+     /// never lapses while the app stays in the background.
+     static func refresh(reason: String) async -> Outcome {
++        async let replies = ReplyCatchUp.run()
++        let widgets = await refreshWidgets(reason: reason)
++        return await replies > 0 ? .changed : widgets
++    }
++
++    private static func refreshWidgets(reason: String) async -> Outcome {
+         let state = UIApplication.shared.applicationState == .background ? "background" : "foreground"
+         let window = UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.windows.isEmpty == false }
+         let keptAlive = await NousSessionKeepAlive.refreshDue(vault: .app)
+diff --git a/NotificationService/NotificationService.swift b/NotificationService/NotificationService.swift
+index 3f66695..24b85a2 100644
+--- a/NotificationService/NotificationService.swift
++++ b/NotificationService/NotificationService.swift
+@@ -1,6 +1,6 @@
+ // The notification service extension (original identity only; com.charlesmcdowell.dispatch.notifications). Opens sealed
+ // alerts from the hermes-hq-push plugin before iOS shows them; the work is NotificationOpener's (Shared/, unit-tested in
+-// the app's tests). Never logs.
++// the app's tests). Diagnostics contain only fixed event labels, counts, hashed session tags and gateway cutoffs.
+ //
+ // [live] Best effort: a "reply finished" push (`turnDone`) also tries to end that turn's Live Activity here, before the
+ // app ever wakes up, so the Lock Screen can say Done instead of "Working…" until the app reopens (docs/spec/
+@@ -19,54 +19,19 @@ import ActivityKit
+ #endif
+ 
+ final class NotificationService: UNNotificationServiceExtension {
+-    private var deliver: Once?
+-    private var original: UNNotificationContent?
+-
+-    /// The content handler, called once: by whoever finishes first — the Live Activity try below, or
+-    /// `serviceExtensionTimeWillExpire` if that runs long (which must still show the opened alert, never the sealed one).
+-    private final class Once: @unchecked Sendable {
+-        private let lock = NSLock()
+-        private var handler: ((UNNotificationContent) -> Void)?
+-        private var opened: UNNotificationContent?
+-
+-        init(_ handler: @escaping (UNNotificationContent) -> Void) { self.handler = handler }
+-
+-        func setOpened(_ content: UNNotificationContent) {
+-            lock.lock()
+-            opened = content
+-            lock.unlock()
+-        }
+-
+-        func send(_ content: UNNotificationContent) {
+-            lock.lock()
+-            let handler = self.handler
+-            self.handler = nil
+-            lock.unlock()
+-            handler?(content)
+-        }
+-
+-        func expire(original: UNNotificationContent, record: (String) -> Void) {
+-            lock.lock()
+-            let handler = self.handler
+-            let ready = self.opened
+-            self.handler = nil
+-            lock.unlock()
+-            guard let handler else { return }
+-            handler(NotificationOpener.expired(original, opened: ready, record: record))
+-        }
+-    }
++    private var deliver: ReplyDelivery?
+ 
+     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
+-        let once = Once(contentHandler)
++        let report = PushAlertDiagnostics.startDelivery()
++        let center = UNUserNotificationCenter.current()
++        let once = ReplyDelivery(request, handler: contentHandler, remove: { center.removeDeliveredNotifications(withIdentifiers: $0) },
++                                 report: report)
+         deliver = once
+-        original = request.content
+-        // Neither `UNNotificationContent` nor a plain `(UNNotificationContent) -> Void` is `Sendable` in this SDK;
+-        // `nonisolated(unsafe)` is the sanctioned opt-out where the compiler can't see what's true in practice: iOS
+-        // calls this extension's two overrides one at a time, never from two threads at once, so a short-lived Task
+-        // using either value right after is no less safe than finishing synchronously would have been.
+         let hadSeal = request.content.userInfo["seal"] != nil
+-        let hasKeys = !PushSealKeys.all().isEmpty || PushSealKeys.locked()
+-        nonisolated(unsafe) let opened = NotificationOpener.process(request.content, environment: .live)
++        if hadSeal { center.getDeliveredNotifications { once.snapshot($0.map(\.request)) } }
++        let keys = PushSealKeys.owned()
++        let hasKeys = !keys.isEmpty || PushSealKeys.locked()
++        let opened = NotificationOpener.process(request.content, environment: .live)
+         once.setOpened(opened)
+         #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
+         if let dispatch = NotificationOpener.trustedDispatch(in: opened, hadSeal: hadSeal, hasKeys: hasKeys),
+@@ -76,22 +41,16 @@ final class NotificationService: UNNotificationServiceExtension {
+             // the one-shot `once` crosses into the Task, never `self`.
+             Task {
+                 await Self.endLiveActivity(profile: target.profile, session: target.session)
+-                once.send(opened)
++                once.send(keys: keys)
+             }
+             return
+         }
+         #endif
+-        finish(opened)
++        once.send(keys: keys)
+     }
+ 
+     override func serviceExtensionTimeWillExpire() {
+-        guard let original else { return }
+-        deliver?.expire(original: original) { PushAlertDiagnostics.record($0) }
+-        deliver = nil
+-    }
+-
+-    private func finish(_ content: UNNotificationContent) {
+-        deliver?.send(content)
++        deliver?.expire { PushAlertDiagnostics.record($0) }
+         deliver = nil
+     }
+ 
+diff --git a/Shared/ReplyRead.swift b/Shared/ReplyRead.swift
+new file mode 100644
+index 0000000..77cb6fe
+--- /dev/null
++++ b/Shared/ReplyRead.swift
+@@ -0,0 +1,202 @@
++// An authenticated, gateway-clock read fence. The phone's clock and notification delivery date are never read marks.
++import CryptoKit
++import Foundation
++import UserNotifications
++import os
++
++nonisolated struct ReplyChat: Hashable, Sendable {
++    let owner: String
++    let profile: String
++    let session: String
++
++    init?(_ owner: String, _ profile: String?, _ session: String?) {
++        guard !owner.isEmpty, let profile, let session,
++              Self.valid(profile, limit: 64), Self.valid(session, limit: 200) else { return nil }
++        self.owner = owner; self.profile = profile; self.session = session
++    }
++
++    private static func valid(_ value: String, limit: Int) -> Bool {
++        !value.isEmpty && value.utf8.count <= limit && value != "." && value != ".." && value.utf8.allSatisfy {
++            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || "_.-:@".utf8.contains($0)
++        }
++    }
++}
++
++nonisolated struct ReplyAlert: Sendable {
++    let id: String
++    let chat: ReplyChat
++    let sent: Int64?  // gateway microseconds; absent on legacy and locally posted alerts
++    var row: Int64?
++
++    static func stamp(_ value: Any?) -> Int64? {
++        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
++              let us = number as? Int64, us > 0 else { return nil }
++        return us
++    }
++
++    // Also used for an explicit, local visit. Decisions have a separate, explicit settle path.
++    static func isReply(_ info: [AnyHashable: Any]) -> Bool {
++        if let remote = info["dispatch"] as? [String: Any] {
++            return remote["kind"] as? String == "turnDone" && remote["request"] == nil && remote["settled"] == nil
++        }
++        return info["kind"] as? String == "message.complete" && (info["request"] == nil || info["request"] as? String == "")
++    }
++
++    static func parse(_ request: UNNotificationRequest, keys: [PushSeal.OwnedKey]) -> Self? {
++        let info = PushSeal.trustedOpened(request.content.userInfo, ownedKeys: keys)
++        guard isReply(info) else { return nil }
++        if let remote = info["dispatch"] as? [String: Any] {
++            let sent = stamp(remote["sentUs"]), row = stamp(remote["messageId"])
++            guard remote["sentUs"] == nil || sent != nil, remote["messageId"] == nil || row != nil,
++                  let owner = remote["account"] as? String,
++                  let chat = ReplyChat(owner, remote["profile"] as? String, remote["session"] as? String) else { return nil }
++            return Self(id: request.identifier, chat: chat, sent: sent, row: row)
++        }
++        guard !(request.trigger is UNPushNotificationTrigger), let owner = info["account"] as? String,
++              let chat = ReplyChat(owner, info["profile"] as? String, info["stored"] as? String) else { return nil }
++        return Self(id: request.identifier, chat: chat, sent: nil)
++    }
++}
++
++nonisolated struct ReplyReads: Sendable {
++    private var cutoffs: [ReplyChat: (time: Int64, row: Int64?)] = [:]
++    var isEmpty: Bool { cutoffs.isEmpty }
++
++    // Never use a cleartext claim, a key from a different account, or an unverified delivered proof.
++    init(_ info: [AnyHashable: Any] = [:], keys: [PushSeal.OwnedKey] = []) {
++        let trusted = PushSeal.trustedOpened(info, ownedKeys: keys)
++        guard let remote = trusted["dispatch"] as? [String: Any], let owner = remote["account"] as? String else { return }
++        let rows = remote["kind"] as? String == "read" ? [remote] : remote["reads"] as? [[String: Any]] ?? []
++        for row in rows.prefix(8) {
++            let through = ReplyAlert.stamp(row["throughId"])
++            guard row["account"] == nil || row["account"] as? String == owner,
++                  row["throughId"] == nil || through != nil,
++                  let chat = ReplyChat(owner, row["profile"] as? String, row["session"] as? String),
++                  let time = ReplyAlert.stamp(row["readUs"]) else { continue }
++            cutoffs[chat] = (time, through)
++        }
++    }
++
++    func matches(_ alert: ReplyAlert) -> Bool { cutoffs[alert.chat] != nil }
++
++    func covers(_ alert: ReplyAlert) -> Bool {
++        guard let sent = alert.sent, let cutoff = cutoffs[alert.chat], sent <= cutoff.time else { return false }
++        if let through = cutoff.row { return alert.row.map { $0 <= through } ?? false }
++        return sent < cutoff.time // Without an ordering id, a tie is ambiguous.
++    }
++
++    var diagnostic: String {
++        cutoffs.map { "\(PushAlertDiagnostics.tag($0.key.session)):\(PushAlertDiagnostics.seconds($0.value.time))" }
++            .sorted().joined(separator: ",")
++    }
++}
++
++nonisolated struct ReplyOutcome: Sendable {
++    var withdrawn = 0
++    var keptNewer = 0
++    var inventory = false
++    var description: String { "withdrawn=\(withdrawn) keptNewer=\(keptNewer) inventory=\(inventory)" }
++}
++
++nonisolated extension PushAlertDiagnostics {
++    static func kind(_ info: [AnyHashable: Any]) -> String {
++        guard let remote = info["dispatch"] as? [String: Any], let kind = remote["kind"] as? String,
++              ["read", "turnDone", "turnError", "approval", "input", "question", "task", "tasks.changed", "widgets", "device"].contains(kind)
++        else { return "unknown" }
++        return kind
++    }
++
++    // Match AppLog.tag without importing the app in the service extension.
++    static func tag(_ id: String?) -> String {
++        guard let id, !id.isEmpty else { return "#-" }
++        return "#" + SHA256.hash(data: Data(id.utf8)).prefix(3).map { String(format: "%02x", $0) }.joined()
++    }
++
++    // A bare 16-digit microsecond count looks like an id to AppLog. Preserve all six fractional digits.
++    static func seconds(_ microseconds: Int64) -> String {
++        String(format: "%lld.%06lld", microseconds / 1_000_000, microseconds % 1_000_000)
++    }
++
++    static func summary(_ info: [AnyHashable: Any], unsealed: Bool, reads: ReplyReads) -> String {
++        let remote = info["dispatch"] as? [String: Any]
++        return "kind=\(kind(info)) unsealed=\(unsealed) session=\(tag(remote?["session"] as? String)) cutoffSec=\(reads.isEmpty ? "-" : reads.diagnostic)"
++    }
++
++    // UIApplication isn't extension-safe. Report only the last status the app observed, explicitly labelled.
++    static func lastRefresh(_ counts: [String: Double]) -> String {
++        ["available", "denied", "restricted"].compactMap { status in
++            counts["refresh.\(status)LastAt"].map { (status, $0) }
++        }.max { $0.1 < $1.1 }?.0 ?? "unknown"
++    }
++
++    // Read the cached status once at entry. The final log must not touch Keychain or wait for I/O between
++    // winning the completion race and returning the alert. The opener records its usual aggregate counters.
++    static func startDelivery() -> (String, ReplyOutcome) -> Void {
++        let log = Logger(subsystem: "HermesHQ", category: "push")
++        let status = lastRefresh(counts())
++        let conditions = "lowPower=\(ProcessInfo.processInfo.isLowPowerModeEnabled) refreshLastKnown=\(status)"
++        log.notice("alert start \(conditions, privacy: .public)")
++        return { summary, outcome in
++            let line = "alert end \(summary) \(outcome.description) \(conditions)"
++            log.notice("\(line, privacy: .public)")
++        }
++    }
++}
++
++/// The system's content handler has one winner, even if expiration races ActivityKit or the inventory callback.
++/// Listing runs alongside the normal opener. Never wait for the notification daemon; a late snapshot is discarded.
++nonisolated final class ReplyDelivery: @unchecked Sendable {
++    private let lock = NSLock()
++    private var handler: ((UNNotificationContent) -> Void)?
++    private var opened: UNNotificationContent?
++    private var inventory: [UNNotificationRequest]?
++    private let request: UNNotificationRequest
++    private let remove: ([String]) -> Void
++    private let report: (String, ReplyOutcome) -> Void
++
++    init(_ request: UNNotificationRequest, handler: @escaping (UNNotificationContent) -> Void,
++         remove: @escaping ([String]) -> Void, report: @escaping (String, ReplyOutcome) -> Void) {
++        self.request = request; self.handler = handler; self.remove = remove; self.report = report
++    }
++
++    func snapshot(_ requests: [UNNotificationRequest]) { lock.withLock { if handler != nil { inventory = requests } } }
++    func setOpened(_ content: UNNotificationContent) { lock.withLock { opened = content } }
++
++    func send(keys: [PushSeal.OwnedKey]) {
++        let (ready, requests) = lock.withLock { (opened, inventory) }
++        guard let ready else { return }
++        let unsealed = request.content.userInfo["seal"] != nil && ready.userInfo[PushSeal.openedProofKey] != nil
++        let reads = unsealed ? ReplyReads(ready.userInfo, keys: keys) : ReplyReads()
++        var ids: [String] = []
++        var outcome = ReplyOutcome(inventory: requests != nil)
++        if !reads.isEmpty, let requests {
++            for previous in requests.prefix(128) where previous.identifier != request.identifier {
++                guard let reply = ReplyAlert.parse(previous, keys: keys), reply.sent != nil, reads.matches(reply) else { continue }
++                if reads.covers(reply) { ids.append(reply.id) } else { outcome.keptNewer += 1 }
++            }
++        }
++        guard let finish = take() else { return }
++        if !ids.isEmpty { remove(ids) }
++        outcome.withdrawn = ids.count
++        report(PushAlertDiagnostics.summary(ready.userInfo, unsealed: unsealed, reads: reads), outcome)
++        finish(ready)
++    }
++
++    func expire(record: (String) -> Void) {
++        guard let finish = take() else { return }
++        // Never block a sealed or already-opened alert on a Keychain lookup or diagnostic write at expiry.
++        let content = lock.withLock { opened }
++        let sealed = request.content.userInfo["seal"] != nil
++        let protect = sealed || content != nil || !PushSealKeys.all().isEmpty || PushSealKeys.locked()
++        var event = "expired"
++        let ready = NotificationOpener.expired(request.content, opened: content, hasSealKeys: protect) { event = $0 }
++        let unsealed = sealed && ready.userInfo[PushSeal.openedProofKey] != nil
++        report(PushAlertDiagnostics.summary(ready.userInfo, unsealed: unsealed, reads: ReplyReads()) + " expired=true", ReplyOutcome())
++        finish(ready)
++        record(event)
++    }
++
++    private func take() -> ((UNNotificationContent) -> Void)? {
++        lock.withLock { defer { handler = nil; inventory = nil }; return handler }
++    }
++}
+diff --git a/Tests/Notifications/ReplyReadTests.swift b/Tests/Notifications/ReplyReadTests.swift
+new file mode 100644
+index 0000000..0fcec79
+--- /dev/null
++++ b/Tests/Notifications/ReplyReadTests.swift
+@@ -0,0 +1,188 @@
++import Testing
++import UserNotifications
++import CryptoKit
++@testable import HermesHQNative
++
++@MainActor @Suite struct ReplyReadTests {
++    private let keys = [PushSeal.OwnedKey(owner: "first", key: PushSeal.makeKey()),
++                        PushSeal.OwnedKey(owner: "second", key: PushSeal.makeKey())]
++
++    private func signed(_ remote: [String: Any], key: Int = 0) -> [AnyHashable: Any] {
++        ["dispatch": remote, PushSeal.openedProofKey: PushSeal.proof(dispatch: remote, key: keys[key].key)]
++    }
++
++    private func request(_ id: String, _ info: [AnyHashable: Any]) -> UNNotificationRequest {
++        let content = UNMutableNotificationContent()
++        content.userInfo = info
++        return UNNotificationRequest(identifier: id, content: content, trigger: nil)
++    }
++
++    private func reply(_ id: String, _ time: Int?, row: Int = 11, owner: Int = 0, profile: String = "demo",
++                       kind: String = "turnDone") -> UNNotificationRequest {
++        var remote: [String: Any] = ["session": "chat", "profile": profile, "account": keys[owner].owner,
++                                    "kind": kind, "messageId": row]
++        remote["sentUs"] = time
++        return request(id, signed(remote, key: owner))
++    }
++
++    private func mark(_ time: Int, through: Int = 11) -> [String: Any] {
++        ["profile": "demo", "session": "chat", "readUs": time, "throughId": through]
++    }
++
++    private func read(_ time: Int, through: Int = 11) -> ReplyReads {
++        var row = mark(time, through: through)
++        row["kind"] = "read"; row["account"] = "first"
++        return ReplyReads(signed(row), keys: keys)
++    }
++
++    private var inventory: [UNNotificationRequest] {
++        [reply("before", 100), reply("later", 300, row: 12), reply("same tick", 200, row: 12),
++         reply("clock moved back", 150, row: 12), reply("legacy", nil), reply("other", 100, owner: 1),
++         reply("other bot", 100, profile: "elsewhere"), reply("ask", 100, kind: "input"),
++         reply("approve", 100, kind: "approval"), reply("question", 100, kind: "question")]
++    }
++
++    @Test func delayedReadAfterNewReplyAndTwoInterleavedReads() {
++        let first = read(200), second = read(400, through: 12)
++        let replies = inventory.compactMap { ReplyAlert.parse($0, keys: keys) }
++        #expect(replies.filter(first.covers).map(\.id) == ["before"])
++        #expect(replies.filter(second.covers).map(\.id) == ["before", "later", "same tick", "clock moved back"])
++        #expect(replies.filter(first.covers).map(\.id) == ["before"])
++        #expect(!replies.contains { ["ask", "approve", "question"].contains($0.id) })
++        #expect(!ReplyAlert.isReply(["kind": "approval.request"]))
++        #expect(!ReplyAlert.isReply(["kind": "message.complete", "request": "pending"]))
++    }
++
++    @Test func interleavedExtensionListsCannotEraseALaterReply() {
++        let replies = [reply("one", 100), reply("two", 300, row: 12)].compactMap { ReplyAlert.parse($0, keys: keys) }
++        for (time, row) in [(200, 11), (400, 12), (200, 11)] {
++            let info = signed(["kind": "task", "account": "first", "reads": [mark(time, through: row)]])
++            let list = ReplyReads(info, keys: keys)
++            #expect(replies.filter(list.covers).map(\.id) == (time == 200 ? ["one"] : ["one", "two"]))
++        }
++    }
++
++    @Test func noProofNoTimeOrWrongKeyNeverClears() {
++        var receipt = mark(200)
++        receipt["kind"] = "read"; receipt["account"] = "first"
++        #expect(ReplyReads(["dispatch": receipt], keys: keys).isEmpty)
++        #expect(ReplyReads(signed(receipt, key: 1), keys: keys).isEmpty)
++        for invalid: Any? in [nil, true, -1, "200"] as [Any?] {
++            receipt["readUs"] = invalid
++            #expect(ReplyReads(signed(receipt), keys: keys).isEmpty)
++        }
++        #expect(ReplyChat("first", "demo", "../other") == nil)
++        #expect(ReplyChat("first", "demo&other=1", "chat") == nil)
++    }
++
++    @Test func extensionUsesTheSameFenceAndNeverWaitsForALateList() throws {
++        for mode in ["normal", "legacy", "timeout", "late"] {
++            var remote: [String: Any] = ["kind": "task", "account": "first", "profile": "demo"]
++            if mode != "legacy" { remote["reads"] = [mark(200)] }
++            let inner: [String: Any] = ["dispatch": remote, "aps": ["alert": ["title": "Demo", "body": "New alert"]]]
++            let box = try AES.GCM.seal(JSONSerialization.data(withJSONObject: inner), using: SymmetricKey(data: keys[0].key),
++                                       authenticating: PushSeal.aad)
++            let incoming = request("incoming", ["seal": ["kid": PushSeal.kid(keys[0].key), "v": 1,
++                                                         "box": box.combined!.base64EncodedString()]])
++            let env = NotificationOpener.Environment(keys: { keys.map(\.key) }, face: { _, _ in nil },
++                                                     locked: { false }, record: { _ in })
++            let opened = NotificationOpener.process(incoming.content, environment: env)
++            var events: [String] = []
++            var outcome: ReplyOutcome?
++            let delivery = ReplyDelivery(incoming, handler: { content in
++                #expect(outcome != nil, "iOS may suspend the service immediately after its callback")
++                events.append(content.body)
++            }, remove: { events += $0 }, report: { _, result in outcome = result })
++            delivery.setOpened(opened)
++            if mode != "late" { delivery.snapshot(inventory + [reply("incoming", 100)]) }
++            if mode == "timeout" { delivery.expire { _ in } }
++            delivery.send(keys: keys)
++            delivery.snapshot(inventory)
++            delivery.expire { _ in }
++            delivery.send(keys: keys)
++            #expect(events == (mode == "normal" ? ["before", "New alert"] : ["New alert"]))
++            #expect(outcome?.withdrawn == (mode == "normal" ? 1 : 0))
++            #expect(outcome?.keptNewer == (mode == "normal" ? 3 : 0))
++        }
++    }
++
++    @Test func expirationBeforeOpeningStillFinishesExactlyOnce() {
++        let original = UNMutableNotificationContent()
++        original.body = "New notification"
++        original.userInfo = ["seal": ["v": 1]]
++        let incoming = UNNotificationRequest(identifier: "new", content: original, trigger: nil)
++        var events: [String] = []
++        let delivery = ReplyDelivery(incoming, handler: { events.append($0.body) }, remove: { events += $0 },
++                                     report: { _, result in #expect(result.withdrawn == 0) })
++        delivery.expire { events.append($0) }
++        delivery.snapshot(inventory)
++        delivery.setOpened(original)
++        delivery.send(keys: keys)
++        delivery.expire { events.append($0) }
++        #expect(events == ["New notification", "expired"])
++    }
++
++    @Test func requireAuthenticCutoffAndDoNotGuessOnTies() throws {
++        var remote: [String: Any] = ["kind": "read", "account": "first", "session": "chat", "profile": "demo", "readUs": 200]
++        var info = signed(remote)
++        let tie = try #require(ReplyAlert.parse(reply("tie", 200), keys: keys))
++        #expect(!ReplyReads(info, keys: keys).covers(tie))
++        #expect(read(200).covers(tie))
++        remote["readUs"] = 999
++        info["dispatch"] = remote
++        #expect(ReplyReads(info, keys: keys).isEmpty)
++    }
++
++    private var stored: StoredAccount {
++        StoredAccount(url: "https://example.com", username: "demo", cookies: [SavedCookie(name: "session", value: "sample", domain: "example.com")])
++    }
++
++    @Test func detailFenceKeepsLaterReplyAndUnstampedAlerts() async throws {
++        let chat = try #require(ReplyChat(ReplyCatchUp.owner(stored), "demo", "chat"))
++        let alerts = [ReplyAlert(id: "old", chat: chat, sent: 1_000_000), ReplyAlert(id: "later", chat: chat, sent: 3_000_000),
++                      ReplyAlert(id: "legacy", chat: chat, sent: nil)]
++        for mark in [2, 4, 2] {
++            var calls = 0
++            let confirmed = await ReplyCatchUp.confirmed(alerts, accounts: { [stored] }) { account, path in
++                calls += 1
++                #expect(account == stored)
++                #expect(path == "/api/sessions/chat?profile=demo")
++                return Data("{\"id\":\"chat\",\"profile\":\"demo\",\"last_read_at\":\(mark)}".utf8)
++            }
++            #expect(confirmed == (mark == 2 ? ["old"] : ["old", "later"]))
++            #expect(calls == 1)
++        }
++    }
++
++    @Test func catchUpRejectsUnconfirmedOrWrongChatAndSignOutDuringFetch() async throws {
++        let chat = try #require(ReplyChat(ReplyCatchUp.owner(stored), "demo", "chat"))
++        let alerts = [ReplyAlert(id: "old", chat: chat, sent: 1_000_000)]
++        let ok = Data(#"{"id":"chat","profile":"demo","last_read_at":2}"#.utf8)
++        var other = stored; other.username = "someone"
++        let wrong = await ReplyCatchUp.confirmed(alerts, accounts: { [other] }) { _, _ in Issue.record("wrong account"); return ok }
++        #expect(wrong.isEmpty)
++        var accounts = [stored]
++        let lost = await ReplyCatchUp.confirmed(alerts, accounts: { accounts }) { _, _ in accounts = []; return ok }
++        #expect(lost.isEmpty)
++        for body in [nil, "{}", #"{"id":"chat","profile":"demo","unread":false}"#,
++                     #"{"id":"chat-new","profile":"demo","last_read_at":2}"#,
++                     #"{"id":"chat","profile":"elsewhere","last_read_at":2}"#,
++                     #"{"id":"chat","profile":"demo","profile_name":"elsewhere","last_read_at":2}"#,
++                     #"{"id":"chat","profile":"demo","last_read_at":2000000000000}"#,
++                     #"{"id":"chat","profile":"demo","last_read_at":true}"#] as [String?] {
++            let confirmed = await ReplyCatchUp.confirmed(alerts, accounts: { [stored] }) { _, _ in body.map { Data($0.utf8) } }
++            #expect(confirmed.isEmpty)
++        }
++    }
++
++    @Test func diagnosticsRejectArbitraryKinds() {
++        let marker = "private-session"
++        let summary = PushAlertDiagnostics.summary(["dispatch": ["kind": "read", "session": marker]], unsealed: true,
++                                                   reads: read(1_700_000_000_000_200))
++        let logged = AppLog.logged(summary, code: false)
++        #expect(!logged.contains(marker) && !logged.contains("chat"))
++        #expect(logged.contains(AppLog.tag(marker)) && logged.contains(":1700000000.000200"))
++        #expect(PushAlertDiagnostics.kind(["dispatch": ["kind": "private words"]]) == "unknown")
++        #expect(PushAlertDiagnostics.lastRefresh(["refresh.deniedLastAt": 1, "refresh.availableLastAt": 2]) == "available")
++    }
++}
