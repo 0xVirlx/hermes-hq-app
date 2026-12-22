@@ -12,6 +12,7 @@ import {
   dialog,
   ipcMain,
   nativeTheme,
+  nativeImage,
   net,
   powerMonitor,
   pushNotifications,
@@ -43,6 +44,7 @@ import { Delivery } from './delivery'
 import {PreferenceSync} from './sync'
 import { Continuity, SealedFile } from './continuity'
 import {DesktopAlerts} from './notifications'
+import { notificationArtwork } from './notificationArtwork'
 import {AnswerBook} from './answers'
 import { cardAnswers, orderCheckout } from './cardAnswers'
 import { CardCapabilities } from './cardCapabilities'
@@ -1338,8 +1340,28 @@ function desktop(id: string) {
     return row&&(ownerRoot(profile)??JSON.stringify(['local',process.env.HERMES_HOME||homedir(),profile,generation(profile)]))
   })
   const answers=new AnswerBook(dataRoot,safeStorage,localOwnerRoot,chat)
+  let artworkReads=0
   const alerts=new DesktopAlerts(()=>show(),emit,!!id,
-    notificationRoutes?.bind({gateway:id,scope:alertScope(id),generation}))
+    notificationRoutes?.bind({gateway:id,scope:alertScope(id),generation}),Notification,
+    process.platform!=='darwin'?undefined:async notice=>{
+      const owner=win
+      if(artworkReads>=2 || !owner || owner.isDestroyed() || owner.webContents.isDestroyed())return
+      artworkReads++
+      try{return await notificationArtwork(notice,{
+        identity:()=>win!==owner || owner.isDestroyed() || owner.webContents.isDestroyed()?undefined:
+          JSON.stringify([alertScope(id),generation(notice.profile),notice.sender&&generation(notice.sender),
+            owner.webContents.mainFrame.processId,owner.webContents.mainFrame.routingId]),
+        // Fixed code and JSON data only. Never read a different gateway window
+        // or pass message text, file paths or credentials into the face renderer.
+        read:request=>owner.webContents.executeJavaScript(
+          `window.hqNotificationFace?.(${JSON.stringify(request)})`),
+        decode:png=>{
+          const image=nativeImage.createFromBuffer(Buffer.from(png))
+          const size=image.getSize()
+          return !image.isEmpty() && size.width===128 && size.height===128?image:undefined
+        },
+      })}finally{artworkReads--}
+    })
   let pendingAlert:RestoredAlert|string|undefined
   function deliverAlert(){
     if(!pendingAlert || !navigation.ready || summary.state!=='online')return

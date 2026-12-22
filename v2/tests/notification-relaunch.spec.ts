@@ -29,8 +29,11 @@ test('a simulated cold notification launch restores its original chat after star
       detail: 'Review only in the app.',
     }),
   )
+  // Artwork preparation is bounded and asynchronous; persist/relaunch only
+  // after the fake notification has actually reached show(), not IPC acceptance.
+  await expect.poll(() => app.evaluate(() => (globalThis as { noticeIdentifier?: string }).noticeIdentifier))
+    .toMatch(/^hq\.notice\.[a-f0-9-]{36}$/)
   const key = await app.evaluate(() => (globalThis as { noticeIdentifier?: string }).noticeIdentifier)
-  expect(key).toMatch(/^hq\.notice\.[a-f0-9-]{36}$/)
   const file = 'notification-routes.bin'
   const target = join(dir, 'restart')
   await mkdir(target)

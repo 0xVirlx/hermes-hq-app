@@ -6,6 +6,7 @@ import { needsReauth } from './shared/gateways'
 import { conversationFrame } from './threadViews'
 import { chatLayout, narrowQuery, overlayQuery } from './shared/notifications'
 import { startReplyReader } from './replyReader'
+import { installNotificationFaces } from './notificationFace'
 import { messageColors, presentation } from './shared/macTheme'
 import {usePluginUpdateChecks} from './pluginUpdates'
 import {startUtility} from './utilityWindows'
@@ -626,6 +627,7 @@ function App() {
 bindWindowVisibility()
 document.documentElement.lang = language
 
+if (!window.hq?.utility) installNotificationFaces()
 createRoot(document.getElementById('root')!).render(
   <Boundary>
     <App />

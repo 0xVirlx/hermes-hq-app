@@ -22,6 +22,8 @@ export type ClearNotices={profile?:string;sid?:string;eventId?:string;category?:
 export type Notice={
   profile:string; sid?:string; task?:string; delivery?:boolean; title:string; detail:string
   category?:Category; eventId?:string; occurrence?:string; expires?:number; test?:boolean
+  /** Local member profile for group artwork only; never used for navigation. */
+  sender?:string
 }
 export function isMuted(p:Pick<NotificationPrefs,'muted'|'muteUntil'>,profile:string,now=Date.now()) {
   return p.muted.includes(profile)||(p.muteUntil?.[profile]||0)>now

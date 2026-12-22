@@ -3477,7 +3477,7 @@ function notifyRoom(bot: Bot, last: Message) {
   if (!alertsOn(prefs, bot.id, 'groups')) return
   void window.hq.call('notify', {
     title: bot.name,
-    profile: bot.id, category: 'groups', eventId: last.id,
+    profile: bot.id, category: 'groups', eventId: last.id, sender: last.authorID,
     detail: prefs.showBody ? notificationPreview((last.author || bot.name) + ': ' +
       (previewSource(last.text) || last.files?.[0]?.name || 'Attachment')) : 'New group message',
   }).catch(() => {})
