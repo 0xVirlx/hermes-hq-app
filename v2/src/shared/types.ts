@@ -417,7 +417,8 @@ type RpcMap = Omit<W.RpcMethods, keyof W.CanonicalRpcMethods> & W.CanonicalRpcMe
 export type RpcName = Extract<(typeof allowedMethods)[number], keyof RpcMap>
 // The desktop host consumes the refresh hint before calling Hermes.
 export type RpcInput<M extends RpcName> = RpcMap[M]['params'] &
-  (M extends 'profiles.describe' ? { refresh?: boolean } : unknown)
+  (M extends 'profiles.describe' ? { refresh?: boolean } :
+    M extends 'projects.tree' ? { include_discovered?: false } : unknown)
 export type RpcOutput<M extends RpcName> = RpcMap[M]['result']
 export type HostInfo = {
   /** Renderer-only, account-scoped positive GBrain status results. */
