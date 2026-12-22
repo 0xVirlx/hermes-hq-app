@@ -1,3 +1,4 @@
+import { isTaskRow } from '../shared/taskChatIndex'
 import { flushSync } from 'react-dom'
 import { desktopAction } from '../desktopKeys'
 import { searchText } from '../shared/searchText'
@@ -115,6 +116,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
   const ids = profile ? [profile.id] : bots.filter(b => !b.members && !b.hidden).map(b => b.id)
   const roster = JSON.stringify(ids)
   const search = useMemo(() => ({ owner, q, wire, profileId, ids }), [owner, q, wire, profileId, roster])
+  const sideUnread = useHQ(s => s.sideUnread)
   const linkedBots = useHQ(s => s.linkedBots)
   const hits: Hit[] = []
   const target = workProfile()
@@ -129,7 +131,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         section: 'Bots',
         icon: <GroupFace bot={b} size={28} />,
         name: b.name,
-        unread: hasUnread(b, prefs),
+        unread: hasUnread(b, prefs) || sideUnread.has(b.id),
         action: () => void selectBot(b.id),
       })
     }
@@ -575,6 +577,8 @@ type History = { search: SearchRequest; rows: Found[]; busy: boolean; cursor?: s
 function SearchHistory(props: Palette) {
   const { search, bots, profile, local, remote, openClaw, botSettings, query } = props
   const { q, wire, profileId } = search
+  const tasks = useHQ(s => s.taskChats)
+  const unread = useHQ(s => s.sideUnread)
   const [page, show] = useState<History>()
   const controller = useRef<AbortController | null>(null)
   const moreController = useRef<AbortController | null>(null)
@@ -690,7 +694,8 @@ function SearchHistory(props: Palette) {
         key: JSON.stringify(['chat', id, sid]),
         name: row.title || short(cleanPreviewText(row.preview || row.last_reply)) || 'Untitled chat',
         section: 'Chats',
-        detail: [!profileId ? bot.name : '', row.source, sessionCount(row, openClaw), date,
+        unread: unread.get(id)?.has(sid),
+        detail: [!profileId ? bot.name : '', !isTaskRow(row) && row.source, !isTaskRow(row) && sessionCount(row, openClaw), date,
           openClaw&&q&&row.preview&&row.preview!==row.title?short(cleanPreviewText(row.preview),120):'']
           .filter(Boolean)
           .join(' · '),
@@ -700,11 +705,21 @@ function SearchHistory(props: Palette) {
       formatted.set(found, hit)
       return hit
     }
-  }, [bots, search, openClaw])
+  }, [bots, search, openClaw, unread])
   const hits = [...local]
+  const linked = new Set<string>()
+  if (profileId || q.length >= 2) for (const id of search.ids) {
+    for (const row of tasks.get(id) ?? []) {
+      if (q && !searchText(row.title).includes(q)) continue
+      const hit = chatHit({ profile: id, row })
+      if (!hit?.key || linked.has(hit.key)) continue
+      linked.add(hit.key)
+      hits.push(hit)
+    }
+  }
   for (const found of current?.rows ?? []) {
     const hit = chatHit(found)
-    if (hit) hits.push(hit)
+    if (hit && (!hit.key || !linked.has(hit.key))) hits.push(hit)
   }
   const route = fieldRoute(query.trim(), get().host)
   if (!profile && !openClaw && q.length > 1 && (hits.length || /[._]/.test(q)))

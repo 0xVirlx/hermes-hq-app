@@ -1,3 +1,5 @@
+import { useBotTasks } from './useTaskChats'
+import { isTaskRow } from '../shared/taskChatIndex'
 import { chatWorking } from '../shared/kanbanCards'
 import { threadMeta } from '../threadViews'
 import { searchText } from '../shared/searchText'
@@ -113,6 +115,8 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const main = useHQ((s) => s.key === keyFor(bot.id))
   const owner = useGatewayScope()
   const threads = useHQ(threadMeta)
+  const tasks = useBotTasks(bot.id)
+  const unread = useHQ(s=>s.sideUnread.get(bot.id))
   const cards = useHQ((s) => s.chatCards)
   const needs=useAttention(bot.id)
   const activeKey = useHQ((s) => s.key)
@@ -200,7 +204,8 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     const seen = new Set([t.sid, t.requested, main ? bot.session : undefined])
     const marks = sessionListMarks(bot.id)
     const week = Date.now() - 7 * 24 * 60 * 60 * 1000
-    return [...open, ...history, ...(!searching&&extraRows||[])]
+    const linked = archived ? [] : tasks?.filter(row => !match || searchText(row.title).includes(match)) ?? []
+    return [...linked, ...open, ...history, ...(!searching&&extraRows||[])]
       .flatMap((source) => {
         const sid = storedId(source)
         const ids = [source.id, source.session_id, sid]
@@ -221,7 +226,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
         }else if(filter==='runs'?!run:run!==(['scheduled','oneOff','background'].includes(filter)?filter:undefined))return []
         const external=outsideChat(row)
         row.running = !!(row.running || thread?.running || thread?.submitting || chatWorking(cards, thread, ...ids))
-        row.unread = storedRow?.unread ?? row.unread ?? marks[sid]?.unread ?? false
+        row.unread = !!(unread?.has(sid) || thread?.unread || (storedRow?.unread ?? row.unread ?? marks[sid]?.unread))
         row.pinned = row.pinned ?? marks[sid]?.pinned
         if(!q&&!isMain&&!draft&&!attention&&!row.running&&['all','recent','older'].includes(filter)&&
           !projectInRecent(row,record(p.projectKeep),includeProjects,membership?.[JSON.stringify([bot.id,sid])]))return []
@@ -242,6 +247,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       .sort(orderCompare ?? ((a, b) => Number(!!b.row.pinned) - Number(!!a.row.pinned) || b.time - a.time))
   }, [
     q,
+    tasks, unread,
     p,
     orderCompare,
     includeProjects,membership,
@@ -379,7 +385,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
               row.unread && 'Unread',
               row.pinned && 'Pinned',
               isMain ? 'Main chat' : !row.running && sourceLabel(row.source),
-              sessionCount(row, claw),
+              !isTaskRow(row) && sessionCount(row, claw),
               metrics(row,p),
               !show.includes('updated')?'':time && date.format(time) === today
                 ? 'Today'
@@ -395,7 +401,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
               const nav = nextNavigationGeneration()
               const startKey = get().key
               const scope = gatewayScope(get().host, get().gatewayTabs?.id)
-              if (!readOnly && !isMain && row.unread && !row.running)
+              if (!readOnly && !isMain && !isTaskRow(row) && row.unread && !row.running)
                 await changeSession(bot.id, row, 'read', { scope, navigation: nav }).catch(toast)
               if (
                 !mountedRef.current ||
@@ -412,7 +418,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
             return (
               <div className="session-pair" key={sid}>
                 <Row
-                  onContextMenu={isMain?undefined:e=>menu.open(e,bot,row,shortcutAction(bot,sid),fromArchive,entries.map(item=>sessionOrderKey(bot.id,item.row.id)))}
+                  onContextMenu={isMain||isTaskRow(row)?undefined:e=>menu.open(e,bot,row,shortcutAction(bot,sid),fromArchive,entries.map(item=>sessionOrderKey(bot.id,item.row.id)))}
                   icon={row.pinned ? Pin : row.unread ? Mail : MessageCircle}
                   detail={show.includes('preview')?sessionDetail(row, title, detail):detail}
                   action={
@@ -428,7 +434,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
                     <MutedBot profile={bot.id}/><ChatColor id={resolveSessionColorKey(colorMap, bot.id, row.id, host, allowLegacyColor)}/>{title}
                   </span>
                 </Row>
-                {!isMain &&
+                {!isMain && !isTaskRow(row) &&
                   (fromArchive ? (
                     <Button
                       icon={ArchiveRestore}

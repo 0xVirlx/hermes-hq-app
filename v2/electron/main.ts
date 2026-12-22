@@ -75,6 +75,7 @@ import { DuplicateShare, MacShares, shareTicket } from './macShare'
 import { MacTasks } from './macTasks'
 import { DockIcon } from './dockIcon'
 import { taskDocuments } from './taskDocuments'
+import { taskChatIndex } from '../src/shared/taskChatIndex'
 import { taskChats } from './taskChat'
 import { createOwnedChat } from './ownedChat'
 import { agentOperations, chatLinkStore, documentStore, localRoster, reminderStore } from './agent'
@@ -1419,6 +1420,12 @@ function desktop(id: string) {
     ...taskOps,
     ...(kanbanRemote ?? {}),
     ...(remoteUsageOp ? { agentUsage: remoteUsageOp } : {}),
+    taskChatIndex: async () => {
+      if (claw || (id && !tasksRemote)) return []
+      // A sidebar read must never flush the Tasks outbox or open a session.
+      const list = await (tasksRemote?.ops ?? localAgent).tasks({ profile: 'default' })
+      return [...taskChatIndex(list)]
+    },
     taskChat:taskChats({
       owner:profile=>!claw&&canWriteAccount()?localOwnerRoot(profile):undefined,
       list:tasksRemote?.ops.tasks??localAgent.tasks,

@@ -98,6 +98,7 @@ export type TaskDocumentInput = DocumentTarget & (
 )
 export type TaskChatRequest = DocumentTarget & { bot:string; watcher?:string }
 export type TaskDocumentOps = {
+  taskChatIndex: [undefined, [string, import('./taskChatIndex').TaskChatRow[]][]]
   discardTaskEdit: [{key:string},void]
   taskChat:[TaskChatRequest,HQTask]
   taskDocument:[TaskDocumentInput, {list?:TaskList;preview?:import('./types').FilePreview}]

@@ -3,9 +3,13 @@ import { chatOrigin, ordinaryChat } from './sessionVisibility'
 import type { LinkedSource } from './linkedBots'
 import { safePresence, type GatewaySection } from './gateways'
 
-export function botUnreadChats(mainUnread:boolean, main:string | undefined, threads:Thread[]) {
-  const side = new Set(threads.filter(t=>t.requested && t.unread && !t.archived && ordinaryChat(chatOrigin(t)) &&
-    (!main || t.sid!==main && t.storedId!==main)).map(t=>t.storedId || t.sid || t.requested))
+export function botUnreadChats(mainUnread:boolean, main:string | undefined, threads:Thread[], saved:ReadonlySet<string>=new Set()) {
+  const side = new Set([...saved].filter(sid=>sid!==main))
+  for(const thread of threads) {
+    if(!thread.requested || !thread.unread || thread.archived || !ordinaryChat(chatOrigin(thread)) ||
+      main && (thread.sid===main || thread.storedId===main))continue
+    side.add(thread.storedId || thread.sid || thread.requested)
+  }
   return Number(mainUnread)+side.size
 }
 

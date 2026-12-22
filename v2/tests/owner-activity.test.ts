@@ -34,3 +34,8 @@ test('owner counts main and distinct ordinary side chats once, never archived or
     {...side,sid:'quiet',storedId:'quiet',unread:false},
   ]),2)
 })
+test('saved unread task chats join loaded side IDs once and never duplicate the main chat',()=>{
+  const side={...emptyThread('jasper'),sid:'side-runtime',storedId:'side-saved',requested:'side-saved',unread:true}
+  assert.equal(botUnreadChats(true,'main',[side],new Set(['main','side-saved','task-unopened'])),3)
+  assert.equal(botUnreadChats(false,'main',[],new Set(['task-unopened'])),1)
+})

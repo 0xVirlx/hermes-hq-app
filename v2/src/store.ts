@@ -153,6 +153,7 @@ export type SettingsRoute =
 export type Preferences = NotificationPrefs & {
   checkPlugins?:boolean
   completionSound?:string
+  completionVolume?:number
   dictationKey?:string
   talkEngine?:Record<string,import('./shared/liveVoice').VoiceEngine|'standard'>
   dictationPreview?:boolean
@@ -269,6 +270,8 @@ export type Preferences = NotificationPrefs & {
   favorites: Record<string, Message[]>
 }
 export interface State {
+  taskChats: ReadonlyMap<string, import('./shared/taskChatIndex').TaskChatRow[]>
+  sideUnread: ReadonlyMap<string, ReadonlySet<string>>
   restoringFiles?: 'index' | ReadonlySet<string>
   linkedBots?: LinkedSource[]
   linkedTarget?: LinkedDestination
@@ -522,6 +525,8 @@ export const useHQ = create<State>(() => ({
   windowTabs: readWindowTabs(read('windowTabs', [])),
   windowHistory: { history: [], index: -1 },
   taskSidebar: true,
+  taskChats: new Map(),
+  sideUnread: new Map(),
   prefs,
   bots: [],
   localBots: [],
@@ -540,13 +545,51 @@ export const useHQ = create<State>(() => ({
 }))
 export const get = useHQ.getState
 export const set = useHQ.setState
+
+// Store identifiers only. A task title comes from the current gateway's task
+// list, never from a persisted notification or a previous account.
+function sideKey(host?: HostInfo) {
+  return 'unread-chats.' + gatewayScope(host && { ...host, readOnly: false })
+}
+function readSideUnread(host?: HostInfo) {
+  const rows = read<unknown>(sideKey(host), [])
+  const result = new Map<string, Set<string>>()
+  if (Array.isArray(rows)) for (const pair of rows) {
+    if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !Array.isArray(pair[1])) continue
+    const ids = new Set<string>(pair[1].filter(id => typeof id === 'string' && id))
+    if (ids.size) result.set(pair[0], ids)
+  }
+  return result
+}
+export function setSideUnread(profile: string, sid?: string, unread = false) {
+  const {sideUnread, host} = get()
+  const previous = sideUnread.get(profile)
+  if (sid ? !!previous?.has(sid) === unread : !previous) return
+  const next = new Map(sideUnread)
+  const ids = new Set(sid ? previous : undefined)
+  if (sid && unread) ids.add(sid)
+  else if (sid) ids.delete(sid)
+  if (ids.size) next.set(profile, ids)
+  else next.delete(profile)
+  set({sideUnread: next})
+  save(sideKey(host), Array.from(next, ([id, chats]) => [id, [...chats]]))
+}
+function unseenSideReply(key: string, thread: Thread) {
+  update(key, {unread: true})
+  if (thread.requested && !thread.archived && !runKind(chatOrigin(thread)))
+    setSideUnread(thread.profile, thread.requested, true)
+  const side = linkOf(thread)
+  if (side) setLink(side[0], {unread: true})
+}
 useHQ.subscribe((state, previous) => {
   if (state.windowTabs !== previous.windowTabs && state.host?.platform === 'darwin')
     save('windowTabs', state.windowTabs.filter((tab) => !tab.draftKey))
   if (state.host !== previous.host) forgetMetadata()
   if ((state.host !== previous.host || state.gatewayTabs?.id !== previous.gatewayTabs?.id) &&
-      gatewayScope(state.host, state.gatewayTabs?.id) !== gatewayScope(previous.host, previous.gatewayTabs?.id))
+      (!previous.host || gatewayScope(state.host, state.gatewayTabs?.id) !== gatewayScope(previous.host, previous.gatewayTabs?.id))) {
     replyPictures.clear()
+    set({ taskChats: new Map(), sideUnread: readSideUnread(state.host) })
+  }
   const hash=state.host?.favoriteAccountDigest
   const board=state.prefs.quickBoard
   if(hash!==previous.host?.favoriteAccountDigest||board!==previous.prefs.quickBoard){
@@ -1160,6 +1203,9 @@ export async function changeBotHandle(bot: Bot, confirmation: string, next: stri
   }
   const key = s.active === profile ? next + s.key.slice(profile.length) : s.key
   renameTabDestination(profile, next)
+  for (const sid of s.sideUnread.get(profile) ?? []) setSideUnread(next, sid, true)
+  setSideUnread(profile)
+  window.dispatchEvent(new Event('hq.tasks.changed'))
   set({
     bots: [...s.bots.filter(b => b.id !== next && b.id !== profile), renamed],
     active: s.active === profile ? next : s.active, key, threads,
@@ -1208,6 +1254,8 @@ export async function removeBot(bot:Bot,confirmation:string){
   const destination=rest.find(b=>b.id==='default')??rest.find(b=>!b.hidden)
   if(id===active&&destination)await selectBot(destination.id)
   removeTabDestination(id)
+  setSideUnread(id)
+  window.dispatchEvent(new Event('hq.tasks.changed'))
   const { manage } = get()
   set({bots:rest,threads:omit(get().threads),modal:undefined,target:undefined,
     manage: typeof manage === 'object' && manage.profile === id ? false : manage})
@@ -1240,7 +1288,7 @@ export function markSeen(profile: string, time = Date.now(), all = false, visit 
   // A side chat's reply also marks its Bot unread.
   if(all)for(const [key,thread] of Object.entries(get().threads))
     if(thread.profile===profile&&thread.requested&&thread.unread){noteSeen(key);update(key,{unread:false})}
-  if(all) clearNotices({profile})
+  if(all) { setSideUnread(profile); clearNotices({profile}) }
   else if(t?.profile===profile && (t.sid||profile.startsWith('room:'))) clearNotices({profile,sid:profile.startsWith('room:')?undefined:t.sid})
   if (all || t?.profile !== profile || (!t.requested && get().key === keyFor(profile))) {
     if (seen[profile] === undefined || time > seen[profile]) changes.seen = { ...seen, [profile]: time }
@@ -2107,9 +2155,7 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
       if (!row || !row.text.trim() || announced.has(row.id) || (visible && !visible.has(row.id))) continue
       announced.add(row.id)
       if (thread.requested) {
-        update(target, {unread:true})
-        const side = linkOf(thread)
-        if (side) setLink(side[0], {unread:true})
+        unseenSideReply(target, thread)
       } else if (!get().prefs.unread.includes(profile)) pref({unread:[...get().prefs.unread, profile]})
       notifyEvent(target, event, thread, row.text)
     }
@@ -2302,6 +2348,7 @@ export async function loadChat(
       }
     })
     if (!committed) return
+    if (requested && isForeground(key, get(), document.hasFocus() && !windowHidden())) noteSeen(key)
     if (!requested && !key.includes('::draft-')) {
       const rows = get().threads[key]?.rows ?? chat.rows
       const last = lastShownMessage(rows, profile.startsWith('room:'))
@@ -2460,7 +2507,7 @@ export async function selectBot(profile: string, sid?: string, force = false, or
     browserOpen: false,
     reply: undefined,
     ...(s.host?.platform==='darwin'&&s.info!=='sessions'?{info:s.prefs.inspectorPages?.[key]??(s.info==='helpers'?'activity':s.info)}:{}),
-    threads: { ...s.threads, [key]: {...thread,unread:false} },
+    threads: { ...s.threads, [key]: thread },
     manage: false,
     modal: undefined,
     target: undefined,
@@ -2474,7 +2521,7 @@ export async function selectBot(profile: string, sid?: string, force = false, or
   if (force) change()
   else showConversation(change)
   markSeen(profile, Date.now(), false, true)
-  if(thread.requested)noteSeen(key)
+  if(thread.requested && isForeground(key, get(), document.hasFocus() && !windowHidden()))noteSeen(key)
   if (get().status==='offline' && old?.cachedAt) return
   if (!old || force || old.error || old.cachedAt || (old.requested && !old.sid)) await loadChat(key)
   else if (!old.running && !old.submitting) void loadChat(key, true, undefined, true)
@@ -2695,7 +2742,7 @@ export function openReply(origin: Message,info?:ThreadInfo,additional?:string) {
     manage: false,
     find: false,
   }))
-  if(saved)noteSeen(key)
+  if(saved && isForeground(key, get(), document.hasFocus() && !windowHidden()))noteSeen(key)
   if (saved && !thread.running && !thread.submitting) void loadChat(key, !!thread.sid).then(() => {
     const s = get()
     if (s.reply?.key === key && isForeground(key, s, document.hasFocus() && !windowHidden())) noteSeen(key)
@@ -3940,15 +3987,13 @@ export function receive(ev: DesktopEvent) {
            if(state.prefs.appearance[autoReadKey]===true&&t.running&&autoReadable(last)&&
               !t.prompts.length&&key===state.key&&!state.reply&&!state.browserOpen)
              set({readingReply:{key,id:last.id,run:ev.run||last.run}})
-           else if(cue&&shouldPlayCue(key,when))void playCompletionSound(cue).catch(()=>{})
+           else if(cue&&shouldPlayCue(key,when))void playCompletionSound(cue,state.prefs.completionVolume).catch(()=>{})
          }
       }
       const viewed = ev.type==='message.complete' && last && inlineAnswerShown(next,last)
       if (!viewed && !isForeground(key,state,document.hasFocus() && !windowHidden())) {
         if(next.requested){
-          update(key,{unread:true})
-          const side=linkOf(next)
-          if(side)setLink(side[0],{unread:true})
+          unseenSideReply(key, next)
         }else if (!state.prefs.unread.includes(ev.profile)) pref({ unread: [...state.prefs.unread, ev.profile] })
         notifyEvent(key,ev,next,shown ? last.text : '')
       } else if(next.requested)noteSeen(key)
@@ -4194,7 +4239,7 @@ export function start() {
   let publish:ReturnType<typeof setTimeout>|undefined
   let signature=''
   const stopPresence=useHQ.subscribe((s,old)=>{
-    if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
+    if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.sideUnread===old.sideUnread && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
       s.prefs.mainBots===old.prefs.mainBots && s.prefs.synced===old.prefs.synced && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush &&
       s.prefs.sessionPrefs.projectNotify===old.prefs.sessionPrefs.projectNotify &&
       s.prefs.projectMembership===old.prefs.projectMembership && s.prefs.projectRoots===old.prefs.projectRoots))return
@@ -4223,7 +4268,7 @@ export function start() {
         const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head
         return {profile:b.id,name:b.name,working:own.some(t=>t.running),
           face:b.members ? undefined : {shape:b.shape,color:b.color,head},
-          attention:needs?.sid,unread:isMuted(state.prefs,b.id)?0:botUnreadChats(hasUnread(b,state.prefs),b.session,own)}
+          attention:needs?.sid,unread:isMuted(state.prefs,b.id)?0:botUnreadChats(hasUnread(b,state.prefs),b.session,own,state.sideUnread.get(b.id))}
       })}
       const next=JSON.stringify(data)
       if(signature!==next) {

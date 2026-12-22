@@ -136,3 +136,20 @@ test('a watcher must still match the reviewed task list when opening a new chat'
   assert.deepEqual(await open(reviewed), linked)
   assert.equal(created, 1)
 })
+
+test('the task index exposes only linked conversations in their owning profile',async()=>{
+  const {taskChatIndex}=await import('../src/shared/taskChatIndex')
+  const list=normalizeTaskList({rev:5,tasks:[
+    {id:'a',rev:1,title:'Proof',who:'bot',bot:'ivy',chat:{profile:'ivy',session_id:'proof'}},
+    {id:'b',rev:2,title:'Notes',who:'me',status:'done',chat:{profile:'otto',session_id:'proof'}},
+    {id:'c',rev:3,title:'Reassigned',who:'bot',bot:'ivy',chat:{profile:'otto',session_id:'old'}},
+    {id:'d',rev:4,title:'No chat',who:'me'},
+    {id:'e',rev:5,title:'Duplicate',who:'bot',bot:'ivy',chat:{profile:'ivy',session_id:'proof'}},
+    {id:'f',rev:6,title:'Scheduled',who:'bot',bot:'ivy',chat:{profile:'ivy',session_id:'cron_test'}},
+  ]})
+  const index=taskChatIndex(list)
+  assert.deepEqual(index.get('ivy')?.map(r=>[r.title,r.id]),[['Task: Proof','proof']])
+  assert.deepEqual(index.get('otto')?.map(r=>[r.title,r.id,r.done]),[['Task: Notes','proof',true]])
+  assert.equal(taskChatIndex({...list,enabled:false}).size,0)
+  assert(allowsRead('taskChatIndex',undefined))
+})

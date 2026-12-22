@@ -1,10 +1,13 @@
-// Keep the task store in memory. Chat creation and sends use the regular Electron handlers.
+// Persist the sample link across relaunches in the disposable fixture home.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { agentOperations as operations } from '../../electron/agent'
 import { normalizeTask, normalizeTaskList, type TaskOps } from '../../src/shared/tasks'
 import type { StoreChatLink } from '../../electron/taskChat'
 
 export * from '../../electron/agent'
 
+const linkFile = () => join(process.env.HQ_BOT_TEST_HOME!, 'fixture-task-chat')
 let saved: ReturnType<typeof normalizeTaskList> | undefined
 function tasks() {
   return (saved ??= normalizeTaskList({
@@ -26,7 +29,8 @@ function tasks() {
       { id: '1', rev: 1, title: 'Print the review drawings', section: 'design', priority: 2 },
       {
         id: '2',
-        rev: 1,
+        rev: existsSync(linkFile()) ? 2 : 1,
+        chat: existsSync(linkFile()) ? { profile: 'jasper', session_id: readFileSync(linkFile(), 'utf8') } : undefined,
         title: 'Choose the finish for the prototype',
         status: 'needs_you',
         who: 'together',
@@ -56,8 +60,11 @@ function update(id: string, rev: number, fields: object) {
 }
 
 export function chatLinkStore() {
-  return async ({ id, rev, bot, session_id }: StoreChatLink) =>
-    update(id, rev, { chat: { profile: bot, session_id } })
+  return async ({ id, rev, bot, session_id }: StoreChatLink) => {
+    const result = update(id, rev, { chat: { profile: bot, session_id } })
+    if (id === '2' && bot === 'jasper') writeFileSync(linkFile(), session_id)
+    return result
+  }
 }
 
 export function agentOperations(...args: Parameters<typeof operations>) {

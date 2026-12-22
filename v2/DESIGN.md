@@ -336,6 +336,8 @@ Show live calls beside typing by default. The optional rows, bubbles, bottom and
 
 #### Chat header, Browser and Inspector
 
+Show linked task conversations under their Bot using the current task title. Open the existing chat from the Bot or Search. Keep the task as the owner of the link and leave other hidden sessions out of the list.
+
 When a Bot has other chats, show a single row below the Mac header. Keep **Bot Chat** anchored, with up to seven quiet chips for the Bot’s other chats. Keep existing chips in place during updates. Use a green dot for work and a blue dot for unread replies. **All** opens Sessions in the inspector. The **Other chats at the top** switch is local to this Mac. Keep Back available in side chats, and hide the row in group rooms and during Find.
 
 Keep exactly three flat buttons at the right of the chat header. In left-to-right order they are **Chat actions** (⋯), **Browser** (globe), and **Inspector** (right sidebar). Use 18-pixel glyphs on 36-pixel targets. Leave them visible at rest in both themes, keep messages out of their background, and use the Bot accent on the open globe. Start the menu with **Share**. Put additional chat actions in that menu. Preserve the separate Bot list toggle by the Mac window controls.
@@ -393,6 +395,10 @@ Offer **Dismiss** on [question cards](tests/question-dismissal.spec.ts). Close a
 #### Notifications, voice and results
 
 Count messages meant for the person in unread dots, badges and reply alerts. A routine with a readable report counts. Silent runs, background work and conversations between Bots stay quiet. In **All Gateways**, check the conversation on the gateway that sent the update. Keep a reply addressed to another Bot quiet. A report to you that mentions that Bot still counts. Preserve manual **Mark as Unread** and keep earlier unread replies visible when background work follows them.
+
+Keep the unread dot visible on hover and across restarts. Reading one conversation leaves the Bot marked until its other unread conversations are read or explicitly cleared.
+
+**Completion volume** controls the in-app cue on this device. Keep it with the sound picker in **Notifications** on Mac and **Sounds & Haptics** on iPhone and iPad. Leave system alert volume under the device’s control.
 
 Use **Settings → Notifications** for alert categories. Suppress replies only for conversations the person can see. A sheet, drawer or thread covering the chat lets its alerts through. Side by side, both the chat and its thread stay quiet. Clear each conversation’s alerts when it comes back into view. Support permanent and timed mutes in the Bot and group menus. Open approval alerts in the original chat for private review. Even a button on an older alert can only open the chat.
 

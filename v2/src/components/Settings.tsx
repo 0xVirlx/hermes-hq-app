@@ -34,7 +34,7 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react'
-import {playCompletionSound,completionChoices,completionSound,changeCue} from '../completionSound'
+import {cueVolume,playCompletionSound,completionChoices,completionSound,changeCue} from '../completionSound'
 import {CheckIns} from './CheckIns'
 import { DictationShortcut } from './DictationShortcut'
 import {SyncSettings} from './SyncSettings'
@@ -750,13 +750,18 @@ export function SettingsContent(props: PageProps) {
     case 'Notifications': {
       const notify = p.notifications
       const cue=completionSound(p)
+      const volume=cueVolume(p.completionVolume)
       return (
         <><Section title="In the active chat">
           <Row detail="Plays when a reply finishes in the chat you’re viewing."
             right={<Select label="Completion sound" value={cue}
               options={completionChoices}
-              change={choice=>{pref(changeCue(p,choice));void playCompletionSound(choice).catch(toast)}}/>}>Completion sound</Row>
-          {!!cue&&<Row action={()=>void playCompletionSound(cue).catch(toast)}>Preview completion sound</Row>}
+              change={choice=>{pref(changeCue(p,choice));void playCompletionSound(choice,volume).catch(toast)}}/>}>Completion sound</Row>
+          <Row right={<input type="range" min="0" max="100" step="5" aria-label="Completion volume"
+            aria-valuetext={volume+'%'} value={volume} onChange={e=>pref({completionVolume:e.currentTarget.valueAsNumber})}/>}>
+            Completion volume · {volume}%
+          </Row>
+          {!!cue&&<Row action={()=>void playCompletionSound(cue,volume).catch(toast)}>Preview completion sound</Row>}
         </Section>
         <Section title="Alerts on this Mac">
           <Switch field="notifications" title="Desktop notifications" detail={push ? "Show alerts from this gateway on this Mac." : "Keep this gateway’s window open and connected for reply and approval alerts."} />
