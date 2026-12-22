@@ -1,45 +1,18 @@
 import { test, expect, _electron as electron, type Page } from '@playwright/test'
-import { once } from 'node:events'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { Fixture } from './support/fixture'
+import type { Fixture } from './support/fixture'
+import { close, liveGateway, remove, target, writes } from './support/live-gateway'
 import { checkLiveChat, launchLive, type LiveChat, type LiveTarget } from '../scripts/live-guard'
 
 // The real desktop app against a loopback gateway with fictional Bots. Every
 // case keeps its own folder: the app's data and each request the gateway got.
-const target: LiveTarget = { gateway: '', install: 'fixture-install', profile: 'toast', name: 'Toast', session: 'toast-main' }
-const replies: [RegExp, string][] = [[/20 plus 23/, 'LIVE-43'], [/^Add 1/, 'LIVE-44'], [/^Use your terminal/, 'tool-42']]
-const reads = /^(session\.(list|resume|transcript|stats|context_breakdown|control\.read|account_usage)|profiles\.(list|describe|get_asset)|groups\.(capabilities|list|state|log)|.*\.(list|status|describe|catalog|options|ping|get|runtime_check|bars)|bot_delivery\.list|complete\.slash)$/
 
 type Rig = { server: Fixture; env: Record<string, string>; launch: (t?: LiveTarget) => Promise<LiveChat>; chat: LiveChat; onCall: (fn: (profile: string, method: string) => void) => void }
 async function rig(name: string, work: (rig: Rig) => Promise<void>, start = true) {
-  const root = process.env.HQ_GUARD_EVIDENCE || tmpdir()
-  await mkdir(root, { recursive: true })
-  const dir = await realpath(await mkdtemp(join(root, name + '-')))
-  const server = new Fixture()
-  await once(server.gateway, 'listening')
-  const { port } = server.gateway.address() as { port: number }
-  const home = join(dir, '.hermes'), bin = join(dir, 'hermes')
-  await mkdir(home)
-  await writeFile(bin, `#!/bin/sh\nprintf '{"url":"ws://127.0.0.1:${port}/%s","protocols":["hermes-gateway-v1"],"instance_id":"test","profile_id":"%s"}\\n' "$2" "$2"\n`, { mode: 0o700 })
-  let seen = (_profile: string, _method: string) => {}
-  const answer = server.answer.bind(server)
-  server.answer = (profile, method, params) => {
-    seen(profile, method)
-    const result = answer(profile, method, params)
-    if (method === 'groups.capabilities') return { ...(result as object), authority_gateway_id: server.install }
-    if (method === 'session.transcript')
-      return { ...(result as object), available: server.threads.has(params.session_id), profile_name: profile }
-    const reply = method === 'prompt.submit' && replies.find(([ask]) => ask.test(params.text))
-    if (reply) setTimeout(() => server.complete(profile, reply[1], params.session_id), 60)
-    return result
-  }
-  const env = { ...process.env, HQ_BOT_TEST_HOME: dir, HQ_BOT_HERMES: bin, HQ_BOT_NAME: 'Alex Morgan', HERMES_HOME: home,
-    HERMES_KANBAN_HOME: home, HERMES_HQ_PUSH_DATA_DIR: join(home, 'plugin-data') } as Record<string, string>
-  delete env.ELECTRON_RUN_AS_NODE
+  const { server, dir, env, onCall } = await liveGateway(name)
   let chat: LiveChat | undefined
   const launch = async (t = target) => {
     chat = await launchLive({ args: ['--use-mock-keychain', process.cwd()], env, timeout: 30000 }, t)
@@ -49,29 +22,16 @@ async function rig(name: string, work: (rig: Rig) => Promise<void>, start = true
   }
   try {
     if (start) await launch()
-    await work({ server, env, launch, get chat() { return chat! }, onCall: (fn) => { seen = fn } })
+    await work({ server, env, launch, get chat() { return chat! }, onCall })
   } finally {
     const guard = await chat?.report().catch(() => undefined)
     await writeFile(join(dir, 'evidence.json'), JSON.stringify({ case: name, target, guard, writes: writes(server), calls: server.calls }, null, 1))
     await chat?.app.close().catch(() => {})
-    for (const socket of server.gateway.clients) socket.terminate()
-    server.gateway.close()
+    close(server)
     console.log('Kept', dir)
   }
 }
-declare module './support/fixture' { interface Fixture { install: string } }
-Fixture.prototype.install = 'fixture-install'
-
-// HQ lists plugins itself in the background. Only that exact read is allowed.
-const isRead = ({ method, params }: Fixture['calls'][number]) =>
-  reads.test(method) || (method === 'plugins.manage' && params.action === 'list')
-const writes = (server: Fixture) => server.calls.filter((call) => !isRead(call))
-  .map(({ profile, method, params }) => ({ profile, method, sid: params.session_id, text: params.text }))
 const row = (page: Page, id: string) => page.locator(`.bot-button[data-profile="${id}"]`)
-const remove = (server: Fixture, id: string) => {
-  server.profiles = server.profiles.filter((bot) => bot.name !== id)
-  server.threads.delete(id + '-main')
-}
 /** What the original script did: ignore the failure and type into whatever is open. */
 const carryOn = async (page: Page) => {
   const box = page.locator('#composer')

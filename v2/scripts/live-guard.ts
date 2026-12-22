@@ -224,32 +224,59 @@ export class LiveChat {
   }
 }
 
-export async function launchLive(options: Parameters<typeof electron.launch>[0], target: LiveTarget) {
+/** Closes the app and returns only once its process is gone. */
+async function closeForSure(app: ElectronApplication) {
+  const child = app.process()
+  const gone = () => child.exitCode !== null || child.signalCode !== null
+  await Promise.race([app.close().catch(() => {}), new Promise((done) => setTimeout(done, 5000))])
+  if (gone()) return
+  const exited = new Promise((done) => child.once('exit', done))
+  child.kill('SIGKILL')
+  if (!gone()) await exited
+}
+
+export async function launchLive(options: Parameters<typeof electron.launch>[0], target: LiveTarget, launched?: (app: ElectronApplication) => void) {
   checkTarget(target)
   const app = await electron.launch(options)
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await installGuard(app, target)
+    launched?.(app)
+    const install = async () => {
+      // tsx names nested functions through this helper, and HQ has no copy of
+      // it. Without it the guard cannot start. It only returns the function.
+      await app.evaluate('globalThis.__name ??= (value) => value')
+      await installGuard(app, target)
+    }
+    await Promise.race([install(), new Promise((_, no) => { timer = setTimeout(() => no(Error('installation timed out')), 40000) })])
     return new LiveChat(app, await app.firstWindow(), target)
   } catch (error) {
-    await app.close()
-    throw error
-  }
+    // Without the guard nothing may use this window.
+    await closeForSure(app)
+    throw new LiveStop('The guard was not installed, so HQ was closed: ' + (error instanceof Error ? error.message.split('\n')[0] : error))
+  } finally { clearTimeout(timer) }
 }
 
 /** The release check. Each step throws, so a failed open ends the run. */
 export async function checkLiveChat(launch: () => Promise<LiveChat>) {
+  // Each launch has its own record. Keep both, and keep them after a stop.
+  const reports: (GuardReport | undefined)[] = []
   let chat = await launch()
   try {
     await chat.open()
     await chat.ask('What is 20 plus 23? Reply with only LIVE- followed by the number.', 'LIVE-43')
     await chat.ask('Add 1 to that number. Same format.', 'LIVE-44')
     await chat.ask('Use your terminal to run: echo tool-$((6*7)) . Then reply with only the output.', 'tool-42')
+    reports.push(await chat.report())
     await chat.app.close()
     chat = await launch()
     await chat.open()
     await chat.see('tool-42')
-    return await chat.report()
+    reports.push(await chat.report())
+    return reports
+  } catch (error) {
+    reports.push(await chat.report().catch(() => undefined))
+    throw Object.assign(error instanceof Error ? error : Error(String(error)), { reports })
   } finally {
-    await chat.app.close().catch(() => {})
+    await closeForSure(chat.app)
   }
 }
