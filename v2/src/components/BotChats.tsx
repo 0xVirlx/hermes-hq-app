@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useBotTasks } from './useTaskChats'
 import { chatWorking } from '../shared/kanbanCards'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
@@ -104,9 +105,9 @@ export function useAttention(profile?:string, enabled = true){
 export function ChatPlacement(){
  const p=useHQ(s=>s.prefs)
  return <>
- <Row right={<Select label="Pinned Bots" value={p.pinnedLook} change={v=>pref({pinnedLook:v==='rows'?'rows':'faces'})} options={[['faces','Faces'],['rows','Rows']]}/>}>Pinned Bots</Row>
- <Row right={<Select label="Chats under Bots" value={placement(p.chatsUnder)} change={v=>pref({chatsUnder:v})} options={placements}/>}
-  detail="Applies to rows. Each Bot can have its own choice.">Chats under Bots</Row></>
+ <Row right={<Select label={uiText("Pinned Bots")} value={p.pinnedLook} change={v=>pref({pinnedLook:v==='rows'?'rows':'faces'})} options={[['faces',uiText("Faces")],['rows',uiText("Rows")]]}/>}>{uiText("Pinned Bots")}</Row>
+ <Row right={<Select label={uiText("Chats under Bots")} value={placement(p.chatsUnder)} change={v=>pref({chatsUnder:v})} options={placements}/>}
+  detail={uiText("Applies to rows. Each Bot can have its own choice.")}>{uiText("Chats under Bots")}</Row></>
 }
 export function chatModeMenu(bot:Pick<Bot,'id'|'name'|'pinned'>,p:Pick<Preferences,'botChats'>):Action{
  const options:[string,string][]=[['','Same as all Bots'],...placements]
@@ -164,8 +165,8 @@ function TaskChildren({bot,tasks}:{bot:Bot;tasks:import('../shared/taskChatIndex
        title={row.title} onClick={()=>void selectBot(profile,row.id)}>
        <ListChecks size={14} aria-hidden="true"/>
        <span className="ellipsis">{row.title}</span>
-       {running&&<span role="img" aria-label="Working">…</span>}
-       {unread&&<span className="unread-dot" role="img" aria-label="Unread"/>}
+       {running&&<span role="img" aria-label={uiText("Working")}>…</span>}
+       {unread&&<span className="unread-dot" role="img" aria-label={uiText("Unread")}/>}
      </button>)}
    {rows.length>limit&&<button type="button" aria-expanded={expanded} onClick={()=>expand(!expanded)}>
      {expanded?'Show fewer task chats':(rows.length-limit)+' more task chats'}
@@ -235,10 +236,10 @@ export function BotChatRows({label,shown,more,partial,selected,open,history,cont
     onKeyDown={context?keyboardContext:undefined}
     onContextMenu={context?e=>context(e,c):undefined}
     className={c.unread?'unread':''} title={c.name} onClick={()=>open(c.sid)}>
-    {c.attention?<MessageCircle size={13} className="attention" aria-label="Needs you"/>:c.pinned&&shown.length>1?<Pin size={12}/>:null}
+    {c.attention?<MessageCircle size={13} className="attention" aria-label={uiText("Needs you")}/>:c.pinned&&shown.length>1?<Pin size={12}/>:null}
     <span className="ellipsis">{c.name}</span>
-    {c.unread&&<span className="sr-only">Unread</span>}
+    {c.unread&&<span className="sr-only">{uiText("Unread")}</span>}
   </button>)}
-  {(more>0||partial)&&<button onClick={history}>{partial?'All chats':more+' more'}</button>}
+  {(more>0||partial)&&<button onClick={history}>{partial?uiText("All chats"):more+' more'}</button>}
  </div>
 }

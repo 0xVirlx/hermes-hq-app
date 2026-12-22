@@ -1,3 +1,4 @@
+import { interfaceLanguage, uiText } from '../src/shared/localization'
 import {
   app,
   BrowserWindow,
@@ -3221,7 +3222,15 @@ function setup() {
     { role: 'windowMenu' },
     { role: 'help', submenu: [item('Keyboard shortcuts', 'shortcuts', 'CmdOrCtrl+/')] },
   ]
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menu))
+  const locale = interfaceLanguage(app.getPreferredSystemLanguages())
+  function localizeMenu(items: Electron.MenuItemConstructorOptions[]) {
+    for (const item of items) {
+      if (item.label) item.label = uiText(item.label, locale)
+      if (Array.isArray(item.submenu)) localizeMenu(item.submenu)
+    }
+    return items
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate(localizeMenu(menu)))
   if(mac&&app.dock)app.dock.setMenu(Menu.buildFromTemplate(dockCommands(state,action=>{
     if(action.startsWith('desk.talk')){
        if(owner&&owner===windows.get(id??''))owner.action(action)
@@ -3234,7 +3243,7 @@ function setup() {
     if(!target)return
     target.show()
     target.action(action)
-  })))
+  },key => uiText(key, locale))))
   }
   updateMenus()
   if (updates) {

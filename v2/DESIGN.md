@@ -548,6 +548,7 @@ Add theme-dependent roles to **both** palettes. Use `--accent-ink` for accent ic
 - Use `Section` and `Row` for a group of related settings. An `action` makes the whole row a button. Put a `Toggle` or `Select` in `right` on a non-interactive row. A switch changes only its value. Give its button `type="button"` so the form waits for Save. Use a visible label for every field. A placeholder is an example.
 - Use `Menu` with `anchor` for short choices. The shared menu spans 212–340 px within 90% of the viewport, with a 6 px inset, dialog corners and rows at least 32 px high. Keep menus above temporary status messages. Scroll long menus within the viewport.
 - Use `Dialog` for focused tasks. Start with the shared 440 px width and leave at least 40 px of total horizontal and 48 px of total vertical clearance. Use `data-focus` for the initial target and `.dialog-body` for scrolling. Keep one obvious primary action and a safe way out. Keep close, cancel and save reachable.
+- Blur and dim the whole screen behind modal sheets and dialogs, including the exposed header above **More → Plugin updates**. Keep the dialog and system status indicators sharp. With Reduce Transparency, use a stronger neutral dim without blur. Leave interactive backgrounds clear.
 - Use `Feedback` and `useResource` for loading and recoverable errors. An empty result should say what is missing and how to proceed. Keep drafts on failure. Use a short status message for success and an inline alert for errors requiring a decision.
 
 ```tsx
@@ -577,6 +578,7 @@ Use `min-width: 0` and `min-height: 0` on shrinking flex children. Scroll within
 
 ## Interaction and language
 
+- Keep [Chinese interface copy](docs/localization.md) in the shared catalog. Translate a display label at the point of presentation and keep its English search alias. Preserve names, drafts, command text, saved values and route IDs in every language.
 - Follow reading order for keyboard and VoiceOver. Announce name, role, value and changes that need attention. Avoid reading a streaming transcript on every update. Provide keyboard and accessible alternatives for gestures, drag handles and context menus. Keep focus and actions visible as text grows, the keyboard appears or an iPad pane narrows.
 - Test long translated labels, right-to-left reading order where supported, keyboard composition, large numbers and missing metadata. Keep units and time zones clear. Use a solid fallback for glass and blur with Reduce Transparency, and retain boundaries and readable selection with increased contrast.
 - Make the next action clear in sentence case. Keep established labels such as **New Bot** and **Bot Info**. Name the effect and scope of risky actions. Prefer “Discard changes to Jasper?” with “Keep editing” and “Discard changes” over a generic confirmation.

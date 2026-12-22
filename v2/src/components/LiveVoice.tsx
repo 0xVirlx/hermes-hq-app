@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { autoReadable, defaultEngine, engineKey } from '../shared/voicePreferences'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -55,15 +56,15 @@ export function EngineSetting({ bot }: { bot: Bot }) {
   const fallback=defaultEngine(prefs)
   const choices:[string,string][]=[['standard','Standard'],...(Object.entries(liveEngines) as [string,string][])]
   return (<>
-    <Row right={<Select label="Default voice engine" value={fallback} options={choices}
+    <Row right={<Select label={uiText("Default voice engine")} value={fallback} options={choices}
       change={engine=>pref({appearance:{...prefs.appearance,[engineKey]:engine==='standard'?'chained':engine}})}/>}>
-       Default voice engine
+       {uiText("Default voice engine")}
     </Row>
     <Row
-      detail="Live calls use two-way audio. Review the provider, shared history and destination before starting."
+      detail={uiText("Live calls use two-way audio. Review the provider, shared history and destination before starting.")}
       right={
         <Select
-          label="Voice chat engine"
+          label={uiText("Voice chat engine")}
           options={[['','Default · '+(fallback==='standard'?'Standard':liveEngines[fallback])],...choices]}
           value={engines?.[bot.id] || ''}
           change={engine=>{
@@ -77,10 +78,10 @@ export function EngineSetting({ bot }: { bot: Bot }) {
     >
       Voice chat with {bot.name}
     </Row>
-    <Row detail="Say a short line if a Standard voice reply takes more than a moment."
-      right={<Toggle label="Short acknowledgement" on={prefs.shortAcknowledgement !== false}
+    <Row detail={uiText("Say a short line if a Standard voice reply takes more than a moment.")}
+      right={<Toggle label={uiText("Short acknowledgement")} on={prefs.shortAcknowledgement !== false}
         change={shortAcknowledgement => pref({shortAcknowledgement})}/>}>
-      Short acknowledgement
+      {uiText("Short acknowledgement")}
     </Row></>
   )
 }
@@ -443,7 +444,7 @@ export function LiveVoice({
     mute(next)
   }
   if (finished && !compact) return (
-    <Dialog label="Review voice transcript" className="voice-dialog live-voice" onClose={completeReview}>
+    <Dialog label={uiText("Review voice transcript")} className="voice-dialog live-voice" onClose={completeReview}>
       <VoiceRecordReview record={finished} bot={bot} chat={key} session={session.current}
         ready={original && current && online && accepting(t)} done={completeReview}
         thenOpen={afterReview.current && bots.find((b) => b.id === afterReview.current?.profile)?.name} />
@@ -451,14 +452,14 @@ export function LiveVoice({
   )
   if (compact)
     return createPortal(
-      <div className="paused-voice call-controls floating-call" role="group" aria-label="Live voice chat">
+      <div className="paused-voice call-controls floating-call" role="group" aria-label={uiText("Live voice chat")}>
         {running && <Button plain data-mute disabled={!!request || stage === 'Connecting'}
           label={muted ? 'Unmute microphone' : 'Mute microphone'} icon={muted || request ? MicOff : Mic} onClick={toggleMute}/>}
-        <span role="status" className="ellipsis">{bot.name} · {finished ? 'Transcript' : request ? 'Review request' : muted ? 'Muted' : stage}</span>
+        <span role="status" className="ellipsis">{bot.name} · {finished ? uiText("Transcript") : request ? uiText("Review request") : muted ? uiText("Muted") : stage}</span>
         <button className="secondary" onClick={() => modal('voice')}>
           Open call
         </button>
-        {!finished && <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => finish()} />}
+        {!finished && <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => finish()} />}
       </div>,
       document.body,
     )
@@ -468,7 +469,7 @@ export function LiveVoice({
         <summary><ChevronDown size={15} />{label}</summary>
         {messages.map((m, i) => (
           <p key={i}>
-            <strong>{m.role === 'user' ? 'You' : bot.name}</strong> {m.text}
+            <strong>{m.role === 'user' ? uiText("You") : bot.name}</strong> {m.text}
           </p>
         ))}
       </details>
@@ -478,7 +479,7 @@ export function LiveVoice({
     <Row
       right={
         <Select
-          label="Bot for voice requests"
+          label={uiText("Bot for voice requests")}
           options={options.map((b) => [b.id, b.name])}
           value={destination}
           change={id => { allowRequests(false); choose(id) }}
@@ -490,13 +491,13 @@ export function LiveVoice({
     </Row>
   )
   return (
-    <Dialog label="Live voice chat" className="voice-dialog live-voice" onClose={() => finish()}>
+    <Dialog label={uiText("Live voice chat")} className="voice-dialog live-voice" onClose={() => finish()}>
       {running && (
         <Button
           plain
           className="call-minimize"
           icon={Minimize2}
-          label="Minimize call"
+          label={uiText("Minimize call")}
           onClick={() => modal()}
         />
       )}
@@ -510,7 +511,7 @@ export function LiveVoice({
           <>
             {stage === 'Paused' && lines.length > 0 && transcript('Review recent transcript', lines)}
             {stage === 'Paused' && recent && (
-              <button className="secondary" onClick={() => finishReview(recent)}>Review for chat</button>
+              <button className="secondary" onClick={() => finishReview(recent)}>{uiText("Review for chat")}</button>
             )}
             <p>
               The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : engine === 'elevenlabs-live' ? 'ElevenLabs' : 'xAI'}. You can talk over the
@@ -519,17 +520,17 @@ export function LiveVoice({
             {picker}
             {destination === bot.id && <Row
               detail="For this call only, send requests to this chat without review while the call is in focus. The voice provider receives replies. Extra spoken context stays out."
-              right={<Toggle label="Send spoken requests automatically" on={autoRequests} change={allowRequests} />}>
-              Send spoken requests automatically
+              right={<Toggle label={uiText("Send spoken requests automatically")} on={autoRequests} change={allowRequests} />}>
+              {uiText("Send spoken requests automatically")}
             </Row>}
-            <Row right={<Toggle label="Share recent chat" on={share} change={include} />}>
+            <Row right={<Toggle label={uiText("Share recent chat")} on={share} change={include} />}>
               Share recent chat with the voice provider
             </Row>
             {share && transcript('Review shared text', voiceHistory(t.rows))}
-            <Row right={<Toggle label="Review transcript after call" on={reviewAfter} change={askAfter} />}>
-              Review transcript after call
+            <Row right={<Toggle label={uiText("Review transcript after call")} on={reviewAfter} change={askAfter} />}>
+              {uiText("Review transcript after call")}
             </Row>
-            {!accepting(t) && <p>Finish the current turn or review pending prompts in chat first.</p>}
+            {!accepting(t) && <p>{uiText("Finish the current turn or review pending prompts in chat first.")}</p>}
             <button
               className="primary"
               disabled={!current || !original || !online || !accepting(t) || !selected}
@@ -543,19 +544,19 @@ export function LiveVoice({
           </>
         ) : request ? (
           <>
-            <h3>Review spoken request</h3>
-            {!original && <p>Return to the original chat to send this request.</p>}
+            <h3>{uiText("Review spoken request")}</h3>
+            {!original && <p>{uiText("Return to the original chat to send this request.")}</p>}
             <p>{request.request}</p>
-            {correction ? <p>Apply this to the active voice request in this chat.</p> : <>
+            {correction ? <p>{uiText("Apply this to the active voice request in this chat.")}</p> : <>
             {picker}
             <Row
-              right={<Toggle label="Include spoken context" on={context} change={attach} disabled={busy} />}
+              right={<Toggle label={uiText("Include spoken context")} on={context} change={attach} disabled={busy} />}
             >
               Include recent spoken context
             </Row>
             {context && (
               <details>
-                <summary><ChevronDown size={15} />Review spoken context</summary>
+                <summary><ChevronDown size={15} />{uiText("Review spoken context")}</summary>
                 <p>{request.context}</p>
               </details>
             )}
@@ -576,12 +577,12 @@ export function LiveVoice({
                   ? 'Microphone muted'
                   : stage === 'Listening'
                     ? 'Listening · Speak to interrupt'
-                    : 'Connecting…'}
+                    : uiText("Connecting…")}
             </p>
             <div className="live-lines">
               {lines.slice(-3).map((line, i) => (
                 <p key={i}>
-                  <strong>{line.role === 'user' ? 'You' : bot.name}</strong> {line.text.slice(-340)}
+                  <strong>{line.role === 'user' ? uiText("You") : bot.name}</strong> {line.text.slice(-340)}
                 </p>
               ))}
             </div>
@@ -600,10 +601,10 @@ export function LiveVoice({
       {request && (
         <div className="live-choice">
           <button className="secondary" disabled={busy} onClick={decline}>
-            Decline
+            {uiText("Decline")}
           </button>
           <button className="primary" disabled={!original || !selected || busy} onClick={() => void approve()}>
-            {correction ? request.tool === 'cancel_hermes' ? 'Stop reply' : 'Steer reply' : 'Send to ' + selected?.name}
+            {correction ? request.tool === 'cancel_hermes' ? uiText("Stop reply") : uiText("Steer reply") : 'Send to ' + selected?.name}
           </button>
         </div>
       )}
@@ -618,11 +619,11 @@ export function LiveVoice({
           />
           <Button
             icon={Square}
-            label="Interrupt voice"
+            label={uiText("Interrupt voice")}
             disabled={stage === 'Connecting'}
             onClick={() => active.current?.interrupt()}
           />
-          <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => finish()} />
+          <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => finish()} />
           <Button
             label={silent ? 'Turn on speaker' : 'Turn off speaker'}
             icon={silent ? VolumeX : Volume2}

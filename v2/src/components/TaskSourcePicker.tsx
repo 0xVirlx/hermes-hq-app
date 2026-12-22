@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { anchor, Menu, menuGroups, useResource, type MenuPoint } from './ui'
@@ -19,10 +20,10 @@ export function TaskSourcePicker({ value, change }: { value: string; change: (va
       <span className="ellipsis">{label}</span><ChevronDown size={12} aria-hidden="true" />
     </button>
     {menu && <Menu at={menu} close={() => showMenu(undefined)} items={menuGroups(
-      [{ label: 'Combined Tasks', choice: 'radio', checked: value === 'combined', action: () => change('combined') }],
+      [{ label: uiText("Combined Tasks"), choice: 'radio', checked: value === 'combined', action: () => change('combined') }],
       roots.map(row => ({ label: names.get(row.id)!, choice: 'radio', checked: value === 'single' ? row.id === current : value === row.id,
         action: () => change(row.id === current ? 'single' : row.id) })),
-      [{ label: 'Manage gateways', action: openGateways }],
+      [{ label: uiText("Manage gateways"), action: openGateways }],
     )} />}
   </>
 }
