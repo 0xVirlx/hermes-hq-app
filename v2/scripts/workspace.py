@@ -358,6 +358,8 @@ def assemble(src, mobile, *, profile=False):
     # Apply after platform patches so both variants use the same UI vocabulary.
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/localization.patch',
         BASE / ('native/localization-ios.patch' if mobile else 'native/localization-mac.patch'), cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-project-header.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
