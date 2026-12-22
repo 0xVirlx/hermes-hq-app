@@ -336,6 +336,8 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1247-limits.patch',
         BASE / ('native/a tester-1247-mobile-limits.patch' if mobile else 'native/a tester-1247-mac-limits.patch'), cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1277-limits-direction.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/favorite-tile-previews.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1137-task-watcher.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1225-talk-start.patch', cwd=BASE)
     if not mobile:
