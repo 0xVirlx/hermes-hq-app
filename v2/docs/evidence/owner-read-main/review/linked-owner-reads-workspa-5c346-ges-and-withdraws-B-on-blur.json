@@ -1,0 +1,298 @@
+{
+  "before": {
+    "seen": {
+      "default": 1797922606451,
+      "atlas": 1797918999273,
+      "jasper": 1797922608560,
+      "scout": 1797918999273,
+      "orbit": 1797918999273,
+      "tulip": 1797918999273,
+      "cove": 1797918999273,
+      "sage": 1797918999273,
+      "toast": 1797918999273,
+      "frank": 1797918999273,
+      "milo": 1797918999273
+    },
+    "unread": [
+      "scout"
+    ],
+    "bots": [
+      {
+        "profile": "default",
+        "name": "Hermes",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "scout",
+        "name": "Scout",
+        "unread": 1,
+        "working": false
+      },
+      {
+        "profile": "jasper",
+        "name": "Jasper",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "atlas",
+        "name": "Atlas",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "tulip",
+        "name": "Tulip",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "orbit",
+        "name": "Orbit",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "cove",
+        "name": "Cove",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "sage",
+        "name": "Sage",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "toast",
+        "name": "Toast",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "frank",
+        "name": "Frank",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "milo",
+        "name": "Milo",
+        "unread": 0,
+        "working": false
+      }
+    ]
+  },
+  "after": {
+    "seen": {
+      "default": 1797922606451,
+      "atlas": 1797918999273,
+      "jasper": 1797922608560,
+      "scout": 1797918999273,
+      "orbit": 1797918999273,
+      "tulip": 1797918999273,
+      "cove": 1797918999273,
+      "sage": 1797918999273,
+      "toast": 1797918999273,
+      "frank": 1797918999273,
+      "milo": 1797918999273
+    },
+    "unread": [
+      "scout"
+    ],
+    "bots": [
+      {
+        "profile": "default",
+        "name": "Hermes",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "scout",
+        "name": "Scout",
+        "unread": 1,
+        "working": false
+      },
+      {
+        "profile": "jasper",
+        "name": "Jasper",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "atlas",
+        "name": "Atlas",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "tulip",
+        "name": "Tulip",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "orbit",
+        "name": "Orbit",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "cove",
+        "name": "Cove",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "sage",
+        "name": "Sage",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "toast",
+        "name": "Toast",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "frank",
+        "name": "Frank",
+        "unread": 0,
+        "working": false
+      },
+      {
+        "profile": "milo",
+        "name": "Milo",
+        "unread": 0,
+        "working": false
+      }
+    ]
+  },
+  "aWrites": [],
+  "bCalls": [
+    {
+      "path": "/api/sessions/jasper-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/default-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/jasper-main",
+      "method": "PATCH",
+      "body": {
+        "profile": "jasper",
+        "request_id": "8f5ad49a-276e-4d93-bee0-9dcadd92d4d3",
+        "expected_revision": 1,
+        "expected_generation": 1,
+        "unread": false
+      }
+    },
+    {
+      "path": "/api/sessions/scout-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/atlas-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/tulip-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/orbit-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/cove-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/sage-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/toast-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/frank-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/milo-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/plugins/hermes-hq-push/viewing/13df23cb-d0c1-4113-b444-67a94c7b9d8d",
+      "method": "PUT",
+      "body": {
+        "profile": "jasper",
+        "session": "jasper-main",
+        "ttl": 45
+      }
+    },
+    {
+      "path": "/api/plugins/hermes-hq-push/viewing/13df23cb-d0c1-4113-b444-67a94c7b9d8d",
+      "method": "PUT",
+      "body": {
+        "profile": "jasper",
+        "session": "jasper-main",
+        "ttl": 45
+      }
+    },
+    {
+      "path": "/api/sessions/jasper-main",
+      "method": "GET",
+      "body": {}
+    },
+    {
+      "path": "/api/sessions/jasper-main",
+      "method": "PATCH",
+      "body": {
+        "profile": "jasper",
+        "request_id": "9f63881a-f2d3-4f1b-96e8-1d9dee473ce1",
+        "expected_revision": 1,
+        "expected_generation": 1,
+        "unread": false
+      }
+    },
+    {
+      "path": "/api/plugins/hermes-hq-push/viewing/13df23cb-d0c1-4113-b444-67a94c7b9d8d",
+      "method": "DELETE",
+      "body": {}
+    }
+  ],
+  "silentReads": [
+    {
+      "device": "fixture-phone",
+      "payload": {
+        "aps": {
+          "content-available": 1
+        },
+        "dispatch": {
+          "kind": "read",
+          "session": "jasper-main",
+          "profile": "jasper",
+          "settled": true
+        }
+      }
+    }
+  ]
+}

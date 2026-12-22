@@ -1,0 +1,668 @@
+{
+  "sync-disabled-light": {
+    "metrics": [
+      {
+        "label": "Close dialog",
+        "x": 451,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Chats",
+        "x": 138.640625,
+        "y": 36,
+        "width": 231.359375,
+        "height": 40,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Edit Bot",
+        "x": 379,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Bot Info",
+        "x": 415,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Other chats with Jasper",
+        "x": 475,
+        "y": 218,
+        "width": 24,
+        "height": 64,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Attach files",
+        "x": 45,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Message Jasper",
+        "x": 81,
+        "y": 411.5,
+        "width": 322,
+        "height": 34.5,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Record voice memo",
+        "x": 411,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Send message",
+        "x": 447,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      }
+    ],
+    "media": {
+      "contrast": true,
+      "motion": true,
+      "transparency": true,
+      "chatFont": "18px",
+      "bubbleFont": "21px"
+    }
+  },
+  "sync-disabled-light-axe": [],
+  "sync-disabled-dark": {
+    "metrics": [
+      {
+        "label": "Close dialog",
+        "x": 451,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Chats",
+        "x": 138.640625,
+        "y": 36,
+        "width": 231.359375,
+        "height": 40,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Edit Bot",
+        "x": 379,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Bot Info",
+        "x": 415,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Other chats with Jasper",
+        "x": 475,
+        "y": 218,
+        "width": 24,
+        "height": 64,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Attach files",
+        "x": 45,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Message Jasper",
+        "x": 81,
+        "y": 411.5,
+        "width": 322,
+        "height": 34.5,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Record voice memo",
+        "x": 411,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Send message",
+        "x": 447,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      }
+    ],
+    "media": {
+      "contrast": true,
+      "motion": true,
+      "transparency": true,
+      "chatFont": "18px",
+      "bubbleFont": "21px"
+    }
+  },
+  "sync-disabled-dark-axe": [],
+  "keyboard": [
+    "Record voice memo",
+    "Send message",
+    "Close dialog",
+    "Chats",
+    "Edit Bot",
+    "Bot Info",
+    "Other chats with Jasper",
+    "Conversation with Jasper",
+    "Can you check the plan for Friday’s design review?",
+    "Copy message",
+    "You have the studio from 10 to 11. We can use the first 15 minutes for a walkthrough and save the rest for feedback.",
+    "Copy message",
+    "I want to show the new brass finish too.",
+    "Copy message",
+    "I’d show the two finishes next to each other, under the same light. That makes the difference easier to see.",
+    "Copy message",
+    "Do you want me to put together a short agenda?",
+    "Copy message",
+    "Yes. Start with the samples and keep the last ten minutes free.",
+    "Copy message",
+    "Friday · Studio review\n• 10:00 — Compare the two samples\n• 10:15 — Walk through the new drawings\n• 10:35 — Collect feedback\n• 10:50 — Open questions",
+    "Copy message",
+    "Can we give the drawings a little more time?",
+    "Copy message",
+    "Sure. Ten minutes with the samples should be enough. That leaves 25 minutes for the drawings.",
+    "Copy message",
+    "Perfect. What should I bring?",
+    "Copy message",
+    "Bring both samples, a printed set of the drawings and a pencil for marking changes. I’d also pack a piece of white card to compare the finishes against.",
+    "Copy message",
+    "Great. Let’s go with that.",
+    "Copy message",
+    "All set for Friday.",
+    "Copy message",
+    "Scroll to bottom",
+    "Attach files",
+    "Message Jasper"
+  ],
+  "stale-connection-light": {
+    "metrics": [
+      {
+        "label": "Close dialog",
+        "x": 451,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Chats",
+        "x": 138.640625,
+        "y": 36,
+        "width": 231.359375,
+        "height": 40,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Edit Bot",
+        "x": 379,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Bot Info",
+        "x": 415,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Other chats with Jasper",
+        "x": 475,
+        "y": 218,
+        "width": 24,
+        "height": 64,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Reconnect",
+        "x": 49,
+        "y": 365.5,
+        "width": 85.78125,
+        "height": 24,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Attach files",
+        "x": 45,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Message Jasper",
+        "x": 81,
+        "y": 411.5,
+        "width": 322,
+        "height": 34.5,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Record voice memo",
+        "x": 411,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Send message",
+        "x": 447,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      }
+    ],
+    "media": {
+      "contrast": true,
+      "motion": true,
+      "transparency": true,
+      "chatFont": "18px",
+      "bubbleFont": "18px"
+    }
+  },
+  "stale-connection-light-axe": [],
+  "stale-connection-dark": {
+    "metrics": [
+      {
+        "label": "Close dialog",
+        "x": 451,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Chats",
+        "x": 138.640625,
+        "y": 36,
+        "width": 231.359375,
+        "height": 40,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Edit Bot",
+        "x": 379,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Bot Info",
+        "x": 415,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Other chats with Jasper",
+        "x": 475,
+        "y": 218,
+        "width": 24,
+        "height": 64,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Reconnect",
+        "x": 49,
+        "y": 365.5,
+        "width": 85.78125,
+        "height": 24,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Attach files",
+        "x": 45,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Message Jasper",
+        "x": 81,
+        "y": 411.5,
+        "width": 322,
+        "height": 34.5,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Record voice memo",
+        "x": 411,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Send message",
+        "x": 447,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      }
+    ],
+    "media": {
+      "contrast": true,
+      "motion": true,
+      "transparency": true,
+      "chatFont": "18px",
+      "bubbleFont": "18px"
+    }
+  },
+  "stale-connection-dark-axe": [],
+  "owner-offline-light": {
+    "metrics": [
+      {
+        "label": "Close dialog",
+        "x": 451,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Chats",
+        "x": 138.640625,
+        "y": 36,
+        "width": 231.359375,
+        "height": 40,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Edit Bot",
+        "x": 379,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Bot Info",
+        "x": 415,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Other chats with Jasper",
+        "x": 475,
+        "y": 218,
+        "width": 24,
+        "height": 64,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Scroll to bottom",
+        "x": 246,
+        "y": 293.703125,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Reconnect",
+        "x": 49,
+        "y": 365.5,
+        "width": 85.78125,
+        "height": 24,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Attach files",
+        "x": 45,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Message Jasper",
+        "x": 81,
+        "y": 411.5,
+        "width": 322,
+        "height": 34.5,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Record voice memo",
+        "x": 411,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Send message",
+        "x": 447,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      }
+    ],
+    "media": {
+      "contrast": true,
+      "motion": true,
+      "transparency": true,
+      "chatFont": "18px",
+      "bubbleFont": "21px"
+    }
+  },
+  "owner-offline-light-axe": [],
+  "owner-offline-dark": {
+    "metrics": [
+      {
+        "label": "Close dialog",
+        "x": 451,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Chats",
+        "x": 138.640625,
+        "y": 36,
+        "width": 231.359375,
+        "height": 40,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Edit Bot",
+        "x": 379,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Bot Info",
+        "x": 415,
+        "y": 38,
+        "width": 36,
+        "height": 36,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Other chats with Jasper",
+        "x": 475,
+        "y": 218,
+        "width": 24,
+        "height": 64,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Scroll to bottom",
+        "x": 246,
+        "y": 293.703125,
+        "width": 28,
+        "height": 28,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Reconnect",
+        "x": 49,
+        "y": 365.5,
+        "width": 85.78125,
+        "height": 24,
+        "disabled": false,
+        "hidden": false
+      },
+      {
+        "label": "Attach files",
+        "x": 45,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Message Jasper",
+        "x": 81,
+        "y": 411.5,
+        "width": 322,
+        "height": 34.5,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Record voice memo",
+        "x": 411,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      },
+      {
+        "label": "Send message",
+        "x": 447,
+        "y": 422,
+        "width": 28,
+        "height": 28,
+        "disabled": true,
+        "hidden": false
+      }
+    ],
+    "media": {
+      "contrast": true,
+      "motion": true,
+      "transparency": true,
+      "chatFont": "18px",
+      "bubbleFont": "21px"
+    }
+  },
+  "owner-offline-dark-axe": [],
+  "quiet": {
+    "loaded": true,
+    "windows": [
+      {
+        "opacity": 0,
+        "focused": false,
+        "focusable": false
+      },
+      {
+        "opacity": 0,
+        "focused": false,
+        "focusable": false
+      }
+    ]
+  }
+}
