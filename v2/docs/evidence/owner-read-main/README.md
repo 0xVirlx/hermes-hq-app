@@ -1,6 +1,6 @@
 # Linked read acceptance on current main
 
-Base: `eaac12c6aea23be9490a460b19e8810d1f02986a` (#1364). Tested code: `14395600fed97eaf4b10c1bca06bf236b8d43549`.
+Base: `eaac12c6aea23be9490a460b19e8810d1f02986a` (#1364). Tested code: `4a5043f1dc794f1a1df893dc239da6420745976c`.
 
 ## Why a read port is still needed
 
@@ -10,15 +10,15 @@ The local port uses the existing `src/viewing.ts` heartbeat, routes its linked o
 
 ## Actual result
 
-Three consecutive executions passed on the committed code. In the retained third result:
+Three consecutive executions passed for each source-sync setting (6 cases). In the retained third sync-enabled result:
 
-- A Jasper seen: `1797903676564` before and after.
+- A Jasper seen: `1797904871250` before and after.
 - A unread: `["scout"]` before and after; every A Bot badge remains equal.
 - Zero A read or viewing writes.
 - B-only viewing and read CAS; exactly one real push-add-on fake-APNs silent `read`.
 - B withdrawal uses the same viewing route/device on blur.
 
-`owner-read-proof.json` is actual test output, not reconstructed data. The fixture completes B's ordinary setup read before making its synthetic session unread for the linked interval. Both A snapshots flush through the existing persistence lifecycle hook; no equality assertion is relaxed.
+`owner-read-proof.json` is actual test output, not reconstructed data. `owner-read-sync-off-proof.json` records the opt-out case: B still gets its own viewing lease and silent read, while there is no linked read CAS. A's sync option never grants B permission to sync read marks; source opt-in is privately published by B's own window and is rechecked after awaits. Unknown source opt-in fails closed for CAS, not for viewing. The fixture completes B's ordinary setup read when sync is enabled before making its synthetic session unread for the linked interval. Both A snapshots flush through the existing persistence lifecycle hook; no equality assertion is relaxed.
 
 ## Images
 
