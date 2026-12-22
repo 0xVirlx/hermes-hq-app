@@ -107,6 +107,7 @@ const chatEvents = new Set([
   'tool.progress',
   'tool.complete',
   'session.title',
+  'session.control.update',
   'todo.updated',
   'subagent.spawn_requested',
   'subagent.start',
