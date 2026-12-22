@@ -303,6 +303,21 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/completion-volume.patch',
             BASE / 'native/phone-task-chats.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1329-thread-activity.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1327-usage-availability.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1328-gbrain-installed.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1150-authority-rewind.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1226-talk-transcription.patch', cwd=BASE)
+    if not mobile:
+        # Share the phone's device-local engine lookup before adding gateway voice.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            '--include=' + str(src.relative_to(BASE) / 'App/Chat/Voice/TalkController.swift'),
+            '--include=' + str(src.relative_to(BASE) / 'App/Chat/Voice/TalkMenus.swift'),
+            BASE / 'native/phase2-media.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1227-gateway-live.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1295-sessions.patch', cwd=BASE)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'

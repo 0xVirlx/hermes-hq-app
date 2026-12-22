@@ -25,6 +25,7 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
     return { state: 'disabled' as const, plugin, key }
   }, [profile, gbrain])
   const refresh = () => {
+    window.dispatchEvent(new Event('hq-gbrain-changed'))
     list.reload()
     installed.reload()
     confirm(false)

@@ -157,6 +157,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const online=useHQ(s=>s.status==='online')
   const readOnly=useHQ(s=>s.host?.readOnly)
   const claw=useHQ(s=>s.host?.engine==='openclaw')
+  const brainInstalled=useHQ(s=>s.status==='online'&&s.host?.gbrainInstalled?.[t.profile]===true)
   const catalog=useClawCommands(t,key,claw&&!chatKey&&!bot.members,input,online)
   const restoring = useHQ(s => waitingForFiles(s, key))
   const blocked = readOnly || restoring || (!!t.requested && !t.sid) || (claw && t.running && !catalog.stop && !sideCommand(t.draft) && !typedSend(t,prefs.mode)) || !online || !!t.cachedAt || t.files.some(f=>f.missing) || t.loading || !!t.error || !!t.readonly || t.submitting || transcribing || listening
@@ -237,7 +238,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           { icon: Cpu, label: 'Model', action: () => modal('model') },
           { icon: Brain, label: 'Quick thinking', action: () => modal('quickThinking') },
           { icon: Terminal, label: 'Chat commands', hint: '/', action: commands },
-          ...(!claw && privateBrainChat(t)
+          ...(!claw && brainInstalled && privateBrainChat(t)
             ? [{
                 icon: BookOpen, label: 'Ask GBrain', disabled: !online || listening || transcribing,
                 action: () => { input.current?.focus(); ask(key) },

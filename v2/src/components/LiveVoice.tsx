@@ -2,7 +2,7 @@ import { autoReadable, defaultEngine, engineKey } from '../shared/voicePreferenc
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Mic, MicOff, Minimize2, PhoneOff, Square, Volume2, VolumeX } from 'lucide-react'
-import { get, loadMain, modal, pref, selectBot, send, set, toast, useHQ } from '../store'
+import { get, interrupt, loadMain, modal, pref, selectBot, send, set, toast, useHQ } from '../store'
 import { errorText, keyFor } from '../shared/identity'
 import type { Bot, Receipt, Thread } from '../shared/types'
 import {
@@ -76,6 +76,11 @@ export function EngineSetting({ bot }: { bot: Bot }) {
       }
     >
       Voice chat with {bot.name}
+    </Row>
+    <Row detail="Say a short line if a Standard voice reply takes more than a moment."
+      right={<Toggle label="Short acknowledgement" on={prefs.shortAcknowledgement !== false}
+        change={shortAcknowledgement => pref({shortAcknowledgement})}/>}>
+      Short acknowledgement
     </Row></>
   )
 }
@@ -105,6 +110,9 @@ export function LiveVoice({
   const [lines, show] = useState<Spoken[]>([])
   const [request, review] = useState<VoiceRequest>()
   const [pending, wait] = useState<Pending>()
+  const working = useRef<Pending>(undefined)
+  working.current = pending
+  const correction = request?.tool === 'steer_hermes' || request?.tool === 'cancel_hermes'
   const [busy, submit] = useState(false)
   const [error, fail] = useState('')
   const [destination, choose] = useState(bot.id)
@@ -231,7 +239,7 @@ export function LiveVoice({
       pause('Continue in chat to review the pending request. The microphone is off.')
   }, [current, recording, online, t.sid, t.readonly, t.archived, t.profile, bot.id, bot.gatewayReadOnly, t.prompts.length, running])
   useEffect(() => {
-    if (!pending || !active.current) return
+    if (!pending || !active.current || (correction && busy)) return
     if (
       !receiving ||
       receiving.sid !== pending.sid ||
@@ -250,6 +258,11 @@ export function LiveVoice({
     if (receiving.submitting || receiving.running || receiving.queued.length || receiving.loading) return
     const row = quickReply(receiving.rows, pending)
     if (!row || row.commentary || row.pending) return
+    if (correction && request) {
+      active.current.answer(request.call, 'The original request has finished.', 'not_sent')
+      review(undefined)
+      active.current.setMuted(muted)
+    }
     wait(undefined)
     requesting.current = false
     change('Listening')
@@ -257,7 +270,7 @@ export function LiveVoice({
     const prompt = receiving.rows.find(m => m.id === pending.id && m.role === 'user')
     if (pending.key === key && prompt && autoReadable(row)) exchange.current?.heardReply(prompt.text, text)
     active.current.answer(pending.call, text || 'The request finished without a spoken result.')
-  }, [pending, receiving])
+  }, [pending, receiving, correction, busy])
   function start() {
     if (active.current || !original || !current || !online || get().recording || !accepting(t) || !selected) return
     const words = new SpokenExchange(get().prefs.wordFixes)
@@ -275,7 +288,9 @@ export function LiveVoice({
       (event) => {
         if (active.current !== call) return
         if (event.kind === 'ready') change('Listening')
-        const answer = words.accept(event, !requesting.current && !microphoneMuted.current)
+        const updating = event.kind === 'ask' && (event.tool === 'steer_hermes' || event.tool === 'cancel_hermes')
+        const answer = words.accept(event, !microphoneMuted.current && (!requesting.current ||
+          (!!working.current && (event.kind === 'input' || updating))))
         if (event.kind === 'input' || event.kind === 'output') show(words.transcript)
         if (answer === 'finish') return finish()
         if (answer === 'unheard') {
@@ -285,10 +300,15 @@ export function LiveVoice({
               requesting.current
                 ? 'A request is already pending. No new work was sent.'
                 : 'Wait for the user to speak. No request was sent.',
+              'not_sent',
             )
           return
         }
         if (answer) {
+          if (updating && (!working.current || working.current.key !== key || get().key !== key)) {
+            call.answer(answer.call, 'No matching spoken request is active.', 'not_sent')
+            return
+          }
           requesting.current = true
           call.setMuted(true)
           call.interrupt()
@@ -310,15 +330,15 @@ export function LiveVoice({
   }
   function decline() {
     if (!request || !active.current || submitting.current) return
-    active.current.answer(request.call, 'The user declined this request. Do not act on it.')
+    active.current.answer(request.call, 'The user declined this request. Do not act on it.', 'not_sent')
     active.current.setMuted(muted)
     review(undefined)
-    requesting.current = false
+    requesting.current = !!pending
   }
   // A per-call grant covers only the original chat, without extra context.
   // A minimized call, another destination or a changed session needs review.
   useEffect(() => {
-    if (request && autoRequests && !compact && original && current && online && destination === bot.id &&
+    if (request && !correction && autoRequests && !compact && original && current && online && destination === bot.id &&
         session.current === t.sid && !document.hidden && document.hasFocus()) {
       void approve(false)
     }
@@ -331,6 +351,35 @@ export function LiveVoice({
     submit(true)
     fail('')
     try {
+      if (correction) {
+        const chat = get().threads[key]
+        if (!pending?.run || !Number.isSafeInteger(chat?.generation) || chat.generation <= 0 || pending.key !== key || get().key !== key || get().modal !== 'voice' ||
+            chat?.sid !== pending.sid || chat.profile !== bot.id || chat.turn?.id !== pending.run ||
+            !chat.running || chat.branch || chat.submitting || chat.prompts.length || chat.held || chat.queued.length || chat.compacting ||
+            chat.readonly || chat.archived || chat.cachedAt || chat.error || chat.loading)
+          throw Error('This spoken request changed. Check the original chat.')
+        const cancel = request.tool === 'cancel_hermes'
+        if (cancel) {
+          if (!await interrupt(key)) throw Error('Could not stop the reply.')
+        } else {
+          const pass: { id: string; correctionGeneration: number; receipt?: Receipt } =
+            { id: crypto.randomUUID(), correctionGeneration: chat.generation }
+          await send(request.request, false, undefined, key, false, pass)
+          if (!pass.receipt || !['scheduled', 'steered'].includes(pass.receipt.status))
+            throw Error('Check the correction in chat before trying again.')
+          if (active.current === call) wait({ ...pending, id: pass.id })
+        }
+        if (active.current !== call) return
+        call.answer(request.call, '', cancel ? 'cancelled' : 'steered')
+        if (cancel) {
+          call.answer(pending.call, 'The user stopped this request.')
+          wait(undefined)
+          requesting.current = false
+        }
+        review(undefined)
+        call.setMuted(muted)
+        return
+      }
       const target = destination === bot.id ? key : keyFor(destination)
       if (target !== key) await loadMain(destination)
       if (active.current !== call || get().key !== key || get().modal !== 'voice') return
@@ -361,6 +410,7 @@ export function LiveVoice({
         pause('Delivery is unconfirmed. Check the conversation before retrying.')
         return
       }
+      if (request.tool === 'ask_hermes') call.answer(request.call, '', 'working')
       open({ profile: destination, sid: chat.sid })
       wait({
         key: target,
@@ -463,7 +513,7 @@ export function LiveVoice({
               <button className="secondary" onClick={() => finishReview(recent)}>Review for chat</button>
             )}
             <p>
-              The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : 'xAI'}. You can talk over the
+              The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : engine === 'elevenlabs-live' ? 'ElevenLabs' : 'xAI'}. You can talk over the
               voice. Provider charges may apply.
             </p>
             {picker}
@@ -496,6 +546,7 @@ export function LiveVoice({
             <h3>Review spoken request</h3>
             {!original && <p>Return to the original chat to send this request.</p>}
             <p>{request.request}</p>
+            {correction ? <p>Apply this to the active voice request in this chat.</p> : <>
             {picker}
             <Row
               right={<Toggle label="Include spoken context" on={context} change={attach} disabled={busy} />}
@@ -514,7 +565,7 @@ export function LiveVoice({
                 ? 'this chat'
                 : 'the main chat with ' + (selected?.name || 'the selected Bot')}
               . The voice provider will receive the reply. The microphone is paused.
-            </p>
+            </p></>}
           </>
         ) : (
           <>
@@ -552,7 +603,7 @@ export function LiveVoice({
             Decline
           </button>
           <button className="primary" disabled={!original || !selected || busy} onClick={() => void approve()}>
-            Send to {selected?.name}
+            {correction ? request.tool === 'cancel_hermes' ? 'Stop reply' : 'Steer reply' : 'Send to ' + selected?.name}
           </button>
         </div>
       )}

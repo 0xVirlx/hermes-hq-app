@@ -13,6 +13,19 @@ import {cleanPreviewText} from '../hq/bot-preview'
 import type {Action} from './ui'
 import {noMarkers,type Placement} from './historyData'
 import './Threads.css'
+import {threadActivity,threadStaleAfter} from '../shared/threadActivity'
+
+function useThreadActivity(thread:Thread|undefined,created?:number){
+ const [now,tick]=useState(Date.now)
+ const activity=threadActivity(thread,created,Math.max(now,Date.now()))
+ useEffect(()=>{
+  if(!activity.working)return
+  const deadline=activity.lastActivity+threadStaleAfter
+  const timer=window.setTimeout(()=>tick(Date.now()),Math.max(0,deadline-Date.now()))
+  return ()=>window.clearTimeout(timer)
+ },[activity.working,activity.lastActivity])
+ return activity
+}
 
 // Only folded activity bundles need a lookup for their nested messages.
 export const ThreadMarkers=createContext(noMarkers)
@@ -26,7 +39,8 @@ function Marker({item}:{item:Placement}){
  const [visible,show]=useState(false)
  const marker=useRef<HTMLButtonElement>(null)
  const problem=thread?.error||thread?.rows.some(r=>r.delivery==='unknown'||r.delivery==='failed')
- const open=!pane&&(newest||!!thread?.running||!!problem)
+ const activity=useThreadActivity(thread,link.created)
+ const open=!pane&&(newest||activity.working||!!problem)
  const rows=threadBody(thread?.rows??[],link.cut)
  const turn=rows.slice(Math.max(0,rows.findLastIndex(r=>r.role==='user')))
  const latest=rows.at(-1)
@@ -56,7 +70,7 @@ function Marker({item}:{item:Placement}){
    window.addEventListener('focus',seen)
    return ()=>window.removeEventListener('focus',seen)
  },[open,visible,latest,active,key])
- const status=problem?'Check reply':thread?.prompts.length?'Needs you':thread?.running?'Working…':fresh?'Unread':undefined
+ const status=problem?'Check reply':thread?.prompts.length?'Needs you':activity.stale?'Activity out of date':activity.working?'Working…':fresh?'Unread':undefined
  const name=thread?.title&&!/^Other chat$|^Thread ·|^Bot Chat(?: #\d+)?$/.test(thread.title)?thread.title:'Thread'
  return <button ref={marker} aria-label="Open reply thread" aria-description={status}
    aria-expanded={pane} className={'thread-marker'+(open?' expanded':'')} onClick={()=>viewThread(item.info)}>
@@ -84,7 +98,8 @@ export function threadActions(t:Thread,p:Preferences):Action[]{
    const child=get().threads[key]
    const origin=anchoredAt(t.rows,info.row)
    const name=(child?.title&&!/^Thread ·|^Other chat$/.test(child.title)?child.title:preview(origin))||'Earlier thread'
-   const detail=child?.error?'Check reply':child?.prompts.length?'Needs you':child?.running?'Working…':link.unread||child?.unread?'Unread':child?.draft?'Draft':preview(child?.rows.at(-1))
+   const activity=threadActivity(child,link.created)
+   const detail=child?.error?'Check reply':child?.prompts.length?'Needs you':activity.stale?'Activity out of date':activity.working?'Working…':link.unread||child?.unread?'Unread':child?.draft?'Draft':preview(child?.rows.at(-1))
    return {label:short(name,64),detail,icon:MessageSquareReply,action:()=>viewThread(info)}
  })
  if(anchor&&!t.readonly&&!t.archived&&!get().host?.readOnly)sub.unshift({label:'New thread',icon:Plus,action:()=>startThread(anchor,threads.some(i=>i.row===anchor.id))})

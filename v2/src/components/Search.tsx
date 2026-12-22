@@ -1,3 +1,4 @@
+import { railAvailable } from '../shared/rail'
 import { isTaskRow } from '../shared/taskChatIndex'
 import { flushSync } from 'react-dom'
 import { desktopAction } from '../desktopKeys'
@@ -417,6 +418,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           (searchText(a.name).includes(q) || searchText(a.aliases ?? '').includes(q))),
       )
       if(!openClaw)for(const id of gatewayTools){
+        if (!railAvailable(id, host)) continue
         if (markets.some(item => item.id === id) || appProviders.some(provider => provider === id)) continue
         const {label,icon}=railItem(id)
         const name=id==='import-sessions'?'Import coding chats':label

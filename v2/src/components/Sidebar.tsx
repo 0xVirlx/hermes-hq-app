@@ -36,6 +36,7 @@ import {
   FolderPlus,
   Keyboard,
   Laptop,
+  ListFilter,
   MoreHorizontal,
   PanelLeft,
   PanelLeftOpen,
@@ -68,6 +69,7 @@ import {
   modal,
   navigate,
   newChat,
+  newChatFor,
   openAgent,
   pref,
   requestCloseBotInfo,
@@ -80,7 +82,8 @@ import {
 } from '../store'
 import type { Bot, Thread } from '../shared/types'
 import { canOpenAgent, isRemote, isOpenClaw } from '../shared/availability'
-import { botSortTime, keyFor } from '../shared/identity'
+import { matchesBotView, botActivities, botKinds, botViewSort, orderBotRows, type BotActivity, type BotKind } from '../shared/botView'
+import { keyFor } from '../shared/identity'
 import { botStatus } from '../hq/bot-status'
 import { pinnedTiles } from '../hq/pinned-model'
 import { botPreview, previewLine } from '../hq/bot-preview'
@@ -177,6 +180,9 @@ function botActions(bot: Bot): Action[] {
   const details = botInfoActions(bot)
   const organize: Action[] = []
   if (!bot.members) {
+    if (!host?.readOnly) details.push({
+      label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: () => newChatFor(bot.id),
+    })
     details.push(
       { label: 'Edit Face', icon: Shapes, action: () => modal('editFace', bot.id) },
       { label: 'Edit Bot', icon: Pencil, action: () => modal('edit', bot.id) },
@@ -419,6 +425,22 @@ export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded:
 }
 export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const bots = useHQ((s) => s.bots)
+  // Show/Activity are temporary list filters, as on iPhone and iPad.
+  const [kind, setKind] = useState<BotKind>('all')
+  const [activity, setActivity] = useState<BotActivity>('all')
+  const working = useHQ(useShallow(s => s.bots.filter(b => {
+    const t = s.threads[keyFor(b.id)]
+    return t?.running || chatWorking(s.chatCards, t, b.session)
+  }).map(b => b.id)))
+  const [now, clock] = useState(Date.now)
+  useEffect(() => {
+    if (activity !== 'recent' && activity !== 'older') return
+    const timer = setInterval(() => clock(Date.now()), 60_000)
+    clock(Date.now())
+    return () => clearInterval(timer)
+  }, [activity])
+  const filtered = kind !== 'all' || activity !== 'all'
+  const clearFilters = () => { setKind('all'); setActivity('all') }
   const status = useHQ((s) => s.status)
   const host = useHQ((s) => s.host)
   const claw = isOpenClaw(host)
@@ -480,7 +502,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       ro.disconnect()
       el.removeEventListener('scroll', schedule)
     }
-  }, [bots, unreadKey, term, prefs.botVisibility, prefs.showHiddenBots, prefs.flatBots, prefs.collapsed, prefs.pinned, prefs.rowOrder, prefs.botSort, prefs.pinnedLook])
+  }, [bots, unreadKey, term, prefs.botVisibility, prefs.showHiddenBots, prefs.flatBots, prefs.collapsed, prefs.pinned, prefs.rowOrder, prefs.botSort, prefs.pinnedLook, kind, activity, working])
   const jump = (item: HTMLElement) =>
     item.scrollIntoView({
       block: 'center',
@@ -490,35 +512,37 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const open = (at: MenuPoint, items: Action[], creation = false, botId?: string) =>
     showMenu(old => at.trigger && old?.at.trigger === at.trigger ? undefined : { at, items, creation, botId })
   const { main, pins, rows, hidden, groups } = useMemo(() => {
-    const visible = bots.filter((b) => !b.hidden)
+    const matches = (b: Bot) => matchesBotView(b, kind, activity, working.includes(b.id), now)
+    const visible = bots.filter((b) => !b.hidden && matches(b))
     const main = prefs.main
     const pins = prefs.botVisibility === 'none' ? [] : orderedPins(visible, prefs.pinned, claw)
     const pinnedSet = new Set(pins)
     // Sorting or dragging the flat list should move Bots without reordering their sections.
     const members = visible.filter((b) => !pinnedSet.has(b))
-    const rows = [...members].sort((a, b) =>
-      prefs.botSort === 'recent'
-        ? botSortTime(b) - botSortTime(a)
-        : (prefs.rowOrder.indexOf(a.id) + 1 || 1e5) - (prefs.rowOrder.indexOf(b.id) + 1 || 1e5),
-    )
-    const hidden = bots.filter((b) => b.hidden)
+    const rows = orderBotRows(members, botViewSort(prefs.botSort, prefs.rowOrder), prefs.rowOrder)
+    const hidden = bots.filter((b) => b.hidden && matches(b))
     const groups =
       prefs.botVisibility && prefs.botVisibility !== 'all'
         ? []
         : prefs.flatBots
           ? ['All Bots']
           : [...new Set([...prefs.sections, ...members.map((b) => b.section)])]
+              .filter(section => !filtered || rows.some(b => b.section === section))
     if (hidden.length && prefs.showHiddenBots !== false && (!prefs.botVisibility || prefs.botVisibility === 'all'))
       groups.push('Hidden Bots')
     return { main, pins, rows, hidden, groups }
-  }, [bots, claw, prefs.main, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots])
+  }, [bots, claw, prefs.main, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots, kind, activity, working, now])
   const linked = useLinkedBotRows(pins.length)
   const rearrange = (section: string, by: number) => {
     const next = groups.filter((g) => g !== 'Hidden Bots'),
       i = next.indexOf(section)
     next.splice(i, 1)
     next.splice(Math.max(0, i + by), 0, section)
-    pref({ sections: next })
+    // Reorder only visible slots; a filter must not delete an empty or unshown user section.
+    const visible = new Set(next)
+    const saved = [...new Set([...prefs.sections, ...next])]
+    let position = 0
+    pref({ sections: saved.map(id => visible.has(id) ? next[position++] : id) })
   }
   function drop(e: DragEvent, target?: Bot, section?: string, pin = false) {
     const id = e.dataTransfer.getData('application/x-hq-bot')
@@ -528,7 +552,10 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     e.preventDefault()
     const toPins = target?.pinned || pin
     if (toPins && !b.pinned && linked.pins.length >= 6) return toast('You can pin up to six bots.')
-    const order = (toPins ? pins : rows).map((x) => x.id).filter((x) => x !== id)
+    const order = (toPins
+      ? orderedPins(bots.filter(b => !b.hidden), prefs.pinned, claw)
+      : orderBotRows(bots.filter(b => !b.hidden && !b.pinned), botViewSort(prefs.botSort, prefs.rowOrder), prefs.rowOrder)
+    ).map((x) => x.id).filter((x) => x !== id)
     const to = target ? order.indexOf(target.id) : order.length
     order.splice(Math.max(toPins ? 1 : 0, to), 0, id)
     const patch = {
@@ -565,8 +592,13 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       },
     },
   ]
-  const arrange: Action[] = [
-    ...newMenu,
+  const viewItems: Action[] = [
+    { label: 'Show', sub: botKinds.map(([id, label]) => ({
+      label, choice: 'radio' as const, checked: kind === id, action: () => setKind(id),
+    })) },
+    { label: 'Activity', sub: botActivities.map(([id, label]) => ({
+      label, choice: 'radio' as const, checked: activity === id, action: () => setActivity(id),
+    })) },
     {
       label: 'Sort by',
       divider: true,
@@ -574,14 +606,19 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         {
           label: 'Recent activity',
           choice: 'radio',
-          checked: prefs.botSort === 'recent',
+          checked: botViewSort(prefs.botSort, prefs.rowOrder) === 'recent',
           action: () => pref({ botSort: 'recent' }),
         },
         {
           label: 'Manual',
           choice: 'radio',
-          checked: prefs.botSort !== 'recent',
-          action: () => pref({ botSort: 'manual' }),
+          checked: botViewSort(prefs.botSort, prefs.rowOrder) === 'manual',
+          action: () => pref({
+            botSort: 'manual',
+            ...(!prefs.rowOrder.length ? {
+              rowOrder: orderBotRows(bots, botViewSort(prefs.botSort, prefs.rowOrder), prefs.rowOrder).map(b => b.id),
+            } : {}),
+          }),
         },
       ],
     },
@@ -629,6 +666,8 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       action: () => pref({ showHiddenBots: prefs.showHiddenBots === false }),
     },
   ]
+  if (filtered) viewItems.push({ label: 'Clear filters', divider: true, action: clearFilters })
+  const arrange = menuGroups(newMenu, viewItems)
   const enter = (e: DragEvent) => {
     if (e.dataTransfer.types.includes('application/x-hq-bot')) e.preventDefault()
   }
@@ -637,6 +676,9 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       <div className="side-top window-drag">
         <PageHeading title="Bots" />
         {!narrow && !prefs.compact && <Button plain icon={Search} label="Search" onClick={() => modal('search')} />}
+        <Button plain icon={ListFilter} size={16} label="Filter and sort Bots"
+          aria-haspopup="menu" aria-expanded={!!menu && menu.at.trigger?.getAttribute("aria-label") === "Filter and sort Bots"}
+          onClick={e => open(anchor(e, false, true), viewItems)} />
         <Button
           plain
           icon={Plus}
@@ -661,6 +703,11 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           onClick={e => open(anchor(e, false, true), newMenu, true)} />
       </div>
       <PageActionField page="bots" query={botQuery} search={findBot} />
+      {filtered && <div className="bot-filters">
+        <span>{[kind !== 'all' && botKinds.find(([id]) => id === kind)?.[1],
+          activity !== 'all' && botActivities.find(([id]) => id === activity)?.[1]].filter(Boolean).join(' · ')}</span>
+        <button onClick={clearFilters} aria-label="Clear Bot filters">Clear</button>
+      </div>}
       {unreadAbove && (
         <button
           className="unread-jump above"
@@ -683,9 +730,11 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           }
         }}
       >
-        {term ? bots.filter(b => !b.hidden && [b.name, b.id].some(v => v.toLowerCase().includes(term)))
+        {term ? bots.filter(b => !b.hidden && matchesBotView(b, kind, activity, working.includes(b.id), now) && [b.name, b.id].some(v => v.toLowerCase().includes(term)))
           .map(b => <BotRow key={b.id} bot={b} main={main === b.id} claw={claw} menuOpen={menu?.botId === b.id} open={open} drop={drop} />) : <>
         <GuideInvitation />
+        {filtered && !pins.length && !rows.length && !hidden.length && <p className="bot-filter-empty">No Bots match these filters.</p>}
+        {filtered && <small className="bot-filter-scope">Filters apply to this gateway. Linked Bots keep their own order.</small>}
         {prefs.botVisibility&&prefs.botVisibility!=='all'&&!linked.pins.length&&
           <button className="secondary" onClick={()=>pref({botVisibility:'all'})}>Show all Bots</button>}
         <div className={prefs.pinnedLook==='rows'?'pin-rows':'pin-grid'} onDragOver={enter}

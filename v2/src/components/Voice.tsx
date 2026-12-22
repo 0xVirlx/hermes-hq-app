@@ -1,3 +1,4 @@
+import { isPolish } from '../shared/talkEndpoint'
 import { autoReadable, talkEngine, talkOpening } from '../shared/voicePreferences'
 import {LiveVoice} from './LiveVoice'
 import { createPortal } from 'react-dom'
@@ -28,13 +29,14 @@ type AnswerState = 'idle' | 'reading' | 'starting' | 'recording' | 'transcribing
 export function Voice({ bot, t }: { bot: Bot; t: Thread }) {
   const [engine]=useState(()=>talkEngine(get().prefs,bot.id))
   const [standard,useStandard]=useState(false)
-  if(!standard&&!bot.members&&(engine==='gpt-live'||engine==='grok-live'))
+  if(!standard&&!bot.members&&engine!=='standard')
     return <LiveVoice key={bot.id} bot={bot} t={t} engine={engine} standard={()=>useStandard(true)}/>
   return <StandardVoice bot={bot} t={t}/>
 }
 function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
   const [stage, change] = useState<Stage>('Connecting'),
     [error, fail] = useState('')
+  const [partial, showWords] = useState('')
   const [level, meter] = useState(0),
     [muted, mute] = useState(false),
     [silent, quiet] = useState(false)
@@ -64,7 +66,11 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
   const online = useHQ((s) => s.status === 'online')
   const last = useRef(t.rows.at(-1)?.id)
   const spoken = useRef<{ run: string; text: string }>(undefined)
+  const acknowledgement = useRef<number>(undefined)
+  const speakerOff = useRef(false)
+  speakerOff.current = silent
   function play(text: string) {
+    clearTimeout(acknowledgement.current)
     const id = ++attempt.current
     change('Speaking')
     void speak(text, bot.id)
@@ -77,6 +83,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
       })
   }
   function stop() {
+    clearTimeout(acknowledgement.current)
     attempt.current++
     if (spoken.current) request.current = false
     spoken.current = undefined
@@ -249,13 +256,14 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
     const id = ++attempt.current
     opening.current = true
     const listen = async () => {
+      showWords('')
       const rec = await record(
         bot.id,
         true,
         (n) => {
           if (attempt.current === id) meter(n)
         },
-        undefined,
+        (words) => { if (attempt.current === id) showWords(words) },
         () => attempt.current === id,
       )
       if (id !== attempt.current) {
@@ -304,6 +312,17 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
       last.current = thread.rows.findLast((m) => m.role === 'assistant' || m.role === 'error')?.id
       request.current = true
       change('Thinking')
+      clearTimeout(acknowledgement.current)
+      if (get().prefs.shortAcknowledgement !== false && !speakerOff.current) {
+        acknowledgement.current = window.setTimeout(() => {
+          const state = get()
+          const head = state.threads[key]
+          if (attempt.current !== id || !request.current || speakerOff.current || spoken.current ||
+              state.modal !== 'voice' || state.key !== key || state.prefs.shortAcknowledgement === false ||
+              !head?.running || head.sid !== thread.sid || head.prompts.length || head.activity === 'Stopping…') return
+          void speak(isPolish(text) ? 'Mhm, chwilę.' : 'Mhm, one moment.', bot.id).catch(() => {})
+        }, 700)
+      }
       await send(text, true, undefined, key)
     }
     void listen().catch((e) => {
@@ -481,6 +500,9 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
             : stage}
           {['Listening', 'Thinking', 'Connecting', 'Transcribing'].includes(stage) ? '…' : ''}
         </h3>
+        {!asking && !compact && stage === 'Listening' && partial && (
+          <div className="ellipsis" dir="auto">{partial}</div>
+        )}
         {asking && (
           <>
             <Prompt key={review} q={asking} t={t} chatKey={key} dictating={dictating} />
