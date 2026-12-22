@@ -969,7 +969,7 @@ function desktop(id: string) {
         http: client instanceof Hermes ? gatewayHttp(client, source ? fetch : undefined) : undefined,
         readMark: client instanceof Hermes ? async (profile, sid, through, current) => {
           const enabled = () => ownerSessionSync.get(alertScope(source)) === true
-          if (!enabled()) throw Error('Read sync is not enabled for this source.')
+          if (!enabled()) throw Error(uiText('Read sync is not enabled for this source.', interfaceLanguage(app.getPreferredSystemLanguages())))
           return gatewayReadMark(gatewayHttp(client, source ? fetch : undefined),
             {profile, sid, intent: {unread: false, through}}, () => client.mainSession(profile, true),
             () => { check(); return enabled() && current() })
@@ -1879,10 +1879,10 @@ function desktop(id: string) {
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
     gatewayViewing: targets => {
-      if (!Array.isArray(targets) || targets.length > 2) throw Error('Choose a visible conversation.')
+      if (!Array.isArray(targets) || targets.length > 2) throw Error(uiText('Choose a visible conversation.', interfaceLanguage(app.getPreferredSystemLanguages())))
       if (!targets.length) return viewing?.update([])
       if (targets.some(target => target.linked)) {
-        if (targets.length !== 1) throw Error('Choose one linked conversation.')
+        if (targets.length !== 1) throw Error(uiText('Choose one linked conversation.', interfaceLanguage(app.getPreferredSystemLanguages())))
         return viewing?.update(targets, linked.viewing(targets[0]))
       }
       if (linked.hasOpen()) return viewing?.update([])
