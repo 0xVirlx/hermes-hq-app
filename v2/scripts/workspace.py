@@ -196,6 +196,8 @@ def assemble(src, mobile, *, profile=False):
             BASE / 'native/phone-page-input-viewers.patch', BASE / 'native/phone-more-usage.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-marketplace.patch', BASE / 'native/plugin-badge.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-soft-edge.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-sheet-backdrop.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/SheetBackdrop.swift', src / 'App/Kit/SheetBackdrop.swift')
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-feature-colors.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-more-updates.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/MoreUpdates.swift', src / 'App/Pages/MoreUpdates.swift')
