@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { WhatsNew } from './WhatsNew'
 import {storedId} from '../shared/identity'
 import {reviewStamp} from '../shared/sessionReview'
@@ -79,8 +80,8 @@ function ActiveModal({
   if (!t) return null
   if ((view==='voice'||view==='voiceMemo')&&(!recordingAllowed||t.readonly||bot.members))
     return (
-      <Dialog header label="Voice input">
-        <div className="dialog-body">Open a writable Bot chat. For a remote gateway, enable gateway transcription in Read aloud settings.</div>
+      <Dialog header label={uiText("Voice input")}>
+        <div className="dialog-body">{uiText("Open a writable Bot chat. For a remote gateway, enable gateway transcription in Read aloud settings.")}</div>
       </Dialog>
     )
   const content = (() => {
@@ -144,7 +145,7 @@ function ActiveModal({
       return (
         <Suspense
           fallback={
-            <Dialog label="Settings" className="agent-dialog settings-dialog">
+            <Dialog label={uiText("Settings")} className="agent-dialog settings-dialog">
               <div className="progress">
                 <Spinner />
               </div>
@@ -172,7 +173,7 @@ function ActiveModal({
       return <Screen bot={profile} />
     case 'computer':
       return (
-        <Dialog header label="Bot’s computer" className="computer-dialog">
+        <Dialog header label={uiText("Bot’s computer")} className="computer-dialog">
           <div className="dialog-body">
             <Computer bot={profile} full />
           </div>
@@ -180,7 +181,7 @@ function ActiveModal({
       )
     case 'library':
       return (
-        <Dialog header label="Library" className="library-dialog">
+        <Dialog header label={uiText("Library")} className="library-dialog">
           <div className="dialog-body">
             <Library t={t} expanded />
           </div>

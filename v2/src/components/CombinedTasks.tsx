@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, CircleCheck, RefreshCw } from 'lucide-react'
@@ -73,16 +74,16 @@ export function CombinedTasks({ source, titleSlot }: { source: string; titleSlot
     switchView={select} launch={() => {}} />
   return <div className="combined-tasks">
     {titleSlot && createPortal(<>{wide ? <span>{heading}</span> : nav}
-      <Button plain icon={RefreshCw} label="Refresh combined tasks" onClick={() => void refresh()} /></>, titleSlot)}
+      <Button plain icon={RefreshCw} label={uiText("Refresh combined tasks")} onClick={() => void refresh()} /></>, titleSlot)}
     <div className="combined-tasks-controls">
       <p role="status">{online} of {sources.length} gateways · Read only</p>
-      <input type="search" aria-label="Search combined tasks" placeholder="Search tasks" value={query} onChange={e => search(e.target.value)} />
+      <input type="search" aria-label={uiText("Search combined tasks")} placeholder={uiText("Search tasks")} value={query} onChange={e => search(e.target.value)} />
     </div>
     {error && <p role="alert">{error}</p>}
     <div className="tasks-layout">
       {wide && nav}
       <div className="combined-tasks-results">
-        {!sources.length && !error && <p role="status">Loading task sources…</p>}
+        {!sources.length && !error && <p role="status">{uiText("Loading task sources…")}</p>}
         {sources.map(row => {
           const snapshot = snapshots[row.token]
           const list = snapshot?.state === 'online' ? snapshot.list : undefined
@@ -94,10 +95,10 @@ export function CombinedTasks({ source, titleSlot }: { source: string; titleSlot
             <h3>{row.name}</h3>
             {!snapshot || snapshot.state !== 'online' ? <div className="combined-task-status" role="status">
               <span>{snapshot ? status[snapshot.state] : 'Loading tasks…'}</span>
-              {snapshot && <button onClick={() => void (snapshot.state === 'unavailable' ? refresh() : read(row, generation.current))}>Retry</button>}
+              {snapshot && <button onClick={() => void (snapshot.state === 'unavailable' ? refresh() : read(row, generation.current))}>{uiText("Retry")}</button>}
             </div> : filteredOut ? null : groups.length ? groups.map((group, index) => <Section key={index} title={group.label}>
               {group.rows.map(task => <div key={task.id} className={'task-row' + (task.status === 'done' ? ' completed' : '')}>
-                <span className="combined-task-state" aria-label={task.status === 'done' ? 'Completed' : 'Not completed'}>
+                <span className="combined-task-state" aria-label={task.status === 'done' ? uiText("Completed") : 'Not completed'}>
                   {task.status === 'done' ? <CircleCheck size={20} /> : <Circle size={20} />}
                 </span>
                 <button data-task={listKey(row.id, task.id)} disabled={!!opening} onClick={async () => {
@@ -114,8 +115,8 @@ export function CombinedTasks({ source, titleSlot }: { source: string; titleSlot
                   {task.due && <small className="task-due">{dates.label(task.due)}</small>}
                 </button>
               </div>)}
-              {(group.more ?? 0) > 0 && group.view && <button onClick={() => select(('list:' + listKey(row.id, group.view!.slice(5))) as TaskView)}>Show {group.more} more</button>}
-            </Section>) : <p className="combined-task-status">No tasks in this view</p>}
+              {(group.more ?? 0) > 0 && group.view && <button onClick={() => select(('list:' + listKey(row.id, group.view!.slice(5))) as TaskView)}>{uiText("Show")} {group.more} {uiText("more")}</button>}
+            </Section>) : <p className="combined-task-status">{uiText("No tasks in this view")}</p>}
           </section>
         })}
       </div>

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import type {SessionOffer,SessionCommand} from '../shared/gatewaySessions'
 import {LinkedFace} from './LinkedBots'
 import {Menu,useResource,type MenuPoint} from './ui'
@@ -48,7 +49,7 @@ function Query({q,change,refresh,hint,submit}:{q:string;change:(s:string)=>void;
  return <div className="library-search"><label className="search-field">
   <Search size={16}/><input type="search" placeholder={hint} aria-label={hint} value={q} maxLength={200} onChange={e=>change(e.target.value)}
     onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&submit){e.preventDefault();submit()}}}/>
- </label><Button plain icon={RefreshCw} data-page-refresh label="Refresh list" size={16} onClick={refresh}/></div>
+ </label><Button plain icon={RefreshCw} data-page-refresh label={uiText("Refresh list")} size={16} onClick={refresh}/></div>
 }
 function useSessionDates(){
  const language=useHQ(s=>s.prefs.language)
@@ -67,7 +68,7 @@ function sessionPreview(row: Pick<SessionRow, 'preview' | 'last_reply'>) {
   return short(cleanPreviewText(row.last_reply) || cleanPreviewText(row.preview))
 }
 export function SessionWorking({label = 'Working'}: {label?: 'Running' | 'Working'}) {
-  return <span className="session-working"><LoaderCircle className="spin" size={12} aria-hidden="true"/>{label}</span>
+  return <span className="session-working"><LoaderCircle className="spin" size={12} aria-hidden="true"/>{uiText(label)}</span>
 }
 
 export function sessionDetail(row: Pick<SessionRow, 'preview' | 'last_reply'>, title: string, metadata: React.ReactNode) {
@@ -158,12 +159,12 @@ function MergedSessions({visible}:{visible:boolean}) {
   }
   return <div className="library other-sessions">
     <div className="sessions-tools">
-      <Query q={q} change={write} refresh={result.reload} hint="Search all chats"/>
+      <Query q={q} change={write} refresh={result.reload} hint={uiText("Search all chats")}/>
       <div className="session-filters">
-        <Select label="Filter chats by gateway" value={selected} change={id=>{scope(id);filter('*')}}
+        <Select label={uiText("Filter chats by gateway")} value={selected} change={id=>{scope(id);filter('*')}}
           options={['*',...labels.keys()].map(id=>[id,labels.get(id) ?? 'All Gateways'])}/>
-        <Select label="Filter chats by Bot" value={bot} change={filter}
-          options={[['*','All Bots'],...names.entries()]}/>
+        <Select label={uiText("Filter chats by Bot")} value={bot} change={filter}
+          options={[['*',uiText("All Bots")],...names.entries()]}/>
       </div>
     </div>
     <div className="directory-list">
@@ -188,16 +189,16 @@ function MergedSessions({visible}:{visible:boolean}) {
           </button>)}
         </Section>
       })}
-      {result.value && !groups.size && <p className="session-index-note">No matching chats.</p>}
-      {result.value?.partial && pages<50 && <button className="secondary" onClick={()=>more(p=>p+1)}>Load older chats</button>}
+      {result.value && !groups.size && <p className="session-index-note">{uiText("No matching chats.")}</p>}
+      {result.value?.partial && pages<50 && <button className="secondary" onClick={()=>more(p=>p+1)}>{uiText("Load older chats")}</button>}
     </div>
     {menu && <Menu at={menu.at} close={()=>show(undefined)} items={[
-      {label:'Open chat',action:()=>run(menu.item,'open')},
+      {label:uiText("Open chat"),action:()=>run(menu.item,'open')},
       ...(menu.item.writable && !readOnly ? [
-        {label:menu.item.pinned?'Unpin chat':'Pin chat',action:()=>run(menu.item,menu.item.pinned?'unpin':'pin')},
-        {label:'Rename chat',action:()=>run(menu.item,'rename')},
-        {label:'Archive chat',action:()=>run(menu.item,'archive')},
-        ...(menu.item.deletable?[{label:'Delete chat',danger:true,action:()=>run(menu.item,'delete')}]:[]),
+        {label:menu.item.pinned?uiText("Unpin chat"):uiText("Pin chat"),action:()=>run(menu.item,menu.item.pinned?'unpin':'pin')},
+        {label:uiText("Rename chat"),action:()=>run(menu.item,'rename')},
+        {label:uiText("Archive chat"),action:()=>run(menu.item,'archive')},
+        ...(menu.item.deletable?[{label:uiText("Delete chat"),danger:true,action:()=>run(menu.item,'delete')}]:[]),
       ]:[]),
     ]}/>}
     <PageActionField page="sessions" query={q} search={write} submit={()=>{}}/>
@@ -504,31 +505,31 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
  return <div className="library other-sessions">
   <div className={workspace ? 'sessions-tools' : undefined}>
    {menu.view}
-   <Query q={q} change={write} submit={submit} refresh={()=>{list.reload();fullText.reload()}} hint="Search all chats"/>
+   <Query q={q} change={write} submit={submit} refresh={()=>{list.reload();fullText.reload()}} hint={uiText("Search all chats")}/>
    <div className="session-filters">
-    {!workspace && <span>{entries.length} chats</span>}
+    {!workspace && <span>{entries.length} {uiText("chats")}</span>}
     {control}
-    <Select label="Filter all chats" value={filter} change={v=>{choose(v);more(1)}} options={[
-     ['all','All chats'],['attention','Needs you'],['drafts','Drafts'],['running','Running'],['pinned','Pinned'],['unread','Unread'],
-     ['week','Last 7 days'],['older','Earlier'],['archived','Archived']
+    <Select label={uiText("Filter all chats")} value={filter} change={v=>{choose(v);more(1)}} options={[
+     ['all',uiText("All chats")],['attention',uiText("Needs you")],['drafts',uiText("Drafts")],['running',uiText("Running")],['pinned',uiText("Pinned")],['unread',uiText("Unread")],
+     ['week',uiText("Last 7 days")],['older',uiText("Earlier")],['archived',uiText("Archived")]
     ]}/>
    </div>
   </div>
   <div className="directory-list">
    <Feedback {...list}/>
-   {!!term&&fullText.pending&&<p role="status" className="session-index-note">Searching messages…</p>}
-   {hits&&(hits.failures.length>0||[...hits.results.values()].some(r=>r.partial))&&<p role="status" className="session-index-note">Some Bots couldn’t search message text. You can still search chat titles.</p>}
+   {!!term&&fullText.pending&&<p role="status" className="session-index-note">{uiText("Searching messages…")}</p>}
+   {hits&&(hits.failures.length>0||[...hits.results.values()].some(r=>r.partial))&&<p role="status" className="session-index-note">{uiText("Some Bots couldn’t search message text. You can still search chat titles.")}</p>}
    {results&&[...results.values()].some(v=>v.partial)&&<p role="status" className="session-index-note">Some Bots only show changes saved on this {mac ? 'Mac' : 'computer'} for this filter.</p>}
    {[...warnings].map(([source,names])=><p key={source} className="session-index-note" role="status">{source} unavailable for {names.join(', ')}. Refresh to try again.</p>)}
-   {!!list.value?.failures.length&&<p className="session-index-note">Couldn’t load {list.value.failures.map(id=>'@'+id).join(', ')}. Refresh to try again.</p>}
+   {!!list.value?.failures.length&&<p className="session-index-note">{uiText("Couldn’t load")} {list.value.failures.map(id=>'@'+id).join(', ')}. Refresh to try again.</p>}
    {ordered.map(({id:group,entries:chats,action}) => <Section key={group} action={action} title={group&&p.groupBy==='bot'?chats[0].bot.name:group}>{chats.map(c=>{
      const active=!!selected && (selected===c.key || (selectedThread?.profile===c.bot.id && selectedThread?.sid===c.sid))
      return <AllChatRow key={c.key} c={c} group={group} workspace={workspace} active={active}
        readOnly={readOnly} online={online} host={host} colorMap={colorMap} allowLegacyColor={allowLegacyColor} sessionFaces={sessionFaces} showUpdated={showUpdated} showPreview={showPreview&&!c.suppressSnippet}
        p={p} text={text} dates={dates} today={today} openMenu={openMenu} chats={chats} mountedRef={mountedRef}/>
    })}</Section>)}
-   {results&&!list.pending&&!warnings.size&&!list.value?.failures.length&&!entries.length&&text===search&&!fullText.pending&&<p className="session-index-note">No matching chats.</p>}
-   {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" disabled={list.pending||text!==search} onClick={()=>more(n=>n+1)}>Load older chats</button>}
+   {results&&!list.pending&&!warnings.size&&!list.value?.failures.length&&!entries.length&&text===search&&!fullText.pending&&<p className="session-index-note">{uiText("No matching chats.")}</p>}
+   {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" disabled={list.pending||text!==search} onClick={()=>more(n=>n+1)}>{uiText("Load older chats")}</button>}
   </div>
   {workspace && <PageActionField page="sessions" query={q} search={write} submit={submit} />}
  </div>
@@ -610,7 +611,7 @@ const ProjectRow = memo(function ProjectRow({id, holders, favorite, working, mut
       leading={<ProjectLook id={id}/>}
       action={() => onOpen(id)}
       detail={<>{working&&<><SessionWorking/> · </>}{holders.map(h => '@' + h.profile).join(', ')}</>}
-      right={muted ? <BellOff size={15} role="img" aria-label="Project muted"/> : undefined}
+      right={muted ? <BellOff size={15} role="img" aria-label={uiText("Project muted")}/> : undefined}
     >{name}</Row>
     <Button plain icon={Star} size={15} className="command-star" aria-pressed={favorite}
       label={(favorite ? 'Unfavorite ' : 'Favorite ') + name}
@@ -939,37 +940,37 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
      onStar={star}
    />
  )
- const createProject = <Button icon={Plus} plain label="New project" disabled={readOnly}
+ const createProject = <Button icon={Plus} plain label={uiText("New project")} disabled={readOnly}
    onClick={() => openAgent('projects', 'new', bot.id)}/>
  return <div className="library other-sessions project-chats">
   <Feedback {...list}/>
-  {key&&list.value&&!selected&&!list.pending&&<p className="session-index-note" role="status">Project unavailable. Choose another project or refresh the list.</p>}
+  {key&&list.value&&!selected&&!list.pending&&<p className="session-index-note" role="status">{uiText("Project unavailable. Choose another project or refresh the list.")}</p>}
   {!!list.value?.failures.length&&<p className="session-index-note">Couldn’t load projects for {list.value.failures.map(v=>'@'+v).join(', ')}.</p>}
-  {!selected?<><Query q={q} change={write} hint="Search projects" refresh={list.reload}/>
+  {!selected?<><Query q={q} change={write} hint={uiText("Search projects")} refresh={list.reload}/>
    <div className="directory-list" ref={directory}>
-    {starred.length > 0 && <Section className="project-directory" title="Favorites" action={createProject}>
+    {starred.length > 0 && <Section className="project-directory" title={uiText("Favorites")} action={createProject}>
       {starred.map(projectRow)}
     </Section>}
-    {(!starred.length || others.length > 0) && <Section className="project-directory" title="Projects" action={!starred.length && createProject}>
+    {(!starred.length || others.length > 0) && <Section className="project-directory" title={uiText("Projects")} action={!starred.length && createProject}>
       {others.map(projectRow)}
-      {list.value && !list.pending && !filtered.length && <Row>No matching projects.</Row>}
+      {list.value && !list.pending && !filtered.length && <Row>{uiText("No matching projects.")}</Row>}
     </Section>}
    </div>
   </>:<>
    <div className="project-heading">
-     <Button autoFocus plain label="Back to projects" icon={ChevronLeft} onClick={()=>pick('')}/>
+     <Button autoFocus plain label={uiText("Back to projects")} icon={ChevronLeft} onClick={()=>pick('')}/>
      <ProjectIconButton key={key} id={key} name={selected.item.name}/>
      <span role="heading" aria-level={3} className="ellipsis" title={selected.item.name}>{selected.item.name}</span>
-     {onMerge&&<Button label="Refresh merge status" plain icon={RefreshCw} size={15} disabled={merged.pending} onClick={merged.reload}/>}
+     {onMerge&&<Button label={uiText("Refresh merge status")} plain icon={RefreshCw} size={15} disabled={merged.pending} onClick={merged.reload}/>}
      {!readOnly&&<button className="project-new" aria-label={'New chat in '+selected.item.name} title={'New chat in '+selected.item.name}
-       disabled={recording} onClick={()=>start(choice)}><Plus size={15}/>New chat</button>}
+       disabled={recording} onClick={()=>start(choice)}><Plus size={15}/>{uiText("New chat")}</button>}
    </div>
    {failure&&<p role="alert">{failure}</p>}
-   {choosing&&<Section title="Choose a Bot">{[...holders].map(profile=><Row key={profile} action={()=>start(profile)}>Start with @{profile}</Row>)}</Section>}
+   {choosing&&<Section title={uiText("Choose a Bot")}>{[...holders].map(profile=><Row key={profile} action={()=>start(profile)}>Start with @{profile}</Row>)}</Section>}
    <Section className="project-threads">{entries.filter(r=>!r.completed).map(render)}</Section>
-   {entries.some(r=>r.completed)&&<Section title="Done">{entries.filter(r=>r.completed).map(render)}</Section>}
+   {entries.some(r=>r.completed)&&<Section title={uiText("Done")}>{entries.filter(r=>r.completed).map(render)}</Section>}
    <Feedback {...chats} error={partial?'Some project chats could not be loaded.':undefined}/>
-   {chats.value&&!chats.pending&&!partial&&!entries.length&&!canLoad&&<p className="session-index-note" role="status">No chats in this project yet.</p>}
+   {chats.value&&!chats.pending&&!partial&&!entries.length&&!canLoad&&<p className="session-index-note" role="status">{uiText("No chats in this project yet.")}</p>}
    {!!merged.value?.failures.length&&<p className="session-index-note">Merge status unavailable for {merged.value.failures.map(v=>'@'+v).join(', ')}.</p>}
    {canLoad&&<button ref={older} className="project-older" disabled={loadingMore} onClick={nextPage}>
      {loadingMore?'Loading older chats…':'Older chats'}<ChevronDown size={14}/>

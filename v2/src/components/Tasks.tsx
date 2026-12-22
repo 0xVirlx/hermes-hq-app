@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { PageActionField } from './PageActionField'
 import { placeTone } from '../icons/catalog'
 import { createPortal } from 'react-dom'
@@ -75,8 +76,8 @@ export function Tasks(props: Props) {
   // window loses its remote Tasks grant. Never leave stale actions visible.
   if (unavailable) return (
     <div className="tasks-empty" role="status">
-      <h3>Tasks isn’t available on this gateway</h3>
-      <p>Check the connection and make sure Tasks is enabled in the HQ add-on.</p>
+      <h3>{uiText("Tasks isn’t available on this gateway")}</h3>
+      <p>{uiText("Check the connection and make sure Tasks is enabled in the HQ add-on.")}</p>
     </div>
   )
   return <TaskWorkspace {...props} />
@@ -265,7 +266,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     const workspace = get().workspace
     if (workspace?.task === linked) set({ workspace: { ...workspace, task: undefined } })
     if (item) open(item)
-    else toast('This task is no longer available.')
+    else toast(uiText("This task is no longer available."))
   }, [linked, list, data.loading])
   useEffect(() => {
     choose(undefined)
@@ -323,7 +324,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       data.reloadWith(list)
       edit(before=>before?.id===change.id&&before.rev===change.rev ? updated : before)
       refreshTaskReminders()
-      toast(list.warning || (change.action==='detach'?'Attachment removed':'Attachment added'))
+      toast(list.warning || (change.action==='detach'?uiText("Attachment removed"):uiText("Attachment added")))
       return true
     } catch(e){
       const message=errorText(e)
@@ -515,7 +516,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         search('')
         data.reloadWith({ ...list!, sections: [...lists, created] })
         focus()
-        toast('List created')
+        toast(uiText("List created"))
         return
       }
       const patch: TaskFields = toggle
@@ -561,11 +562,11 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         toast(
           toggle
             ? task?.status === 'done'
-              ? 'Task reopened'
-              : 'Next occurrence scheduled'
+              ? uiText("Task reopened")
+              : uiText("Next occurrence scheduled")
             : task
-              ? 'Task saved'
-              : 'Task added',
+              ? uiText("Task saved")
+              : uiText("Task added"),
         )
       }
       // A row can be opened again before HQ finishes refreshing the list.
@@ -718,7 +719,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
               action={
                 group.more && group.more > 0 && group.view ? (
                   <button onClick={() => switchView(group.view!)}>
-                    {group.more} more <ChevronRight size={14} />
+                    {group.more} {uiText("more")} <ChevronRight size={14} />
                   </button>
                 ) : null
               }
@@ -799,7 +800,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                       <button
                         className="task-reply"
                         aria-label={'Reply to ' + responder.name + ' about ' + t.title}
-                        title={t.chat ? 'Continue task chat' : 'Open a reply draft for review'}
+                        title={t.chat ? uiText("Continue task chat") : uiText("Open a reply draft for review")}
                         disabled={pending}
                         onClick={() => {
                           if (t.chat) void selectBot(t.chat.profile, t.chat.session_id)
@@ -814,7 +815,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                             )
                         }}
                       >
-                        <Reply size={15} /> Reply
+                        <Reply size={15} /> {uiText("Reply")}
                       </button>
                     )}
                     {!done && !selection && (
@@ -880,14 +881,14 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         <div className="task-inline">
           <button type="button" className="secondary" disabled={busy} onClick={() => guardWorkspace(back)}>
             <ChevronLeft size={16} />
-            Tasks
+            {uiText("Tasks")}
           </button>
           <h3>
             {{ reminders: 'Reminders', settings: 'Preferences', goals: 'Goals', suggestions: 'Suggestions', list: 'Lists' }[panel]}
           </h3>
           {panel === 'goals' && (
             <button className="secondary" onClick={() => launch('suggestions')}>
-              Review proposals
+              {uiText("Review proposals")}
             </button>
           )}
         </div>
@@ -923,15 +924,15 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   if (list?.enabled === false)
     return (
       <div className="tasks-empty" role="status">
-        <h3>Tasks is turned off in HQ</h3>
-        <p>Your lists and goals are kept. Turn Tasks back on to continue.</p>
+        <h3>{uiText("Tasks is turned off in HQ")}</h3>
+        <p>{uiText("Your lists and goals are kept. Turn Tasks back on to continue.")}</p>
         {list.settings && (
           <button className="primary" onClick={() => launch('settings')}>
-            Task settings
+            {uiText("Task settings")}
           </button>
         )}
         <button className="secondary" onClick={data.reload}>
-          Refresh tasks
+          {uiText("Refresh tasks")}
         </button>
       </div>
     )
@@ -946,9 +947,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     !current?.queued && (!current || (value.status === 'open' && (!current.chat || current.bot !== helper.id)))
   if (list && !current && !dirty && view.startsWith('list:') && !section)
     return <div className="tasks-empty" role="status">
-      <h3>This task list is unavailable.</h3>
-      <button className="secondary" onClick={data.reload}>Refresh tasks</button>
-      <button className="secondary" onClick={() => switchView('all')}>Show all tasks</button>
+      <h3>{uiText("This task list is unavailable.")}</h3>
+      <button className="secondary" onClick={data.reload}>{uiText("Refresh tasks")}</button>
+      <button className="secondary" onClick={() => switchView('all')}>{uiText("Show all tasks")}</button>
     </div>
   const filters = [
     selectedBot && name(selectedBot),
@@ -967,18 +968,18 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const actions: Action[] = []
   if (!listing && !expanded) {
     if (!selection && !updating && groups.length) {
-      actions.push({ label: 'Select tasks', icon: ListChecks, action: () => beginSelection([]) })
+      actions.push({ label: uiText("Select tasks"), icon: ListChecks, action: () => beginSelection([]) })
       if (groups[0].label === 'Overdue')
-        actions.push({ label: 'Select overdue', icon: ListChecks, action: () => beginSelection(groups[0].rows.slice(0, 200)) })
+        actions.push({ label: uiText("Select overdue"), icon: ListChecks, action: () => beginSelection(groups[0].rows.slice(0, 200)) })
     }
-    if (section) actions.push({ label: 'Edit list', icon: SlidersHorizontal, action: () => launch('list') })
+    if (section) actions.push({ label: uiText("Edit list"), icon: SlidersHorizontal, action: () => launch('list') })
   }
   const utilities: Action[] = []
   if (list?.settings)
-    utilities.push({ label: 'Task settings', icon: Settings2, disabled: pending, action: () => launch('settings') })
-  utilities.push({ label: 'Refresh tasks', icon: RefreshCw, disabled: pending, action: refresh })
+    utilities.push({ label: uiText("Task settings"), icon: Settings2, disabled: pending, action: () => launch('settings') })
+  utilities.push({ label: uiText("Refresh tasks"), icon: RefreshCw, disabled: pending, action: refresh })
   const windowActions: Action[] = []
-  if (showSearch) windowActions.push({ label: 'Search HQ', icon: Search, action: () => modal('search') })
+  if (showSearch) windowActions.push({ label: uiText("Search HQ"), icon: Search, action: () => modal('search') })
   if (detach) windowActions.push(detach)
   const placeholder = section
     ? 'Add to ' + section.name
@@ -1008,9 +1009,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         list?.tasks.some((t) => t.id === completed.id && t.rev === completed.rev && t.status === 'done') &&
         createPortal(
           <div className="toast task-undo" role="status">
-            <CircleCheck size={17} /> Task completed
+            <CircleCheck size={17} /> {uiText("Task completed")}
             <button disabled={pending} onClick={() => void save(completed, true)}>
-              Undo
+              {uiText("Undo")}
             </button>
           </div>,
           document.body,
@@ -1025,7 +1026,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 <span className="task-progress">
                   {today && (
                     <svg width="17" height="17" viewBox="0 0 20 20" fill="none" strokeWidth="2.5"
-                      role="progressbar" aria-label="Today’s progress" aria-valuenow={summary.done}
+                      role="progressbar" aria-label={uiText("Today’s progress")} aria-valuenow={summary.done}
                       aria-valuetext={remote ? `${summary.done} of ${summary.total} done` : undefined}
                       aria-valuemin={0} aria-valuemax={summary.total}>
                       <circle cx="10" cy="10" r="8" stroke="var(--line)" />
@@ -1046,14 +1047,14 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                   <button
                     className="task-waiting"
                     aria-pressed={waitingOnly}
-                    aria-label={waitingOnly ? 'Show all of Today' : summary.waiting.length + ' waiting on you'}
+                    aria-label={waitingOnly ? uiText("Show all of Today") : summary.waiting.length + ' waiting on you'}
                     onClick={() => {
                       scrollToTop()
                       focusWaiting(!waitingOnly)
                     }}
                   >
                     {waitingOnly ? <X size={15} /> : <MessageCircle size={15} />}
-                    {waitingOnly ? 'Show all' : summary.waiting.length + ' waiting'}
+                    {waitingOnly ? uiText("Show all") : summary.waiting.length + ' waiting'}
                   </button>
                 )}
               </span>
@@ -1063,17 +1064,17 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 <Button
                   plain
                   icon={PanelLeft}
-                  label={sidebar ? 'Hide Tasks sidebar' : 'Show Tasks sidebar'}
+                  label={sidebar ? uiText("Hide Tasks sidebar") : uiText("Show Tasks sidebar")}
                   aria-pressed={sidebar}
                   onClick={() => set({ taskSidebar: !sidebar })}
                 />
               )}
-              <label className={'search-field' + (query ? ' has-query' : '')} title="Search all tasks">
+              <label className={'search-field' + (query ? ' has-query' : '')} title={uiText("Search all tasks")}>
                 <Search size={18} />
                 <input
                   type="search"
-                  aria-label="Search all tasks"
-                  placeholder="Search all tasks"
+                  aria-label={uiText("Search all tasks")}
+                  placeholder={uiText("Search all tasks")}
                   value={query}
                   onChange={(e) => {
                     scrollToTop()
@@ -1086,12 +1087,12 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     titleSlot.closest('header')?.querySelector('h2')?.focus()
                   }}
                 />
-                {query && <Button label="Clear search" icon={X} plain size={15} onClick={() => search('')} />}
+                {query && <Button label={uiText("Clear search")} icon={X} plain size={15} onClick={() => search('')} />}
               </label>
               <Button
                 plain
                 icon={ListFilter}
-                label="Sort and filter tasks"
+                label={uiText("Sort and filter tasks")}
                 aria-pressed={tools || hasFilters}
                 aria-expanded={tools}
                 onClick={() => {
@@ -1102,7 +1103,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
               <Button
                 plain
                 icon={Ellipsis}
-                label="Task actions"
+                label={uiText("Task actions")}
                 aria-haspopup="menu"
                 aria-expanded={!!menu}
                 onClick={(event) => showMenu(menu ? undefined : anchor(event, false, true))}
@@ -1119,8 +1120,8 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
             {selection && (
               <button className="secondary" onClick={() => choose(groups.flatMap((g) => g.rows).slice(0, 200))}>
                 {groups.reduce((n, group) => n + group.rows.length, 0) > 200
-                  ? 'Select first 200'
-                  : 'Select all shown'}
+                  ? uiText("Select first 200")
+                  : uiText("Select all shown")}
               </button>
             )}
             {!tools && hasFilters && (
@@ -1130,40 +1131,40 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     .filter(Boolean)
                     .join(' · ')}
                 </span>
-                <button onClick={clearFilters}>Reset</button>
+                <button onClick={clearFilters}>{uiText("Reset")}</button>
               </div>
             )}
           </>
         )}
         {!current && tools && (
           <div className="task-inline task-filters">
-            <Select label="Sort tasks" value={sort} change={sortBy} options={sortOptions} />
+            <Select label={uiText("Sort tasks")} value={sort} change={sortBy} options={sortOptions} />
             <Select
-              label="Filter by Bot"
+              label={uiText("Filter by Bot")}
               value={selectedBot}
               change={filterBot}
               options={[
-                ['', 'All Bots'],
+                ['', uiText("All Bots")],
                 ...[...roster.values()].map((b): [string, string] => [b.id, b.name]),
               ]}
             />
             <Select
-              label="Filter by priority"
+              label={uiText("Filter by priority")}
               value={selectedPriority}
               change={filterPriority}
-              options={[['', 'All priorities'], ...priority.map((s, i): [string, string] => [String(i), s])]}
+              options={[['', uiText("All priorities")], ...priority.map((s, i): [string, string] => [String(i), s])]}
             />
             <Select
-              label="Filter by tag"
+              label={uiText("Filter by tag")}
               value={selectedTag}
               change={filterTag}
               options={[
-                ['', 'All tags'],
+                ['', uiText("All tags")],
                 ...tagOptions,
               ]}
             />
             <button className="secondary" onClick={clearFilters}>
-              Reset
+              {uiText("Reset")}
             </button>
           </div>
         )}
@@ -1178,7 +1179,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
           />
         )}
         {week}
-        {current && <h3>Task details</h3>}
+        {current && <h3>{uiText("Task details")}</h3>}
         {current?.suggestedTitle && !dirty && !stale && (
           <button className="secondary" disabled={pending || list?.offline || current.queued}
             onClick={async () => {
@@ -1207,26 +1208,26 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
               <div className="task-quick">
                 <input
                   ref={title}
-                  aria-label="List name"
+                  aria-label={uiText("List name")}
                   className="field"
                   maxLength={60}
-                  placeholder="List name"
+                  placeholder={uiText("List name")}
                   disabled={busy}
                   value={listName}
                   onChange={(e) => nameList(e.target.value)}
                 />
                 <button type="button" className="secondary" disabled={busy} onClick={cancel}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button className="primary" disabled={pending || !listName.trim()}>
-                  Create list
+                  {uiText("Create list")}
                 </button>
               </div>
             ) : (
               <div className="task-quick">
                 <input
                   ref={title}
-                  aria-label="Task title"
+                  aria-label={uiText("Task title")}
                   className="field"
                   maxLength={200}
                   placeholder={placeholder}
@@ -1242,13 +1243,13 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     <Button
                       icon={SlidersHorizontal}
                       plain
-                      label="Task options"
+                      label={uiText("Task options")}
                       disabled={busy}
                       onClick={() => expand(true)}
                     />
                     <button className="primary" disabled={!value.title?.trim() || pending}>
                       <Plus size={16} />
-                      Add task
+                      {uiText("Add task")}
                     </button>
                   </>
                 )}
@@ -1269,10 +1270,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     expand(true)
                   }}
                 >
-                  Use details
+                  {uiText("Use details")}
                 </button>
                 <button type="button" onClick={() => keepLiteral(true)}>
-                  Keep as typed
+                  {uiText("Keep as typed")}
                 </button>
               </div>
             )}
@@ -1282,13 +1283,13 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                   {list && <TaskDates value={value} dates={dates} list={list} change={change} />}
                   {!!lists.length && (
                     <label>
-                      List
+                      {uiText("List")}
                       <select
                         className="field"
                         value={value.section || ''}
                         onChange={(e) => change({ section: e.target.value || null })}
                       >
-                        <option value="">No list</option>
+                        <option value="">{uiText("No list")}</option>
                         {lists.map((l) => (
                           <option key={l.id} value={l.id}>
                             {l.name}
@@ -1298,7 +1299,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     </label>
                   )}
                   <label>
-                    Assigned to
+                    {uiText("Assigned to")}
                     <select
                       className="field"
                       value={owner}
@@ -1311,16 +1312,16 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                         })
                       }
                     >
-                      <option value="me">Me</option>
-                      <option value="together">Together</option>
+                      <option value="me">{uiText("Me")}</option>
+                      <option value="together">{uiText("Together")}</option>
                       <option value="bot" disabled={!!value.repeat}>
-                        Bot
+                        {uiText("Bot")}
                       </option>
                     </select>
                   </label>
                   {owner !== 'me' && (
                     <label>
-                      Bot
+                      {uiText("Bot")}
                       <select
                         className="field"
                         value={value.bot || 'default'}
@@ -1328,7 +1329,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                       >
                         {!helper && (
                           <option value={value.bot || 'default'} disabled>
-                            {value.bot || 'default'} (Unavailable)
+                            {value.bot || 'default'} {uiText("(Unavailable)")}
                           </option>
                         )}
                         {[...roster.values()].map((b) => (
@@ -1342,7 +1343,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                   {list?.fields && (
                     <>
                       <label>
-                        Priority
+                        {uiText("Priority")}
                         <select
                           className="field"
                           value={value.priority || 0}
@@ -1356,18 +1357,18 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                         </select>
                       </label>
                       <label>
-                        Tags
+                        {uiText("Tags")}
                         <input
                           className="field"
                           value={tagText}
-                          placeholder="Separate with commas"
+                          placeholder={uiText("Separate with commas")}
                           onChange={(e) => tags(e.target.value)}
                         />
                       </label>
                     </>
                   )}
                   <label className="task-notes">
-                    Notes
+                    {uiText("Notes")}
                     <textarea
                       className="field"
                       maxLength={4000}
@@ -1378,7 +1379,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 </fieldset>
                 {(owner === 'together' || !!value.steps?.length) && (
                   <Section
-                    title="Steps"
+                    title={uiText("Steps")}
                     action={
                       owner === 'together' && (
                         <button
@@ -1393,7 +1394,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                             })
                           }
                         >
-                          <Plus size={15} /> Add step
+                          <Plus size={15} /> {uiText("Add step")}
                         </button>
                       )
                     }
@@ -1415,22 +1416,22 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                             className="field"
                             required
                             autoFocus={!step.title}
-                            aria-label="Step title"
-                            placeholder="Step title"
+                            aria-label={uiText("Step title")}
+                            placeholder={uiText("Step title")}
                             maxLength={120}
                             disabled={busy}
                             value={step.title}
                             onChange={(e) => modify({ title: e.target.value })}
                           />
                           <select
-                            aria-label="Step owner"
+                            aria-label={uiText("Step owner")}
                             className="field"
                             disabled={busy}
                             value={step.who}
                             onChange={(e) => modify({ who: e.target.value === 'bot' ? 'bot' : 'me' })}
                           >
-                            <option value="me">Me</option>
-                            <option value="bot" disabled={owner==='me'}>{helper?.name || 'Bot'}</option>
+                            <option value="me">{uiText("Me")}</option>
+                            <option value="bot" disabled={owner==='me'}>{helper?.name || uiText("Bot")}</option>
                           </select>
                           <Reorder
                             index={i}
@@ -1456,7 +1457,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                                   cancel()
                               }}
                             >
-                              Promote
+                              {uiText("Promote")}
                             </button>
                           )}
                           <Button
@@ -1475,7 +1476,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                   <Section title={status[current.status]}>
                     {current.status_note && <Row>{current.status_note}</Row>}
                     {current.page?.summary && <Row>{current.page.summary}</Row>}
-                    {current.page?.next && <Row detail={current.page.next}>Next</Row>}
+                    {current.page?.next && <Row detail={current.page.next}>{uiText("Next")}</Row>}
                   </Section>
                 )}
                 {current && <TaskResults key={current.id} task={current} profile={profile} disabled={dirty || pending || stale}
@@ -1502,11 +1503,11 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                       >
                         {owner==='bot'
                           ? current.prep ? 'Stop extra preparation' : 'Allow extra preparation'
-                          : current.prep ? 'Stop Bot preparation' : 'Allow Bot preparation'}
+                          : current.prep ? uiText("Stop Bot preparation") : uiText("Allow Bot preparation")}
                       </button>
                     )}
                     <button type="button" disabled={dirty || pending} onClick={() => duplicate(current)}>
-                      Duplicate task
+                      {uiText("Duplicate task")}
                     </button>
                     {!confirmDelete ? (
                       <button
@@ -1515,13 +1516,13 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                         disabled={dirty || pending}
                         onClick={() => remove(true)}
                       >
-                        Delete task
+                        {uiText("Delete task")}
                       </button>
                     ) : (
                       <>
-                        <span>Permanently delete this task and its attached files?</span>
+                        <span>{uiText("Permanently delete this task and its attached files?")}</span>
                         <button type="button" onClick={() => remove(false)}>
-                          Keep task
+                          {uiText("Keep task")}
                         </button>
                         <button
                           type="button"
@@ -1537,7 +1538,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                               cancel()
                           }}
                         >
-                          Confirm deletion
+                          {uiText("Confirm deletion")}
                         </button>
                       </>
                     )}
@@ -1567,7 +1568,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                       type="button"
                       className="secondary"
                       disabled={pending || dirty || stale || !!linkDraft}
-                      title="Open a new draft for review"
+                      title={uiText("Open a new draft for review")}
                       onClick={() => canChat && current.status!=='done'
                         ? void openTaskChat(current)
                         : startDraft(
@@ -1585,12 +1586,12 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     </button>
                   )}
                   <button type="button" className="secondary" disabled={busy} onClick={cancel}>
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                   {(!offerHelp || dirty) && (
                     <button className={offerHelp ? 'secondary' : 'primary'} disabled={pending || !dirty || !value.title?.trim() || stale}>
                       {busy && <Spinner />}
-                      {current ? 'Save task' : 'Add task'}
+                      {current ? uiText("Save task") : uiText("Add task")}
                     </button>
                   )}
                   {canChat && !current && helper && owner!=='me' && (
@@ -1615,9 +1616,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         {stale ? (
           <div role="alert" className="feedback">
             {latest
-              ? 'This task changed in HQ. Reload it to review the latest version.'
-              : 'This task was removed in HQ.'}
-            {latest && <button onClick={() => open(latest)}>Reload task</button>}
+              ? uiText("This task changed in HQ. Reload it to review the latest version.")
+              : uiText("This task was removed in HQ.")}
+            {latest && <button onClick={() => open(latest)}>{uiText("Reload task")}</button>}
           </div>
         ) : (
           error && (
@@ -1626,24 +1627,24 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
             </div>
           )
         )}
-        {list?.offline && <div className="feedback" role="status">Offline · Showing tasks saved on this device.</div>}
+        {list?.offline && <div className="feedback" role="status">{uiText("Offline · Showing tasks saved on this device.")}</div>}
         {list?.pendingEdits?.map(item => <details key={item.key}>
           <summary>{item.blocked ? 'Review unsynced changes' : 'Waiting to sync'} · {item.title}</summary>
-          {item.blocked && <p role="alert">Check the current task before applying these changes manually. HQ couldn’t confirm the save.</p>}
+          {item.blocked && <p role="alert">{uiText("Check the current task before applying these changes manually. HQ couldn’t confirm the save.")}</p>}
           {Object.entries(item.fields).map(([key,value])=><p key={key}>{key} · {typeof value === 'string' ? value : JSON.stringify(value)}</p>)}
           <button className="secondary" disabled={pending} onClick={async()=>{
             wait(true)
             try { await window.hq.call('discardTaskEdit',{key:item.key}); data.reload() }
             catch (e) { fail(errorText(e)) } finally { wait(false) }
-          }}>Discard local changes</button>
+          }}>{uiText("Discard local changes")}</button>
         </details>)}
         {data.error && <Feedback {...data} />}
         {!current && caughtUp && !selection && !expanded && !listing && (
           <div className="tasks-empty task-caught-up" role="status">
             <CircleCheck size={28} />
-            <h3>You’re all caught up</h3>
+            <h3>{uiText("You’re all caught up")}</h3>
             <button onClick={() => switchView('upcoming', dates.tomorrow)}>
-              View tomorrow <ChevronRight size={15} />
+              {uiText("View tomorrow")} <ChevronRight size={15} />
             </button>
           </div>
         )}
@@ -1657,26 +1658,26 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                   <ClipboardCheck size={30} data-hq-tone={placeTone('tasks')} />
                   <h3>
                     {searching || filters.length
-                      ? 'No matching tasks'
+                      ? uiText("No matching tasks")
                       : upcoming && day
                         ? 'Nothing scheduled for ' + dates.label(day)
-                        : 'No tasks here yet'}
+                        : uiText("No tasks here yet")}
                   </h3>
                   <p>
                     {filters.length
-                      ? 'Clear your filters to see more tasks.'
+                      ? uiText("Clear your filters to see more tasks.")
                       : searching
-                        ? 'Try another title, tag or Bot.'
-                        : 'Add a task above or check another view.'}
+                        ? uiText("Try another title, tag or Bot.")
+                        : uiText("Add a task above or check another view.")}
                   </p>
                   {filters.length > 0 && (
                     <button className="secondary" onClick={clearFilters}>
-                      Clear filters
+                      {uiText("Clear filters")}
                     </button>
                   )}
                   {searching && (
                     <button className="secondary" onClick={() => search('')}>
-                      Clear search
+                      {uiText("Clear search")}
                     </button>
                   )}
                 </div>

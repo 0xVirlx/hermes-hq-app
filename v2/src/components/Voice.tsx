@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { isPolish } from '../shared/talkEndpoint'
 import { autoReadable, talkEngine, talkOpening } from '../shared/voicePreferences'
 import {LiveVoice} from './LiveVoice'
@@ -435,7 +436,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
     return createPortal(
       <div
         role="group"
-        aria-label="Paused voice chat"
+        aria-label={uiText("Paused voice chat")}
         className="paused-voice call-controls"
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
@@ -463,7 +464,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
         >
           Resume call
         </button>
-        <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => modal()} />
+        <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => modal()} />
       </div>,
       slot,
     )
@@ -473,12 +474,12 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
     recording.current?.stop()
   }
   return (
-    <Dialog label="Voice chat" className="voice-dialog">
+    <Dialog label={uiText("Voice chat")} className="voice-dialog">
       <Button
         plain
         className="call-minimize"
         icon={Minimize2}
-        label="Pause and minimize call"
+        label={uiText("Pause and minimize call")}
         onClick={minimizeCall}
       />
       <div className={asking ? 'call with-question' : 'call'}>
@@ -530,7 +531,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
               )}
               {answer !== 'idle' && (
                 <button className="secondary" onClick={stop}>
-                  {answer === 'reading' ? 'Stop reading' : 'Cancel dictation'}
+                  {answer === 'reading' ? uiText("Stop reading") : 'Cancel dictation'}
                 </button>
               )}
             </div>
@@ -555,7 +556,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
               change('Connecting')
             }}
           >
-            Try again
+            {uiText("Try again")}
           </button>
         )}
         <div className="call-controls">
@@ -572,16 +573,16 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
               mute(!muted)
             }}
           />
-          {stage === 'Listening' && <Button icon={Check} label="Finish speaking" onClick={finish} />}
+          {stage === 'Listening' && <Button icon={Check} label={uiText("Finish speaking")} onClick={finish} />}
           {(stage === 'Thinking' || (stage === 'Speaking' && t.running)) && (
-            <Button icon={Square} label="Stop response" onClick={() => {
+            <Button icon={Square} label={uiText("Stop response")} onClick={() => {
               request.current = false
               stop()
               change('Thinking')
               void interrupt(key)
             }} />
           )}
-          <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => modal()} />
+          <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => modal()} />
           <Button
             label={silent ? 'Turn on speaker' : 'Turn off speaker'}
             icon={silent ? VolumeX : Volume2}

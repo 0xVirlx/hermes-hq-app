@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {
   Fragment,
   useEffect,
@@ -189,31 +190,31 @@ export function useLinkedBotRows(localPins: number) {
       return menuGroups(
         [
           {
-            label: 'Edit Bot',
+            label: uiText("Edit Bot"),
             icon: Pencil,
             detail: 'Name and face · Opens in ' + source.name,
             action: () => openLinkedProfile(target(row), 'edit'),
           },
           {
-            label: 'Bot Info',
+            label: uiText("Bot Info"),
             icon: Info,
             detail: 'Opens in ' + source.name,
             action: () => openLinkedProfile(target(row), 'info'),
           },
-          { label: 'Copy Bot handle', icon: Copy, action: () => void copy('@' + bot.profile) },
-          { label: 'Chat history', icon: navigationIcons.history, action: history },
+          { label: uiText("Copy Bot handle"), icon: Copy, action: () => void copy('@' + bot.profile) },
+          { label: uiText("Chat history"), icon: navigationIcons.history, action: history },
           chatModeMenu({ id, name: bot.name, pinned: pin }, { botChats }),
         ],
         [
-          { label: pin ? 'Unpin Bot' : 'Pin Bot', icon: pin ? PinOff : Pin, action: () => place(row, !pin) },
+          { label: pin ? uiText("Unpin Bot") : uiText("Pin Bot"), icon: pin ? PinOff : Pin, action: () => place(row, !pin) },
           {
-            label: 'Move up',
+            label: uiText("Move up"),
             icon: ArrowUp,
             disabled: index <= (pin && localPins ? 1 : 0),
             action: () => place(row, pin, index - 1),
           },
           {
-            label: 'Move down',
+            label: uiText("Move down"),
             icon: ArrowDown,
             disabled: index < 0 || index === list.length - 1,
             action: () => place(row, pin, index + 1),
@@ -221,7 +222,7 @@ export function useLinkedBotRows(localPins: number) {
         ],
         [
           {
-            label: 'Unlink Bot',
+            label: uiText("Unlink Bot"),
             icon: Unlink,
             danger: true,
             action: () => {
@@ -328,14 +329,14 @@ export function useLinkedBotRows(localPins: number) {
     dragOver,
     drop,
     group: (!visibility || visibility === 'all') && rows.length > 0 && (
-      <section className="bot-group" aria-label="Linked Bots">
+      <section className="bot-group" aria-label={uiText("Linked Bots")}>
         <div className="group-title">
-          <span>Linked Bots</span>
+          <span>{uiText("Linked Bots")}</span>
           <Button
             plain
             icon={SlidersHorizontal}
             size={15}
-            label="Manage linked Bots"
+            label={uiText("Manage linked Bots")}
             onClick={showLinkedBots}
           />
         </div>
@@ -345,14 +346,14 @@ export function useLinkedBotRows(localPins: number) {
     confirmation: remove && (
       <Dialog
         header
-        label="Unlink Bot"
+        label={uiText("Unlink Bot")}
         onClose={() => {
           if (!busy) confirm(undefined)
         }}
         footer={
           <>
             <button className="secondary" disabled={busy} data-focus onClick={() => confirm(undefined)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="secondary danger"
@@ -361,14 +362,14 @@ export function useLinkedBotRows(localPins: number) {
                 void change(remove, { ...target(remove), kind: 'unlink', all: remove.source.all })
               }
             >
-              Unlink Bot
+              {uiText("Unlink Bot")}
             </button>
           </>
         }
       >
         <div className="dialog-body">
           <p>
-            Unlink {remove.bot.name} (@{remove.bot.profile}) here? The Bot and its chats stay on{' '}
+            {uiText("Unlink")} {remove.bot.name} (@{remove.bot.profile}) here? The Bot and its chats stay on{' '}
             {remove.source.name}.
           </p>
           {remove.source.all && (

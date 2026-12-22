@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { Flag } from 'lucide-react'
 import type { HQTask } from '../shared/tasks'
 import type { Bot } from '../shared/types'
@@ -8,7 +9,7 @@ const priority = ['None', 'High', 'Medium', 'Low']
 export function TaskRowCopy({ task: t, description, face }: { task: HQTask; description: string; face?: Bot }) {
   const done = t.status === 'done'
   return <>
-    <span className="sr-only">Open </span>
+    <span className="sr-only">{uiText("Open")} </span>
     <span className="task-copy">
       <span className="task-name">{t.title}</span>
       {(description || (!done && (t.status_note || t.status !== 'open'))) && <small className="task-update">

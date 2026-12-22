@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { PageActionField, usePageQuery } from './PageActionField'
 import { useShallow } from 'zustand/react/shallow'
 import { faceActivity } from '../shared/faceActivity'
@@ -112,13 +113,13 @@ export const GroupFace = memo(function GroupFace({ bot, size = 36 }: { bot: Bot;
 })
 export function pinAction(bot: Bot) {
   return {
-    label: bot.members?(bot.pinned?'Unpin group':'Pin group'):bot.pinned ? 'Unpin Bot' : 'Pin Bot',
+    label: bot.members?(bot.pinned?uiText("Unpin group"):uiText("Pin group")):bot.pinned ? uiText("Unpin Bot") : uiText("Pin Bot"),
     icon: bot.pinned ? PinOff : Pin,
     action: () => {
       const { bots, linkedBots } = get()
       const local = bots.filter((b) => b.pinned && !b.hidden).length
       if (!bot.pinned && local + linkedRows(linkedBots ?? [], true).length >= 6) {
-        toast('Unpin a bot before adding another.')
+        toast(uiText("Unpin a bot before adding another."))
         return
       }
       void editBot(bot.id, { pinned: !bot.pinned, hidden: false }).catch(toast)
@@ -131,12 +132,12 @@ export function botInfoActions(bot: Bot): [Action, ...Action[]] {
   const leading = <GroupFace bot={bot} size={21} />
   if (bot.members)
     return [
-      { label: 'Group info', leading, action: () => modal('roomInfo', bot.id) },
+      { label: uiText("Group info"), leading, action: () => modal('roomInfo', bot.id) },
       ...(bot.localRoom
-        ? [{ label: 'Edit group members', icon: Users, action: () => modal('members', bot.id) }]
+        ? [{ label: uiText("Edit group members"), icon: Users, action: () => modal('members', bot.id) }]
         : []),
     ]
-  return [{ label: 'Bot Info', leading, action: () => openBotInfo(bot.id) }]
+  return [{ label: uiText("Bot Info"), leading, action: () => openBotInfo(bot.id) }]
 }
 
 const unreadProfiles = new WeakMap<ReturnType<typeof threadMeta>, Set<string>>()
@@ -181,25 +182,25 @@ function botActions(bot: Bot): Action[] {
   const organize: Action[] = []
   if (!bot.members) {
     if (!host?.readOnly) details.push({
-      label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: () => newChatFor(bot.id),
+      label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', action: () => newChatFor(bot.id),
     })
     details.push(
-      { label: 'Edit Face', icon: Shapes, action: () => modal('editFace', bot.id) },
-      { label: 'Edit Bot', icon: Pencil, action: () => modal('edit', bot.id) },
-      { label: 'Share', icon: navigationIcons.share, action: () => modal('share', bot.id) },
-      { label: 'Copy Bot handle', icon: Copy, action: () => void copy('@' + bot.id) },
-      { label: 'Chat history', icon: navigationIcons.history, action: () => modal('sessions', bot.id) },
+      { label: uiText("Edit Face"), icon: Shapes, action: () => modal('editFace', bot.id) },
+      { label: uiText("Edit Bot"), icon: Pencil, action: () => modal('edit', bot.id) },
+      { label: uiText("Share"), icon: navigationIcons.share, action: () => modal('share', bot.id) },
+      { label: uiText("Copy Bot handle"), icon: Copy, action: () => void copy('@' + bot.id) },
+      { label: uiText("Chat history"), icon: navigationIcons.history, action: () => modal('sessions', bot.id) },
     )
     if(isOpenClaw(host)){
       if (canOpenAgent(host, 'system', 'agentFiles') && host?.clawCatalogs?.agentFiles)
-        details.push({label:'Agent settings and files',leading:<navigationIcons.advanced className="setting-mark" size={18}/>,action:()=>openAgent('system','agentFiles',bot.id)})
+        details.push({label:uiText("Agent settings and files"),leading:<navigationIcons.advanced className="setting-mark" size={18}/>,action:()=>openAgent('system','agentFiles',bot.id)})
       if (workRoute(host, 'jobs'))
-        details.push({ label: 'Scheduled jobs', icon: navigationIcons.jobs, action: () => openWork('jobs', bot.id) })
+        details.push({ label: uiText("Scheduled jobs"), icon: navigationIcons.jobs, action: () => openWork('jobs', bot.id) })
     }
     if (!bot.hidden && !host?.readOnly) {
       const main = localMainBot(get()) === bot.id
       organize.push({
-        label: main ? 'Main Bot' : 'Set as Main Bot',
+        label: main ? uiText("Main Bot") : uiText("Set as Main Bot"),
         icon: Star,
         checked: main,
         disabled: main,
@@ -211,7 +212,7 @@ function botActions(bot: Bot): Action[] {
   const visibility: Action[] = []
   if (!bot.primary && (isOpenClaw(host) || bot.id !== 'default')) {
     organize.push({
-      label: 'Move to section',
+      label: uiText("Move to section"),
       icon: FolderInput,
       sub: [
         ...sections.map((section) => ({
@@ -221,7 +222,7 @@ function botActions(bot: Bot): Action[] {
           action: () => change({ section, pinned: false, hidden: false }),
         })),
         {
-          label: 'New section',
+          label: uiText("New section"),
           icon: FolderPlus,
           divider: true,
           action: () => {
@@ -232,7 +233,7 @@ function botActions(bot: Bot): Action[] {
       ],
     })
     visibility.push({
-      label: bot.hidden ? 'Unhide' : 'Hide from Bots',
+      label: bot.hidden ? uiText("Unhide") : uiText("Hide from Bots"),
       icon: bot.hidden ? ArchiveRestore : Archive,
       action: () => change({ hidden: !bot.hidden, pinned: false }),
     })
@@ -379,8 +380,8 @@ const BotRow = memo(function BotRow({
             {muted && <BellOff size={12} />}
           </span>{' '}
           {!tile && <small className={rowState.hasPrompts ? 'attention' : ''}>{summary}</small>}
-          {main && <span className="sr-only"> Main Bot</span>}
-          {unread && <span className="sr-only"> Unread activity</span>}
+          {main && <span className="sr-only"> {uiText("Main Bot")}</span>}
+          {unread && <span className="sr-only"> {uiText("Unread activity")}</span>}
         </span>
         {unread && !tile && <span className="unread-dot" />}
       </button>
@@ -388,7 +389,7 @@ const BotRow = memo(function BotRow({
         <Button
           icon={MoreHorizontal}
           plain
-          label={'Actions for ' + bot.name}
+          label={uiText('Actions for %@').replace('%@', () => bot.name)}
           className="row-more"
           size={17}
           aria-haspopup="menu"
@@ -414,8 +415,8 @@ export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded:
       plain
       className="compact-toggle"
       icon={expanded ? PanelLeft : PanelLeftOpen}
-      label={label}
-      title={(!narrow && expanded ? 'Collapse sidebar' : label) + ' (⌘B)'}
+      label={uiText(label)}
+      title={uiText(!narrow && expanded ? 'Collapse sidebar' : label) + ' (⌘B)'}
       aria-controls={sessions ? 'session-list' : 'bot-list'}
       aria-keyshortcuts="Meta+B"
       aria-expanded={expanded}
@@ -551,7 +552,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     e.stopPropagation()
     e.preventDefault()
     const toPins = target?.pinned || pin
-    if (toPins && !b.pinned && linked.pins.length >= 6) return toast('You can pin up to six bots.')
+    if (toPins && !b.pinned && linked.pins.length >= 6) return toast(uiText("You can pin up to six bots."))
     const order = (toPins
       ? orderedPins(bots.filter(b => !b.hidden), prefs.pinned, claw)
       : orderBotRows(bots.filter(b => !b.hidden && !b.pinned), botViewSort(prefs.botSort, prefs.rowOrder), prefs.rowOrder)
@@ -568,23 +569,23 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     else void editBot(id, patch).then(commit).catch(toast)
   }
   const newMenu: Action[] = [
-    ...(!claw ? [{ label: 'New Bot', icon: Shapes, hint: '⌥ ⇧ ⌘ N', disabled: readOnly, action: () => modal('new') }] :
-      canOpenAgent(host, 'system', 'agentManager') ? [{label:'Manage agents',icon:Shapes,action:()=>openAgent('system','agentManager')}] : []),
-    { label: 'Add Bots from gateways', icon: Server, action: showLinkedBots },
+    ...(!claw ? [{ label: uiText("New Bot"), icon: Shapes, hint: '⌥ ⇧ ⌘ N', disabled: readOnly, action: () => modal('new') }] :
+      canOpenAgent(host, 'system', 'agentManager') ? [{label:uiText("Manage agents"),icon:Shapes,action:()=>openAgent('system','agentManager')}] : []),
+    { label: uiText("Add Bots from gateways"), icon: Server, action: showLinkedBots },
     {
-      label: main ? 'Chat with ' + bots.find(b => b.id === main)?.name : 'Chat with…',
+      label: main ? 'Chat with ' + bots.find(b => b.id === main)?.name : uiText("Chat with…"),
       icon: Star,
       action: () => {
         const current = localMainBot(get())
-        if (get().recording) return toast('Finish recording before switching chats.')
+        if (get().recording) return toast(uiText("Finish recording before switching chats."))
         if (main && main === current) void selectBot(main)
         else modal('newBotChatWith')
       },
     },
-    { label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', disabled: readOnly, action: newChat },
-    ...(!claw ? [{ label: 'New group chat', icon: Users, action: () => modal('group') }] : []),
+    { label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', disabled: readOnly, action: newChat },
+    ...(!claw ? [{ label: uiText("New group chat"), icon: Users, action: () => modal('group') }] : []),
     {
-      label: 'New section',
+      label: uiText("New section"),
       icon: FolderPlus,
       action: () => {
         set({ sectionName: undefined })
@@ -593,24 +594,24 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     },
   ]
   const viewItems: Action[] = [
-    { label: 'Show', sub: botKinds.map(([id, label]) => ({
+    { label: uiText("Show"), sub: botKinds.map(([id, label]) => ({
       label, choice: 'radio' as const, checked: kind === id, action: () => setKind(id),
     })) },
-    { label: 'Activity', sub: botActivities.map(([id, label]) => ({
+    { label: uiText("Activity"), sub: botActivities.map(([id, label]) => ({
       label, choice: 'radio' as const, checked: activity === id, action: () => setActivity(id),
     })) },
     {
-      label: 'Sort by',
+      label: uiText("Sort by"),
       divider: true,
       sub: [
         {
-          label: 'Recent activity',
+          label: uiText("Recent activity"),
           choice: 'radio',
           checked: botViewSort(prefs.botSort, prefs.rowOrder) === 'recent',
           action: () => pref({ botSort: 'recent' }),
         },
         {
-          label: 'Manual',
+          label: uiText("Manual"),
           choice: 'radio',
           checked: botViewSort(prefs.botSort, prefs.rowOrder) === 'manual',
           action: () => pref({
@@ -623,19 +624,19 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       ],
     },
     {
-      label: 'Group by',
+      label: uiText("Group by"),
       sub: [
         {
-          label: 'Sections',
+          label: uiText("Sections"),
           choice: 'radio',
           checked: !prefs.flatBots,
           action: () => pref({ flatBots: false }),
         },
-        { label: 'None', choice: 'radio', checked: !!prefs.flatBots, action: () => pref({ flatBots: true }) },
+        { label: uiText("None"), choice: 'radio', checked: !!prefs.flatBots, action: () => pref({ flatBots: true }) },
       ],
     },
     {
-      label: 'Bots in sidebar',
+      label: uiText("Bots in sidebar"),
       sub: (
         [
           ['all', 'All Bots'],
@@ -650,7 +651,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       })),
     },
     {
-      label: 'Chats under Bots',
+      label: uiText("Chats under Bots"),
       sub: placements.map(([value, label]) => ({
         label,
         choice: 'radio' as const,
@@ -660,29 +661,29 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       })),
     },
     {
-      label: 'Show hidden Bots',
+      label: uiText("Show hidden Bots"),
       choice: 'checkbox',
       checked: prefs.showHiddenBots !== false,
       action: () => pref({ showHiddenBots: prefs.showHiddenBots === false }),
     },
   ]
-  if (filtered) viewItems.push({ label: 'Clear filters', divider: true, action: clearFilters })
+  if (filtered) viewItems.push({ label: uiText("Clear filters"), divider: true, action: clearFilters })
   const arrange = menuGroups(newMenu, viewItems)
   const enter = (e: DragEvent) => {
     if (e.dataTransfer.types.includes('application/x-hq-bot')) e.preventDefault()
   }
   return (
-    <aside className="sidebar" id="bot-list" aria-label="Bots">
+    <aside className="sidebar" id="bot-list" aria-label={uiText("Bots")}>
       <div className="side-top window-drag">
-        <PageHeading title="Bots" />
-        {!narrow && !prefs.compact && <Button plain icon={Search} label="Search" onClick={() => modal('search')} />}
-        <Button plain icon={ListFilter} size={16} label="Filter and sort Bots"
+        <PageHeading title={uiText("Bots")} />
+        {!narrow && !prefs.compact && <Button plain icon={Search} label={uiText("Search")} onClick={() => modal('search')} />}
+        <Button plain icon={ListFilter} size={16} label={uiText("Filter and sort Bots")}
           aria-haspopup="menu" aria-expanded={!!menu && menu.at.trigger?.getAttribute("aria-label") === "Filter and sort Bots"}
           onClick={e => open(anchor(e, false, true), viewItems)} />
         <Button
           plain
           icon={Plus}
-          label={claw ? "New chat" : "New Bot"}
+          label={claw ? uiText("New chat") : uiText("New Bot")}
           size={21}
           disabled={readOnly}
           onClick={claw ? newChat : () => modal('new')}
@@ -698,7 +699,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
             open(anchor(e), arrange)
           }}
         />
-        <Button plain icon={ChevronDown} size={15} label={claw ? 'Create chat or section' : 'Create chat or group'} aria-haspopup="menu"
+        <Button plain icon={ChevronDown} size={15} label={claw ? uiText("Create chat or section") : uiText("Create chat or group")} aria-haspopup="menu"
           aria-expanded={!!menu?.creation}
           onClick={e => open(anchor(e, false, true), newMenu, true)} />
       </div>
@@ -706,16 +707,16 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       {filtered && <div className="bot-filters">
         <span>{[kind !== 'all' && botKinds.find(([id]) => id === kind)?.[1],
           activity !== 'all' && botActivities.find(([id]) => id === activity)?.[1]].filter(Boolean).join(' · ')}</span>
-        <button onClick={clearFilters} aria-label="Clear Bot filters">Clear</button>
+        <button onClick={clearFilters} aria-label={uiText("Clear Bot filters")}>{uiText("Clear")}</button>
       </div>}
       {unreadAbove && (
         <button
           className="unread-jump above"
-          aria-label="More unreads above"
+          aria-label={uiText("More unreads above")}
           onClick={() => jump(unreadAbove)}
         >
           <ArrowUp size={14} />
-          <span>More unreads</span>
+          <span>{uiText("More unreads")}</span>
         </button>
       )}
       <div
@@ -733,10 +734,10 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         {term ? bots.filter(b => !b.hidden && matchesBotView(b, kind, activity, working.includes(b.id), now) && [b.name, b.id].some(v => v.toLowerCase().includes(term)))
           .map(b => <BotRow key={b.id} bot={b} main={main === b.id} claw={claw} menuOpen={menu?.botId === b.id} open={open} drop={drop} />) : <>
         <GuideInvitation />
-        {filtered && !pins.length && !rows.length && !hidden.length && <p className="bot-filter-empty">No Bots match these filters.</p>}
-        {filtered && <small className="bot-filter-scope">Filters apply to this gateway. Linked Bots keep their own order.</small>}
+        {filtered && !pins.length && !rows.length && !hidden.length && <p className="bot-filter-empty">{uiText("No Bots match these filters.")}</p>}
+        {filtered && <small className="bot-filter-scope">{uiText("Filters apply to this gateway. Linked Bots keep their own order.")}</small>}
         {prefs.botVisibility&&prefs.botVisibility!=='all'&&!linked.pins.length&&
-          <button className="secondary" onClick={()=>pref({botVisibility:'all'})}>Show all Bots</button>}
+          <button className="secondary" onClick={()=>pref({botVisibility:'all'})}>{uiText("Show all Bots")}</button>}
         <div className={prefs.pinnedLook==='rows'?'pin-rows':'pin-grid'} onDragOver={enter}
           onDrop={e => {
             linked.drop(e, true)
@@ -758,7 +759,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
           const members = isHidden ? hidden : prefs.flatBots ? rows : rows.filter((b) => b.section === section)
           const actions: Action[] = [
             ...(!claw ? [{
-              label: 'New Bot',
+              label: uiText("New Bot"),
               icon: Plus,
               action: () => {
                 set({ sectionName: section })
@@ -766,7 +767,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
               },
             }] : []),
             {
-              label: 'New section',
+              label: uiText("New section"),
               icon: FolderPlus,
               action: () => {
                 set({ sectionName: undefined })
@@ -774,7 +775,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
               },
             },
             {
-              label: 'Rename section',
+              label: uiText("Rename section"),
               divider: true,
               icon: Pencil,
               action: () => {
@@ -784,20 +785,20 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
               disabled: section === 'Group chats',
             },
             {
-              label: 'Move up',
+              label: uiText("Move up"),
               icon: ArrowUp,
               divider: true,
               disabled: index === 0,
               action: () => rearrange(section, -1),
             },
             {
-              label: 'Move down',
+              label: uiText("Move down"),
               icon: ArrowDown,
               disabled: index === groups.filter((g) => g !== 'Hidden Bots').length - 1,
               action: () => rearrange(section, 1),
             },
             {
-              label: 'Mark all as read',
+              label: uiText("Mark all as read"),
               icon: CheckCheck,
               divider: true,
               action: () => members.forEach((b) => markSeen(b.id,Date.now(),true)),
@@ -830,7 +831,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
                   <Button
                     plain
                     icon={MoreHorizontal}
-                    label={section + ' section actions'}
+                    label={uiText('%@ section actions').replace('%@', () => section)}
                     aria-haspopup="menu"
                     className="on-hover"
                     onClick={(e) => open(anchor(e), actions)}
@@ -846,7 +847,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         {!claw && status === 'online' && !rows.length && (
           <button className="side-create" onClick={() => modal('new')}>
             <Plus size={16} />
-            New Bot
+            {uiText("New Bot")}
           </button>
         )}
         </>}
@@ -855,11 +856,11 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         {unreadBelow && (
           <button
             className="unread-jump below"
-            aria-label="More unreads below"
+            aria-label={uiText("More unreads below")}
             onClick={() => jump(unreadBelow)}
           >
             <ArrowDown size={14} />
-            <span>More unreads</span>
+            <span>{uiText("More unreads")}</span>
           </button>
         )}
         <BotFooter />
@@ -910,7 +911,7 @@ function BotFooter() {
     const timer = setTimeout(() => refresh((n) => n + 1), Math.min(2_000_000_000, deadline - Date.now() + 1))
     return () => clearTimeout(timer)
   }, [deadline, tick])
-  const gateway = host?.gatewayName || 'This Mac'
+  const gateway = host?.gatewayName || uiText('This Mac')
   const mac = host?.platform === 'darwin'
   const Icon = status === 'offline' ? CloudOff : isRemote(host) ? Server : Laptop
   const summary =
@@ -920,7 +921,7 @@ function BotFooter() {
         ? 'Connecting…'
         : working
           ? working + ' working'
-          : 'Connected'
+          : uiText('Connected')
   const [menu, show] = useState<{ at: MenuPoint; trigger: HTMLElement; requests?: string }>()
   const close = () => {
     show(undefined)
@@ -932,21 +933,21 @@ function BotFooter() {
     if (menu?.requests && (menu.requests !== signature || status !== 'online')) close()
   }, [signature, status, menu])
   const account: Action[] = [
-    { label: 'Profile', icon: UserIcon, action: () => modal('profile') },
-    { label: 'Gateways', icon: navigationIcons.gateway, action: () => set({ gatewayOpen: true }) },
-    ...(!isOpenClaw(host) ? [{ label: 'Connect apps', icon: navigationIcons.apps, action: () => modal('apps') }] : []),
-    { label: 'Settings', leading: <navigationIcons.settings className="setting-mark" size={18} />, hint: '⌘ ,', action: () => settings(), divider: true },
+    { label: uiText("Profile"), icon: UserIcon, action: () => modal('profile') },
+    { label: uiText("Gateways"), icon: navigationIcons.gateway, action: () => set({ gatewayOpen: true }) },
+    ...(!isOpenClaw(host) ? [{ label: uiText("Connect apps"), icon: navigationIcons.apps, action: () => modal('apps') }] : []),
+    { label: uiText("Settings"), leading: <navigationIcons.settings className="setting-mark" size={18} />, hint: '⌘ ,', action: () => settings(), divider: true },
     ...(canOpenAgent(host, 'settings')
-      ? [{ label: 'Advanced Bot settings', leading: <navigationIcons.advanced className="setting-mark" size={18} />, action: () => openAgent() }]
+      ? [{ label: uiText("Advanced Bot settings"), leading: <navigationIcons.advanced className="setting-mark" size={18} />, action: () => openAgent() }]
       : []),
     {
-      label: 'Keyboard shortcuts',
+      label: uiText("Keyboard shortcuts"),
       icon: Keyboard,
       hint: '⌘ /',
       divider: true,
       action: () => modal('shortcuts'),
     },
-    { label: 'About HQ Bot', leading: <navigationIcons.about className="setting-mark" size={18} />, action: () => settings('About HQ Bot') },
+    { label: uiText("About HQ Bot"), leading: <navigationIcons.about className="setting-mark" size={18} />, action: () => settings('About HQ Bot') },
   ]
   const accountMenu = {
     'aria-haspopup': 'menu' as const,
@@ -989,7 +990,7 @@ function BotFooter() {
       <div className="gateway-row">
         {mac ? (
           <GatewaySwitcher className="gateway-menu" title={gateway + ' · ' + summary} above>
-            <span className="sr-only">Switch gateway, </span>
+            <span className="sr-only">{uiText("Switch gateway,")} </span>
             <span className="gateway-dot" data-status={status} aria-hidden="true" />
             <span className="ellipsis">{gateway}</span>
             <ChevronsUpDown size={14} />
@@ -1001,15 +1002,15 @@ function BotFooter() {
             <span className="ellipsis">{gateway}</span>
             <ChevronDown size={14} />
             {connection}
-            <span className="sr-only">Account menu</span>
+            <span className="sr-only">{uiText("Account menu")}</span>
           </button>
         )}
         {status === 'offline' && (
           <button className="gateway-retry" onClick={() => void loadRoster('retry')}>
-            Reconnect
+            {uiText("Reconnect")}
           </button>
         )}
-        {mac && <Button plain icon={CircleUserRound} label="Account menu" {...accountMenu} />}
+        {mac && <Button plain icon={CircleUserRound} label={uiText("Account menu")} {...accountMenu} />}
       </div>
       {menu && (
         <Menu

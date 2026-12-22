@@ -577,6 +577,7 @@ Use `min-width: 0` and `min-height: 0` on shrinking flex children. Scroll within
 
 ## Interaction and language
 
+- Keep [Chinese interface copy](docs/localization.md) in the shared catalog. Translate a display label at the point of presentation and keep its English search alias. Preserve names, drafts, command text, saved values and route IDs in every language.
 - Follow reading order for keyboard and VoiceOver. Announce name, role, value and changes that need attention. Avoid reading a streaming transcript on every update. Provide keyboard and accessible alternatives for gestures, drag handles and context menus. Keep focus and actions visible as text grows, the keyboard appears or an iPad pane narrows.
 - Test long translated labels, right-to-left reading order where supported, keyboard composition, large numbers and missing metadata. Keep units and time zones clear. Use a solid fallback for glass and blur with Reduce Transparency, and retain boundaries and readable selection with increased contrast.
 - Make the next action clear in sentence case. Keep established labels such as **New Bot** and **Bot Info**. Name the effect and scope of risky actions. Prefer “Discard changes to Jasper?” with “Keep editing” and “Discard changes” over a generic confirmation.
