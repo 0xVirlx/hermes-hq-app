@@ -1,42 +1,49 @@
-# Linked read acceptance on current main
+# Linked read acceptance after current-main integration
 
-Base: `eaac12c6aea23be9490a460b19e8810d1f02986a` (#1364). Tested code: `4a5043f1dc794f1a1df893dc239da6420745976c`.
+Merged main: `c8a660f23ac810d4f0b8f0077cb9a3a10083d4d8`. Application code: `6d0d252f508c17673adc14d8b911bd0afc8e2df1`. Acceptance strengthening: `ca91a4615b18b7bdcbbf09fbc603157ea4942834`, which changes only the test. A subsequent fetch found `879aac640d0ac07a359a0202c7b58fbdc8a8d168`: it changes only iPhone dock code and its design note, with a clean `git merge-tree` result and no Electron/read overlap. Gate counts below are the actual c8a660f23 comparison, not a claimed rerun against that newer commit.
 
-## Why a read port is still needed
+## Why the port exists
 
-The same two-gateway real-Electron acceptance was run on an unmodified main application bundle, including the upstream fixture's explicit idle-active focus seam. It failed because B received zero viewing PUTs. This is evidence that linked presence/read integration is missing, **not** evidence that main falsely marked A as read. No code from the earlier stacked broker, owner-routing or alternate reporter implementation was carried over.
+The same two-gateway real-Electron linked acceptance on unmodified main previously received zero B viewing PUTs. That demonstrates missing linked viewing integration, not a false-read finding against main. The port retains main's broker, conversation client, ownerReads and ViewingLease implementations unchanged. Its existing renderer heartbeat selects one drained owner transport and reuses gatewayReadMark CAS. It never substitutes the host's same-named Bot/session.
 
-The local port uses the existing `src/viewing.ts` heartbeat, routes its linked owner through a drained transport transition, and uses the existing `gatewayReadMark` CAS helper. Main's broker, conversation client, `ownerReads` and `ViewingLease` implementation files are unchanged. The ordinary main/reply pair still uses that same window reporter. Main validates the token, scope, account generation, Bot and saved session; retirement waits before releasing the linked conversation adapter.
+Main validates the token, scope, signed-in account, connection generation, Bot and saved session. Source session-sync opt-in is privately published by the source's own window and rechecked after awaits. Unknown or disabled opt-in fails closed for CAS, not for viewing. Retirement waits for withdrawal before releasing the owning adapter.
 
-## Actual result
+## Current acceptance
 
-Three consecutive executions passed for each source-sync setting (6 cases). In the retained third sync-enabled result:
+Both source-sync settings passed once each after the merge. The stronger test flushes settings with before-unload, not pagehide: it requires no B DELETE before explicit blur, then withdrawal on B's same device/route after blur.
 
-- A Jasper seen: `1797904871250` before and after.
-- A unread: `["scout"]` before and after; every A Bot badge remains equal.
-- Zero A read or viewing writes.
-- B-only viewing and read CAS; exactly one real push-add-on fake-APNs silent `read`.
-- B withdrawal uses the same viewing route/device on blur.
+| Source sync | A Jasper seen before = after | A unread before = after | A writes | Silent reads |
+| --- | --- | --- | --- | --- |
+| Enabled | `1797919087522` | `["scout"]` | 0 | 1 |
+| Disabled | `1797919090169` | `["scout"]` | 0 | 1 |
 
-`owner-read-proof.json` is actual test output, not reconstructed data. `owner-read-sync-off-proof.json` records the opt-out case: B still gets its own viewing lease and silent read, while there is no linked read CAS. A's sync option never grants B permission to sync read marks; source opt-in is privately published by B's own window and is rechecked after awaits. Unknown source opt-in fails closed for CAS, not for viewing. The fixture completes B's ordinary setup read when sync is enabled before making its synthetic session unread for the linked interval. Both A snapshots flush through the existing persistence lifecycle hook; no equality assertion is relaxed.
+Every A seen entry and every A Bot badge also compares exactly. B receives profile `jasper`, stored session `jasper-main`, TTL45. `owner-read-proof.json` and `owner-read-sync-off-proof.json` are byte-for-byte real outputs, not reconstructed responses. The raw B requests include its ordinary setup CAS; the test measures the linked interval relative to setupPatchCount and requires one additional CAS with sync enabled, zero with sync disabled. Each case dispatches one silent read through the real add-on to fake APNs; physical Apple delivery is not claimed.
 
-## Images
+## Gates versus clean c8a660f23
 
-`owner-read-light.png` and `owner-read-dark.png` are final fictional-data captures from that execution, 520 × 500 CSS px at 2× scale, largest interface text and reduced motion. Both were inspected: Gateway B attribution, transcript and composer remain readable; controls are not clipped and no private data appears. The faded first transcript row is the existing under-header scroll treatment.
-
-Focused regression also passed ordinary main/reply viewing, native hide/lock, real add-on contract, Combined Sessions owner edits and draft preservation, linked owner routing and standalone dashboard connection (7 GUI cases). Focused units passed 31 cases.
-
-## Full gates against the exact clean base
-
-| Gate | Clean main `eaac12c6a` | Read port |
+| Gate | Clean main | Read port |
 | --- | --- | --- |
-| Node pass / fail / skip | 1826 / 4 / 9 | 1834 / 4 / 9 |
-| Electron design pass / fail / skip | 295 / 2 / 8 | 297 / 2 / 8 |
+| Node pass / fail / skip | 1822 / 1 / 19 | 1831 / 1 / 19 |
+| Design GUI pass / fail / skip | 292 / 1 / 12 | 294 / 1 / 12 |
 
-Both revisions pass the 8 PR-rule tests and 116 design-rule tests. Full gates remain nonzero: Node failures match at `agent.test.ts:107`, `agent.test.ts:154`, `jobs.test.ts:49` and `reviewed-delivery.test.ts:39`; design failures match at `jobs-workspace.spec.ts:183` (scheduler blueprint save) and `library-workspace.spec.ts:121` (locale-dependent workbook formatting). No new failure identity was observed. `npm run check` builds successfully on both, then stops at those same four Node failures before the all-E2E stage.
+Build passed. Focused units 36/36 and GUI 10/10 passed, including Chinese navigation/search/drafts and compact first launch. Both revisions pass 8 PR-rule cases and 116 design-rule cases. The matching Node failure is gateway-tabs.test.ts:79 (duplicate gateway display-name ordering); the matching design failure is library-workspace.spec.ts:121 (workbook percent locale). These are non-green full commands with no added failure identity. The fictional HOME deliberately skips installed-runtime discovery; those skips are not fixes for the older installed-runtime incompatibilities.
 
-The previously intermittent teardown cases at `placement-workspace.spec.ts:574` and `session-panel-workspace.spec.ts:98` passed in these full runs on both revisions. They did not recur; they are not classified as either a proven product regression or a proven baseline failure.
+Fresh Mac workspace.assemble passed: archive, patches and XcodeGen only. No native compilation or simulator was used. Source and whitespace leak checks pass.
 
-Fresh Mac `workspace.assemble` passed; its native/script inputs are unchanged by the subsequent sync-opt-in guard. This proves archive/patch/XcodeGen assembly, not compilation. Tracked-tree leak and whitespace checks passed.
+## Copy registration
 
-No simulator, installed-app deployment, physical Apple delivery or spoken VoiceOver acceptance is claimed. The embedded All Gateways acceptance remains pending the mode's setting-scope decision.
+New app-owned admission strings use main's shared uiText/catalog convention, with Simplified first and Traditional second. These pairs were written by the assistant and have not received fluent human linguistic review:
+
+| English key | Simplified | Traditional |
+| --- | --- | --- |
+| Choose a visible conversation. | 请选择当前可见的对话。 | 請選擇目前可見的對話。 |
+| Choose one linked conversation. | 请选择一个已关联的对话。 | 請選擇一個已連結的對話。 |
+| Read sync is not enabled for this source. | 此来源尚未启用已读状态同步。 | 此來源尚未啟用已讀狀態同步。 |
+
+Coverage checks require both variants and unchanged English fallback. Names, draft content and protocol values are not translated.
+
+## Inspected captures and limits
+
+The light/dark linked-modal images were refreshed only because main now blurs the backdrop. Both current images were inspected: source attribution, transcript and composer remain readable at 520 × 500 CSS px, 2× capture scale, with no control clipping. The top faded transcript is the existing under-header scroll treatment. No unrelated reference was refreshed.
+
+Spoken VoiceOver, a fresh linked-modal largest-text/contrast walkthrough, physical APNs and installed-app deployment are not accepted here. The PR description leaves those review boxes unchecked instead of asserting them. This read/viewing port contains no All Gateways presentation UI; that mode remains a separate local branch.
