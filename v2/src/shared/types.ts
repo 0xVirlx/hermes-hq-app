@@ -570,7 +570,7 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   gatewayAdd: [import('./gateways').GatewayLogin, void]
   openClawFind:[undefined,import('./gateways').NearbyClaw[]]
   openClawInspect:[{address:string},{address:string;fingerprint:string;trusted:boolean}]
-  openClawAdd: [import('./gateways').OpenClawLogin, { pairing: string } | undefined]
+  openClawAdd: [import('./gateways').OpenClawLogin, { pairing: string; request?: string } | undefined]
   gatewayCancel: [undefined, void]
   gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
   gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]
