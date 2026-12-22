@@ -44,6 +44,7 @@ export type BrowseResult = {sections?:BrowseSection[]; local?:{profile:string; s
 // include them in a GatewaySection returned to another account's window.
 export type GatewayMarker = {profile: string; through: number; mutedUntil: number; unread: boolean}
 export type GatewaySnapshot = GatewayPresence & {
+  sessionSync?: boolean
   markers: GatewayMarker[]
   alerts?: Pick<import('./notifications').NotificationPrefs, 'notifications' | 'disabledAlerts'> & { projectNotify?: {profile:string; session:string}[] }
 }

@@ -4245,7 +4245,7 @@ export function start() {
   let publish:ReturnType<typeof setTimeout>|undefined
   let signature=''
   const stopPresence=useHQ.subscribe((s,old)=>{
-    if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.sideUnread===old.sideUnread && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
+    if(publish|| (s.bots===old.bots && !presenceChanged(s, old) && s.status===old.status && s.prefs.seen===old.prefs.seen && s.prefs.unread===old.prefs.unread && s.sideUnread===old.sideUnread && s.prefs.synced===old.prefs.synced && s.prefs.muteUntil===old.prefs.muteUntil && s.prefs.muted===old.prefs.muted &&
       s.prefs.mainBots===old.prefs.mainBots && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush &&
       s.prefs.sessionPrefs.projectNotify===old.prefs.sessionPrefs.projectNotify &&
       s.prefs.projectMembership===old.prefs.projectMembership && s.prefs.projectRoots===old.prefs.projectRoots))return
@@ -4268,7 +4268,7 @@ export function start() {
       const alerts=state.host?.macPush?{notifications:state.prefs.notifications,disabledAlerts:state.prefs.disabledAlerts,
         projectNotify:quietProjectChats(state.prefs, record(state.prefs.sessionPrefs.projectNotify), Object.values(state.threads))}:undefined
       const main = localMainBot(state)
-      const data={state:state.status,markers,alerts,bots:visible.map(b=>{
+      const data={state:state.status,sessionSync:state.prefs.synced.includes('sessions'),markers,alerts,bots:visible.map(b=>{
         const own=chats.get(b.id) ?? []
         const needs=own.find(t=>t.prompts.length || t.groupActions?.length)
         const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head

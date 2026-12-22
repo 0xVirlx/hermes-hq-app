@@ -9,7 +9,9 @@ import { base, installStudio } from './support/studio'
 import { services } from './support/services'
 
 
-test('linked Jasper B reads B only, sends one real add-on silent read, preserves A badges and withdraws B on blur',async({hq},info)=>{
+for (const sourceSync of [true, false]) test(sourceSync
+  ? 'linked Jasper B reads B only, sends one real add-on silent read, preserves A badges and withdraws B on blur'
+  : 'linked Jasper B keeps viewing on B while its own disabled session sync prevents read CAS',async({hq},info)=>{
   test.setTimeout(120000)
   test.skip(!process.env.HQ_PUSH_FIXTURE_SOURCE,'Requires the real push add-on contract fixture')
   const {app,page,server,resize}=hq
@@ -68,10 +70,10 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     await expect.poll(()=>app.windows().length).toBe(2)
     const remote=app.windows().find(w=>w!==page)!
     await jasper(remote)
-    await remote.evaluate(()=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.synced=['sessions'];p.unread=['jasper'];p.seen={jasper:0};localStorage.setItem('hq.settings',JSON.stringify(p))})
+    await remote.evaluate(sourceSync=>{const p=JSON.parse(localStorage.getItem('hq.settings')||'{}');p.synced=sourceSync?['sessions']:[];p.unread=['jasper'];p.seen={jasper:0};localStorage.setItem('hq.settings',JSON.stringify(p))},sourceSync)
     await remote.reload();await jasper(remote)
     // Finish B's ordinary setup read before creating the unread test interval.
-    await expect.poll(()=>read).toBe(true)
+    if (sourceSync) await expect.poll(()=>read).toBe(true)
     const b=await remote.evaluate(async()=> (await window.hq.call('gatewayList',undefined)).active)
     const quiet=await app.evaluate(({BrowserWindow})=>({loaded:!!process.env.Q_ELECTRON_QUIET_LOADED,
       windows:BrowserWindow.getAllWindows().map(w=>({opacity:w.getOpacity(),focusable:w.isFocusable(),focused:w.isFocused()}))}))
@@ -109,7 +111,7 @@ test('linked Jasper B reads B only, sends one real add-on silent read, preserves
     })
     await host.evaluate(w=>{w.isFocused=()=>true;w.emit('focus')})
     await expect.poll(()=>calls.filter(c=>c.method==='PUT').length).toBeGreaterThan(0)
-    await expect.poll(()=>calls.filter(c=>c.method==='PATCH').length-setupPatchCount).toBe(1)
+    await expect.poll(()=>calls.filter(c=>c.method==='PATCH').length-setupPatchCount).toBe(sourceSync ? 1 : 0)
     await expect.poll(()=>sent.filter(s=>s.payload.dispatch.kind==='read').length).toBe(1)
     expect(sent.find(s=>s.payload.dispatch.kind==='read')!.payload).toMatchObject({aps:{'content-available':1},dispatch:{kind:'read',session:'jasper-main',profile:'jasper'}})
     expect(local.filter(c=>c.method==='PATCH'||c.path.includes('/viewing/'))).toEqual([])

@@ -466,6 +466,7 @@ const sourceBroker = new GatewaySourceBroker(() => {
   })
 }, undefined, undefined, (id,value) => background.report(id,value))
 // Closed accounts may advertise labels, never an authenticated read handle.
+const ownerSessionSync = new Map<string, boolean>()
 const sidebarReads: OwnerReads<SidebarBatch> = new OwnerReads(source => windows.get(source)?.sessionOwner(), sourceBroker.budget)
 accounts.onDirectoryChange = () => sourceBroker.changed()
 const background=new BackgroundGateways(connectionFor,updateBadge,(id, markers) => {
@@ -965,9 +966,13 @@ function desktop(id: string) {
       return {
         hermes: client instanceof Hermes,
         http: client instanceof Hermes ? gatewayHttp(client, source ? fetch : undefined) : undefined,
-        readMark: client instanceof Hermes ? (profile, sid, through, current) => gatewayReadMark(
-          gatewayHttp(client, source ? fetch : undefined), {profile, sid, intent: {unread: false, through}},
-          () => client.mainSession(profile, true), () => { check(); return current() }) : undefined,
+        readMark: client instanceof Hermes ? async (profile, sid, through, current) => {
+          const enabled = () => ownerSessionSync.get(alertScope(source)) === true
+          if (!enabled()) throw Error('Read sync is not enabled for this source.')
+          return gatewayReadMark(gatewayHttp(client, source ? fetch : undefined),
+            {profile, sid, intent: {unread: false, through}}, () => client.mainSession(profile, true),
+            () => { check(); return enabled() && current() })
+        } : undefined,
         roster: async () => {
           const bots = await client.roster({})
           return appearance ? appearance.apply(bots) : bots
@@ -1884,6 +1889,7 @@ function desktop(id: string) {
         current:()=>!claw&&canWriteAccount()&&!linked.hasOpen()})
     },
     gatewayPresence: state=>{
+      ownerSessionSync.set(alertScope(id), state.sessionSync === true)
       const previous = summary
       summary=safePresence(state, true)
       if (previous.state !== summary.state)
