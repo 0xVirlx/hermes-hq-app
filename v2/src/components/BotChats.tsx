@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { isTaskRow } from '../shared/taskChatIndex'
 import { useBotTasks } from './useTaskChats'
 import { chatWorking } from '../shared/kanbanCards'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
@@ -138,40 +139,7 @@ export function BotChats({bot}:{bot:Bot}){
   ()=>shortcuts(savedShortcuts).filter(r=>r.profile===bot.id).map(r=>r.id),
   [savedShortcuts,bot.id],
  )
- const tasks=useBotTasks(bot.id)
- return <>
-   {!!tasks?.length && <TaskChildren bot={bot} tasks={tasks}/>}
-   {(mode!=='off'||ids.length>0)&&<Children bot={bot} mode={mode} ids={ids}/>}
- </>
-}
-function TaskChildren({bot,tasks}:{bot:Bot;tasks:import('../shared/taskChatIndex').TaskChatRow[]}){
- const profile=bot.id
- const threads=useHQ(threadMeta)
- const unread=useHQ(s=>s.sideUnread.get(profile))
- const selected=useHQ(s=>s.noChat?undefined:s.key)
- const [expanded,expand]=useState(false)
- const rows=tasks.flatMap(row=>{
-   const key=keyFor(profile,row.id),thread=threads[key]
-   if(row.id===bot.session||thread?.archived||!ordinaryChat({id:row.id,source:thread?.source}))return []
-   return [{row,key,unread:!!(unread?.has(row.id)||thread?.unread),running:!!thread?.running,
-     time:thread?.rows.at(-1)?.time||row.started_at||0}]
- }).sort((a,b)=>Number(b.unread)-Number(a.unread)||Number(b.running)-Number(a.running)||
-   Number(a.row.done)-Number(b.row.done)||b.time-a.time)
- if(!rows.length)return null
- const limit=Math.max(3,rows.filter(r=>r.unread||r.running).length)
- return <div className="bot-children" role="group" aria-label={'Task chats under '+bot.name}>
-   {rows.slice(0,expanded?undefined:limit).map(({row,key,unread,running})=>
-     <button type="button" key={key} aria-current={selected===key} className={unread?'unread':''}
-       title={row.title} onClick={()=>void selectBot(profile,row.id)}>
-       <ListChecks size={14} aria-hidden="true"/>
-       <span className="ellipsis">{row.title}</span>
-       {running&&<span role="img" aria-label={uiText("Working")}>…</span>}
-       {unread&&<span className="unread-dot" role="img" aria-label={uiText("Unread")}/>}
-     </button>)}
-   {rows.length>limit&&<button type="button" aria-expanded={expanded} onClick={()=>expand(!expanded)}>
-     {expanded?'Show fewer task chats':(rows.length-limit)+' more task chats'}
-   </button>}
- </div>
+ return mode!=='off'||ids.length>0 ? <Children bot={bot} mode={mode} ids={ids}/> : null
 }
 function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
  const menu=useChatMenu()
@@ -207,10 +175,21 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
      if(!sid||primaryChat(row,bot.session,mainSid)||pending.some(p=>p.profile===profile&&p.sid===sid))continue
      map.set(sid,mergeSession(map.get(sid),row))
    }
-   for(const task of tasks??[])map.delete(task.id)
+   // A task link supplies the title and route, never an extra slot under the bot.
+   for(const task of tasks??[]){
+     const sid=task.id
+     const row=map.get(sid)
+     if(mode==='off'||primaryChat(task,bot.session,mainSid)||threads[keyFor(profile,sid)]?.archived||
+        (row&&!ordinaryChat(row))||pending.some(p=>p.profile===profile&&p.sid===sid)){
+       map.delete(sid)
+       continue
+     }
+     map.set(sid,task)
+   }
    const list=underBot([...map].filter(([id,r])=>ordinaryChat(r)&&ordinaryChat({id,source:threads[keyFor(profile,id)]?.source||marks[id]?.source})).map(([sid,row])=>{
      const key=keyFor(profile,sid),thread=threads[key]
-     return {sid,name:row.title||'Untitled chat',time:millis(row.last_active_at??row.started_at),
+     const task=isTaskRow(row)
+     return {sid,task,name:row.title||'Untitled chat',time:(task&&thread?.rows.at(-1)?.time)||millis(row.last_active_at??row.started_at),
       running:!!(row.running||thread?.running||chatWorking(cards,thread,sid,row.id,row.session_id)),unread:!!(unread?.has(sid)||thread?.unread||(row.unread??marks[sid]?.unread)),
       pinned:!!(row.pinned??marks[sid]?.pinned),attention:needs.has(key)}
    }),mode,ids)
@@ -233,12 +212,14 @@ export function BotChatRows({label,shown,more,partial,selected,open,history,cont
  return <div className="bot-children" role="group" aria-label={'Chats under '+label}>
   {children}
   {shown.map(c=><button type="button" key={c.sid} aria-current={selected?.(c.sid)}
-    onKeyDown={context?keyboardContext:undefined}
-    onContextMenu={context?e=>context(e,c):undefined}
+    onKeyDown={context&&!c.task?keyboardContext:undefined}
+    onContextMenu={context&&!c.task?e=>context(e,c):undefined}
     className={c.unread?'unread':''} title={c.name} onClick={()=>open(c.sid)}>
+    {c.task&&<ListChecks size={14} aria-hidden="true"/>}
     {c.attention?<MessageCircle size={13} className="attention" aria-label={uiText("Needs you")}/>:c.pinned&&shown.length>1?<Pin size={12}/>:null}
     <span className="ellipsis">{c.name}</span>
-    {c.unread&&<span className="sr-only">{uiText("Unread")}</span>}
+    {c.task&&c.running&&<span role="img" aria-label={uiText("Working")}>…</span>}
+    {c.task&&c.unread?<span className="unread-dot" role="img" aria-label={uiText("Unread")}/>:c.unread&&<span className="sr-only">{uiText("Unread")}</span>}
   </button>)}
   {(more>0||partial)&&<button onClick={history}>{partial?uiText("All chats"):more+' more'}</button>}
  </div>

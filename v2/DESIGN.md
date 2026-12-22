@@ -336,7 +336,7 @@ Show live calls beside typing by default. The optional rows, bubbles, bottom and
 
 #### Chat header, Browser and Inspector
 
-Show linked task conversations under their Bot using the current task title. Open the existing chat from the Bot or Search. Keep the task as the owner of the link and leave other hidden sessions out of the list.
+Apply **Chats under Bots** and each Bot’s override to linked task conversations. They share the recent limit with other chats. **Off** keeps explicit shortcuts and unread indicators. A direct task search can still find the conversation by its current task title. Open the existing chat from the Bot or Search. Keep the task as the owner of the link and leave other hidden sessions out of the list.
 
 When a Bot has other chats, show a single row below the Mac header. Keep **Bot Chat** anchored, with up to seven quiet chips for the Bot’s other chats. Keep existing chips in place during updates. Use a green dot for work and a blue dot for unread replies. **All** opens Sessions in the inspector. The **Other chats at the top** switch is local to this Mac. Keep Back available in side chats, and hide the row in group rooms and during Find.
 
