@@ -1,4 +1,6 @@
 import { WhatsNew } from './WhatsNew'
+import {storedId} from '../shared/identity'
+import {reviewStamp} from '../shared/sessionReview'
 import {RenameChat} from './RenameChat'
 import type { Bot } from '../shared/types'
 import { lazy, memo, Suspense } from 'react'
@@ -112,6 +114,8 @@ function ActiveModal({
       return <DeleteBot key={profile.id} bot={profile}/>
     case 'section':
       return <SectionEditor />
+    case 'renameGatewayChat':
+      return <GatewayRename />
     case 'renameChat':
       return <RenameChat t={t} />
     case 'group':
@@ -187,4 +191,12 @@ function ActiveModal({
   }
   })()
   return <Suspense fallback={null}>{content}</Suspense>
+}
+
+function GatewayRename() {
+  const edit = useHQ(s=>s.gatewayRename)
+  if (!edit) return null
+  const {row,profile} = edit
+  const sid = storedId(row)
+  return <RenameChat t={{profile,sid,requested:sid,title:row.title}} listed={reviewStamp(row)}/>
 }

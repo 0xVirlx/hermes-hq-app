@@ -19,7 +19,7 @@ export function PinEditor(){
  const [status,announce]=useState('')
  const moving=useRef<string>('')
  const list=useRef<HTMLOListElement>(null)
- const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine==='openclaw'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
+ const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine==='openclaw'||id==='tasks'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
  const {order,hidden}=draft
  function change(next:RailLayout,focus?:string,restoreDefaults=false){
     remember(history=>[...history.slice(-19),{layout:draft,reset:reset.current}])

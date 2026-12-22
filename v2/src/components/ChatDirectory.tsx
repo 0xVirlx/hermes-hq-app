@@ -1,3 +1,6 @@
+import type {SessionOffer,SessionCommand} from '../shared/gatewaySessions'
+import {LinkedFace} from './LinkedBots'
+import {Menu,useResource,type MenuPoint} from './ui'
 import { isTaskRow } from '../shared/taskChatIndex'
 import { PageActionField } from './PageActionField'
 import { chatWorking } from '../shared/kanbanCards'
@@ -99,6 +102,107 @@ const queryScope = (host?: HostInfo, tab?: string) =>
         host.account?.user,
       ])
     : undefined
+
+const ownerKey = (item:SessionOffer) => JSON.stringify([item.gateway,item.bot.profile])
+
+export function WorkspaceChats({visible}:{visible:boolean}) {
+  const shared = useHQ(s=>s.gatewayTabs?.enabled)
+  return shared ? <MergedSessions visible={visible}/> : <AllChats workspace visible={visible}/>
+}
+
+function MergedSessions({visible}:{visible:boolean}) {
+  const tabs = useHQ(s=>s.gatewayTabs)!
+  const readOnly = useHQ(s=>s.host?.readOnly)
+  const faces = useHQ(s=>s.prefs.sessionFaces!==false)
+  const searchScope = useHQ(s=>queryScope(s.host,s.gatewayTabs?.id))
+  const q = useHQ(s=>searchScope && s.directoryQuery?.gateway===searchScope ? s.directoryQuery.text : '')
+  const write = (text:string)=>set({directoryQuery:{gateway:searchScope,text}})
+  const [gateway,scope] = useState('*')
+  const [bot,filter] = useState('*')
+  const [pages,more] = useState(1)
+  const [menu,show] = useState<{item:SessionOffer;at:MenuPoint}>()
+  const dates = useSessionDates()
+  const labels = new Map(tabs.gateways.map(g=>[g.id,g.name]))
+  const result = useResource(async()=>visible ? window.hq.call('gatewaySessions',{action:'list',pages}) : undefined,
+    [visible,pages,JSON.stringify(tabs.gateways),readOnly,searchScope])
+  useEffect(()=>{
+    if (!visible) return
+    const off = window.hq.listen(event=>{
+      if (event.kind==='gatewayRosterChanged') { show(undefined); result.reload() }
+    })
+    return ()=>{
+      off()
+      void window.hq.call('gatewaySessions',{action:'close'}).catch(()=>{})
+    }
+  },[visible,result.reload])
+  const names = new Map<string,string>()
+  const groups = new Map<string,SessionOffer[]>()
+  const query = q.trim().toLocaleLowerCase()
+  const selected = labels.has(gateway) ? gateway : '*'
+  for (const item of result.value?.rows ?? []) {
+    if (selected!=='*' && item.gateway!==selected) continue
+    const name = item.bot.name+' · '+labels.get(item.gateway)
+    names.set(ownerKey(item),name)
+    if (bot!=='*' && bot!==ownerKey(item)) continue
+    if (query && ![item.title,name,item.bot.profile].some(text=>text.toLocaleLowerCase().includes(query))) continue
+    const group = item.running ? 'Active' : item.pinned ? 'Pinned' : 'Recent'
+    const rows = groups.get(group) ?? []
+    rows.push(item)
+    groups.set(group,rows)
+  }
+  useEffect(()=>{
+    if (result.value && !names.has(bot)) filter('*')
+  },[result.value,bot])
+  function run(item:SessionOffer, action:'open'|SessionCommand) {
+    void window.hq.call('gatewaySessions',{action,ticket:item.ticket}).catch(error=>{toast(error);result.reload()})
+  }
+  return <div className="library other-sessions">
+    <div className="sessions-tools">
+      <Query q={q} change={write} refresh={result.reload} hint="Search all chats"/>
+      <div className="session-filters">
+        <Select label="Filter chats by gateway" value={selected} change={id=>{scope(id);filter('*')}}
+          options={['*',...labels.keys()].map(id=>[id,labels.get(id) ?? 'All Gateways'])}/>
+        <Select label="Filter chats by Bot" value={bot} change={filter}
+          options={[['*','All Bots'],...names.entries()]}/>
+      </div>
+    </div>
+    <div className="directory-list">
+      <Feedback {...result}/>
+      {!!result.value?.unavailable.length && <p className="session-index-note" role="status">
+        Open and connect {result.value.unavailable.map(id=>labels.get(id)).join(', ')} to include their chats.
+      </p>}
+      {['Active','Pinned','Recent'].map(group=>{
+        const rows = groups.get(group)
+        return rows && <Section key={group} title={group} action={<small>{rows.length}</small>}>
+          {rows.map(item=><button key={JSON.stringify([ownerKey(item),item.sid])} className="session-conversation"
+            onKeyDown={keyboardContext} onClick={()=>run(item,'open')} onContextMenu={e=>{
+              e.preventDefault()
+              show({item,at:{x:e.clientX,y:e.clientY,trigger:e.currentTarget}})
+            }}>
+            {faces && <LinkedFace bot={item.bot} size={faceSize.inline}/>}
+            <span className="session-copy">
+              <span className="session-subject ellipsis">{item.running && <SessionWorking/>}{highlightMatch(item.title,q)}</span>
+              {!!item.time && <time>{dates.date.format(item.time)}</time>}
+              <SessionSubtitle title={item.title} detail={names.get(ownerKey(item))!} fallback="" word={q}/>
+            </span>
+          </button>)}
+        </Section>
+      })}
+      {result.value && !groups.size && <p className="session-index-note">No matching chats.</p>}
+      {result.value?.partial && pages<50 && <button className="secondary" onClick={()=>more(p=>p+1)}>Load older chats</button>}
+    </div>
+    {menu && <Menu at={menu.at} close={()=>show(undefined)} items={[
+      {label:'Open chat',action:()=>run(menu.item,'open')},
+      ...(menu.item.writable && !readOnly ? [
+        {label:menu.item.pinned?'Unpin chat':'Pin chat',action:()=>run(menu.item,menu.item.pinned?'unpin':'pin')},
+        {label:'Rename chat',action:()=>run(menu.item,'rename')},
+        {label:'Archive chat',action:()=>run(menu.item,'archive')},
+        ...(menu.item.deletable?[{label:'Delete chat',danger:true,action:()=>run(menu.item,'delete')}]:[]),
+      ]:[]),
+    ]}/>}
+    <PageActionField page="sessions" query={q} search={write} submit={()=>{}}/>
+  </div>
+}
 
 export function AllChats({workspace = false, visible = true}: {workspace?: boolean; visible?: boolean} = {}){
  const selected=useHQ(s=>workspace&&!s.noChat?s.key:undefined)
@@ -338,13 +442,16 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     if(filter==='all'?!visibleSource(origin,sources):!ordinaryChat(origin))return []
     const archived=filter==='archived'||archivedIds.has(sid)
     const main=primaryChat(row,bot.session,mainThreadSid)
+    // Native Sessions excludes Hermes Bot Chats. The Bot row and chat drawer
+    // remain their home; OpenClaw's primary sessions are ordinary listed chats.
+    if(workspace&&!claw&&main)return []
     const key=keyFor(profile,main?undefined:sid),t=threads[key]
     const snippetTitle=suppressProfileSnippet && ((row as {snippetTitle?:boolean}).snippetTitle || (!!row.title && !!row.preview && row.title===row.preview))
     const cleanTitle=snippetTitle?undefined:row.title
     const name=main?'Main chat':cleanTitle||'Untitled chat'
     const unread=main?botUnread:!!(sideUnread.get(profile)?.has(sid)||t?.unread||(row.unread??marks[sid]?.unread))
     const pinned=row.pinned??marks[sid]?.pinned
-    const waiting=!!t?.prompts.length||needs.has(key)
+    const waiting=needs.has(key)
     const busy=row.running||!!t?.running||chatWorking(cards,t,sid,row.id,row.session_id)
     const draft=draftInList(key,t)
     if(!search&&!main&&!waiting&&!draft&&!busy&&['all','week','older'].includes(filter)&&
@@ -361,7 +468,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
       excerpt:hit?.excerpt,rank:local?-1:hit!.rank,suppressSnippet:suppressProfileSnippet}]
    })
   }).sort((a,b)=>a.rank-b.rank||(p.sortBy?compare(a,b):Number(b.waiting)-Number(a.waiting)||Number(b.busy)-Number(a.busy)||Number(!!b.pinned)-Number(!!a.pinned)||b.time-a.time))
- },[bots,results,pendingSet,hits,term,list.retainedProfiles,claw,filter,threads,tasks,sideUnread,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,dayStamp])
+ },[bots,results,pendingSet,hits,term,list.retainedProfiles,claw,filter,threads,tasks,sideUnread,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,dayStamp,workspace])
  const {filtered:entries,control}=useSessionFilters(sourceRows,list.loading)
  const {today,yesterday}=useMemo(()=>{
    return {today:dayStamp,yesterday:new Date(Date.parse(dayStamp)-86400000).toISOString().slice(0,10)}
@@ -516,6 +623,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const faces = useHQ(s => workspace && s.prefs.sessionFaces !== false)
  const threads = useHQ(threadMeta)
  const cards=useHQ(s=>s.chatCards)
+ const claw = useHQ(s=>s.host?.engine==='openclaw')
  const needs = useAttention(undefined, visible)
  const {version,pending,localRevision} = useSessionChanges()
  const {bots,profiles,signature,owner}=useDirectory()
@@ -732,7 +840,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
      const botRow=botMap.get(profile)
      const mainSid=threads[keyFor(profile)]?.sid
      const profileMerged=merged.value?.results.get(profile)
-     return rows.map(row=>{
+     return rows.filter(row=>!workspace||claw||!primaryChat(row,botRow?.session,mainSid)).map(row=>{
        const id=JSON.stringify([key,profile,row.id])
        const pinKey=sessionOrderKey(profile,row.id)
        const mark=markMap[row.id]
@@ -744,14 +852,14 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
        const automatic=projectAutoDone(row,{
          days, pinned:!!(pinned||mark?.pinned),
          merged:!!(onMerge&&profileMerged?.has(row.id)),
-         attention:!!(needs.has(chat)||thread?.prompts.length||thread?.unread||thread?.running||cardActive||mark?.unread),
+         attention:!!(needs.has(chat)||thread?.unread||thread?.running||cardActive||mark?.unread),
        })
-       const waiting=needs.has(chat)||!!thread?.prompts.length||row.status==='needs_input'
+       const waiting=needs.has(chat)
        const busy=thread?.running||row.is_active||row.running||row.status==='working'||cardActive
        return {profile,row,id,pinKey,pinned,waiting,busy,unread:thread?.unread||row.unread||mark?.unread,completed:done?.[id]??automatic}
      })
    }).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned) || millis(b.row.last_active??b.row.started_at)-millis(a.row.last_active??a.row.started_at))
- },[rowsByProfile,key,botMap,threads,merged.value,localPins,pinSet,cards,days,onMerge,needs,done,localRevision])
+ },[rowsByProfile,key,botMap,threads,merged.value,localPins,pinSet,cards,days,onMerge,needs,done,localRevision,workspace,claw])
  const flat=useHQ(s=>s.prefs.flatSessions)
  const show=useMemo(()=>details(p,flat),[p,flat])
  const singleBot=useMemo(()=>new Set(entries.map(entry=>entry.profile)).size===1,[entries])

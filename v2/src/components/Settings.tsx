@@ -14,6 +14,7 @@ import {Billing} from './Billing'
 import {ProviderDetails} from './UsageMeter'
 import {ToolOptions} from './agent/ServiceSettings'
 import {EngineSetting} from './LiveVoice'
+import {liveEngines} from '../shared/liveVoice'
 import { MacAccessSettings } from './MacAccess'
 import { MacPushSettings } from './MacPushSettings'
 import {PhoneSettings} from './PhoneSettings'
@@ -339,7 +340,8 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
     reportStatus('')
     try {
       const status = await window.hq.call('speechStatus', {profile:bot.id})
-      const engines = status.engines.filter(engine=>engine.available).map(engine=>engine.id)
+      const engines = status.engines.filter(engine => engine.available).map(({ id }) =>
+        Object.hasOwn(liveEngines, id) ? liveEngines[id as keyof typeof liveEngines] : id)
       reportStatus(engines.length?'Available live voice engines · '+engines.join(', '):'No live voice engine reported. Standard dictation and playback are separate.')
     } catch {
       reportStatus('Couldn’t check live voice. Check your connection and the gateway’s voice settings.')

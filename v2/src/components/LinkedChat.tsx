@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Square,
   ChevronDown,
   Clipboard,
   Download,
@@ -23,6 +24,7 @@ import { maxChatFiles } from '../shared/attachmentLimit'
 import { memoFallback } from '../shared/voiceMemo'
 import type { MemoClip } from '../voice'
 import {
+  linkedDraftKey,
   unconfirmedDelivery,
   type LinkedBot,
   type LinkedRequest,
@@ -98,7 +100,7 @@ function MainChat({
 }) {
   const { name } = bot
   const { commandSend, spellcheck, hideChatIntro } = useHQ((s) => s.prefs)
-  const [draft, edit] = useState(() => readDraft(draftKey))
+  const [draft, edit] = useState<Draft>({ text: '' })
   const latest = useRef(draft.text)
   const activeKey = useRef(draftKey)
   const [choosing, choose] = useState(!!target.directory)
@@ -127,10 +129,10 @@ function MainChat({
       // Keep any later failure or uncertain receipt with the assigned chat.
       if (
         inFlight.current !== null &&
-        activeKey.current === keyFor({ id: '', title: '' }) &&
+        activeKey.current === keyFor({ id: '', title: '' }, event.view.owner && {...event.view.owner, session:'new'}) &&
         event.view.session?.id
       ) {
-        const key = keyFor(event.view.session)
+        const key = keyFor(event.view.session, event.view.owner)
         saveDraft(key, readDraft(activeKey.current))
         saveDraft(activeKey.current, { text: '' })
         activeKey.current = key
@@ -148,7 +150,7 @@ function MainChat({
     record(undefined)
     takes.current.clear()
     activeKey.current = draftKey
-    const saved = readDraft(draftKey)
+    const saved: Draft = { text: '' }
     latest.current = saved.text
     edit(saved)
     choose(!!target.directory)
@@ -156,7 +158,13 @@ function MainChat({
     window.hq
       .call('linkedChat', { action: 'open', ...target, token })
       .then((value) => {
-        if (current.current === token) show(value)
+        if (current.current === token) {
+          activeKey.current = keyFor(value?.session, value?.owner)
+          const saved = readDraft(activeKey.current)
+          latest.current = saved.text
+          edit(saved)
+          show(value)
+        }
       })
       .catch((err) => {
         if (current.current === token) fail(errorText(err))
@@ -199,8 +207,9 @@ function MainChat({
         : next,
     )
   }
-  function keyFor(session?: LinkedView['session']) {
-    return session ? draftKey + ':' + JSON.stringify(session.id) : draftKey
+  function keyFor(session?: LinkedView['session'], owner = view?.owner) {
+    return owner ? linkedDraftKey(owner)
+      : session ? draftKey + ':' + JSON.stringify(session.id) : draftKey
   }
   async function act(request: OmitOps<LinkedRequest>) {
     if (operating.current || inFlight.current !== null) return
@@ -209,11 +218,11 @@ function MainChat({
     wait(true)
     fail('')
     try {
-      const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, token })
+      const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, owner: view?.owner, token })
       if (current.current !== token || !next) return
       if (request.action === 'select') {
         openSide(false)
-        activeKey.current = keyFor(next.session)
+        activeKey.current = keyFor(next.session, next.owner)
         const saved = readDraft(activeKey.current)
         latest.current = saved.text
         edit(saved)
@@ -281,6 +290,7 @@ function MainChat({
         action: 'send',
         token,
         scope: source.scope,
+        owner: source.owner,
         ...(source.running && { queued: true }),
         text,
         memoId,
@@ -288,7 +298,7 @@ function MainChat({
       if (current.current !== token) return
       if (memoId) takes.current.delete(memoId)
       inFlight.current = null
-      const key = keyFor(next?.session)
+      const key = keyFor(next?.session, next?.owner)
       if (key !== activeKey.current) {
         saveDraft(activeKey.current, { text: '' })
         activeKey.current = key
@@ -309,6 +319,7 @@ function MainChat({
   const label = name + ' · ' + (view?.session?.title || 'Main chat')
   const source = gateway + ' · @' + target.profile
   const working = !!view?.running && !view.blocked
+  const stopping = working && !(view.canQueue && canSend)
   const face = (size: number) =>
     view?.face ? <Face bot={view.face} size={size} working={working} /> : <LinkedFace bot={bot} size={size} />
   const direct = !!target.directory && !view?.scope
@@ -578,12 +589,12 @@ function MainChat({
                     onClick={() => record({ token: current.current, scope: view?.scope })}
                   />
                   <Button
-                    icon={ArrowUp}
+                    icon={stopping ? Square : ArrowUp}
                     size={20}
                     className="send"
-                    disabled={!canSend}
-                    label={working && view?.canQueue ? 'Queue message' : 'Send message'}
-                    onClick={() => void send()}
+                    disabled={stopping ? busy || !!sending || !view?.writable : !canSend}
+                    label={stopping ? 'Stop reply' : working ? 'Queue message' : 'Send message'}
+                    onClick={() => stopping ? void act({action:'stop'}) : void send()}
                   />
                 </div>
               </div>

@@ -4,13 +4,14 @@ import { ArrowLeft, ArrowUpRight, BookOpen, Copy, FileText, Send, Square, Square
 import { matchWords, type AgentRoute } from '../../shared/agent'
 import { catalogEntries, commandInput, commandRefusal, modelCommand, queueCommand, reasoningCommand, resolveCommand, resumesGoal, type CommandReply } from '../../shared/hermesCommands'
 import { composerMessage } from '../../shared/backgroundText'
+import { slashTurn } from '../../shared/sessionTurns'
 import { branchChat } from '../../sessionActions'
 import { Queue } from '../Prompts'
 import { saveChatTitle } from '../RenameChat'
 import { CompressionReview } from './CompressionReview'
 import { CommandAccess } from './CommandAccess'
 import { canOpenAgent, isRemote } from '../../shared/availability'
-import { get, loadChat, modal, nameDraft, navigate, newDraftKey, pref, send, set, setDraft, startDraft, toast, update, useHQ } from '../../store'
+import { get, loadChat, reviseTurn, modal, nameDraft, navigate, newDraftKey, pref, send, set, setDraft, startDraft, toast, update, useHQ } from '../../store'
 import { MarkdownBody } from '../Message'
 import { Button, copy, Feedback, Row, Section, Select, Spinner, useResource } from '../ui'
 import type { FeatureProps } from './AgentHub'
@@ -77,6 +78,7 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const [arg, write] = useState(parsed?.arg || '')
   const [category, filter] = useState('')
   const [result, show] = useState<CommandReply>()
+  const [reviewed] = useState(t)
   const [key] = useState(()=>get().key)
   const online = useHQ(s=>s.status==='online')
   const currentKey = useHQ(s=>s.key)
@@ -138,7 +140,10 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const reasoning = name==='reasoning' && argument ? reasoningCommand(argument) : undefined
   const model = name==='model' ? modelCommand(argument) : undefined
   const resumeGoal = name==='goal' && !reason && resumesGoal(argument)
-  const requiresText = name==='goal' || side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
+  const rewinding = name === 'undo' || name === 'retry'
+  const count = Number(argument || 1)
+  const boundary = rewinding && reviewed && !reason ? slashTurn(reviewed, count) : undefined
+  const requiresText = rewinding || name==='goal' || side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
   const current = () => {
     const state=get()
     const chat=state.threads[key]
@@ -251,6 +256,9 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
             {name==='title' && !t?.requested && !fresh && <small>The main chat uses the Bot’s name. Rename the Bot to change it.</small>}
             {name==='stop' && <small>Stops {t?.running?'the active reply and ':''}background processes and delegated tasks in {bot.name} · {sid}. Other chats keep running.</small>}
             {queue==='invalid' && <p role="alert">Use list, clear, rm N, edit N or move A B. No message was sent.</p>}
+            {rewinding && !reason && <p>{boundary
+              ? <>Remove “{boundary.target.text.slice(0, 160)}” and all later messages? {name === 'retry' ? 'Send the request again.' : 'Return it to the draft.'} Files stay unchanged.</>
+              : 'Load the full chat and choose a saved text request.'}</p>}
             {name==='compress' && !reason && t && sid &&
               <CompressionReview key={sid} t={t} initial={argument} action={action} done={clear}/>}
             {name==='yolo' && !reason && t && sid &&
@@ -260,6 +268,13 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
               <Queue t={t} chatKey={key}/>
             </>}
             <div className="agent-actions left">
+              {boundary && reviewed && <button className="primary" disabled={!free || !idle || action.busy}
+                onClick={() => void action.run(async () => {
+                  if (!clean()) throw Error('Review the draft in the original chat first.')
+                  await reviseTurn(key, boundary.target.id, 'edit', '', reviewed,
+                    { count, retry: name === 'retry', draft: original ?? '' })
+                  if (get().key === key && get().agentRoute?.page === 'slash') leave(() => modal())
+                })}>{name === 'retry' ? 'Rewind and retry' : 'Rewind and edit'}</button>}
               {read && !reason && result?.kind!=='message' && result?.kind!=='prefill' && (
                 <button className="primary" onClick={runReport} disabled={action.busy || !active || !sid ||
                   (!match.busy && !idle) || (resumeGoal && !free) || (side && !argument) || (name==='reasoning' && !!argument && !reasoning)}>
