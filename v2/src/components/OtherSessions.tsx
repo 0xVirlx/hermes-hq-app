@@ -110,6 +110,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const [query, type] = useState('')
   const [page, load] = useState<PageRequest>({ query: '', previous: [], filter: 'all' })
   const [failure, fail] = useState<string>()
+  const [refused, hold] = useState<{ row: SessionRow; action: SideAction }>()
   const [marking, mark] = useState(false)
   const { pending, busy: edits, version, localRevision } = useSessionChanges()
   const readOnly = useHQ((s)=>s.host?.readOnly)
@@ -306,11 +307,13 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   }
   const run = async (row: SessionRow, action: SideAction) => {
     fail(undefined)
+    hold(undefined)
     try {
       await changeSession(bot.id, row, action)
       return true
     } catch (e) {
       fail(errorText(e))
+      hold({ row, action })
       return false
     }
   }
@@ -320,6 +323,19 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     live.reload()
     extra.reload()
     load({ query: q, previous: [], filter })
+  }
+  // Try again repeats the refused change against the row as it is now.
+  const retry = async () => {
+    refresh()
+    if (!refused) return
+    const sid = storedId(refused.row)!
+    try {
+      const page = await window.hq.call('sessions', { profile: bot.id, query: sid })
+      const fresh = page.sessions.find(row => storedId(row) === sid)
+      if (mountedRef.current) await run(fresh ? { ...refused.row, ...fresh } : refused.row, refused.action)
+    } catch (e) {
+      fail(errorText(e))
+    }
   }
   return (
     <div className="library other-sessions">
@@ -363,7 +379,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
           The full index is unavailable. Showing changes saved on this {mac ? 'Mac' : 'computer'}.
         </div>
       )}
-      {failure && <Feedback loading={false} error={failure} reload={refresh} />}
+      {failure && <Feedback loading={false} error={failure} reload={() => void retry()} />}
       {showDraft && (
         <Section>
           <Row icon={MessageCircle} detail={uiText("Draft")} action={() => startDraft(bot.id)}>
