@@ -66,7 +66,7 @@ import {RemoteFiles} from './remoteFiles'
 import {RemoteFolders} from './remoteFolders'
 import { ArtifactGrants } from './artifactGrants'
 import {TileWork} from './tileWork'
-import {TileWindow} from './tileWindow'
+import { allowedDesktopFile, TileWindow } from './tileWindow'
 import { managedTileRoot } from './managedTiles'
 import { tileOperations } from './tiles'
 import { MacShortcuts, type ShortcutWindow } from './macShortcuts'
@@ -3037,6 +3037,11 @@ function trusted(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
   return context
 }
 function configureDesktopPermissions(storage: Electron.Session) {
+  // The local app and its utilities share this partition. Embedded pages
+  // must never navigate to local files or load assets outside the bundle.
+  storage.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (request, done) => {
+    done({ cancel: !allowedDesktopFile(request.url, request.resourceType, index) })
+  })
   const isDesktop = (web: Electron.WebContents | null) =>
     !!web && web.getURL() === entry && [...windows.values()].some((w) => w.owns(web))
   // Only the app document may copy. Embedded content and clipboard reads stay denied.

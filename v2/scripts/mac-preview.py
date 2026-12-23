@@ -39,7 +39,7 @@ EXPECTED_FUSES = {
     4: ('EnableEmbeddedAsarIntegrityValidation', True),
     5: ('OnlyLoadAppFromAsar', True),
     6: ('LoadBrowserProcessSpecificV8Snapshot', False),
-    7: ('GrantFileProtocolExtraPrivileges', False),
+    7: ('GrantFileProtocolExtraPrivileges', True),
 }
 FORBIDDEN_ENTITLEMENTS = frozenset({
     'com.apple.security.cs.disable-library-validation',
@@ -384,6 +384,11 @@ def run_smoke_on_copy(stage, app):
         framework.write_bytes(raw)
         run('codesign', '--force', '--sign', '-', '--timestamp=none',
             '--preserve-metadata=entitlements', smoke_app / 'Contents/Frameworks/Electron Framework.framework')
+        # Hardened helpers cannot load a framework signed by another identity.
+        # Keep the entire test-only Electron runtime on the same ad-hoc identity.
+        for helper in (smoke_app / 'Contents/Frameworks').glob('* Helper*.app'):
+            run('codesign', '--force', '--sign', '-', '--timestamp=none',
+                '--preserve-metadata=entitlements', helper)
         run('codesign', '--force', '--sign', '-', '--timestamp=none',
             '--preserve-metadata=entitlements', smoke_app)
         run('node', 'scripts/workspace-smoke.mjs', '--mac-preview',

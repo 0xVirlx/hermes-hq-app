@@ -479,6 +479,18 @@ test('ReDoS regression: openedFiles.noteLinks and linkPreview.pageMetadata handl
   assert.equal(publicAddress('127.0.0.1'), false)
 })
 
+test('desktop file access is limited to the app entry and its bundled assets', () => {
+  const { allowedDesktopFile } = makeElectronHarness().loadModule<typeof import('../electron/tileWindow')>('../electron/tileWindow')
+  const index = resolve('/HQ Preview.app/Contents/Resources/app.asar/dist/renderer/index.html')
+  const url = pathToFileURL(index)
+  assert.equal(allowedDesktopFile(url.href, 'mainFrame', index), true)
+  assert.equal(allowedDesktopFile(new URL('assets/app.js', url).href, 'script', index), true)
+  assert.equal(allowedDesktopFile(url.href, 'subFrame', index), false)
+  assert.equal(allowedDesktopFile(new URL('tiles.html', url).href, 'mainFrame', index), false)
+  assert.equal(allowedDesktopFile(new URL('../electron/main.cjs', url).href, 'script', index), false)
+  assert.equal(allowedDesktopFile('file:///etc/passwd', 'xhr', index), false)
+})
+
 test('TileWindow uses isolated memory-only partition, denies all permissions/egress, and cleans up on close', async () => {
   const harness = makeElectronHarness()
   const mod = harness.loadModule<typeof import('../electron/tileWindow')>('../electron/tileWindow')

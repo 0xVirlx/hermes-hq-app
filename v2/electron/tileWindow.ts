@@ -1,6 +1,6 @@
 import { BrowserWindow, session } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { TileWindowEvent, WindowRequest } from '../src/shared/tileWindow'
 
@@ -14,6 +14,12 @@ export function allowedTileRequest(raw: string, rootDir: string) {
   } catch {
     return false
   }
+}
+
+export function allowedDesktopFile(url: string, type: string, entry: string) {
+  if (type === 'mainFrame') return url === pathToFileURL(entry).href
+  if (type === 'subFrame') return false
+  return allowedTileRequest(url, dirname(entry))
 }
 
 export class TileWindow {
