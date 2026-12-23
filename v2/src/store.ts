@@ -2978,9 +2978,15 @@ function sendPoint(rows: Message[]) {
   return { after: after || (rows.length ? undefined : 0), afterAt: afterAt || undefined }
 }
 const checkingReferences=new Set<string>()
-export async function sendTyped(key:string,picked?:BusyMode){
+type SelectionSend = { text: string; roomThread?: string; admitted?: boolean }
+export async function sendTyped(key:string,picked?:BusyMode,selection?:SelectionSend){
   const thread=get().threads[key]
   if(!thread || checkingReferences.has(key))return
+  if(selection){
+    if(thread.archived || thread.branch || (get().key!==key && get().reply?.key!==key))return false
+    await send(selection.text,false,undefined,key,false,undefined,selection.roomThread,picked??sendMode(get().prefs),selection)
+    return !!selection.admitted
+  }
   const references=thread.files.filter(file=>file.mime===referenceMime)
   if(references.length){
     // Keep an invalid selection in the composer, where it can be replaced.
@@ -3009,15 +3015,16 @@ export async function send(
   background?:{id:string;correctionGeneration?:number;reviewedShare?:import('./shared/macShare').ShareChat;voiceContext?:string;files?:Attachment[];receipt?:import('./shared/types').Receipt;inline?:{action:string;at:number}},
   replyThread?:string,
   mode?:BusyMode,
+  selection?:SelectionSend,
 ): Promise<void> {
   const thread = get().threads[key]
   if(get().host?.readOnly)return toast(readOnlyMessage)
-  if (!thread || thread.loading || thread.submitting || thread.readonly || thread.error) return
+  if (!thread || thread.loading || thread.submitting || thread.readonly || thread.error || (selection && (thread.archived || thread.branch))) return
   if (thread.requested && !thread.sid) return toast('Wait for this chat to open. Your draft is saved.')
   if (thread.cachedAt || get().status!=='online') return toast('Reconnect before sending. Your draft is saved.')
   // A spoken turn has its own text. Opening Talk from Favorites must never
   // pick up the composer's files, links, reply target, or pending edit.
-  const separate = !!background || voice
+  const separate = !!background || voice || !!selection
   if (!separate && !retryId && waitingForFiles(get(), key)) return toast('Checking saved attachments…')
   if (voice && (thread.branch || thread.running || thread.held || thread.queued.length || thread.prompts.length || !text?.trim()))
     return toast('Finish the pending chat action before talking.')
@@ -3050,8 +3057,8 @@ export async function send(
     : ''
   const linked=linkOf(thread)
   const note=!background&&!command&&!retry&&typed&&!voice?returnNote(thread):undefined
-  const typedOptions=mode&&!background&&!command&&!retry&&!voice&&!replyThread&&!note&&!linked?.[1].seeded?
-    typedSend(thread,mode):undefined
+  const typedOptions=mode&&!background&&!command&&!retry&&!voice&&(!replyThread||!!selection)&&!note&&!linked?.[1].seeded?
+    typedSend(selection?{...thread,draft:typed,files:[],links:undefined,quoted:undefined}:thread,mode):undefined
   if (isOpenClaw(get().host) && thread.running && !typedOptions)
     return toast('Use a plain text follow-up or wait for the OpenClaw reply to finish.')
   // Redirects have no idempotent input ID. Even an explicit retry must be a new queued admission.
@@ -3070,7 +3077,7 @@ export async function send(
     project: thread.draftProject && {
       id: thread.draftProject.id, name: thread.draftProject.name, key: thread.draftProject.key,
     },
-    roomThread: separate?undefined:replyThread??thread.quoted?.roomThread,
+    roomThread: selection?.roomThread ?? (separate?undefined:replyThread??thread.quoted?.roomThread),
     model:background?undefined:thread.modelOverride,
     ...(command ? { command: true, commandToken: typeof command==='string' ? command : undefined } : {}),
     voice,
@@ -3092,6 +3099,7 @@ export async function send(
     time: Date.now(),
     delivery: 'sending',
   }
+  if(selection)selection.admitted=true
   retries.set(id, payload)
   // A quiet validation is older than this send. Its eventual response
   // cannot replace the receipt, and deferred events belong to the send.

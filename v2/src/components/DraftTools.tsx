@@ -4,6 +4,7 @@ import {Link2,X} from 'lucide-react'
 import {Button,Dialog} from './ui'
 import {addLink,canEditDraft,get,openWebLink,toast,useHQ} from '../store'
 import {draftURL,shortLink,splitLinks} from '../shared/draftLinks'
+import {userQuoteBlocks} from '../shared/selectionQuotes'
 
 export function AddLink({chatKey,close}:{chatKey:string;close:()=>void}){
  const [text,write]=useState('')
@@ -36,7 +37,7 @@ export function DraftLink({url,remove}:{url:string;remove:()=>void}){
 export function UserText({text}:{text:string}){
  const lifted=splitLinks(text)
  return <>{lifted.links.map(url=><button className="sent-link" key={url} title={url} onClick={()=>openWebLink(url)}>
-   <Link2 size={14}/><span className="ellipsis">{shortLink(url)}</span></button>)}{lifted.text}</>
+   <Link2 size={14}/><span className="ellipsis">{shortLink(url)}</span></button>)}{userQuoteBlocks(lifted.text).map((block,i)=>block.quote?<blockquote key={i}>{block.text}</blockquote>:<span key={i}>{block.text}</span>)}</>
 }
 
 const clamp=(n:number,min:number,max:number)=>Math.max(min,Math.min(max,n))

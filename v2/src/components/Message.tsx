@@ -321,7 +321,9 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({ text, inert }
   const [paused, pause] = useState<symbol>()
   useEffect(() => {
     if (!tail) return
-    const timer = setTimeout(() => pause(revision), 180)
+    const timer = setTimeout(() => {
+      if(!document.querySelector('.message[data-selection-held]'))pause(revision)
+    }, 180)
     return () => clearTimeout(timer)
   }, [tail, revision])
   let changing: ReactNode
@@ -394,11 +396,25 @@ export function FileChip({ file, remove, repair, preview, chatKey, related, repl
 }
 // Draw each delivered file where the Bot put it, between the words around it.
 function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
+  const root=useRef<HTMLDivElement>(null)
+  const saved=useRef(m)
+  const newest=useRef(m)
+  newest.current=m
+  const [,refresh]=useState(0)
+  const message=root.current?.closest('.message')
+  const held=message?.hasAttribute('data-selection-held')
+  if(!held)saved.current=m
+  m=saved.current
+  useEffect(()=>{
+    const release=()=>{if(saved.current!==newest.current)refresh(n=>n+1)}
+    document.addEventListener('hq-selection-release',release)
+    return ()=>document.removeEventListener('hq-selection-release',release)
+  },[])
   const parts = useMemo(() => replyParts(m.text, m.files), [m.text, m.files])
   const related = useMemo(() => m.files?.length ? parts.flatMap((part) => part.files ?? []) : undefined, [parts, m.files])
   if (!parts.length) return null
   return (
-    <div className="markdown">
+    <div className="markdown" ref={root}>
       {parts.map((part, i) => {
         if (part.files)
           return part.files.map((file, j) => (
