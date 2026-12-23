@@ -78,6 +78,21 @@ def check(note, platform, build):
             words(item.get('detail'), 190, f'{name} {n} detail')
             if set(item) - {'title', 'detail', 'prs'}:
                 bad.append(f'{name} {n} has an unknown field')
+            if 'prs' in item:
+                prs = item['prs']
+                if not isinstance(prs, list) or not prs:
+                    bad.append(f'{name} {n} prs must be a non-empty list')
+                else:
+                    for idx, pr in enumerate(prs, 1):
+                        if not isinstance(pr, dict) or set(pr) != {'number', 'by'}:
+                            bad.append(f'{name} {n} pr {idx} must have only number and by')
+                            continue
+                        num = pr.get('number')
+                        if isinstance(num, bool) or not isinstance(num, int) or num <= 0:
+                            bad.append(f'{name} {n} pr {idx} number must be a positive integer')
+                        by = pr.get('by')
+                        if not isinstance(by, str) or not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?', by):
+                            bad.append(f'{name} {n} pr {idx} by must be a valid GitHub login')
     test = note.get('test')
     if not isinstance(test, list) or not 1 <= len(test) <= 4:
         bad.append('list one to four things to test')
@@ -147,8 +162,13 @@ def site(note):
     from datetime import date
     if 'date' not in note:
         raise NotesError(f"Build {note['build']} is not public yet. Add its date once testers have it.")
-    day, build, e = date.fromisoformat(note['date']), note['build'], lambda text: html.escape(text, quote=False)
-    out = [f'<article id="build-{build}" class="chapter-block release" data-month="{day:%Y-%m}"><h2><a href="#build-{build}">Build {build}</a> '
+    day = date.fromisoformat(note['date'])
+    build = str(note['build'])
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', build):
+        raise NotesError(f'Invalid build identifier: {build!r}')
+    e = lambda text: html.escape(str(text), quote=True)
+    eb = e(build)
+    out = [f'<article id="build-{eb}" class="chapter-block release" data-month="{day:%Y-%m}"><h2><a href="#build-{eb}">Build {eb}</a> '
            f'<time datetime="{day}">{day.day} {day:%B %Y}</time></h2><p>{e(note["summary"])}</p>']
     for name, items in groups(note):
         rows = []
@@ -156,10 +176,16 @@ def site(note):
             extra = [e(item['credit']) + '.'] if 'credit' in item else []
             prs = item.get('prs', [])
             if prs:
-                links = ' and '.join(f'<a href="{REPO}{pr["number"]}">PR #{pr["number"]}</a>' for pr in prs)
+                link_parts = []
+                for pr in prs:
+                    num = pr.get('number')
+                    if isinstance(num, bool) or not isinstance(num, int) or num <= 0:
+                        raise NotesError(f'Invalid PR number: {num!r}')
+                    link_parts.append(f'<a href="{REPO}{num}">PR #{num}</a>')
+                links = ' and '.join(link_parts)
                 extra.append(f'Original {links} by {e(prs[0]["by"])}.')
             rows.append(f'<li><strong>{e(item["title"])}.</strong> {e(item["detail"])}' + (f' <em>{" ".join(extra)}</em>' if extra else '') + '</li>')
-        out.append(f'<p class="group-title"><strong>{name}</strong></p>\n<ul>\n' + '\n'.join(rows) + '\n</ul>')
+        out.append(f'<p class="group-title"><strong>{e(name)}</strong></p>\n<ul>\n' + '\n'.join(rows) + '\n</ul>')
     out.append('<p class="group-title"><strong>What to test</strong></p>\n<ul>\n' + '\n'.join(f'<li>{e(step)}</li>' for step in note['test']) + '\n</ul>')
     return '\n'.join(out) + '</article>'
 

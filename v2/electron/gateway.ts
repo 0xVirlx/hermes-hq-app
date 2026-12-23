@@ -1,4 +1,5 @@
 import { taskRunner } from '../src/shared/taskRunner'
+import { maskSecrets } from '../src/shared/maskSecrets'
 import {websiteOrigin} from '../src/shared/vault'
 import {itemMetadata,sourceMetadata} from './vault'
 import {EditCache,displayExtras} from '../src/shared/changedFiles'
@@ -124,6 +125,35 @@ const chatEvents = new Set([
   'error',
   'session.replay_gap',
 ])
+const SESSION_SCOPED_RPC = new Set<RpcName>([
+  'process.kill',
+  'subagent.interrupt',
+  'subagent.steer',
+  'subagent.tail',
+  'session.interrupt',
+  'session.context_breakdown',
+  'session.control.read',
+  'session.stats',
+  'rollback.list',
+  'rollback.diff',
+  'prompt.cancel',
+  'prompt.resume_queue',
+  'prompt.steer_queued',
+  'prompt.replace_queued',
+])
+const CRON_ADD_FIELDS = new Set(['action', 'name', 'schedule', 'prompt', 'deliver', 'repeat', 'continuity'])
+const CRON_JOB_ID = /^[\w.-]{1,150}$/
+const cleanPromptSite = (parts: (string | undefined)[]) =>
+  parts
+    .map((part) =>
+      string(part)
+        .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 256)
 const ref = (profile: string, sid: string, id: string) => JSON.stringify([profile, sid, id])
 
 import { readControls,changeModel } from './chatModel'
@@ -386,6 +416,7 @@ export class Hermes {
     this.displayHistory.forget(profile)
     for (const key of this.workspaces.keys()) if (key.startsWith(profile+'::')) this.workspaces.delete(key)
     for (const [key, owner] of this.finishedProcesses) if (owner === profile) this.finishedProcesses.delete(key)
+    this.files.forget(profile)
     this.shots?.forget(profile)
     this.outputs.forget(profile)
     this.conversation.detach(profile)
@@ -401,6 +432,7 @@ export class Hermes {
     this.profiles.local.delete(profile)
   }
   close() {
+    this.files.forget()
     this.files.thumbnails?.clear()
     this.closes++
     this.readCache.invalidateAll()
@@ -804,7 +836,7 @@ export class Hermes {
         (q.type==='sudo'||q.protectedKind==='password'||q.protectedKind==='unlock') &&
         a.frame && q.frame===a.frame && q.generation===a.generation && a.review===promptReview(q) &&
         (!q.expiresAt||q.expiresAt>Date.now()) && !a.value && !a.answers && !a.lock && !a.dismiss) {
-      return {site:[q.title,q.site,q.detail].filter(Boolean).join('\n'),field:q.type,
+      return {site:cleanPromptSite([q.title,q.site,q.detail]),field:q.type,
         expires:Math.min(q.expiresAt ?? Infinity,Date.now()+180_000)}
     }
     if (!q?.rpc || !q.vaultHost || !a.rpc || a.type !== 'secret' || q.type !== 'secret' ||
@@ -1023,8 +1055,9 @@ export class Hermes {
         throw Error('Choose a message from the open chat.')
       return this.client(profile).request(method,{session_id,emoji,author,...(row_id!=null?{row_id}:{newest_role})})
     }
-    if (['process.kill', 'subagent.interrupt', 'subagent.steer'].includes(method)) {
-      if (!this.subscriptions.has(keyFor(profile, string(params.session_id))))
+    if (SESSION_SCOPED_RPC.has(method)) {
+      const sid = params.session_id
+      if (typeof sid !== 'string' || !this.hasChat(profile, sid))
         throw new Error('Open the matching conversation first.')
     }
     if(method==='bot_delivery.list'){
@@ -1036,16 +1069,88 @@ export class Hermes {
       // Scope even when several profiles use a shared primary gateway.
       return this.client(profile).request(method, { profile })
     }
-    if (
-      method === 'cron.manage' &&
-      !['list', 'add', 'pause', 'resume', 'remove'].includes(string(params.action))
-    )
-      throw new Error('Unsupported routine action.')
-    if (method === 'cron.manage' && params.action === 'list') {
-      const response = await this.client(profile).request<Record<string, unknown>>(method, params)
-      return Array.isArray(response.jobs)
-        ? { ...response, jobs: response.jobs.filter(job => !taskRunner(job)) }
-        : response
+    if (method === 'cron.manage') {
+      const action = string(params.action)
+      if (!['list', 'add', 'pause', 'resume', 'remove'].includes(action))
+        throw new Error('Unsupported routine action.')
+      if (action === 'list') {
+        const listParams: Record<string, unknown> = { action: 'list' }
+        if (params.include_disabled !== undefined) listParams.include_disabled = params.include_disabled === true
+        const response = await this.client(profile).request<Record<string, unknown>>(method, listParams)
+        return Array.isArray(response.jobs)
+          ? { ...response, jobs: response.jobs.filter(job => !taskRunner(job)) }
+          : response
+      }
+      if (action === 'add') {
+        for (const key of Object.keys(params)) {
+          if (!CRON_ADD_FIELDS.has(key)) throw new Error('A job field is invalid or too long.')
+        }
+        const checkString = (value: unknown, max: number, required: boolean) => {
+          if (value == null || (!required && value === '')) return undefined
+          if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0'))
+            throw new Error('A job field is invalid or too long.')
+          if (maskSecrets(value) !== value)
+            throw new Error('Remove credentials from the scheduled job before saving.')
+          return value
+        }
+        const schedule = checkString(params.schedule, 256, true)!
+        const prompt = checkString(params.prompt, 64000, true)!
+        const name = checkString(params.name, 150, false)
+        const deliver = checkString(params.deliver, 256, false)
+        let repeat: number | string | undefined
+        if (params.repeat != null) {
+          if (
+            (typeof params.repeat === 'number' && Number.isSafeInteger(params.repeat) && params.repeat >= 0 && params.repeat <= 100000) ||
+            (typeof params.repeat === 'string' && /^\d{1,6}$/.test(params.repeat))
+          ) {
+            repeat = params.repeat
+          } else {
+            throw new Error('A job field is invalid or too long.')
+          }
+        }
+        let continuity: boolean | string | undefined
+        if (params.continuity != null) {
+          if (typeof params.continuity === 'boolean' || (typeof params.continuity === 'string' && ['true', 'false'].includes(params.continuity))) {
+            continuity = params.continuity
+          } else {
+            throw new Error('A job field is invalid or too long.')
+          }
+        }
+        if (taskRunner({ name, prompt })) throw new Error('This routine is managed by Hermes HQ.')
+        return this.client(profile).request(method, {
+          action: 'add',
+          schedule,
+          prompt,
+          ...(name !== undefined ? { name } : {}),
+          ...(deliver !== undefined ? { deliver } : {}),
+          ...(repeat !== undefined ? { repeat } : {}),
+          ...(continuity !== undefined ? { continuity } : {}),
+        })
+      }
+      for (const key of Object.keys(params)) {
+        if (key !== 'action' && key !== 'name') throw new Error('Select a valid job for this Bot.')
+      }
+      const name = params.name
+      if (typeof name !== 'string' || !CRON_JOB_ID.test(name) || ['unknown', '.', '..'].includes(name))
+        throw new Error('Select a valid job for this Bot.')
+      const listed = await this.client(profile).request<Record<string, unknown>>(method, {
+        action: 'list',
+        include_disabled: true,
+      })
+      if (listed.success === false || listed.error || !Array.isArray(listed.jobs))
+        throw new Error('Refresh Jobs to verify this routine before updating it.')
+      if (
+        listed.jobs.some((job) => {
+          const row = record(job)
+          return (
+            (string(row.job_id) === name || string(row.id) === name || string(row.name) === name) &&
+            taskRunner(row)
+          )
+        })
+      ) {
+        throw new Error('This routine is managed by Hermes HQ.')
+      }
+      return this.client(profile).request(method, { action, name })
     }
     if (method === 'profiles.get_asset' && params.asset !== 'avatar')
       throw new Error('Only profile images are supported.')
