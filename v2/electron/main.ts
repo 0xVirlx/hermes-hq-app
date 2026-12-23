@@ -2381,6 +2381,7 @@ function desktop(id: string) {
     recoveryDraft:({profile,id})=>recovery.draft(profile,id),
     recoveryReview:q=>claw ? claw.review(recovery,q) : delivery.review(q.profile,q.sid),
     recoveryCheck:q=>claw ? claw.check(recovery,q) : delivery.check(q.profile,q.id),
+    connectionCard: (q) => hermes.connectionCard(q),
     answer: async(q) => {
       if (q.dismiss && q.type !== 'clarify') throw Error('Only a question can be dismissed.')
       if (q.managerTicket) {

@@ -8,7 +8,7 @@ import { keycap, menuMatches, type PaletteCommand } from '../shared/menuSearch'
 import { openSearchHit, previousSearch, returnToSearch, canReturnToSearch, clearSearch } from '../searchReturn'
 import { useFieldIndex } from './agent/useFieldIndex'
 import { viewingActions } from './chatViewing'
-import { appProviders, marketplaceGroup, openRail, providerDetail, railItem } from '../rail'
+import { appProviders, retiredTools, marketplaceGroup, openRail, providerDetail, railItem } from '../rail'
 import { clawPinLabels, clawPlaces, clawSearchText, type ClawSection } from '../shared/clawSections'
 import {gatewayTools} from '../shared/gatewayTools'
 import {sessionPage} from '../sessionPage'
@@ -328,7 +328,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           hits.push({
             section: 'Connect Apps',
             name: label,
-            detail: providerDetail(id, composioConnected),
+            detail: providerDetail(composioConnected),
             icon: <Icon size={20} />,
             action: () => openRail(id),
           })
@@ -420,7 +420,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       )
       if(!openClaw)for(const id of gatewayTools){
         if (!railAvailable(id, host)) continue
-        if (markets.some(item => item.id === id) || appProviders.some(provider => provider === id)) continue
+        if (markets.some(item => item.id === id) || [...appProviders, ...retiredTools].some(tool => tool === id)) continue
         const {label,icon}=railItem(id)
         const name=id==='import-sessions'?'Import coding chats':label
         const Icon=pinIcon(id,icon)

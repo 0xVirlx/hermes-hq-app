@@ -406,6 +406,11 @@ def assemble(src, mobile, *, profile=False):
             BASE / 'native/phone-project-header.patch', BASE / 'native/phone-project-tests.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/openclaw-polish.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-build-notes.patch', cwd=BASE)
+        # One app list and the chat's connection card.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-connect-apps.patch', cwd=BASE)
+        for name, folder in (('AppDirectory.swift', 'HermesKit/Connectors'), ('ConnectionCards.swift', 'HermesKit/Chat'),
+                             ('ConnectAppsList.swift', 'App/ConnectApps'), ('ConnectionCardView.swift', 'App/ConnectApps')):
+            shutil.copy2(BASE / 'native' / name, src / folder / name)
         shutil.copy2(BASE / 'native/BuildNotes.swift', src / 'App/WhatsNew/BuildNotes.swift')
         write_build_notes(src)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-card-recovery.patch', cwd=BASE)
