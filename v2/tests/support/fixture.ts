@@ -458,7 +458,7 @@ export class Fixture {
         }
         const list = this.threads.get(sid)!
         const id = 'run-' + p.input_id
-        list.push(row('user', p.text, list.length))
+        list.push({ ...row('user', p.text, list.length), admission_id: id, input_id: p.input_id })
         if (p.queued) {
           this.queueReceipts.set(id,{admission_id:id,status:'queued',input_id:p.input_id,text:p.text,ref:{session_id:sid},controls:['replace','steer']})
           this.send(profile, sid, 'session.info', {

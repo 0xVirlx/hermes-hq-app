@@ -1,3 +1,4 @@
+import { SentHistoryStatus } from './SentHistoryStatus'
 import { uiText } from '../shared/localization'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -787,6 +788,7 @@ function LinkedBubble({
           </span>
         )}
       </div>
+      {row.historyUntil && <SentHistoryStatus until={row.historyUntil} />}
     </div>
   )
 }

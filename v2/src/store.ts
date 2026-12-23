@@ -10,6 +10,7 @@ import { forgetMetadata, storageChanged } from './sessionMetadata'
 import { headKey } from './hq/heads/head'
 import { startViewing } from './viewing'
 import { editDraft, markStream, presenceChanged } from './threadViews'
+import { mergeSentHistory, sentHistory } from './shared/sentHistory'
 import { create } from 'zustand'
 import type { LinkedSource, LinkedDestination } from './shared/linkedBots'
 import { isViewer, type GatewayEntry } from './shared/utilityWindows'
@@ -1817,7 +1818,7 @@ async function roomPage(room_id: string, until: number, limit = 180, complete = 
   const groupSource = roomInfo && JSON.stringify([room_id, roomInfo.authority_gateway_id, roomInfo.authority_epoch, !!state?.app])
   const saved = previous?.groupWindow
   const canReuse = saved && previous && previous.sid === room_id && saved.identity === identity &&
-    !previous.error && !previous.cachedAt && !previous.rows.some(row => row.delivery) &&
+    !previous.error && !previous.cachedAt && !previous.rows.some(row => row.delivery || row.sent) &&
     roomInfo?.latest_seq != null && saved.seq <= until && until - saved.seq <= limit
   if (canReuse && saved.seq === until) {
     return {
@@ -1944,6 +1945,10 @@ async function historyPage(profile: string, sid: string, cursor: string) {
 let requestN = 0
 const loading = new Map<string, number>()
 const accountChanges = new Map<string, number>()
+function sentOwner() {
+  const host = get().host
+  return JSON.stringify([host?.gatewayId, host?.favoriteAccountDigest, host?.account?.provider, host?.account?.user])
+}
 // Whose chats these are. A refresh must not change it, or lists blank while they reload.
 export function sessionDirectoryScope(profile: string) {
   const { host, gatewayTabs } = get()
@@ -2209,7 +2214,7 @@ export async function loadChat(
     ? crypto.randomUUID() : undefined
   if (opening) openingPages.set(opening, { key, request: id })
   const historyToken = returning && hermes && !sessionOverride && thread.sid && !thread.readonly && !thread.error &&
-    !thread.running && !thread.prompts.length && !thread.queued.length && !thread.rows.some(m => m.delivery || m.pending)
+    !thread.running && !thread.prompts.length && !thread.queued.length && !thread.rows.some(m => m.delivery || m.pending || m.sent)
     ? verifiedPages.get(thread.rows) : undefined
   let reveal: ReturnType<typeof setTimeout> | undefined
   try {
@@ -2319,8 +2324,9 @@ export async function loadChat(
       const continuing =
         same && chat.running && chat.generation === old.generation && chat.epoch === old.epoch
       const partial = continuing ? old.rows.filter((m) => m.pending && !m.id.startsWith('row:')) : []
-      const liveRows = partial.length || pending.length ? mergeMessages(rows, [...partial, ...pending]) : rows
-      if (chat.historyToken && !partial.length && !pending.length && liveRows === chat.rows)
+      const streamed = partial.length || pending.length ? mergeMessages(rows, [...partial, ...pending]) : rows
+      const liveRows = mergeSentHistory(old, chat, sentOwner(), streamed)
+      if (chat.historyToken && !partial.length && !pending.length && !liveRows.some(row => row.sent) && liveRows === chat.rows)
         verifiedPages.set(liveRows, chat.historyToken)
       const prompts = chat.prompts.map(q => withToolExplanation(q, liveRows, continuing ? old.turn?.id : undefined))
       return {
@@ -3071,6 +3077,7 @@ export async function send(
   // cancellation token. Background actions have their own receipt owner.
   const uploadAttempt = payload.files.length && !separate ? crypto.randomUUID() : undefined
   const delivery = uploadAttempt ? { ...payload, uploadAttempt } : payload
+  const acceptedOwner = sentOwner()
   const optimistic: Message = {
     id,
     uploadAttempt,
@@ -3107,7 +3114,9 @@ export async function send(
       const receipt = await window.hq.call('sendGroup', delivery)
       if (receipt.accepted === false) throw new Error('Hermes did not accept this group message.')
       clearOriginal()
-      update(key, { submitting: false, running: true })
+      update(key, t => ({ ...t, submitting: false, running: true,
+        rows: t.rows.map(row => row.id === id ? { ...row, delivery: undefined, uploadAttempt: undefined,
+          files: finishUploads(row.files), sent: sentHistory(t, acceptedOwner) } : row) }))
       forgetRetry(id)
       void loadChat(key, true)
       return
@@ -3136,7 +3145,10 @@ export async function send(
       const unknown = receipt.status === 'unknown'
       const rows = t.rows.map((r): Message =>
         r.id === id
-          ? { ...r, uploadAttempt: undefined, files: finishUploads(r.files), run: correction?undefined:receipt.run, delivery: queued ? 'queued' : unknown ? 'unknown' : undefined }
+          ? { ...r, uploadAttempt: undefined, files: finishUploads(r.files), run: correction?undefined:receipt.run,
+              sent: !unknown && !correction && !isOpenClaw(get().host)
+                ? sentHistory({ ...t, sid: receipt.sid, generation: receipt.generation ?? t.generation }, acceptedOwner) : undefined,
+              delivery: queued ? 'queued' : unknown ? 'unknown' : undefined }
           : r,
       )
       if(correction || payload.queued && (queued||unknown))

@@ -232,6 +232,7 @@ export type LinkedRow = {
   text: string
   files?: LinkedFile[]
   isVoiceMemo?: boolean
+  historyUntil?: number
   joined?: boolean
   streaming?: boolean
 }

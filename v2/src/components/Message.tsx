@@ -1,3 +1,4 @@
+import { SentHistoryStatus } from './SentHistoryStatus'
 import { uiText } from '../shared/localization'
 import { useShallow } from 'zustand/react/shallow'
 import { canCancelQueuedMessage } from '../shared/messages'
@@ -1148,6 +1149,7 @@ export const Bubble = memo(function Bubble({
           )}
         </div>
       )}
+      {m.sent && !m.delivery && <SentHistoryStatus until={m.sent.until} />}
       {at && (
         <Menu at={at} close={() => menu(undefined)} items={at.excerpt ? selectionItems(at.excerpt) : items} />
       )}

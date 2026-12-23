@@ -209,6 +209,7 @@ function fixture(extended = false, hermes?: boolean) {
         open: async (input) => {
           state.opened.push(input.sid)
           if (input.sid === 'side') return { ...state.chat, sid: input.sid }
+          if (input.sid === 'owned') return state.chat
           assert.deepEqual(input, { profile: 'main' })
           return state.chat
         },
@@ -423,6 +424,28 @@ test('passive presence cannot cancel a picker refresh or overwrite an edit on an
   await fresh
   const next = await links.list({ change: { id: 'work', profile: 'main', enabled: true } })
   assert.equal(next.sources.find((s) => s.id === 'shop')?.bots[0].name, 'Updated')
+})
+
+test('linked terminal acceptance retains its request when the history read lags storage', async () => {
+  const { links, enable, open, send, state, sent } = fixture(false, true)
+  await enable()
+  await links.request(open)
+  state.status = 'terminal'
+  const view = await links.request({ ...send, text: 'Continue' })
+  assert.deepEqual(view?.rows.map(row => row.text), ['Hi', 'Continue'])
+  const lagging = await links.request({ action: 'read', token: open.token, scope: view?.scope, owner: view?.owner })
+  assert.deepEqual(lagging?.rows.map(row => row.text), ['Hi', 'Continue'])
+  const id = sent[0].id
+  state.chat = { ...state.chat, rows: [...state.chat.rows,
+    { id: 'row:11', role: 'user', text: 'Continue', time: 11, run: id }] }
+  const refreshed = await links.request({ action: 'read', token: open.token, scope: view?.scope, owner: view?.owner })
+  assert.deepEqual(refreshed?.rows.map(row => row.text), ['Hi', 'Continue'])
+  assert.equal(refreshed?.rows.at(-1)?.historyUntil, undefined)
+  const again = await links.request({ action: 'read', token: open.token, scope: refreshed?.scope, owner: refreshed?.owner })
+  assert.deepEqual(again?.rows.map(row => row.text), ['Hi', 'Continue'])
+  // Reopening a separate lease reads only the stored row, never a global
+  // retained-send registry shared with a previous account or conversation.
+  links.close()
 })
 
 test('acceptance locks out repeated sends until a reply and handles a final before the receipt', async () => {

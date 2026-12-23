@@ -4,6 +4,7 @@ import { keyFor } from './identity'
 import { cleanPreviewText } from '../hq/bot-preview'
 import { requestText, responseText } from './conversationText'
 import { mediaWords } from './mediaText'
+import { sentHistoryLimit } from './sentHistory'
 import { memoAsText } from './voiceMemo'
 
 /** The read-only part of a conversation. Never serialize the Thread object:
@@ -56,6 +57,12 @@ export function publicRows(rows: Message[]) {
     saved.unshift({
       id:clip(r.id), role:r.role,text:text.length<words.length? text+'…':text,time:Number(r.time)||0,
       ...(r.role === 'user' && r.isVoiceMemo === true ? { isVoiceMemo: true } : {}),
+      ...(r.role === 'user' && r.sent && Number.isSafeInteger(r.sent.generation) && Number.isFinite(r.sent.until) ? {
+        run: clip(r.run, 512) || undefined,
+        sent: { owner: clip(r.sent.owner, 2048), sid: clip(r.sent.sid), generation: r.sent.generation,
+          storedId: clip(r.sent.storedId) || undefined, groupSource: clip(r.sent.groupSource, 2048) || undefined,
+          until: Math.min(r.sent.until, Date.now() + sentHistoryLimit) },
+      } : {}),
       author:clip(r.author,120)||undefined,files:r.files?.slice(0,10).map(file=>({...labelOnly(file),id:'cached:'+clip(file.id).replace(/^cached:/,''),cached:true,
         ...(text===r.text && Number.isSafeInteger(file.at)?{at:file.at}:{})})),
       protectedTurn:true,

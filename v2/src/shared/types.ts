@@ -146,6 +146,8 @@ export interface Message {
   thoughtSeconds?:number
   outputWarning?:string
   commentary?: boolean
+  /** Window-local accepted admission awaiting an authoritative history echo. */
+  sent?: { owner: string; sid: string; storedId?: string; groupSource?: string; generation: number; until: number }
   delivery?: 'sending' | 'queued' | 'failed' | 'unknown'
   uploadAttempt?: string
   /** A projection of a summarized, truncated or command turn cannot be resubmitted as plain text. */

@@ -1,3 +1,4 @@
+import { mergeSentHistory, sentHistory } from '../src/shared/sentHistory'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
@@ -319,6 +320,7 @@ export class LinkedChats {
       if (!text && !files?.length) continue
       const row: LinkedView['rows'][number] = { role, text }
       if (isVoiceMemo) row.isVoiceMemo = true
+      if (message.sent && !message.delivery) row.historyUntil = message.sent.until
       // Send presentation flags only. Message IDs, authors and turn data stay here.
       if (joinsPrevious(message, previous)) row.joined = true
       if (role === 'assistant' && message.pending && thread.streamId === message.id) row.streaming = true
@@ -526,7 +528,8 @@ export class LinkedChats {
         check()
         checkChat(chat, profile)
         if (chat.sid !== thread.sid) throw Error(changed)
-        link.thread = {...emptyThread(profile), ...chat}
+        link.thread = {...emptyThread(profile), ...chat,
+          rows: mergeSentHistory(link.thread!, chat, link.token)}
         break
       }
       case 'sessions': {
@@ -1115,6 +1118,8 @@ export class LinkedChats {
             text,
             ...(files.length ? { files } : {}),
             run: receipt.run,
+            ...(link.client.hermes && { sent: sentHistory({ ...link.thread, sid: receipt.sid,
+              generation: Math.max(link.thread.generation, receipt.generation ?? 0) }, link.token) }),
             ...(receipt.status === 'queued' && { delivery: 'queued' as const }),
             time: Date.now(),
           },
@@ -1133,7 +1138,8 @@ export class LinkedChats {
             // This snapshot supersedes progress from before the terminal
             // receipt. Keep frames that arrived during the read itself.
             link.early.splice(0, beforeHistory)
-            link.thread = { ...emptyThread(link.profile), ...chat }
+            link.thread = { ...emptyThread(link.profile), ...chat,
+              rows: mergeSentHistory(link.thread!, chat, link.token) }
           }
         } catch {
           // The send succeeded. Reconnect to check history without resending.
