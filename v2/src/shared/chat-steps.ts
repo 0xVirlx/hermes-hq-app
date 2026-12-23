@@ -387,7 +387,7 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
       // The peer context already proves the audience. Unlike progress prose,
       // a reply to another bot does not become owner-facing at 600 characters.
       fold.add(m)
-    } else if (!m.commentary && first >= 0 && latest > first) {
+    } else if (!options.busy && !m.commentary && first >= 0 && latest > first) {
       if (i - first <= 160) {
         for (let j = first + 1; j < latest; j++) {
           if (eligible(rows[j])) fold.add(rows[j])
@@ -433,7 +433,8 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
     if (!m?.update || !quiet.has(i))return g
     return {...g,message:{...m,update:{...m.update,question:false}}}
   })
-  if(options.busy)return prepared
+  // A busy chat does not make earlier, settled exchanges live again. The
+  // active admission and pending/delivery barriers below protect ongoing work.
   const foldedReplies = backgroundReplies(rows, options, activeRun)
   const output:Chunk[]=[]
   let bundle:Chunk[]=[]
@@ -466,7 +467,10 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
     const incoming = botDelivery(m) || (m && foldedReplies.has(m))
     const meaningfulStep=g.tools && g.tools.every(t=>!t.toolFailed&&!t.stopped&&!t.pending&&!['clarify','ask_to_act','draft_message','order_card','send_message'].includes(t.name||''))
     const fileOnly=g.cards?.every(c=>c.kind==='files') && options.changes!=='expanded' && !!prepared[i+1]?.message?.update&&!human(prepared[i+1]?.message)
-    const batchable=!barrier(m) && !m?.reaction && !m?.reactions?.length && (settledUpdate || incoming || meaningfulStep || fileOnly)
+    const batchable=!barrier(m) && !(activeRun && m?.run === activeRun) && !m?.update?.question &&
+      !g.tools?.some(t => (activeRun && t.run === activeRun) || t.pending || t.delivery) &&
+      !m?.reaction && !m?.reactions?.length && (!options.busy || incoming) &&
+      (settledUpdate || incoming || meaningfulStep || fileOnly)
     if(bundle.length && (!batchable || day(bundle[0])!==day(g)))flush()
     if(batchable)bundle.push(g)
     else output.push(g)

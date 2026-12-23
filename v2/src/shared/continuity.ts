@@ -6,6 +6,7 @@ import { requestText, responseText } from './conversationText'
 import { mediaWords } from './mediaText'
 import { sentHistoryLimit } from './sentHistory'
 import { memoAsText } from './voiceMemo'
+import { chunks } from './chat-steps'
 
 /** The read-only part of a conversation. Never serialize the Thread object:
  * live questions, claims, stream buffers and tool inputs must stay out. */
@@ -42,11 +43,16 @@ export function rosterCopy(bots: Bot[]): Bot[] {
   }))
 }
 export function publicRows(rows: Message[]) {
+  // Preview copies have no interactive disclosures or tool context. Exclude
+  // settled activity using the ordinary projection BEFORE clipping or dropping
+  // provenance; otherwise its replies reappear as ordinary cached bubbles.
+  const folded = new Set(chunks(rows, false).groups.flatMap(group =>
+    group.activity?.flatMap(child => child.message ? [child.message] : []) ?? []))
   const saved: Message[] = []
   let remaining = 64000
   for (let i=rows.length-1; i>=0 && remaining>0 && saved.length<100; i--) {
     const row=rows[i]
-    if (!row || (row.role!=='user' && row.role!=='assistant') || row.pending || row.delivery || row.decision || row.commentary || row.thought && !row.text) continue
+    if (!row || folded.has(row) || (row.role!=='user' && row.role!=='assistant') || row.pending || row.delivery || row.decision || row.commentary || row.thought && !row.text) continue
     const r=memoAsText(row)
     // Older encrypted copies can contain display text from before a filter
     // existed. Clean it on read as well as on write, before clipping delimiters.
@@ -63,6 +69,7 @@ export function publicRows(rows: Message[]) {
           storedId: clip(r.sent.storedId) || undefined, groupSource: clip(r.sent.groupSource, 2048) || undefined,
           until: Math.min(r.sent.until, Date.now() + sentHistoryLimit) },
       } : {}),
+      roomThread:clip(r.roomThread)||undefined,
       author:clip(r.author,120)||undefined,files:r.files?.slice(0,10).map(file=>({...labelOnly(file),id:'cached:'+clip(file.id).replace(/^cached:/,''),cached:true,
         ...(text===r.text && Number.isSafeInteger(file.at)?{at:file.at}:{})})),
       protectedTurn:true,

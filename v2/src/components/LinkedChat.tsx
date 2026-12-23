@@ -645,7 +645,7 @@ function Conversation({
   const log = useRef<HTMLDivElement>(null)
   const { scroll, jump } = useTranscriptScroll(draftKey, view?.session?.id)
   const rows = view?.rows ?? []
-  const groups = rows.map((row, index) => ({ id: String(index), join: !!row.joined, row }))
+  const groups = rows.map((row, index) => ({ id: row.key ?? String(index), join: !!row.joined, row }))
   if (sending) groups.push({ id: 'sending', join: false, row: sending })
   useLayoutEffect(() => {
     if (sending && log.current) scroll.bottom(log.current)
@@ -706,6 +706,14 @@ function LinkedBubble({
   disabled: boolean
   saveFile: (id: string) => void
 }) {
+  if (row.activity) return (
+    <details className="chat-update activity-group">
+      <summary><ChevronDown size={14} />{row.activity.title}</summary>
+      <div>{row.activity.rows.map((member, index) => <div className="activity-member" key={member.key ?? index}>
+        <LinkedBubble row={member} name={name} disabled={disabled} saveFile={saveFile} />
+      </div>)}</div>
+    </details>
+  )
   if (row.cards)
     return (
       <div className="result-stack">

@@ -228,6 +228,9 @@ export type LinkedRow = {
     after?: string
     choices?: string[]
   }[]
+  /** Opaque display identity, not a gateway message ID or action ticket. */
+  key?: string
+  activity?: { title: string; rows: LinkedRow[] }
   role: 'user' | 'assistant' | 'error'
   text: string
   files?: LinkedFile[]

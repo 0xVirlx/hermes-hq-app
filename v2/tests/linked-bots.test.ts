@@ -319,7 +319,9 @@ test('the linked client accepts only the chosen main chat and text, with no borr
   await assert.rejects(links.request(open), /link changed/)
   await enable()
   await assert.rejects(links.request({ ...open, id: 'work' }), /link changed/)
-  assert.deepEqual((await links.request(open))?.rows, [{ role: 'assistant', text: 'Hi' }])
+  const opened = await links.request(open)
+  assert.match(opened!.rows[0].key!, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(opened?.rows.map(({ key, ...row }) => row), [{ role: 'assistant', text: 'Hi' }])
   await assert.rejects(links.request({ ...send, token: 'stale' }), /link changed/)
   state.readOnly = true
   await assert.rejects(links.request(send), /read-only/)
@@ -474,7 +476,7 @@ test('acceptance locks out repeated sends until a reply and handles a final befo
     for (let i = 0; i < 40; i++) {
       const view = await links.request({ ...send, text: 'Note ' + i })
       assert.equal(view?.running, false)
-      assert.deepEqual(view?.rows.slice(-2), [
+      assert.deepEqual(view?.rows.slice(-2).map(({ key, ...row }) => row), [
         { role: 'user', text: 'Note ' + i },
         { role: 'assistant', text: 'Quick reply' },
       ])

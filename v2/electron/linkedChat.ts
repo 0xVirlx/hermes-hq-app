@@ -23,7 +23,7 @@ import {
   fileLinks,
   updateQuestion,
 } from '../src/shared/messages'
-import { joinsPrevious } from '../src/shared/chat-steps'
+import { chunks, joinsPrevious, type Chunk } from '../src/shared/chat-steps'
 import { ordinaryChat } from '../src/shared/sessionVisibility'
 import { record } from '../src/shared/identity'
 import {
@@ -83,6 +83,7 @@ type Link = {
   downloads: Map<string, Attachment>
   tickets: WeakMap<Attachment, string>
   references?: WeakMap<object, Attachment[]>
+  presentation?: Map<string, string>
   upload?: AbortController
   side?: LinkedView['side']
   queued: Map<string, { ticket: string; fingerprint: string; edit?: { text: string; id: string } }>
@@ -278,8 +279,16 @@ export class LinkedChats {
     const thread = link.thread!
     const rows: LinkedView['rows'] = []
     const downloads = new Map<string, Attachment>()
+    const displayKey = (id: string) => {
+      const keys = link.presentation ??= new Map()
+      const scoped = JSON.stringify([thread.sid, id])
+      if (!keys.has(scoped)) keys.set(scoped, randomUUID())
+      return keys.get(scoped)!
+    }
     let previous: Thread['rows'][number] | undefined
-    for (const message of thread.rows) {
+    const project = (messages: Thread['rows']): LinkedView['rows'] => {
+    const rows: LinkedView['rows'] = []
+    for (const message of messages) {
       const { role, text, isVoiceMemo, files: visible } = memoAsText(message)
       let files = visible
       if (link.client.hermes && message.text.includes('](')) {
@@ -312,13 +321,13 @@ export class LinkedChats {
             )
           : []
       if (cards.length) {
-        rows.push({ role: 'assistant', text: '', cards })
+        rows.push({ key: displayKey('cards:' + message.id), role: 'assistant', text: '', cards })
         previous = undefined
         if (role === 'assistant') continue
       }
       if (role !== 'assistant' && role !== 'user' && role !== 'error') continue
       if (!text && !files?.length) continue
-      const row: LinkedView['rows'][number] = { role, text }
+      const row: LinkedView['rows'][number] = { key: displayKey(message.id), role, text }
       if (isVoiceMemo) row.isVoiceMemo = true
       if (message.sent && !message.delivery) row.historyUntil = message.sent.until
       // Send presentation flags only. Message IDs, authors and turn data stay here.
@@ -334,6 +343,20 @@ export class LinkedChats {
           return { id, name: file.name, available }
         })
       rows.push(row)
+    }
+    return rows
+    }
+    // Classify with source provenance in main, then send display-only members.
+    // Never pass gateway IDs, tool arguments or writable cards to the renderer.
+    const members = (group: Chunk): Thread['rows'] => group.message ? [group.message]
+      : group.source ? [group.source] : group.tools ?? []
+    const projection = chunks(thread.rows, true, thread.running ? thread.turn?.id : undefined, { busy: thread.running })
+    for (const group of projection.groups) {
+      if (group.activity) {
+        const children = project(group.activity.flatMap(members))
+        if (children.length) rows.push({ key: displayKey(group.id), role: 'assistant', text: '',
+          activity: { title: group.title!, rows: children } })
+      } else rows.push(...project(members(group)))
     }
     link.downloads = downloads
     const writable = this.writable(link)
