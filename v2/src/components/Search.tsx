@@ -306,7 +306,10 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           })
       }
       const { heading, items: markets } = marketplaceGroup(host)
-      for (const { id, detail } of markets) {
+      // A query that names a place's own description goes there first, so “Nous Research” still
+      // opens Skills & Plugins while “Nous Research connectors” opens Connect Apps.
+      const described = ({ detail }: (typeof markets)[number]) => Number(matchWords(detail, q))
+      for (const { id, detail } of [...markets].sort((a, b) => described(b) - described(a))) {
         const { label, icon } = railItem(id)
         const section = clawPlaces[id]
         const aliases = section ? clawSearchText(section, host?.clawCatalogs?.skillSearch) : workspaceAliases[id]
