@@ -63,7 +63,7 @@ struct CardAccessSection: View {
                 Label("Rich cards", systemImage: "rectangle.stack")
             }
             if let report {
-                Text(report.message).font(.subheadline).foregroundStyle(.secondary)
+                Text(report.message).font(.subheadline).foregroundStyle(Color.hqLabel2)
             }
             if report == nil || report?.rows.isEmpty == true || report?.rows.contains(where: { $0.state == "Needs repair" }) == true {
                 Button {

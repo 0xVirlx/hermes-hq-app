@@ -622,7 +622,7 @@ struct ConnectAppPageView: View {
                     quiet("Finish signing in in your browser. HQ notices when you’re done.")
                 } else if app.state == .connected {
                     // Not a Label: a list gives a Label's icon a wide column, which strands the tick.
-                    HStack(spacing: dp(5)) {
+                    HStack(spacing: dp(6)) {
                         Image(systemName: "checkmark").accessibilityHidden(true)
                         if let account = app.account, !account.isEmpty { Text("Connected as \(account)") } else { Text("Connected") }
                     }
