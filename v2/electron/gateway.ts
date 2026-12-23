@@ -57,6 +57,7 @@ import { visibleLinkedChat } from './linkedHistory'
 import { botDeliveryCommand } from '../src/shared/backgroundText'
 import { visibleRow } from '../src/shared/timeline'
 import { checkpoint, DisplayHistory } from './displayHistory'
+import { mixedQueuePreviews } from './mixedQueuePreview'
 import { publicRows } from '../src/shared/continuity'
 import { compressionReceipt } from './compression'
 
@@ -1378,7 +1379,18 @@ export class Hermes {
     return recentChats(page.sessions, main)
   }
   async sessions(q: Ops['sessions'][0]): Promise<W.CanonicalListResult> {
-    return this.readSessions(q, false)
+    const list = await this.readSessions(q, false)
+    // Preserve the HTTP-only roster path: ordinary previews must not attach a
+    // websocket (or consume a second reachability admission) just to list chats.
+    if (!list.sessions.some(row => /^\[User message\](?:\s|$)/.test(row.preview ?? ''))) return list
+    const client = this.client(q.profile)
+    const current = this.currentConnection(q.profile, client)
+    const shown = await mixedQueuePreviews(list, async sid => {
+      const {source} = await this.storedPage(q.profile,sid,18)
+      return source.reset ? [] : source.rows
+    }, sid => ({submitted:(id,text) => this.conversation.matches(q.profile,sid,id,text)}))
+    if (!current()) throw Error('The connection changed. Reopen the chat list.')
+    return shown
   }
   private async readSessions({ profile, scope, query, cursor }: Ops['sessions'][0], fresh: boolean): Promise<W.CanonicalListResult> {
     if (scope === 'archived' || scope === 'pinned' || scope === 'unread')

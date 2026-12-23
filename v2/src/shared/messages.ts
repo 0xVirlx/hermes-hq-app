@@ -1,4 +1,5 @@
 import type { UserContext } from './userText'
+import { mixedQueue } from './mixedQueue'
 import type {
   CanonicalPendingPrompt,
   StoredTranscriptRow,
@@ -303,7 +304,23 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
       })
       continue
     }
-    const visible = visibleRow(row, text, row === firstUser ? context : context?.submitted ? { submitted: context.submitted } : undefined)
+    const projectionContext = row === firstUser ? context : context?.submitted ? { submitted: context.submitted } : undefined
+    const mixed = mixedQueue(row, text, projectionContext)
+    if (mixed) {
+      // Keep one physical user identity and its attachments. Synthetic notices
+      // have stable child identities, never a storage-row span of their own.
+      const person = visibleRow(row, text, projectionContext)!
+      out.push({...person, ...extractFiles(mixed.words,true), id, time, protectedTurn:true,
+        ...(string(row.admission_id)?{run:string(row.admission_id)}:{}), ...rowReactions(row)})
+      mixed.notes.forEach((text, index) => {
+        const notice = visibleRow({role:'user',display_kind:'internal_notification'}, text)
+        if (notice) out.push({...notice, id:id+':mixed:'+index, time,
+          ...(string(row.admission_id)?{run:string(row.admission_id)}:{})})
+      })
+      triggered = undefined
+      continue
+    }
+    const visible = visibleRow(row, text, projectionContext)
     // A job posted as a request can wake the Bot without delivering a report.
     // Tool steps between the trigger and its answer do not end that turn.
     if (row.role === 'user') triggered = visible?.update?.kind === 'job' ? visible.update : undefined
@@ -645,7 +662,11 @@ export function eventIn(
       next.compacting=false
       next.waitingReason=undefined
       next.pendingThought=undefined
-      if ((p.display_kind && !['user','normal','message'].includes(string(p.display_kind))) || botAuthor(p)) {
+      const mixed = mixedQueue({...p,role:'user'}, displayText(p))
+      if (mixed) {
+        const projected = toMessages([{...p,role:'user',row_id:undefined}])
+        projected.forEach((row, index) => replace({...row,id:index ? id+':mixed:'+(index-1) : id,run,time:now,protectedTurn:true}))
+      } else if ((p.display_kind && !['user','normal','message'].includes(string(p.display_kind))) || botAuthor(p)) {
         const meta = displayMetadata(p.display_metadata)
         const projected=visibleRow({...p,role:'user',display_metadata:{...meta,display_text:p.display_text ?? meta.display_text}},displayText(p))
         if (projected && (projected.update||projected.author||projected.role==='note')) replace({...projected,id,run,time:now,protectedTurn:true})

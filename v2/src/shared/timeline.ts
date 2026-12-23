@@ -1,4 +1,5 @@
 import { userText, type UserContext } from './userText'
+import { mixedQueue } from './mixedQueue'
 import { record, string } from './identity'
 import { voiceRecordMessage } from './voiceRecord'
 import { decisionMark, publicAnswer, requestText, responseText, scheduled, restatement, wakeup } from './conversationText'
@@ -125,6 +126,14 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
     speaker = row.role
   const meta = displayMetadata(row.display_metadata)
   if (hiddenMessage(row)) return
+  // An exact original ask is stronger than a marker-shaped body. In particular,
+  // a person can quote a complete drain or completion notice as an example.
+  if (speaker === 'user' && (meta.typed_ask ?? row.typed_ask) === raw &&
+      ['', 'normal', 'user', 'message', 'steer'].includes(kind) &&
+      (raw.startsWith('[User message]\n') || processNotice(raw)))
+    return {role:'user',text:raw,protectedTurn:true,...sourceContext(raw,meta)}
+  const mixed = mixedQueue(row, raw, context)
+  if (mixed) return {role:'user',text:mixed.words,protectedTurn:true,...sourceContext(raw,meta)}
   const exchange = injectedBotRow({...row, display_metadata:meta}, raw)
   if (exchange !== undefined) return exchange ?? undefined
   const label = safeLabel(meta.display_text)
