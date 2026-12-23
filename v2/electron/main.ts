@@ -49,6 +49,7 @@ import { CardCapabilities } from './cardCapabilities'
 import {dockCommands,goCommands,menuState,restoreWindow} from './desktopMenu'
 import type {DesktopMenu} from '../src/shared/desktop'
 import { betaUpdates } from './betaUpdates'
+import { writeUpdaterFailure } from './updaterFailures'
 import { MediaWindows } from './mediaWindows'
 import { bindInlinePage } from './inlinePage'
 import { Files, replyImageBytes, replyImageType } from './files'
@@ -3109,7 +3110,7 @@ function setup() {
         (id) => Menu.getApplicationMenu()?.getMenuItemById(id),
         (phase) => {
           for (const window of windows.values()) window.emit({ kind: 'appUpdate', phase })
-        })
+        }, undefined, failure => writeUpdaterFailure(app.getPath('logs'), failure))
     }
   }
   let priorMenu=''
