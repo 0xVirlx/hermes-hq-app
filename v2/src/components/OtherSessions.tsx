@@ -13,7 +13,7 @@ import { ChatColor } from './SessionMarks'
 import {archivedPage,sessionIndex} from '../sessionPage'
 import {projectInRecent} from '../shared/projectChats'
 import {primaryChat,visibleSource,outsideChat,mergeSession,runKind,sessionOrderKey} from '../shared/sessionVisibility'
-import {protectedChat} from '../shared/sessionReview'
+import {protectedChat,reversibleChange} from '../shared/sessionReview'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ArchiveRestore,
@@ -313,7 +313,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       return true
     } catch (e) {
       fail(errorText(e))
-      hold({ row, action })
+      if (reversibleChange(action)) hold({ row, action })
       return false
     }
   }
@@ -324,7 +324,8 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     extra.reload()
     load({ query: q, previous: [], filter })
   }
-  // Try again repeats the refused change against the row as it is now.
+  // Try again repeats a failed pin or read mark against the row as it is now.
+  // Archive and delete only reload the list, so the person reviews it first.
   const retry = async () => {
     refresh()
     if (!refused) return
