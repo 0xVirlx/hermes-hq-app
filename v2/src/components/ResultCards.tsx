@@ -30,6 +30,9 @@ import {
 import { alertDestination, cardsFor, draftHeaders, cardId, money, priceNumber, productOptions, questionCallSources, reviewDetails, safeWeb, shoppingLink, values, word, words, type Card, type CardChoice } from '../shared/chatCards'
 import { comparisonTerms, bookings, cardChoices, decisionState, expiresAt, extraDetails, orderLabels, productOrder, reviewWindow, selectedOptions } from '../shared/cardActions'
 import { record, string, errorText } from '../shared/identity'
+import { cardTask, type CardTask } from '../shared/cardTask'
+import { useCardTasks } from '../cardTasks'
+import type { TaskList } from '../shared/tasks'
 import { attachmentOf } from '../shared/messages'
 import { isOpenClaw } from '../shared/availability'
 import { bareChoice } from '../shared/questions'
@@ -315,7 +318,10 @@ function GoalResult(props: Context) {
   </>
 }
 
-function TaskActions({ card, chatKey, thread: t }: Context) {
+// What the window knows about the task of a 'Mark done?' card.
+type Task = { now?: CardTask; list?: TaskList; put(list: TaskList): void; superseded?: boolean }
+
+function TaskActions({ card, chatKey, thread: t, now: live, list, put, superseded }: Context & Task) {
   const claw = useHQ((s) => isOpenClaw(s.host))
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
@@ -333,6 +339,12 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
   const task = card.kind === 'task'
   const readOnly=useHQ(s=>s.host?.readOnly)
   const online=useHQ(s=>s.status==='online')
+  const settled = live && live.kind !== 'open' ? live.kind : undefined
+  // Completed here, then opened again elsewhere: stop saying Done.
+  const reopened = state === 'Done' && !!list?.tasks.some(x => x.id === id && x.status !== 'done' && x.rev > Number(rev))
+  const shown = settled === 'done' ? (state && state !== 'Kept open' && !reopened ? state : uiText('Done')) :
+    settled === 'kept' ? uiText('Kept open') : settled === 'gone' ? uiText('This task is no longer in Tasks.') :
+    reopened ? '' : state
   const disabled = !!card.readOnly || !online || readOnly || busy || !!t.readonly || !!t.archived || !!t.error || !!t.cachedAt || t.loading || t.submitting
   if (claw) return <small>{uiText("Review this item on the gateway that owns Tasks.")}</small>
   async function act(action: 'accept' | 'decline' | 'undo' | 'done' | 'keep' | 'open' | 'move' | 'leave', options: OfferOptions = {}) {
@@ -350,18 +362,30 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
         throw Error('Return to the original conversation.')
       if (task) {
         const item = current.tasks.find((x) => x.id === id)
+        put(current)
+        const fresh = action === 'open' ? undefined : cardTask(card, t.profile, current)
+        // Settled elsewhere: the card now says so, and nothing is written.
+        if (fresh && fresh.kind !== 'open') return
+        const text = live?.kind === 'open' ? live.text : card.body
+        // A newer revision is safe when everything the card showed still holds.
+        const latest = fresh?.rev === item?.rev ? fresh : undefined
         if (
           !item ||
-          item.rev !== rev ||
+          (item.rev !== rev && !latest) ||
           item.title !== card.title ||
           item.who === 'bot' ||
           (action === 'open' ? item.status !== 'done' :
             (action!=='done' && action!=='keep') || item.status==='done' || !item.offer || item.offer.kept ||
-            item.offer.by!==t.profile || item.offer.text !== card.body) ||
+            item.offer.by!==t.profile || item.offer.text !== text) ||
           (item.bot && item.bot !== t.profile) ||
-          (item.chat && (item.chat.profile !== t.profile || item.chat.session_id !== t.sid))
-        )
+          // The task's own chat need not be the one the offer was made in: the
+          // offer's Bot and words tie it to this card. Undo has no offer left.
+          (item.chat && (item.chat.profile !== t.profile || (action === 'open' && item.chat.session_id !== t.sid)))
+        ) {
+          // Newer words are on the card now, to be read before they are confirmed.
+          if (latest && latest.text !== text) return
           throw Error('The task changed. Review it in Tasks.')
+        }
         const result = await window.hq.call('taskUpdate', {
           profile, timezone: now.prefs.timezone,
           id,
@@ -420,12 +444,13 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
   }
   return (
     <>
-      {state && <p role="status">{state}</p>}
-      {error && <p role="alert">{error}</p>}
+      {shown && <p role="status">{shown}</p>}
+      {superseded && !settled && !state && <small>{uiText("A newer request for this task is below.")}</small>}
+      {error && !settled && <p role="alert">{error}</p>}
       <div className="result-actions" data-keep-history={!!(busy || state || error) || undefined}>
         {task ? (
           <>
-            {data.closure === true && !state && (
+            {data.closure === true && !state && !settled && !superseded && (
               <>
                 <button disabled={disabled} className="primary" onClick={() => void act('done')}>
                   Mark done
@@ -435,7 +460,7 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
                 </button>
               </>
             )}
-            {(state === 'Done' || (!state && data.undo === true)) && (
+            {((state === 'Done' && !reopened) || (!state && data.undo === true)) && (
               <button disabled={disabled} className="secondary" onClick={() => void act('open')}>
                 Undo completion
               </button>
@@ -869,6 +894,19 @@ function Result(props: Context) {
   const deck=useSuggestions(card.kind==='proactive' && !claw && !card.readOnly ? t.profile:'')
   const status=deck.snapshot?.states[token]
   const legacy=hidden.includes(hiddenKey)
+  const online = useHQ(s => s.status === 'online')
+  const readOnly = useHQ(s => s.host?.readOnly)
+  const closure = !claw && card.kind === 'task' && card.data.closure === true
+  const id = word(card.data, 'id')
+  // Offline, saved and read-only chats say only what the card was made with.
+  const live = closure && online && !readOnly && !card.readOnly && !t.readonly && !t.archived &&
+    !t.cachedAt && !t.loading && !t.error
+  const [list, put] = useCardTasks(t.owner, live, id, card.data.rev)
+  const now = live ? cardTask(card, t.profile, list) : undefined
+  // One task asks once in a chat: the newest card keeps the buttons.
+  const superseded = live && t.rows.slice((cardReviews(t.rows).positions.get(source) ?? t.rows.length) + 1)
+    .some(row => row.role === 'tool' && cardsFor(row).some(c => c.kind === 'task' && c.data.closure === true && c.data.id === id))
+  const text = now?.kind === 'open' ? now.text : card.body
   if (source.questionDismissed) {
     // A real answer from another device takes precedence over local display state.
     const { later } = reviewWindow(card, props.latest)
@@ -918,7 +956,8 @@ function Result(props: Context) {
           </ul>
         )}
         {card.amount && <strong className="result-price">{card.amount}</strong>}
-        {card.body && <p>{card.body}</p>}
+        {text && <p>{text}</p>}
+        {text !== card.body && !superseded && <small role="status">{uiText("The request changed. Read it before you confirm.")}</small>}
         {card.note && <small>{card.note}</small>}
       </div>
       <CardDetail card={card} />
@@ -934,7 +973,8 @@ function Result(props: Context) {
           <button className="secondary" onClick={() => showFile(img,undefined,chatKey)}>{uiText("Open image")}</button>
         </InlineAttachment>
       )}
-      {!claw && ['task', 'offer', 'goal'].includes(card.kind) && <TaskActions {...props} />}
+      {!claw && ['task', 'offer', 'goal'].includes(card.kind) &&
+        <TaskActions {...props} now={now} list={list} put={put} superseded={superseded} />}
       {!claw && (settled?<small className="result-receipt">{status==='expired'?'Expired':'Started'}</small>:<ChoiceControls {...props} />)}
       {!claw && card.kind === 'proactive' && !card.readOnly && !settled && (
         <button className="result-link" disabled={!token||deck.readOnly} onClick={() => void deck.choose(token,'hide')}>
