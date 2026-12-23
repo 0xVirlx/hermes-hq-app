@@ -43,6 +43,17 @@ export function selectedOptions(card: Card, entry: string) {
   })
 }
 
+// A tool-provided restriction can remove Send, never grant access or attach a path.
+export function slackDraft(card: Card) {
+  if (card.kind !== 'draft' || !/^slack(?:$|[\s(:,])/i.test(word(card.data, 'app'))) return
+  const file = word(card.data, 'file_name').slice(0, 160)
+  const delivery = word(card.data, 'delivery')
+  const note = delivery === 'read_only' ? 'Slack is read-only. Share this draft from your device.' :
+    delivery === 'needs_access' ? 'Slack posting needs access. You can still share the draft yourself.' :
+    file ? 'Choose the file on your device before sharing.' : ''
+  return { file, note, shareOnly: !!note || !word(card.data, 'to') }
+}
+
 export function cardChoices(card: Card, previous?: Card): CardChoice[] {
   const data = card.data
   if (card.readOnly) return []
@@ -58,7 +69,8 @@ export function cardChoices(card: Card, previous?: Card): CardChoice[] {
       return [option('answer','Answer question','','Send answer','Your answer')]
     case 'draft':
       return [
-        ...(draftHeaders(data).invalid ? [] : [option('send', 'Edit draft', card.body || '', 'Send', 'Message')]),
+        ...(draftHeaders(data).invalid || slackDraft(card)?.shareOnly ? [] :
+          [option('send', 'Edit draft', card.body || '', 'Send', 'Message')]),
         option('skip', 'Don’t send', 'Tell the Bot to skip this draft.', 'Skip draft'),
       ]
     case 'ask': {

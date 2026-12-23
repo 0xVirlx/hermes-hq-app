@@ -28,13 +28,13 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { alertDestination, cardsFor, draftHeaders, cardId, money, priceNumber, productOptions, questionCallSources, reviewDetails, safeWeb, shoppingLink, values, word, words, type Card, type CardChoice } from '../shared/chatCards'
-import { comparisonTerms, bookings, cardChoices, decisionState, expiresAt, extraDetails, orderLabels, productOrder, reviewWindow, selectedOptions } from '../shared/cardActions'
+import { comparisonTerms, bookings, cardChoices, decisionState, expiresAt, extraDetails, orderLabels, productOrder, reviewWindow, selectedOptions, slackDraft } from '../shared/cardActions'
 import { record, string, errorText } from '../shared/identity'
 import { attachmentOf } from '../shared/messages'
 import { isOpenClaw } from '../shared/availability'
 import { bareChoice } from '../shared/questions'
 import type { Message } from '../shared/types'
-import { answerCard, get, navigate, pref, setDraft, showFile, toast, update, useHQ } from '../store'
+import { answerCard, get, navigate, pref, setDraft, shareText, showFile, toast, update, useHQ } from '../store'
 import {ChangedFiles} from './ChangedFiles'
 import {useSuggestions,refreshDeck} from '../suggestions'
 import { refreshTaskReminders } from './TaskReminders'
@@ -518,6 +518,9 @@ async function handoffKey({ chatKey, source, card, token }: Pick<Context, 'chatK
   )
 }
 
+// A virtualized row may unmount while Bot Info is open. Retain only local text,
+// never a file path or a decision, and only for the exact reviewed revision.
+const shareEdits = new Map<string, string>()
 function ChoiceControls({ chatKey, source, card, token, previous, previousId, ids, thread, latest, queued }: Context) {
   const [selected, select] = useState<CardChoice>()
   const [entry, edit] = useState('')
@@ -534,6 +537,18 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
   const group = useRef<HTMLDivElement>(null)
   const returnTo = useRef<HTMLButtonElement | null>(null)
   const choices = cardChoices(card, previous)
+  const slack = slackDraft(card)
+  const editKey = slack ? reviewScope(thread.owner, chatKey, thread, source) + cardRevision(card) : ''
+  const [sharing, reviewShare] = useState(false)
+  const [shareBody, editShare] = useState(() => shareEdits.get(editKey) ?? card.body ?? '')
+  function keepShare() {
+    shareEdits.delete(editKey)
+    if (shareBody.trim() && shareBody !== card.body) shareEdits.set(editKey, shareBody)
+    else editShare(card.body ?? '')
+    if (shareEdits.size > 100) shareEdits.delete(shareEdits.keys().next().value!)
+    reviewShare(false)
+  }
+  const mac = useHQ(s => s.host?.platform === 'darwin')
   const expires = expiresAt(card)
   const reviews = cardReviews(thread.rows)
   const order = productOrder(card, reviews.orderRows)
@@ -748,8 +763,14 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
     <div
       ref={group}
       className="result-choice"
-      data-keep-history={!!(entry || answers.length || error || sending || dismissing) || undefined}
+      data-keep-history={!!(entry || sharing || answers.length || error || sending || dismissing) || undefined}
       onKeyDown={(e) => {
+        if (e.key === 'Escape' && sharing) {
+          e.preventDefault()
+          e.stopPropagation()
+          keepShare()
+          return
+        }
         if (e.key === 'Escape' && selected && !sending) {
           e.preventDefault()
           e.stopPropagation()
@@ -757,7 +778,32 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
         }
       }}
     >
-      {selected ? (
+      {slack && !selected && <>
+        {!sharing && shareBody !== card.body && <div>
+          <small>Edited for sharing</small>
+          <p>{shareBody}</p>
+        </div>}
+        {slack.file && <strong>File to choose · {slack.file}</strong>}
+        {slack.note && <small>{slack.note}</small>}
+      </>}
+      {slack && sharing ? (
+        <form onSubmit={e => e.preventDefault()}>
+          <label>Message
+            <textarea autoFocus rows={4} maxLength={20000} className="field" value={shareBody}
+              onChange={event => editShare(event.target.value)} />
+          </label>
+          <small>{slack.file && !mac ? 'Attach the file in Slack after copying the message.' :
+            'Check the destination in Slack before sending.'}</small>
+          <div className="result-actions">
+            <button type="button" className="secondary" onClick={keepShare}>Keep draft</button>
+            <button type="button" className="primary" disabled={!shareBody.trim()} onClick={() => {
+              if (mac && slack.file) void window.hq.call('shareText', { text: shareBody, chooseFile: true }).catch(toast)
+              else if (!mac && slack.file) void navigator.clipboard.writeText(shareBody).then(() => toast('Copied to clipboard')).catch(toast)
+              else void shareText(shareBody).catch(toast)
+            }}>{slack.file ? mac ? 'Choose file and share…' : 'Copy message' : 'Share…'}</button>
+          </div>
+        </form>
+      ) : selected ? (
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -825,6 +871,9 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
                 change={value => edit(JSON.stringify(options.map((o, j) => i === j ? value : o.value)))} />
             </div>
           ))}
+          {slack && <button type="button" className="secondary" onClick={() => reviewShare(true)}>
+            {slack.shareOnly ? 'Edit and share…' : 'Share…'}
+          </button>}
           {choices.map((c) => (
             <button
               key={c.action}

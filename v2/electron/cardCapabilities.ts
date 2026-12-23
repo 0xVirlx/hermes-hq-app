@@ -19,6 +19,7 @@ type Check = {
   until: number
   advertised: Set<string>
   acknowledged: Set<string>
+  observed?: Map<string, string>
   version?: string
   status?: Promise<void>
   pending?: Promise<void>
@@ -29,20 +30,20 @@ export class CardCapabilities {
 
   constructor(private http: GatewayHttp, private owner: Scope, private connection: Scope = owner) {}
 
-  async announce(profile: string) {
+  async announce(profile: string, force = false) {
     const owner = this.owner(profile)
     const connection = this.connection(profile)
     if (!owner || !connection) return
     const previous = this.checks.get(profile)
     const sameOwner = previous?.owner === owner
     const sameConnection = sameOwner && previous.connection === connection
-    if (sameConnection && (previous.pending || previous.until > Date.now())) return previous.pending
+    if (sameConnection && (previous.pending || (!force && previous.until > Date.now()))) return previous.pending
     const check: Check = {
       owner, connection, until: Date.now() + 60_000,
       // Remember the requirement to verify across reconnects. An old
       // acknowledgement, on the other hand, belongs to exactly one socket.
       advertised: new Set(sameOwner ? previous.advertised : []),
-      acknowledged: new Set(sameConnection ? previous.acknowledged : []),
+      acknowledged: new Set(sameConnection && !force ? previous.acknowledged : []),
       version: sameConnection ? previous.version : undefined,
     }
     this.checks.set(profile, check)
@@ -85,12 +86,40 @@ export class CardCapabilities {
     check.version = version
     check.until = Date.now() + 300_000
     // Record all advertised flags before waiting on the first optional PUT.
+    check.observed = new Map()
     for (const [flag] of families) {
+      check.observed.set(flag, this.state(status, flag))
       if (typeof status[flag] === 'boolean') check.advertised.add(flag)
       if (status[flag] !== true || status[flag + 'Shown'] === false) check.acknowledged.delete(flag)
       else if (status[flag + 'Shown'] === true) check.acknowledged.add(flag)
     }
     return status
+  }
+
+  private state(status: Record<string, unknown>, flag: string) {
+    return status[flag] === false ? 'Off' : status[flag] !== true ? 'Unavailable' :
+      status[flag + 'Shown'] === true ? 'Working' : 'Needs repair'
+  }
+
+  async report(profile: string, repair: boolean) {
+    const owner = this.owner(profile), connection = this.connection(profile)
+    const current = () => !!owner && !!connection && owner === this.owner(profile) && connection === this.connection(profile)
+    if (!current()) throw Error('Reconnect to this bot with write access to check cards.')
+    const titles = ['Message drafts', 'Action choices', 'Message alerts', 'Products and orders', 'Flights and hotels']
+    if (!repair) {
+      const status = await this.http({ profile, path: root + '/status', timeout: 8000, current })
+      if (!current() || status.ok === false) throw Error('Could not check this gateway.')
+      return families.map(([flag], i) => ({ title: titles[i], state: this.state(status, flag) }))
+    }
+    await this.announce(profile, true)
+    if (!current()) throw Error('Reopen this bot and check again.')
+    const check = this.checks.get(profile)
+    if (!check?.observed || check.connection !== connection || check.owner !== owner)
+      throw Error('Could not check this gateway.')
+    return families.map(([flag], i) => {
+      const state = check.observed?.get(flag) ?? 'Unavailable'
+      return { title: titles[i], state: state === 'Needs repair' && check.acknowledged.has(flag) ? 'Restored' : state }
+    })
   }
 
   async verify(profile: string, kind: CardKind) {

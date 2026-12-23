@@ -408,6 +408,8 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-build-notes.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/BuildNotes.swift', src / 'App/WhatsNew/BuildNotes.swift')
         write_build_notes(src)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-card-recovery.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/CardAccess.swift', src / 'App/Questions/CardAccess.swift')
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
