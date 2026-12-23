@@ -954,10 +954,10 @@ export const Bubble = memo(function Bubble({
   }
   if (m.update)
     return (
-      <details data-mid={m.id} className="chat-update" open={!!(m.update.question || m.update.attention || focus)}>
+      <details data-mid={m.id} className="chat-update" open={!!(m.update.question || focus)}>
         <summary>
           <ChevronDown size={14} />
-          {m.update.title}
+          <span title={m.update.title}>{m.update.title}</span>
         </summary>
         <div className="markdown">
           {m.update.kind==='command'?<pre>{m.text}</pre>:<MarkdownBody text={m.text} />}

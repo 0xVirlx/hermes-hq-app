@@ -7,6 +7,7 @@ import { assistantText, displayText, hiddenBody, hiddenMessage, typedRequest } f
 import { mediaWords } from './mediaText'
 import { backgroundResult, deliveryTarget, processNotice } from './backgroundText'
 import { injectedBotRow } from './botExchanges'
+import { workTitle } from './chatActivity'
 export { contentText } from './displayContent'
 export {reactionList} from './reactions'
 import {displayMetadata} from './reactions'
@@ -212,17 +213,17 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
   ) {
     const subprocess = kind === 'process_complete' || ask.startsWith('[IMPORTANT:')
     const n = Number(meta.task_count) || Number(/—\s*(\d+)\s+subagent/i.exec(ask)?.[1])
-    // Older process reports give an exit status even when the bot has
-    // already explained it. Keep that outcome in the group summary. A
-    // gateway warning or an explicit failure stays open on its own.
+    // A gateway warning or an explicit failure remains a visible grouping
+    // barrier, not a request to expand raw output when the chat opens.
     const heading = ask.split('\n', 1)[0]
     const attention = meta.failed === true ||
       (typeof meta.exit_code === 'number' && meta.exit_code !== 0) ||
       /\b(?:failed|killed|crashed|timed out|non.zero exit)\b/i.test(label + ' ' + heading) ||
       /^--- [✗⚠] TASK /m.test(ask)
     const failed = attention || (subprocess && /\bexit code -?[1-9]/i.test(heading))
+    const task = subprocess ? workTitle(meta.command || /^Command:[ \t]*([^\r\n]+)/m.exec(ask)?.[1]) : undefined
     const title = subprocess
-      ? (failed ? 'Background task failed' : 'Background task finished')
+      ? (failed ? 'Background task failed' : 'Background task finished') + (task ? ' · ' + task : '')
       : label || (n ? n + ' helper' + (n === 1 ? '' : 's') + ' finished'
         : kind === 'internal_notification' ? 'Background update' : attention ? 'Helper failed' : 'Helpers finished')
     const body = backgroundResult(ask)

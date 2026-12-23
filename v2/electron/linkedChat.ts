@@ -325,6 +325,12 @@ export class LinkedChats {
         previous = undefined
         if (role === 'assistant') continue
       }
+      if (message.update) {
+        rows.push({ key: displayKey(message.id), role: 'assistant', text,
+          notice: { title: message.update.title, question: message.update.question } })
+        previous = undefined
+        continue
+      }
       if (role !== 'assistant' && role !== 'user' && role !== 'error') continue
       if (!text && !files?.length) continue
       const row: LinkedView['rows'][number] = { key: displayKey(message.id), role, text }

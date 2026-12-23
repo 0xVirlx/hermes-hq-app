@@ -706,6 +706,12 @@ function LinkedBubble({
   disabled: boolean
   saveFile: (id: string) => void
 }) {
+  if (row.notice) return (
+    <details className="chat-update" open={row.notice.question || undefined}>
+      <summary><ChevronDown size={14} /><span title={row.notice.title}>{row.notice.title}</span></summary>
+      <div className="markdown"><MarkdownBody text={row.text} /></div>
+    </details>
+  )
   if (row.activity) return (
     <details className="chat-update activity-group">
       <summary><ChevronDown size={14} />{row.activity.title}</summary>
