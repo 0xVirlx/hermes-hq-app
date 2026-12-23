@@ -176,7 +176,7 @@ test.describe('Marketplace', () => {
       page,
       [
         ['Connect Apps', 'Apps & Integrations', ''],
-        ['Skills & Plugins', 'Hermes skills', ''],
+        ['Skills & Plugins', 'Nous Research', ''],
       ],
       'Jasper',
     )
