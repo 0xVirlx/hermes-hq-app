@@ -239,6 +239,8 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-more-updates.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/MoreUpdates.swift', src / 'App/Pages/MoreUpdates.swift')
         shutil.copy2(BASE / 'native/MoreUsage.swift', src / 'App/Pages/MoreUsage.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/phone-expanded-usage-direction.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/BotChatInput.swift', src / 'App/Bots/BotChatInput.swift')
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-gbrain.patch',
             BASE / 'native/phone-appearance.patch', cwd=BASE)

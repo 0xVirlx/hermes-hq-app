@@ -1,4 +1,6 @@
 import { uiText } from '../../shared/localization'
+import { allowance, usageTitle } from '../../shared/allowance'
+import { useUsageDirection } from '../useUsage'
 import { useState, useEffect } from 'react'
 import { Settings2 } from 'lucide-react'
 import { useHQ } from '../../store'
@@ -669,6 +671,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
 import { ProviderLogins, ProviderRotation } from './ProviderLogins'
 
 export function ProviderAccounts({ bot, protect }: FeatureProps) {
+  const direction = useUsageDirection()
   const profile = bot.id
   const locked = useHQ((s) => s.host?.readOnly)
   const { rows } = useUsage(useUsageProfile(profile), { settings: true })
@@ -698,6 +701,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
         <Feedback {...data} />
         {data.value?.map((e) => {
           const left = poolAllowance(rows, e.provider, e.id)
+          const reading = left == null ? undefined : allowance(left, 0, direction)
           return <Row
             key={e.provider + ':' + e.index}
             detail={[e.provider, e.status, e.manual ? 'Manual key' : 'Managed by provider']
@@ -715,7 +719,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
             }
           >
             {e.label || e.provider + ' #' + e.index}
-            {left != null && <span> · <meter aria-label={uiText("Allowance left")} min={0} max={100} value={left} /> {Math.floor(left)}% left</span>}
+            {reading && <span> · <meter aria-label={uiText(usageTitle(direction))} aria-valuetext={reading.text} min={0} max={100} value={reading.fill} /> {reading.text}</span>}
           </Row>
         })}
         {[...new Set(data.value?.map(e => e.provider))].map(p => (
