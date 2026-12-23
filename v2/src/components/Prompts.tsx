@@ -14,11 +14,12 @@ import { canCancelQueuedMessage, withoutQueuedMessage } from '../shared/messages
 import { decisionMark, requestText } from '../shared/conversationText'
 import { Button, Spinner } from './ui'
 import { DismissQuestion } from './QuestionDismissal'
+import { QuestionContext } from './QuestionContext'
 
-function QuestionHeading({ text }: { text: string }) {
+function QuestionHeading({ text, formatContext=false }: { text: string; formatContext?: boolean }) {
   const { context, title } = questionParts(text)
   return <>
-    {context && <p className="question-context">{context}</p>}
+    {context && (formatContext ? <QuestionContext text={context}/> : <p className="question-context">{context}</p>)}
     <h3>{title}</h3>
   </>
 }
@@ -241,9 +242,9 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
       )}
       {clarify ? <>
         {sending && <Spinner />}
-        {(q.detail || q.toolExplanation) && <p className="question-context">{q.detail || q.toolExplanation}</p>}
+        {(q.detail || q.toolExplanation) && <QuestionContext text={q.detail || q.toolExplanation || ''}/>}
         {needsContext && <p className="question-context">{uiText("Check the chat above for context.")}</p>}
-        {!q.questions?.length && <QuestionHeading text={q.title} />}
+        {!q.questions?.length && <QuestionHeading text={q.title} formatContext />}
         {q.multi && <small>{uiText("Choose any that apply.")}</small>}
       </> : <h3>
         {approval ? <ShieldCheck size={18} /> : <AlertCircle size={18} />}
@@ -290,7 +291,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
             </div>
           ):(
             <div key={item.qid}>
-              <QuestionHeading text={item.question} />
+              <QuestionHeading text={item.question} formatContext={clarify} />
               {item.optional && <small>{uiText("Optional")}</small>}
               {item.multi_select && <small>{uiText("Choose any that apply.")}</small>}
               <div className="prompt-options">

@@ -1430,6 +1430,7 @@ button.working-indicator:hover,
 .question-prompt .request-toolbar {color:var(--muted); margin-bottom:var(--gap-compact);}
 .question-prompt h3 {font-size:var(--type-message); line-height:1.4; font-weight:550; white-space:pre-wrap;}
 .question-context {font-size:var(--type-body); line-height:1.45; white-space:pre-wrap; color:var(--muted); margin-bottom:var(--gap-compact);}
+.question-context.markdown {white-space:normal; user-select:text; overflow-wrap:anywhere;}
 .question-prompt .question-form .link {color:var(--blue); font-size:var(--type-control);}
 .question-prompt .prompt-options small {margin-left:4px;}
 .prompt .locked-answer {margin:var(--gap-compact) 0; color:var(--muted);}

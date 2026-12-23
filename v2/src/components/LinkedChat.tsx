@@ -19,7 +19,7 @@ import {
   Plus,
   X,
 } from 'lucide-react'
-import { bareChoice } from '../shared/questions'
+import { bareChoice, questionParts } from '../shared/questions'
 import { sideLimit } from '../shared/clawSide'
 import { errorText } from '../shared/identity'
 import { maxChatFiles } from '../shared/attachmentLimit'
@@ -41,6 +41,7 @@ import { HistoryWindow, useTranscriptScroll } from './HistoryWindow'
 import { LinkedFace, openLinkedProfile } from './LinkedBots'
 import { LinkedDirectory } from './LinkedDirectory'
 import { MarkdownBody, StreamingMarkdown } from './Message'
+import { QuestionContext } from './QuestionContext'
 import { TypingContent } from './TypingRow'
 import { MemoPlayer, VoiceMemo } from './VoiceMemo'
 import { Button, copy, Dialog, Feedback } from './ui'
@@ -1008,12 +1009,15 @@ function LinkedQuestion({
     )
   return (
     <section className="linked-approval" aria-label={uiText("Review request")}>
-      {prompt.detail && <pre>{prompt.detail}</pre>}
+      {prompt.detail && (type === 'clarify' ? <QuestionContext text={prompt.detail} inert/> : <pre>{prompt.detail}</pre>)}
       {type === 'clarify' ? (
         <>
-          {items.map((item, i) => (
-            <fieldset disabled={busy || item.locked} key={i}>
-              <legend>{item.question}</legend>
+          {items.map((item, i) => {
+            const {context,title}=questionParts(item.question)
+            return <div key={i}>
+              {context && <QuestionContext text={context} inert/>}
+            <fieldset disabled={busy || item.locked}>
+              <legend>{title}</legend>
               {item.locked ? (
                 <small>{uiText("Answered")}</small>
               ) : (
@@ -1052,7 +1056,8 @@ function LinkedQuestion({
                 </>
               )}
             </fieldset>
-          ))}
+            </div>
+          })}
           <div className="linked-actions">
             <button
               disabled={
