@@ -64,6 +64,17 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
     identify('')
   }, [q.frame, review, expired, t.promptDisconnected, t.profile, t.sid])
   const claw = useHQ(s=>s.host?.engine==='openclaw')
+  // Offer to move a login only after this gateway says 1Password can do it.
+  const [movable, allowMove]=useState('')
+  const moveFrame=q.rpc && !claw && q.vaultOrigin ? q.frame : undefined
+  useEffect(()=>{
+    if(!moveFrame)return
+    let current=true
+    void window.hq.call('onePassword',{profile:t.profile,action:'status'}).then(({status})=>{
+      if(current && status?.supported && status.connected && status.move && status.password)allowMove(moveFrame)
+    }).catch(()=>{})
+    return()=>{current=false}
+  },[moveFrame,t.profile])
   const readOnly=useHQ(s=>s.host?.readOnly)
   const busy = dictating || readOnly || sending || !online || !!t.cachedAt || expired || !!t.promptDisconnected || !!t.loading || !!t.readonly || !!t.error
   useEffect(() => {
@@ -215,7 +226,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
         {count>1 && <button className="link" disabled={sending} onClick={rotate}>{uiText("Next request ·")} {count}</button>}
         <Button plain icon={ChevronDown} label={uiText("Minimize request")} disabled={sending||dictating} onClick={toggleSize} />
       </div>
-      {q.rpc && q.frame && !claw && !busy && (q.onePasswordUnlock || q.vaultOrigin) && (
+      {q.rpc && q.frame && !claw && !busy && (q.onePasswordUnlock || (q.vaultOrigin && movable===q.frame)) && (
         manager?.frame===q.frame ? <OnePassword profile={t.profile} status={manager.status} close={()=>showManager(undefined)}
           prompt={{frame:q.frame,origin:q.vaultOrigin,finish:ticket=>void submit('',undefined,undefined,ticket)}}/> :
           <button type="button" className="link" onClick={async()=>{
