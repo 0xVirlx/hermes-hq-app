@@ -48,7 +48,7 @@ import {
   type Receipt,
   type RpcName,
 } from '../src/shared/types'
-import { errorText, hash, keyFor, millis, record, string, storedId } from '../src/shared/identity'
+import { errorText, hash, hermesSessionId, keyFor, millis, record, string, storedId } from '../src/shared/identity'
 import { extractFiles, interruptedReply, questionOf, short, toMessages, plain } from '../src/shared/messages'
 import { cleanPreviewText } from '../src/hq/bot-preview'
 import { lastShownMessage, unreadTime, replyForPerson } from '../src/shared/chatPreview'
@@ -1285,7 +1285,7 @@ export class Hermes {
     if (Array.isArray(data.errors) && data.errors.some((e) => string(record(e).profile) === profile)) return
     const rawRows = data.sessions
     const hasTotal = Number.isSafeInteger(data.total)
-    if (hasTotal ? Number(data.total) > rawRows.length : rawRows.length >= 200) {
+    if (data.has_more === true || (hasTotal ? Number(data.total) > rawRows.length : rawRows.length >= 200)) {
       this.remoteSessionsPartial = true
       return
     }
@@ -1304,10 +1304,12 @@ export class Hermes {
       if (r.hidden === true || r.archived === true) continue
       const running = r.running === true || r.is_active === true
       if (scope === 'live' && !running) continue
-      const id = string(r.id) || string(r.session_id)
-      if (!id || id.length > 200 || seen.has(id)) continue
+      const tip = string(r.id) || string(r.session_id)
+      if (!tip || tip.length > 200) continue
+      const root = string(r._lineage_root_id) || tip
+      const id = hermesSessionId(tip, root)
+      if (seen.has(id)) continue
       seen.add(id)
-      const root = string(r._lineage_root_id) || id
       const active = Number(r.last_active ?? r.last_active_at)
       sessions.push({
         session_id: id,
@@ -1328,7 +1330,7 @@ export class Hermes {
         ...(typeof r.profile_name === 'string' ? { profile_name: r.profile_name } : {}),
       } as W.CanonicalSessionListRow)
     }
-    if (scope === 'stored' && sessions.length >= 50) return
+    // A complete HTTP batch can include pins beyond the RPC picker's first 50 rows.
     return { scope, sessions, next_cursor: null }
   }
   // Read only for a verifiable unread boundary. A zero mark is intentional,
