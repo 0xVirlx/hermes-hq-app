@@ -122,6 +122,8 @@ async function main() {
   }
   async function licenses() {
     const items = [await readFile(join(root, 'THIRD_PARTY.md'), 'utf8'),
+      await readFile(join(root, 'src/fonts/LICENSE.txt'), 'utf8'),
+      await readFile(join(root, 'src/fonts/families/OFL.txt'), 'utf8'),
       await readFile(join(root, 'src/components/terminal/fonts/LICENSE.txt'), 'utf8')]
     for (const dir of ['src/hq', 'vendor/hermes']) {
       items.push(dir + '\n' + (await readFile(join(root, dir, 'LICENSE'), 'utf8')))

@@ -86,6 +86,29 @@ def write_build_notes(src):
     (src / 'App/Resources/releaseNotes.json').write_text(json.dumps(rows, ensure_ascii=False, indent=1) + '\n')
 
 
+def add_interface_fonts(src):
+    """Register the same offline faces as the desktop picker in the mobile archive."""
+    families = BASE / 'src/fonts/families'
+    resources = src / 'App/Resources'
+    plist = src / 'App/Info.plist'
+    # Xcode preprocesses #if directives in this template before it becomes a valid plist.
+    info = plist.read_text()
+    anchor = '<string>Oswald.ttf</string>'
+    if info.count(anchor) != 1:
+        raise ValueError('Review UIAppFonts in the pinned app')
+    fonts = sorted(families.glob('*.ttf'))
+    for font in fonts:
+        shutil.copy2(font, resources / 'Fonts' / font.name)
+    entries = ''.join(f'\n\t\t<string>{font.name}</string>' for font in fonts)
+    plist.write_text(info.replace(anchor, anchor + entries))
+
+    licenses = resources / 'Licenses/licenses.json'
+    notices = json.loads(licenses.read_text())
+    notices.append({'name': 'Interface fonts', 'version': '', 'license': 'OFL-1.1',
+                    'text': (families / 'OFL.txt').read_text()})
+    licenses.write_text(json.dumps(notices, ensure_ascii=False, indent=1) + '\n')
+
+
 def assemble(src, mobile, *, profile=False):
     archive = src / 'source.tar'
     run('git', '-C', SOURCE, 'archive', '--format=tar', '-o', archive, REV)
@@ -355,7 +378,8 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-queue-context-tests.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/completion-volume.patch',
-            BASE / 'native/phone-task-chats.patch', cwd=BASE)
+            BASE / 'native/phone-task-chats.patch', BASE / 'native/phone-fonts.patch', cwd=BASE)
+        add_interface_fonts(src)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1329-thread-activity.patch', cwd=BASE)
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1327-usage-availability.patch', cwd=BASE)

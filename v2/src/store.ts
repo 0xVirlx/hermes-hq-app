@@ -160,7 +160,7 @@ export type Preferences = NotificationPrefs & {
   recognition?:import('./shared/liveWords').Recognition
   recognitionLanguage?:string
   toolbar?:{dictate?:boolean;voice?:boolean;files?:boolean;model?:boolean}
-  interfaceStyle?:{scale?:string;density?:string;corners?:string;look?:string}
+  interfaceStyle?:{font?:string;scale?:string;density?:string;corners?:string;look?:string}
   wallpapers?: import('./shared/wallpaper').Wallpapers
   chatStyle?:{
     background?:string
