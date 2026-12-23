@@ -373,6 +373,7 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1295-sessions.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/draft-chat-model.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/security-hardening.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/browser-handoff.patch', cwd=BASE)
     # Apply after platform patches so both variants use the same UI vocabulary.
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/localization.patch',
         BASE / ('native/localization-ios.patch' if mobile else 'native/localization-mac.patch'), cwd=BASE)

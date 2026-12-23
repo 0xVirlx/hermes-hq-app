@@ -184,7 +184,7 @@ export function betaUpdates(
       failed()
       return
     }
-    const feedUrl = feedOrigin + '/beta/mac/arm64/' + version
+    const feedUrl = 'https://gethqapp.com/beta/mac/arm64/' + version
     const current = ++flight
     status('Checking for Updates…', true)
     try {
