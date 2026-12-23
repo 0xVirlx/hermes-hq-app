@@ -2396,6 +2396,11 @@ export async function loadChat(
         ...(lastTime > 0 ? { lastActive: Math.max(get().bots.find((b) => b.id === profile)?.lastActive || 0, lastTime) } : {}),
         ...(!keepNewerSession ? { session: chat.sid } : {}),
       })
+      // A reply can arrive with this read instead of its live event. In front it
+      // is seen now, without waiting for the next focus. Keep a manual mark.
+      const state = get(), bot = state.bots.find(b => b.id === profile), open = state.threads[key]
+      if (bot && open && !open.loading && !open.error && !open.cachedAt && !state.prefs.unread.includes(profile) &&
+          hasUnread(bot, state.prefs) && isForeground(key, state, document.hasFocus() && !windowHidden())) markSeen(profile)
     }
   } catch (e) {
     // A disconnect can drop this load before its own request fails. Show the

@@ -459,3 +459,33 @@ test('live side replies mark a covered conversation, leave the main chat alone a
   finish('c', '[SILENT]')
   assert.equal(state().sideUnread.size, 0)
 })
+
+test('a reply that arrives with a history read is seen only when its main chat is in front', async () => {
+  reset()
+  const { hasUnread } = await import('../src/store')
+  const { emptyThread } = await import('../src/shared/messages')
+  const { keyFor } = await import('../src/shared/identity')
+  const key = keyFor('atlas'), now = Date.now()
+  const row = (n: number, time: number) => ({ id: 'row:' + n, role: 'assistant', text: 'Fictional samples ' + n, time })
+  const focus = page.document.hasFocus
+  const arrive = async (front: boolean, unread: string[] = []) => {
+    page.document.hasFocus = (() => front) as typeof focus
+    const first = row(1, now - 60_000)
+    useHQ.setState(s => ({
+      active: 'atlas', key, noChat: false, modal: undefined, workspace: undefined,
+      bots: [{ id: 'atlas', name: 'Atlas', session: 's1', lastActive: first.time, unreadAt: first.time }] as unknown as State['bots'],
+      prefs: { ...s.prefs, seen: { atlas: now - 50_000 }, unread },
+      threads: { [key]: { ...emptyThread('atlas'), sid: 's1', loading: false, rows: [first] as never } },
+    }))
+    call = async method => method === 'open' ? { ...opened, rows: [first, row(2, now - 5000)] } : undefined
+    await loadChat(key, true)
+    assert.equal(thread(key).rows.length, 2)
+    return hasUnread(state().bots[0], state().prefs)
+  }
+  try {
+    assert.equal(await arrive(true), false)
+    assert.equal(await arrive(false), true)
+    // A refresh is not a visit: a manual mark stays.
+    assert.equal(await arrive(true, ['atlas']), true)
+  } finally { page.document.hasFocus = focus }
+})
