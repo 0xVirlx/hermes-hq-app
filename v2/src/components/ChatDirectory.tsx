@@ -621,7 +621,15 @@ const ProjectRow = memo(function ProjectRow({id, holders, favorite, working, unr
   </div>
 })
 
-export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; workspace?:boolean; visible?:boolean}){
+export function useProjectSelection(enabled: boolean) {
+ const [project, setProject] = useState('')
+ useEffect(() => { if (!enabled) setProject('') }, [enabled])
+ return { project, setProject }
+}
+
+export function ChatProjects({bot, project: key, setProject: pick, workspace = false, visible = true}:{
+ bot: Bot; workspace?: boolean; visible?: boolean
+} & ReturnType<typeof useProjectSelection>){
  const active=useHQ(s=>workspace&&!s.noChat?threadMeta(s)[s.key]:undefined)
  const faces = useHQ(s => workspace && s.prefs.sessionFaces !== false)
  const threads = useHQ(threadMeta)
@@ -634,7 +642,6 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const botMap=useMemo(()=>new Map(bots.map(b=>[b.id,b])),[bots])
  const pendingSet=useMemo(()=>new Set(pending.map(item=>pairKey(item.profile,item.sid))),[pending])
  const [q,write]=useState('')
- const [key,pick]=useState('')
  const directory=useRef<HTMLDivElement>(null)
  const previous=useRef<{id:string;top:number}|null>(null)
  useLayoutEffect(()=>{
@@ -928,7 +935,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const openProject = useCallback((id: string) => {
    previous.current={id,top:directory.current?.scrollTop??0}
    pick(id); more(32); fail(''); ask(false)
- }, [])
+ }, [pick])
  const mutedProjects = record(p.projectNotify)
  const projectRow = ([id, holders]: [string, Holder[]]) => (
    <ProjectRow
