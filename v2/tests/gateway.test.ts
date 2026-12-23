@@ -1955,3 +1955,70 @@ test('incomplete remote history still uses the gateway picker and keeps its curs
   assert.equal(page.next_cursor, 'older')
   assert.equal(storedId(page.sessions[0]), 'local-project')
 })
+
+// The painted copy is the last few rows. Whether a reply was written to another
+// Bot is often only known from a row further up, so they are classified first.
+for (const side of ['answering', 'asking'] as const) {
+  test('the first painted frame keeps a long exchange off the ' + side + ' Bot’s chat', async t => {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const trigger = side === 'answering'
+      ? { role: 'user', display_kind: 'internal_notification', platform_message_id: 'bot:0f1e2d3c',
+          content: 'Message from 🤖 Herald (@herald): Please confirm the fictional seed order.' }
+      : { role: 'user', display_kind: 'process_complete',
+          content: '[IMPORTANT: Background process proc_sample finished (exit code 0).\nCommand: python /tmp/dm_delivery.py --run-delivery --target herald\nOutput:\n{"status":"settled","reply":"Twelve fictional packets are confirmed."}\n]' }
+    const steps = Array.from({ length: 8 }, (_, i) => [
+      { role: 'assistant', content: '',
+        tool_calls: [{ id: 'call-' + i, type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', content: 'fictional ledger', tool_call_id: 'call-' + i, name: 'read_file' },
+    ]).flat()
+    const rows = [
+      { role: 'user', content: 'When do the fictional seeds arrive?' },
+      { role: 'assistant', content: 'The seeds arrive on Friday.' },
+      trigger, ...steps,
+      { role: 'assistant', content: 'Herald, the fictional seed order is confirmed.' },
+    ].map((row, i) => ({ ...row, text: row.content, row_id: i + 1, timestamp: 1798000000 + i }))
+    const page = () => ({ session_id: 'stored', rows, available: true })
+    const { service, events } = fixture((method, p) => {
+      if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', message_count: rows.length }] }
+      if (method === 'session.resume') return settledSnapshot()
+      if (method === 'session.transcript') return p.limit === 18 ? page() : wait.then(page)
+      throw Error(method)
+    })
+    t.after(() => service.close())
+    await service.preview('default')
+    const result = service.open({ profile: 'default', opening: 'cold' })
+    await new Promise(resolve => setImmediate(resolve))
+    release()
+    const early = events.find(e => e.kind === 'openingHistory')
+    assert.ok(early && early.kind === 'openingHistory')
+    assert.deepEqual(early.rows.map(r => r.text), ['When do the fictional seeds arrive?', 'The seeds arrive on Friday.'])
+    await result
+  })
+}
+
+test('a first frame from a window that starts mid-turn leaves out what it cannot attribute', async t => {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const rows = [
+    { role: 'assistant', content: 'Herald, the fictional seed order is confirmed.' },
+    { role: 'user', content: 'When do the fictional seeds arrive?' },
+    { role: 'assistant', content: 'The seeds arrive on Friday.' },
+  ].map((row, i) => ({ ...row, text: row.content, row_id: i + 40, timestamp: 1798000000 + i }))
+  const page = () => ({ session_id: 'stored', rows, available: true, next_cursor: 'earlier' })
+  const { service, events } = fixture((method, p) => {
+    if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', message_count: 60 }] }
+    if (method === 'session.resume') return settledSnapshot()
+    if (method === 'session.transcript') return p.limit === 18 ? page() : wait.then(page)
+    throw Error(method)
+  })
+  t.after(() => service.close())
+  await service.preview('default')
+  const result = service.open({ profile: 'default', opening: 'cold' })
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  const early = events.find(e => e.kind === 'openingHistory')
+  assert.ok(early && early.kind === 'openingHistory')
+  assert.deepEqual(early.rows.map(r => r.text), ['When do the fictional seeds arrive?', 'The seeds arrive on Friday.'])
+  await result
+})

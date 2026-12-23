@@ -95,6 +95,10 @@ export interface Attachment {
   at?: number
 }
 export interface Message {
+  /** A reply whose stored row could not be read yet: the admission to check again. */
+  replyCheck?: string
+  /** Words of a turn whose answer went to another Bot; folded with the exchange. */
+  forBot?: boolean
   id: string
   /** Display marker preserved when a memo is reduced to text for offline reading. */
   isVoiceMemo?: boolean
@@ -866,7 +870,8 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   shareTable:[{rows:string[][]},boolean]
   linkPreview:[{url:string},import('./browser').LinkPreview]
   reminderSchedule:[{rows:import('../../electron/quitReminders').Deadline[]},string[]]
-  replyAudience: [{ profile:string;sid:string;id:string;text:string },boolean]
+  replyRetry: [{ profile:string;sid:string;run:string },void]
+  replyAudience: [{ profile:string;sid:string;id:string;text:string;run?:string;row?:number },boolean|'withheld']
   notify: [import('./notifications').Notice,void]
   macPush: [{action:'status'|'enable'|'disable'},import('../../electron/macPush').MacPushStatus]
   clearNotices:[import('./notifications').ClearNotices,void]

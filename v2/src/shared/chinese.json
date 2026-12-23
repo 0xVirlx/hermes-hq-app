@@ -1034,6 +1034,7 @@
   "Couldn’t refresh. Showing the last known status.": ["无法刷新。正在显示上次获取的状态。", "無法重新整理。正在顯示上次取得的狀態。"],
   "Couldn’t refresh. Showing the last known tasks.": ["无法刷新。正在显示上次获取的任务。", "無法重新整理。正在顯示上次取得的任務。"],
   "Couldn’t refresh. Showing the last list.": ["刷新失败。显示的是上次的列表。", "重新整理失敗。顯示的是上次的列表。"],
+  "Couldn’t check this reply.": ["无法检查此回复。", "無法檢查這則回覆。"],
   "Couldn’t save this report. Try again.": ["无法保存此报告。请重试。", "無法儲存這份報告。請再試一次。"],
   "Couldn’t send": ["发送失败", "無法傳送"],
   "Couldn’t verify delivery. Sending again may duplicate the message.": ["无法确认是否送达。再次发送可能会导致消息重复。", "無法確認是否送達。再次傳送可能會導致訊息重複。"],

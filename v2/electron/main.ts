@@ -984,6 +984,7 @@ function desktop(id: string) {
           return live ? { ...stored, sessions: [...stored.sessions, ...live.sessions] } : stored
         },
         answer: input => client.answer(input),
+        ...(client instanceof Hermes ? { replyRetry: (profile: string, sid: string, run: string) => client.replyRetry({profile,sid,run}) } : {}),
         stop: (profile, sid, generation) => client.rpc(profile, 'session.interrupt', {session_id: sid, execution_generation: generation}),
         model: input => client.modelChange(input),
         ...(client instanceof Hermes ? {
@@ -2224,6 +2225,7 @@ function desktop(id: string) {
       return result
     },
     replyAudience: q=>claw ? true : hermes.replyAudience(q),
+    replyRetry: q=>claw ? undefined : hermes.replyRetry(q),
     verifySession: q => claw ? false : hermes.verifySession(q),
     history: async (q) => {
       const page=claw ? await claw.history(q) : await hermes.history(q)

@@ -160,6 +160,7 @@ export const openClawOperations = new Set<keyof Ops>([
   'open',
   'history',
   'replyAudience',
+  'replyRetry',
   'verifySession',
   'sessions',
   'send',

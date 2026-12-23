@@ -462,6 +462,7 @@ function MainChat({
               sending={sending}
               busy={busy}
               saveFile={(file) => void act({ action: 'saveFile', file })}
+              retry={() => void act({ action: 'retryReply' })}
               empty={
                 !view ? (
                   <Feedback loading={!error} error={error || undefined} reload={() => retry((n) => n + 1)} />
@@ -630,6 +631,7 @@ function Conversation({
   sending,
   busy,
   saveFile,
+  retry,
   empty,
   children,
 }: {
@@ -639,6 +641,7 @@ function Conversation({
   sending?: LinkedRow
   busy: boolean
   saveFile: (id: string) => void
+  retry: () => void
   empty: ReactNode
   children: ReactNode
 }) {
@@ -669,6 +672,7 @@ function Conversation({
                 name={name}
                 disabled={busy || !!sending}
                 saveFile={saveFile}
+                retry={retry}
               />
             )}
           </HistoryWindow>
@@ -700,12 +704,15 @@ function LinkedBubble({
   name,
   disabled,
   saveFile,
+  retry,
 }: {
   row: LinkedRow
   name: string
   disabled: boolean
   saveFile: (id: string) => void
+  retry: () => void
 }) {
+  if (row.unverified) return <div className="note reply-check" role="status">{uiText('Couldn’t check this reply.')} <button className="reveal-steps" disabled={disabled} onClick={retry}>{uiText('Try again')}</button></div>
   if (row.notice) return (
     <details className="chat-update" open={row.notice.question || undefined}>
       <summary><ChevronDown size={14} /><span title={row.notice.title}>{row.notice.title}</span></summary>
@@ -716,7 +723,7 @@ function LinkedBubble({
     <details className="chat-update activity-group">
       <summary><ChevronDown size={14} />{row.activity.title}</summary>
       <div>{row.activity.rows.map((member, index) => <div className="activity-member" key={member.key ?? index}>
-        <LinkedBubble row={member} name={name} disabled={disabled} saveFile={saveFile} />
+        <LinkedBubble row={member} name={name} disabled={disabled} saveFile={saveFile} retry={retry} />
       </div>)}</div>
     </details>
   )

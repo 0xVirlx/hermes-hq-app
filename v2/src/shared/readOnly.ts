@@ -6,7 +6,7 @@ export const readOnlyMessage='Read-only gateway. Open Gateways to allow changes.
 // supports an edit payload is tested with the actual arguments at dispatch.
 const reads=new Set<keyof Ops>([
   'combinedTaskClose', 'combinedTaskSources', 'combinedTaskRead', 'combinedTaskOpen',
-  'historyThumbnail','verifySession','replyAudience','settingsIndex','menuCommands',
+  'historyThumbnail','verifySession','replyAudience','replyRetry','settingsIndex','menuCommands',
   'commandHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
   'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskChatIndex','taskReminders','reminderSchedule','taskPage','tasks',

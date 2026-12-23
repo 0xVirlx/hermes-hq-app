@@ -245,6 +245,11 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
   const out: Message[] = []
   const questionSources = new Map<string,string>()
   let triggered: Message['update']
+  // Turns whose answer the gateway kept for another Bot.
+  const toBot = new Set(input.flatMap(row => {
+    const meta = displayMetadata(row.display_metadata)
+    return meta.bot_reply_withheld === true && typeof meta.silence_admission_id === 'string' ? [meta.silence_admission_id] : []
+  }))
   for (const row of input) {
     const questionSource = storedQuestionSource(row, questionSources)
     if (hiddenMessage(row)) continue
@@ -341,6 +346,7 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
         : extractFiles(visible.text, visible.role === 'user')
     if (!parts.text && !parts.files.length) continue
     out.push({
+      ...(row.role === 'assistant' && toBot.has(String(displayMetadata(row.display_metadata).silence_admission_id)) && { forBot: true }),
       id,
       time,
       ...visible,
@@ -555,6 +561,11 @@ export function eventIn(
     const saved = record(p.persisted_turn).final_assistant_row_id
     if (active && active !== run && typeof saved === 'number' &&
         chat.rows.some(m => m.role === 'assistant' && !m.pending && m.id === 'row:' + saved && m.run !== active)) return chat
+  }
+  if (type === 'reply.checked') {
+    next.rows = next.rows.flatMap(m => m.replyCheck !== run ? [m] : p.withheld === true ? [] :
+      toMessages([{ ...p, role: 'assistant' }]).map(checked => ({ ...checked, id: m.id, time: m.time, run })))
+    return next
   }
   if (type.startsWith('subagent.')) {
     next.helpers = helperEvent(chat.helpers ?? [], type, p, now)
@@ -860,6 +871,8 @@ export function eventIn(
       next.thinkingSince=undefined
       next.compacting=false
       next.waitingReason=undefined
+      if (p.reply_check === 'failed' && run)
+        replace({ role: 'note', id: id + '-check', time: now, run, replyCheck: run, text: 'Couldn’t check this reply.' })
       if ((type === 'error' || p.status === 'error' || p.error) && visible?.role!=='error') {
         const why=publicAnswer(hiddenBody(p) ? '' : string(p.error) || string(p.message) || string(p.failure_reason)).trim() || 'Hermes could not finish this reply.'
         if(why!==parts.text)replace({role:'error',id:id+'-error',text:why,time:now,run,protectedTurn:true,recovery:recoveryKind(why)})

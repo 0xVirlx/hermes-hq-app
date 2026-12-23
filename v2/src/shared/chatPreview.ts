@@ -4,6 +4,7 @@ import { processNotice } from './backgroundText'
 import { chunks } from './chat-steps'
 import type { Message } from './types'
 import { memoAsText } from './voiceMemo'
+import { displayMetadata } from './reactions'
 
 // Use the same settled bubbles as the chat. A delivery, a folded exchange or
 // an action's boilerplate can be newer than the last reply meant for the person.
@@ -36,6 +37,16 @@ export function unreadMessages(rows: Message[]) {
     }
   }
   return messages
+}
+
+// A turn another Bot started streams its answer before the gateway stores that
+// it went to that Bot alone. Stored rows carry the decision; words never do.
+export function withheldTurn(rows: Record<string, unknown>[], run?: string, row?: number) {
+  return rows.some(stored => {
+    const meta = displayMetadata(stored.display_metadata)
+    return meta.bot_reply_withheld === true && stored.role === 'assistant' &&
+      (row !== undefined && stored.row_id === row || !!run && meta.silence_admission_id === run)
+  })
 }
 
 // An incomplete local transcript can start with the answer to a Bot DM.

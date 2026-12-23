@@ -316,7 +316,10 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
   const asked = new Set<string>()
   let peer: Message | undefined
   let first = -1,
-    latest = -1
+    latest = -1,
+    // Rows of words since the latest wake. Tool work between a request and its
+    // answer says nothing about who the answer is for, however long it runs.
+    since = 0
   function reset() {
     first = latest = -1
     asked.clear()
@@ -366,6 +369,7 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
     if (finished || botDelivery(m)) {
       if (first < 0) first = i
       latest = i
+      since = 0
       peer = finished && m.update?.deliveryTarget === undefined ? undefined : m
       continue
     }
@@ -376,9 +380,10 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
       reset()
       continue
     }
+    since++
     if (
       peer &&
-      i - latest <= 8 &&
+      since <= 8 &&
       // A completed delivery can prompt a report for the person. Fold only
       // words addressed back to the teammate, even without the original tool call.
       (addressesBot(m.text, peer) || (peer.update?.deliveryTarget === undefined &&
@@ -447,7 +452,7 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
         if (!peers.has(key)) peers.set(key, m.author)
       }
     }
-    if(bundle.length<2 && !peers.size) output.push(...bundle)
+    if(bundle.length<2 && !peers.size && !bundle[0]?.message?.forBot) output.push(...bundle)
     else {
       const jobs=bundle.filter(g=>g.message?.update?.kind==='job').length
       const names=[...new Set(bundle.map(x=>x.message?.author).filter(Boolean))]
@@ -464,7 +469,7 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
     const g=prepared[i],m=g.message
     const update=m?.update
     const settledUpdate=update && !update.question && !update.attention && !['command','side','plugin'].includes(update.kind)
-    const incoming = botDelivery(m) || (m && foldedReplies.has(m))
+    const incoming = botDelivery(m) || (m && (m.forBot || foldedReplies.has(m)))
     const meaningfulStep=g.tools && g.tools.every(t=>!t.toolFailed&&!t.stopped&&!t.pending&&!['clarify','ask_to_act','draft_message','order_card','send_message'].includes(t.name||''))
     const fileOnly=g.cards?.every(c=>c.kind==='files') && options.changes!=='expanded' && !!prepared[i+1]?.message?.update&&!human(prepared[i+1]?.message)
     const batchable=!barrier(m) && !(activeRun && m?.run === activeRun) && !m?.update?.question &&

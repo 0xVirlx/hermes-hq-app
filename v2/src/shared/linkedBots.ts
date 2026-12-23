@@ -237,6 +237,8 @@ export type LinkedRow = {
   files?: LinkedFile[]
   isVoiceMemo?: boolean
   historyUntil?: number
+  /** A neutral place for a reply whose stored row could not be read. */
+  unverified?: boolean
   joined?: boolean
   streaming?: boolean
 }
@@ -270,7 +272,7 @@ export type LinkedView = {
 export type LinkedRequest =
   | ({ action: 'open'; token: string } & LinkedDestination)
   | ({ token: string; scope?: string; owner?: ConversationOwner } & (
-      | { action: 'stop' | 'read' }
+      | { action: 'stop' | 'read' | 'retryReply' }
       | { action: 'model'; change: Omit<Extract<import('./modelPreferences').ModelChange, {action:'model'}>, 'profile' | 'sid' | 'generation' | 'revision' | 'confirm'> }
       | { action: 'sessions'; more?: boolean; search?: boolean }
       | { action: 'select'; session?: string; fresh?: boolean }

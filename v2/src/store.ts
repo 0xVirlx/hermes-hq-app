@@ -3564,16 +3564,28 @@ export async function syncGroups() {
   }
 }
 // A reconnect can leave the triggering turn outside the loaded page.
-function verifyReply(key:string,ev:ChatFrame,thread:Thread,last:Message,deliver:()=>void) {
+function verifyReply(key:string,ev:ChatFrame,thread:Thread,last:Message,deliver?:()=>void) {
   const gateway=get().host?.gatewayId
   const seen=get().prefs.seen[ev.profile]
   const account=accountChanges.get(ev.profile)
   const sid=thread.storedId || thread.requested || ev.sid
-  void window.hq.call('replyAudience',{profile:ev.profile,sid,id:last.id,text:last.text.length<=8192?last.text:''})
+  const saved=record(ev.payload.persisted_turn).final_assistant_row_id
+  void window.hq.call('replyAudience',{profile:ev.profile,sid,id:last.id,text:last.text.length<=8192?last.text:'',
+    run:ev.run,row:typeof saved==='number'?saved:undefined})
     .catch(()=>true).then(visible=>{
       const now=get()
       const active=now.threads[key]
-      if(!visible || (!thread.requested && now.prefs.seen[ev.profile]!==seen) || now.host?.gatewayId!==gateway || accountChanges.get(ev.profile)!==account ||
+      if(visible==='withheld'){
+        // The streamed answer has no stored counterpart to replace it.
+        if(now.host?.gatewayId===gateway && accountChanges.get(ev.profile)===account && active?.sid===ev.sid)
+          update(key,old=>({...old,rows:old.rows.filter(m=>m.id!==last.id)}))
+        return
+      }
+      // Live frames do not say who started the turn. Stored rows do, so a reply
+      // written to another Bot is read back and folded rather than left loose.
+      if(!visible && now.host?.gatewayId===gateway && active?.sid===ev.sid) revalidate(key)
+      // In the chat being read this only holds back a withheld answer.
+      if(!deliver || !visible && !isForeground(key,now,document.hasFocus()&&!windowHidden()) || (!thread.requested && now.prefs.seen[ev.profile]!==seen) || now.host?.gatewayId!==gateway || accountChanges.get(ev.profile)!==account ||
           !active || active.sid!==ev.sid || active.profile!==ev.profile || active.loading || active.error || active.cachedAt ||
           active.rows.findLast(m=>m.role==='assistant'&&!m.commentary)?.id!==last.id)return
       deliver()
@@ -3995,11 +4007,15 @@ export function receive(ev: DesktopEvent) {
           displayText(ev.payload, t.streamId && ev.payload.text == null ? t.segmentBuffer?.source : ''))).trim()))
     )
       return
-    if (ev.type === 'message.complete' && last && !isOpenClaw(get().host) && !ev.profile.startsWith('room:') &&
-        !unreadMessages(next.rows).some(m => m.id === last.id)) return
+    // The person's own message is in the rows under the run it started. Any
+    // other turn can end with a reply the gateway kept for the Bot that asked.
+    const ownTurn=!!ev.run && next.rows.some(m=>m.role==='user' && m.run===ev.run)
+    const quiet=ev.type === 'message.complete' && !!last && !isOpenClaw(get().host) && !ev.profile.startsWith('room:') &&
+      !unreadMessages(next.rows).some(m => m.id === last.id)
     const checkAudience=ev.type==='message.complete' && last?.role==='assistant' && !last.update &&
       !isOpenClaw(get().host) && !ev.profile.startsWith('room:')
-    if(checkAudience && quietPreview(last.text))return
+    const silent=quiet || !!checkAudience && quietPreview(last.text)
+    if(silent && (ownTurn || !checkAudience))return
     const deliver=()=>{
       const shown = ev.type === 'message.complete' && last && lastShownMessage(next.rows)?.id === last.id
       const body = ev.type === 'message.complete'
@@ -4031,10 +4047,8 @@ export function receive(ev: DesktopEvent) {
       } else if(next.requested)noteSeen(key)
       else markSeen(ev.profile, when)
     }
-    if(checkAudience && !next.rows.some(m=>m.role==='user' && !!ev.run && m.run===ev.run)
-        && !isForeground(key,get(),document.hasFocus()&&!windowHidden())) {
-      verifyReply(key,ev,next,last,deliver)
-    } else deliver()
+    if(checkAudience && !ownTurn) verifyReply(key,ev,next,last,silent ? undefined : deliver)
+    else deliver()
   } else notifyEvent(key,ev,next,'')
 }
 

@@ -970,6 +970,11 @@ export const Bubble = memo(function Bubble({
     return <DismissedQuestion mid={m.id} detail={m.result} open={focus} />
   if (m.role === 'note' && m.result)
     return <details className="chat-update" open={focus} data-mid={m.id}><summary><ChevronDown size={14}/>{m.text}</summary><div className="markdown">{m.protectedTurn?<div style={{whiteSpace:'pre-wrap'}}>{m.result}</div>:<MarkdownBody text={m.result}/>} </div></details>
+  if (m.replyCheck) return <div className="note reply-check" role="status" data-mid={m.id}>{uiText(m.text)} <button className="reveal-steps" onClick={() => {
+    const thread = get().threads[chatKey || get().key]
+    if (thread?.sid) void window.hq.call('replyRetry', { profile: thread.profile, sid: thread.sid, run: m.replyCheck! })
+      .catch(() => toast(uiText('Couldn’t check this reply.')))
+  }}>{uiText('Try again')}</button></div>
   if (m.role === 'note')
     return (
       <div data-mid={m.id} className="message-note" title={m.result}>

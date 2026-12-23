@@ -67,6 +67,7 @@ export type LinkedClient = {
     params: Record<string, unknown>,
   ): Promise<unknown>
   answer?(input: Ops['answer'][0]): Promise<unknown>
+  replyRetry?(profile: string, sid: string, run: string): Promise<unknown>
   send(input: Outgoing, assigned: (sid: string) => void, upload: Upload): Promise<Receipt>
   close(): void
 }
@@ -325,6 +326,11 @@ export class LinkedChats {
         previous = undefined
         if (role === 'assistant') continue
       }
+      if (message.replyCheck) {
+        rows.push({ key: displayKey(message.id), role: 'assistant', text: '', unverified: true })
+        previous = undefined
+        continue
+      }
       if (message.update) {
         rows.push({ key: displayKey(message.id), role: 'assistant', text,
           notice: { title: message.update.title, question: message.update.question } })
@@ -530,6 +536,14 @@ export class LinkedChats {
     }
     const profile = link.profile
     switch (q.action) {
+      case 'retryReply': {
+        check()
+        if (!thread.sid || !link.client.replyRetry) throw Error(changed)
+        for (const row of thread.rows)
+          if (row.replyCheck) await link.client.replyRetry(profile, thread.sid, row.replyCheck)
+        check()
+        break
+      }
       case 'stop': {
         write()
         if (!thread.sid || !thread.running || !link.client.stop) throw Error('There is no running reply to stop.')
@@ -919,11 +933,27 @@ export class LinkedChats {
       else
         link.thread =
           event.kind === 'request' ? updateQuestion(link.thread, event.request) : eventIn(link.thread, event)
+      // A checked reply of a delivered turn may belong inside a Bot exchange,
+      // which only stored history can tell.
+      if (event.kind === 'chat' && event.payload.reply_check === 'shown')
+        setTimeout(() => void this.reread(link), 100)
     }
     link.timer ??= setTimeout(() => {
       link.timer = undefined
       if (this.link === link) this.publish(link.token, this.state(link))
     }, 60)
+  }
+
+  private async reread(link: Link) {
+    const thread = link.thread
+    if (this.link !== link || link.offline || !thread?.sid || link.sending) return
+    try {
+      const chat = await link.client.open({ profile: link.profile, ...(link.selected ? { sid: thread.sid } : {}) })
+      checkChat(chat, link.profile)
+      if (this.link !== link || link.offline || link.thread !== thread || chat.sid !== thread.sid) return
+      link.thread = { ...emptyThread(link.profile), ...chat, rows: mergeSentHistory(thread, chat, link.token) }
+      this.publish(link.token, this.state(link))
+    } catch { /* The live reply stays; the next open reads history again. */ }
   }
 
   async request(q: LinkedRequest): Promise<LinkedView | undefined> {
