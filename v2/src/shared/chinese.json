@@ -1273,6 +1273,7 @@
   "Edit": ["编辑", "編輯"],
   "Edit Bot": ["编辑机器人", "編輯機器人"],
   "Edit Face": ["编辑面孔", "編輯面孔"],
+  "Your photo stays. Color changes the chat accent; other face changes replace the photo.": ["保留照片。颜色会改变聊天的强调色；修改头像的其他选项会替换照片。", "保留照片。顏色會改變聊天的強調色；修改頭像的其他選項會替換照片。"],
   "Edit Group": ["编辑分组", "編輯群組"],
   "Edit Group…": ["编辑分组…", "編輯群組…"],
   "Edit Head": ["编辑头像", "編輯頭像"],

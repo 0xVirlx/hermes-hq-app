@@ -58,12 +58,12 @@ export function editParams(row: W.CanonicalProfileRow, changes: BotEdit, created
     if (!shapes.some((s) => s === basic)) throw new Error('Choose a bot shape.')
     meta.shape = shapeMap[basic] || 'blob'
     meta.custom = true
-    meta.imageKind = 'shape'
+    if (!changes.preservePhoto) meta.imageKind = 'shape'
     own.shape = basic
     // A subsequent Reset Face on iOS must not resurrect this Mac choice.
     if (writeHead) own.shapeHeadRevision = revision + 1
   } else if (writeHead) {
-    meta.imageKind = 'shape'
+    if (!changes.preservePhoto) meta.imageKind = 'shape'
     delete own.shape
     delete own.shapeHeadRevision
     if (changes.head === null) delete meta.shape
@@ -176,6 +176,16 @@ export class Profiles {
       const row = (await this.read()).find((r) => r.name === profile)
       if (!row) throw new Error('This bot is no longer available.')
       headRevision ??= row.ui_meta_revisions?.[HEAD_KEY] ?? 0
+      if (changes.preservePhoto && row.has_avatar && record(row.ui_meta?.[hubKey]).imageKind !== 'photo') {
+        // A color may be saved before the renderer finishes loading the picture.
+        // Preserve the asset even if this read fails, but never label a generated
+        // face thumbnail as a photo for older clients. No thumbnail is uploaded.
+        const asset = await this.primary().request<{found: boolean; data?: string}>(
+          'profiles.get_asset', {name: profile, asset: 'avatar'},
+        ).catch(() => undefined)
+        if (asset?.found && validPhoto(asset.data))
+          row.ui_meta = {...row.ui_meta, [hubKey]: {...record(row.ui_meta?.[hubKey]), imageKind: 'photo'}}
+      }
       const params = editParams(row, { ...changes, headRevision }, createdAt)
       const result = await this.primary().request<W.ProfilesConfigureResult>('profiles.configure', {
         ...params,
@@ -197,7 +207,7 @@ export class Profiles {
       }
       // iOS uses the actual asset, even for an unmarked photo. Choosing a
       // different face replaces it only after the guarded write succeeds.
-      const photo = changes.photoData === undefined && row.has_avatar &&
+      const photo = !changes.preservePhoto && changes.photoData === undefined && row.has_avatar &&
         (changes.head !== undefined || changes.shape !== undefined) ? null : changes.photoData
       this.rows.set(profile, saved)
       if (photo !== undefined && (photo !== null || row.has_avatar)) {

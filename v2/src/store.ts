@@ -1136,8 +1136,9 @@ export async function editBot(profile: string, changes: BotEdit) {
     return
   }
   const updated = await window.hq.call('edit', { profile, changes })
-  const { photoData, head, headRevision: _revision, ...metadata } = changes
-  if (head !== undefined || changes.shape || photoData !== undefined) savedPortrait(profile)
+  const { photoData, head, headRevision: _revision, preservePhoto, ...metadata } = changes
+  const portrait = preservePhoto && (updated.hasAvatar || updated.photo) ? get().bots.find(b => b.id === profile) : undefined
+  if (!preservePhoto && (head !== undefined || changes.shape || photoData !== undefined)) savedPortrait(profile)
   patchBot(profile, {
     ...metadata,
     ...(changes.name ? { name: updated.name } : {}),
@@ -1145,9 +1146,12 @@ export async function editBot(profile: string, changes: BotEdit) {
     ...(head !== undefined || changes.shape || photoData !== undefined ? {
       head: updated.head, usesDefaultFace: updated.usesDefaultFace, headRevision: updated.headRevision, avatarRevision: updated.avatarRevision,
       shape: updated.shape, color: updated.color,
-      ...(!updated.pendingSave ? { hasAvatar: updated.hasAvatar, photo: updated.photo, image: updated.image, avatarChecked: !!updated.image } : {}),
+      ...(!updated.pendingSave ? { hasAvatar: updated.hasAvatar, photo: updated.photo, image: portrait?.image ?? updated.image, avatarChecked: portrait?.avatarChecked ?? !!updated.image } : {}),
     } : {}),
   })
+  const saved = get().bots.find(b => b.id === profile)
+  if (preservePhoto && saved && !saved.avatarChecked && (saved.avatarRevision || saved.photo))
+    void fetchPortrait(saved, rosterVersion)
   const pinned = get().prefs.pinned
   if (changes.pinned === true && changes.hidden !== true)
     pref({ pinned: [...pinned.filter((id) => id !== profile), profile] })

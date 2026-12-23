@@ -27,7 +27,7 @@ import {
   useHQ,
 } from '../store'
 import { Face } from './Face'
-import { FaceParts, FaceThemes } from './FaceChoices'
+import { FaceParts, FaceThemes, PhotoColorNote } from './FaceChoices'
 import { defaultHead, rollHead, type Head } from '../hq/heads/head'
 import { headInk } from '../hq/heads/render'
 import { Button, Dialog, Feedback, Spinner, useResource } from './ui'
@@ -123,6 +123,12 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
     framePhoto(undefined)
     choosePhoto(null)
   }
+  function selectColor(next: Head) {
+    snapshot()
+    setDraft(next)
+    customize(true)
+    // Color is also the chat accent; the existing picture stays above the face.
+  }
   function shuffle() {
     if (head) {
       selectFace(rollHead(Math.random, head.theme))
@@ -188,8 +194,8 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
         ...(!faceOnly && (!bot || name.trim() !== seed?.name) ? { name: name.trim() } : {}),
         ...(!faceOnly && (!bot || description.trim() !== (seed?.description ?? '')) ? { description: description.trim() } : {}),
         ...(staged !== undefined ? { photoData: staged } : {}),
-        ...(!bot || (custom && !image)
-          ? { ...appearance, headRevision: revision }
+        ...(!bot || custom
+          ? { ...appearance, headRevision: revision, ...(photo === undefined ? { preservePhoto: true } : {}) }
           : !head && color !== seed?.color
             ? { color }
             : {}),
@@ -436,11 +442,12 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
               onChange={(e) => describe(e.currentTarget.value)}
             />
           </>}
-          <fieldset className="face-options" disabled={reading || (lockedIdentity && !!bot?.photo)}>
+          <fieldset className="face-options" disabled={reading}>
             <FaceThemes
               head={head ?? initial}
               basic={{ shape, color, selected: !head }}
               photo={!!image}
+              disabled={lockedIdentity && !!image}
               choose={selectFace}
               useBasic={() => {
                 if (head || image) selectFace('basic')
@@ -450,6 +457,9 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
               <FaceParts
                 head={head}
                 choose={selectFace}
+                changeColor={selectColor}
+                photo={!!image}
+                colorOnly={lockedIdentity && !!image}
                 profile={id}
                 about={name + ' ' + description}
                 round={round}
@@ -464,7 +474,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
                       aria-label={s + ' shape'}
                       title={s}
                       aria-pressed={s === shape && !image}
-                      disabled={busy || reading}
+                      disabled={busy || reading || (lockedIdentity && !!image)}
                       onClick={() => {
                         selectFace('basic')
                         chooseShape(s)
@@ -492,6 +502,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
                     />
                   ))}
                 </div>
+                {image && <PhotoColorNote />}
               </>
             )}
           </fieldset>

@@ -73,7 +73,13 @@ export interface Bot extends Face {
 }
 export type BotEdit = Partial<
   Pick<Bot, 'name' | 'description' | 'shape' | 'color' | 'section' | 'pinned' | 'hidden'>
-> & { photoData?: string | null; head?: Head | null; headRevision?: number }
+> & {
+  photoData?: string | null
+  head?: Head | null
+  headRevision?: number
+  /** IPC-only: a color choice must not replace the picture. Never persisted. */
+  preservePhoto?: boolean
+}
 export type RoomFile = Required<Omit<W.GroupsAttachmentDownloadParams, 'profile'>>
 export interface Attachment {
   taskFile?: import('./tasks').TaskFile
