@@ -25,8 +25,11 @@ import {
   Plane,
   ReceiptText,
   ShoppingBag,
+  ShoppingBasket,
   type LucideIcon,
 } from 'lucide-react'
+import { GroceryOrder, type Quantities } from './GroceryOrder'
+import { groceryOrder, quantityEntry } from '../shared/groceryOrder'
 import { alertDestination, cardsFor, draftHeaders, cardId, money, priceNumber, productOptions, questionCallSources, reviewDetails, safeWeb, shoppingLink, values, word, words, type Card, type CardChoice } from '../shared/chatCards'
 import { comparisonTerms, bookings, cardChoices, decisionState, expiresAt, extraDetails, orderLabels, productOrder, reviewWindow, selectedOptions, slackDraft } from '../shared/cardActions'
 import { record, string, errorText } from '../shared/identity'
@@ -518,10 +521,12 @@ async function handoffKey({ chatKey, source, card, token }: Pick<Context, 'chatK
   )
 }
 
+type CartChange = { changes: Quantities; reset: () => void; allow: (value: boolean) => void }
+
 // A virtualized row may unmount while Bot Info is open. Retain only local text,
 // never a file path or a decision, and only for the exact reviewed revision.
 const shareEdits = new Map<string, string>()
-function ChoiceControls({ chatKey, source, card, token, previous, previousId, ids, thread, latest, queued }: Context) {
+function ChoiceControls({ chatKey, source, card, token, previous, previousId, ids, thread, latest, queued, cart }: Context & { cart?: CartChange }) {
   const [selected, select] = useState<CardChoice>()
   const [entry, edit] = useState('')
   const questions=card.kind==='clarify'?words(card.data.questions):[]
@@ -626,6 +631,14 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
     })
     return () => cancelAnimationFrame(frame)
   }, [selected, card.kind])
+  const needsIdle = !!thread.running || thread.queued.length > 0
+  const allowCart = cart?.allow
+  const editable = !!allowCart && !disabled && !needsIdle && !status && !selected && choices.some((c) => c.action === 'pay')
+  useEffect(() => {
+    allowCart?.(editable)
+  }, [allowCart, editable])
+  const cartEntry = quantityEntry(cart?.changes || {})
+  const changedCart = cartEntry ? choices.find((c) => c.action === 'cancel') : undefined
   if (card.kind === 'order' && (card.orderUnavailable || (choices.length && status === 'Expired'))) {
     if (status && status !== 'Expired' && status !== 'Earlier request')
       return <small className="result-receipt">{status}</small>
@@ -647,7 +660,6 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
       'This order is no longer available. Request a new total.'}
   </small> : null
   const options = card.kind === 'shopping' ? selectedOptions(card, entry) : []
-  const needsIdle = !!thread.running || thread.queued.length > 0
   const blocked = needsIdle && (card.kind === 'order' || selected?.action === 'book')
   if (status && status !== 'Earlier request')
     return (
@@ -695,9 +707,12 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
           ?.focus({ preventScroll: true })
     })
   }
-  async function answer() {
+  // Changed quantities release this order without paying. Never send them
+  // with Pay: the reviewed total no longer describes the cart.
+  async function answer(choice = selected, value = multiple ? JSON.stringify(answers) : entry) {
     const frame = currentFrame(chatKey, thread)
-    if (!selected || disabled || blocked || status || !frame) return
+    if (!choice || disabled || (needsIdle && card.kind === 'order') || blocked || status || !frame) return
+    if (choice.action === 'pay' && cartEntry) return
     if (['order', 'shopping', 'flight', 'hotel'].includes(card.kind)) {
       if (deciding.current) return
       deciding.current = true
@@ -705,11 +720,11 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
     wait(true)
     fail('')
     try {
-      const approval = card.approval && selected.action === 'pay'
+      const approval = card.approval && choice.action === 'pay'
         ? await handoffKey({ chatKey, source, card, token }) : undefined
       if (approval && currentFrame(chatKey, thread) !== frame)
         throw Error('The order changed. Review the latest total.')
-      await answerCard(chatKey, source, card, token, selected, multiple?JSON.stringify(answers):entry, previousId)
+      await answerCard(chatKey, source, card, token, choice, value, previousId)
       if (approval) sessionStorage.setItem(approval, String(expires))
       if(card.kind==='proactive')void refreshDeck(thread.profile,true)
       select(undefined)
@@ -811,7 +826,8 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
           }}
         >
           <strong>{selected.label}</strong>
-          {['shopping','flight','hotel','order'].includes(card.kind)&&<p>{[card.overline,card.title,card.amount,...card.details,...comparisonTerms(card,entry),...extraDetails(card),card.note,card.link].filter(Boolean).join(' · ')}</p>}
+          {cart ? <p>{[card.title, card.amount, word(card.data, 'pickup'), word(card.data, 'pay_with', 'payWith')].filter(Boolean).join(' · ')}</p>
+            : ['shopping','flight','hotel','order'].includes(card.kind)&&<p>{[card.overline,card.title,card.amount,...card.details,...comparisonTerms(card,entry),...extraDetails(card),card.note,card.link].filter(Boolean).join(' · ')}</p>}
           {card.kind === 'alert' && <small>{alertDestination(card.data)}</small>}
           {(selected.action === 'send' || selected.action.endsWith(' send')) && (
             <small>
@@ -871,14 +887,20 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
                 change={value => edit(JSON.stringify(options.map((o, j) => i === j ? value : o.value)))} />
             </div>
           ))}
-          {slack && <button type="button" className="secondary" onClick={() => reviewShare(true)}>
+          {changedCart && <>
+            <button type="button" className="secondary" disabled={sending} onClick={cart?.reset}>{uiText("Undo changes")}</button>
+            <button type="button" className="primary" disabled={disabled || needsIdle} onClick={() => void answer(changedCart, cartEntry)}>
+              {sending ? uiText("Sending…") : uiText("Update cart")}
+            </button>
+          </>}
+          {!changedCart && slack && <button type="button" className="secondary" onClick={() => reviewShare(true)}>
             {slack.shareOnly ? 'Edit and share…' : 'Share…'}
           </button>}
-          {choices.map((c) => (
+          {!changedCart && choices.map((c) => (
             <button
               key={c.action}
               disabled={disabled}
-              className="secondary"
+              className={cart && c.action === 'pay' ? 'primary' : 'secondary'}
               onClick={(e) => {
                 returnTo.current = e.currentTarget
                 if (card.kind !== 'shopping') edit(c.input ? c.text : '')
@@ -913,7 +935,10 @@ function Result(props: Context) {
   const { card, chatKey, source, token, thread: t } = props
   const claw = useHQ(s => isOpenClaw(s.host))
   const hidden = useHQ((s) => s.prefs.hiddenSuggestions)
-  const Icon = glyphs[card.kind] || ClipboardList
+  const grocery = groceryOrder(card)
+  const [changes, setChanges] = useState<Quantities>({})
+  const [editable, setEditable] = useState(false)
+  const Icon = grocery ? ShoppingBasket : glyphs[card.kind] || ClipboardList
   const hiddenKey = JSON.stringify([t.profile, t.sid, token])
   const deck=useSuggestions(card.kind==='proactive' && !claw && !card.readOnly ? t.profile:'')
   const status=deck.snapshot?.states[token]
@@ -948,7 +973,7 @@ function Result(props: Context) {
     <article className={'result-card ' + card.kind} aria-label={card.overline}>
       <header>
         <Icon size={16} />
-        <span className="result-overline">{card.overline}</span>
+        <span className="result-overline">{card.overline}{grocery && ` · ${grocery.count} ${grocery.count === 1 ? 'item' : 'items'}`}</span>
         <Button
           plain
           icon={Copy}
@@ -959,16 +984,17 @@ function Result(props: Context) {
       </header>
       <div className="result-text">
         <h3>{card.title}</h3>
-        {card.details.length > 0 && (
+        {grocery ? <GroceryOrder card={card} grocery={grocery} changes={changes} change={setChanges} editable={editable} />
+          : card.details.length > 0 && (
           <ul>
             {card.details.map((s, i) => (
               <li key={i}>{s}</li>
             ))}
           </ul>
         )}
-        {card.amount && <strong className="result-price">{card.amount}</strong>}
+        {card.amount && !grocery && <strong className="result-price">{card.amount}</strong>}
         {card.body && <p>{card.body}</p>}
-        {card.note && <small>{card.note}</small>}
+        {card.note && !grocery && <small>{card.note}</small>}
       </div>
       <CardDetail card={card} />
       {card.kind==='order' && <OrderLinks card={card} history={cardReviews(t.rows).catalogBefore(source)}/>}
@@ -984,7 +1010,7 @@ function Result(props: Context) {
         </InlineAttachment>
       )}
       {!claw && ['task', 'offer', 'goal'].includes(card.kind) && <TaskActions {...props} />}
-      {!claw && (settled?<small className="result-receipt">{status==='expired'?'Expired':'Started'}</small>:<ChoiceControls {...props} />)}
+      {!claw && (settled?<small className="result-receipt">{status==='expired'?'Expired':'Started'}</small>:<ChoiceControls {...props} cart={grocery && { changes, reset: () => setChanges({}), allow: setEditable }} />)}
       {!claw && card.kind === 'proactive' && !card.readOnly && !settled && (
         <button className="result-link" disabled={!token||deck.readOnly} onClick={() => void deck.choose(token,'hide')}>
           Hide suggestion

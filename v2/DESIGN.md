@@ -420,6 +420,8 @@ Show memo upload progress beside the delivery controls. Clear pending labels onc
 
 Use [result cards](src/components/ResultCards.tsx) for reviewable outputs. Keep card visibility, file changes and provider summaries separate in Chat & browser. Confirm a decision against the original profile, conversation and saved result. Keep drafts and queued prompts separate. Preserve a readable receipt after reload, including delivery uncertainty. Support Escape to return to the original choice.
 
+Show a [grocery cart](src/components/GroceryOrder.tsx) in the groups its Bot gives, with the first group open, backups under their items and subtotals beside the group names. Label a store’s estimate **Estimated total** and **about** on the payment button. Any other checkout total needs a new card. Change quantities beside the items on desktop and in **Change Items** on [iPhone and iPad](native/CartQuantitiesSheet.swift). Changed quantities release the order without paying, so replace payment with **Update cart** on desktop. Never work out a new total in the app. Check the [desktop](tests/grocery-order.spec.ts) and [native](tests/ios-regressions/GroceryOrderTests.swift) examples together.
+
 ![Jasper reading a file beside the typing dots in a fictional chat](docs/live-steps.png)
 
 #### Desktop Sessions and the chat drawer

@@ -10,6 +10,8 @@ const families = [
   ['alertCards', 'alerts', ['alert']],
   ['shoppingCards', 'shopping', ['shopping', 'order']],
   ['travelCards', 'travel', ['flight', 'hotel']],
+  // Orders over twenty items, only once an app that shows every line checks in.
+  ['shoppingLongOrders', 'shopping/long', []],
 ] as const
 
 type Scope = (profile: string) => string | undefined
@@ -105,27 +107,29 @@ export class CardCapabilities {
     const owner = this.owner(profile), connection = this.connection(profile)
     const current = () => !!owner && !!connection && owner === this.owner(profile) && connection === this.connection(profile)
     if (!current()) throw Error('Reconnect to this bot with write access to check cards.')
+    // Long orders are part of 'Products and orders', not a row of their own.
     const titles = ['Message drafts', 'Action choices', 'Message alerts', 'Products and orders', 'Flights and hotels']
     if (!repair) {
       const status = await this.http({ profile, path: root + '/status', timeout: 8000, current })
       if (!current() || status.ok === false) throw Error('Could not check this gateway.')
-      return families.map(([flag], i) => ({ title: titles[i], state: this.state(status, flag) }))
+      return titles.map((title, i) => ({ title, state: this.state(status, families[i][0]) }))
     }
     await this.announce(profile, true)
     if (!current()) throw Error('Reopen this bot and check again.')
     const check = this.checks.get(profile)
     if (!check?.observed || check.connection !== connection || check.owner !== owner)
       throw Error('Could not check this gateway.')
-    return families.map(([flag], i) => {
+    return titles.map((title, i) => {
+      const flag = families[i][0]
       const state = check.observed?.get(flag) ?? 'Unavailable'
-      return { title: titles[i], state: state === 'Needs repair' && check.acknowledged.has(flag) ? 'Restored' : state }
+      return { title, state: state === 'Needs repair' && check.acknowledged.has(flag) ? 'Restored' : state }
     })
   }
 
   async verify(profile: string, kind: CardKind) {
     const owner = this.owner(profile)
     const connection = this.connection(profile)
-    const flag = families.find(([, , kinds]) => kinds.some(k => k === kind))?.[0]
+    const flag = families.find(([, , kinds]) => (kinds as readonly CardKind[]).includes(kind))?.[0]
     if (!owner || !connection) throw Error('Reopen the original account before answering.')
     // Custom tools and older gateways don't advertise these flags. Once
     // a gateway does, a saved card cannot override a later opt-out.

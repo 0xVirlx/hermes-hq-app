@@ -415,6 +415,9 @@ def assemble(src, mobile, *, profile=False):
         write_build_notes(src)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-card-recovery.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/CardAccess.swift', src / 'App/Questions/CardAccess.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-grocery-order.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/GroceryOrder.swift', src / 'HermesKit/Shopping/GroceryOrder.swift')
+        shutil.copy2(BASE / 'native/CartQuantitiesSheet.swift', src / 'App/Shopping/CartQuantitiesSheet.swift')
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
