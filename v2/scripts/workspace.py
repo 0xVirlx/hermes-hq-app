@@ -422,6 +422,9 @@ def assemble(src, mobile, *, profile=False):
         shutil.copy2(BASE / 'native/CartQuantitiesSheet.swift', src / 'App/Shopping/CartQuantitiesSheet.swift')
     # Choose Folder stays inside the one folder a hosted gateway shows.
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/locked-folders.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+        BASE / 'native/teammate-dismissals.patch',
+        cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
