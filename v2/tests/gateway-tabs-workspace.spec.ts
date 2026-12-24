@@ -443,3 +443,60 @@ test('All Gateways Together shares Mac tabs and navigation while each gateway ke
     studio.gateway.close()
   }
 })
+
+test('Bots on every gateway keep their own photos in All Gateways', async ({ hq: { app, page, server } }, info) => {
+  test.setTimeout(90000)
+  const orange = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsItjRBObwwi+hcEKLNP1WgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQELguHpmFpj8NWjwAAAABJRU5ErkJggg=='
+  const teal = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATklEQVR42u3PQQkAAAgEsEti4gttBN/CYAWWaV+LgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgMBlAbTAYR4qLu7lAAAAAElFTkSuQmCC'
+  const studio = new Fixture()
+  for (const [fixture, photo] of [[server, orange], [studio, teal]] as const) {
+    fixture.avatars.set('jasper', photo)
+    fixture.profiles.find((p) => p.name === 'jasper')!.has_avatar = true
+  }
+  try {
+    await installStudio(app, studio)
+    await app.evaluate(() => {
+      ;(globalThis as typeof globalThis & { studioAttempts: number }).studioAttempts = 1
+    })
+    // The first window listed its Bots before they had photos.
+    await page.reload()
+    await jasper(page)
+    await page.evaluate((address) => window.hq.call('gatewayAdd', { address, name: 'Studio' }), base)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const remote = app.windows().find((w) => w !== page)!
+    await jasper(remote)
+    await (await openGateways(remote)).press('Space')
+    await remote.keyboard.press('Escape')
+    const photo = (window: Page, gateway: string) =>
+      window.getByRole('region', { name: gateway + ' Bots' }).getByRole('button', { name: /^Jasper/ }).first().locator('img')
+    const color = (window: Page, gateway: string) => photo(window, gateway).evaluate(async (img: HTMLImageElement) => {
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(img, 0, 0, 1, 1)
+      const [red, , blue] = ctx.getImageData(0, 0, 1, 1).data
+      return red > blue ? 'orange' : 'teal'
+    })
+    await expect(photo(remote, 'Local Hermes')).toBeVisible()
+    await expect(photo(page, 'Studio')).toBeVisible()
+    expect(await color(remote, 'Local Hermes')).toBe('orange')
+    expect(await color(page, 'Studio')).toBe('teal')
+    await photo(page, 'Studio').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('photos.png'), scale: 'css' })
+    // A window that starts again must not blank the photos other windows show.
+    await remote.reload()
+    await jasper(remote)
+    await expect(photo(page, 'Studio')).toBeVisible()
+    expect(await color(page, 'Studio')).toBe('teal')
+    // So does a gateway checked in the background after its window closes.
+    await remote.evaluate(() => window.hq.call('gatewayBackground', { enabled: true }))
+    await remote.close()
+    await expect.poll(() => app.windows().length).toBe(1)
+    await expect(photo(page, 'Studio')).toBeVisible()
+    expect(await color(page, 'Studio')).toBe('teal')
+  } finally {
+    for (const socket of studio.gateway.clients) socket.terminate()
+    studio.gateway.close()
+  }
+})

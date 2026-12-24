@@ -167,6 +167,7 @@ import { LinkedChats } from './linkedChat'
 import { readLinkedBots } from '../src/shared/linkedBots'
 import {BackgroundGateways} from './backgroundGateways'
 import {safePresence,type GatewayPresence,type GatewaySection} from '../src/shared/gateways'
+import { RosterPhotos } from './rosterPhotos'
 import { normalizeGateway, signInRemote, inspectGateway } from './remoteAuth'
 import { accessSignIn } from './accessSignIn'
 import {InstructionJournal} from './instructions'
@@ -481,6 +482,8 @@ const background=new BackgroundGateways(connectionFor,updateBadge,(id, markers) 
 function sleeping(id: string) {
   return !!id && !accounts.isOpenClaw(id) && !accounts.sshRecord(id) && cloudSleep.has(accounts.base(id))
 }
+const rosterPhotos = new RosterPhotos()
+const photoGrant = (id: string) => String(id ? accounts.directoryGrant(id) : identityFor(''))
 function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/shared/gateways').GatewayMarker>) {
   return new DirectoryReader(connectionFor(id), markers,
     accounts.isOpenClaw(id) ? () => {
@@ -488,12 +491,13 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
       const profiles = new OpenClawProfiles(join(root, 'gateways', id), safeStorage)
       return {
         roster: async () => profiles.apply(await chat.roster({}, true)),
+        photo: profile => chat.rpc(profile, 'profiles.get_asset', { name: profile, asset: 'avatar' }),
         close: () => chat.close(),
       }
     } : undefined, () => sleeping(id), {
       offline: () => sourceBroker.offline(id),
       reconnected: () => { void sourceBroker.reconnected(id).catch(() => sourceBroker.offline(id)) },
-    })
+    }, (rows, load) => rosterPhotos.read(id, photoGrant(id), rows, load))
   if (!windows.has(id) && ![...windows.values()].some(window => window.linked.uses(id))) accounts.release(id)
 }
 function connectionFor(id:string, current: () => void = () => {}):typeof clientFor {
@@ -1882,13 +1886,14 @@ function desktop(id: string) {
     gatewayViewing: targets => viewing?.update(targets),
     gatewayPresence: state=>{
       const previous = summary
-      summary=safePresence(state, true)
+      summary=safePresence(state?.state === 'online' && Array.isArray(state.bots)
+        ? {...state, bots:rosterPhotos.live(id, photoGrant(id), state.bots)} : state, true)
       if (previous.state !== summary.state)
         for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
       if (previous.state !== summary.state) sourceGeneration = randomUUID()
       sourceBroker.changed(id)
       if (windows.size > 1 && gatewayTabs.sharing(id) &&
-          JSON.stringify(safePresence(previous)) !== JSON.stringify(safePresence(summary))) {
+          JSON.stringify(previous) !== JSON.stringify(summary)) {
         for (const [other, context] of windows)
           if (other !== id && gatewayTabs.sharing(other)) context.emit({kind:'gatewayRosterChanged'})
       }
@@ -1935,7 +1940,7 @@ function desktop(id: string) {
       return {}
     },
     gatewayDirectory: async ({refresh})=>(await gatewayDirectory(refresh===true))
-      .map(section => ({...section, ...safePresence(section)})),
+      .map(section => ({...section, ...safePresence(section, true)})),
     linkedBots: async q => {
       const target = q.edit ?? q.info
       if (!target) return linked.list(q)
@@ -1991,6 +1996,7 @@ function desktop(id: string) {
     },
     gatewayRemove: async ({ id: other }) => {
       if (!other || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(other) || windows.has(other)) throw new Error('Close that gateway’s window before removing it.')
+      rosterPhotos.forget(other)
       const identity=JSON.stringify([other,accounts.base(other),accounts.identity(other)])
       const removed=join(root,'gateways',other)
       const removedPhone = phoneFile(removed, identity, safeStorage)

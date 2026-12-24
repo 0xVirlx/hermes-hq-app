@@ -245,7 +245,7 @@ function fixture(extended = false, hermes?: boolean) {
   return { links, open, send, state, events, sent, enable }
 }
 
-test('linked drawings are allowlisted, scoped to the source and never expose photos or controls', () => {
+test('linked faces are allowlisted, scoped to the source and never expose addresses or controls', () => {
   const head = themed(defaultHead('main'), 'robot')
   const face = {
     shape: 'private-path',
@@ -265,6 +265,25 @@ test('linked drawings are allowlisted, scoped to the source and never expose pho
   const restored = readLinkedBots([{ ...both[0], bots: [{ ...both[0].bots[0], face }] }, both[1]])
   assert.deepEqual(restored, both)
   assert.doesNotMatch(JSON.stringify(restored), /private|attention|unread|working/)
+})
+
+test('a linked Bot keeps its own photo, and only a small inline picture counts as one', () => {
+  const image = 'data:image/webp;base64,UklGRg=='
+  const face = (image: string) => ({ shape: 'cloud', color: '#123456', image })
+  const shown = (image: string) =>
+    safePresence({ ...claw, bots: [{ ...bot('main'), face: face(image) }] }, true).bots[0].face?.image
+  assert.equal(shown(image), image)
+  for (const other of ['https://example.com/a.png', 'file:///Users/me/a.png', 'data:image/svg+xml;base64,PHN2Zz4=',
+    'data:text/html;base64,PGI+', image + '"', 'data:image/png;base64,' + 'A'.repeat(100_000)])
+    assert.equal(shown(other), undefined)
+  const incoming = { ...claw, bots: [{ ...bot('main'), face: face(image) }] }
+  const saved = linkedSources([], [incoming], '', { id: 'shop', profile: 'main', enabled: true })
+  assert.equal(readLinkedBots(saved)[0].bots[0].face?.image, image)
+  const large = 'data:image/png;base64,' + 'A'.repeat(90_000)
+  const many = safePresence({ ...claw, bots: Array.from({ length: 60 }, (_, i) => ({ ...bot('b' + i), face: face(large) })) }, true)
+  assert.equal(many.bots.length, 60)
+  assert.equal(many.bots.filter((b) => b.face?.image).length, 44)
+  assert.equal(many.bots[59].face?.shape, 'cloud')
 })
 
 test('a face-only refresh keeps the linked session and approval ticket and rejects a retired link', async () => {

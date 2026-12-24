@@ -44,6 +44,7 @@ import { defaultPins, destinations, readPins, type Destination, type Workspace }
 import { filterHistory, mergeDraftTabs, readWindowTabs, rememberWindowTab, type WindowTab, type WindowHistory } from './shared/windowTabs'
 import type { GatewayTabSnapshot, GatewaySelection } from './shared/gatewayTabs'
 import { rosterPrefs } from './shared/rosterView'
+import { rosterPhoto } from './rosterPhoto'
 import type { BotActivity, BotKind } from './shared/botView'
 import { editGatewayTabs, receiveGatewayTabs, removeTabDestination, renameTabDestination, shareRosterView } from './windowTabSync'
 import { defaultRail } from './shared/rail'
@@ -4267,6 +4268,7 @@ export function start() {
       if (threads) set({ threads })
     }, 750)
   })
+  let mounted = true
   let publish:ReturnType<typeof setTimeout>|undefined
   let signature=''
   const stopPresence=useHQ.subscribe((s,old)=>{
@@ -4274,6 +4276,10 @@ export function start() {
       s.prefs.mainBots===old.prefs.mainBots && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush &&
       s.prefs.sessionPrefs.projectNotify===old.prefs.sessionPrefs.projectNotify &&
       s.prefs.projectMembership===old.prefs.projectMembership && s.prefs.projectRoots===old.prefs.projectRoots))return
+    publishPresence()
+  })
+  function publishPresence(){
+    if(publish || !mounted)return
     publish=setTimeout(()=>{
       publish=undefined
       const state=get()
@@ -4297,8 +4303,10 @@ export function start() {
         const own=chats.get(b.id) ?? []
         const needs=own.find(t=>t.prompts.length || t.groupActions?.length)
         const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head
+        const image = b.members || !b.image ? undefined : rosterPhoto(b.image, publishPresence) || undefined
         return {profile:b.id,name:b.name,working:own.some(t=>t.running),
-          face:b.members ? undefined : {shape:b.shape,color:b.color,head},
+          face:b.members ? undefined : {shape:b.shape,color:b.color,head,image},
+          photoPending:!b.members && !image && (b.image ? true : !!(b.photo || b.hasAvatar) && !b.avatarChecked) || undefined,
           attention:needs?.sid,unread:!isMuted(state.prefs,b.id)&&(hasUnread(b,state.prefs)||state.sideUnread.has(b.id))?1:0}
       })}
       const next=JSON.stringify(data)
@@ -4307,8 +4315,7 @@ export function start() {
         void window.hq.call('gatewayPresence',data).catch(()=>{})
       }
     },180)
-  })
-  let mounted = true
+  }
   const myBoot = ++bootGeneration
   const hostStarted = captureHostVersion()
   const initialHost = window.hq.call('host', undefined).then((host) => {

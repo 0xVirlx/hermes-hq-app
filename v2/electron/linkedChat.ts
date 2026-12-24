@@ -936,8 +936,11 @@ export class LinkedChats {
       try {
         const bot = await this.bot(link)
         check()
-        // Reuse the source's drawn face without sharing photo data or fetching an asset.
-        link.face = linkedFace(bot, profile)
+        // Reuse the source's drawn face, with the photo its list already shows.
+        const listed = [...this.choices, ...(this.saved ?? [])]
+          .find((s) => s.id === id && s.bots.some((b) => b.profile === profile && b.face?.image))
+          ?.bots.find((b) => b.profile === profile)
+        link.face = linkedFace({ ...bot, image: listed?.face?.image }, profile)
         if (session !== undefined) {
           link.main = await client.mainSession(bot)
           check()
