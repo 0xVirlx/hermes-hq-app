@@ -875,6 +875,27 @@ test('missing Claude usage keeps a readable meter without a percentage or an unl
   await page.keyboard.press('Escape')
 })
 
+test('a provider without a number says why, after the ones that have one', async ({ hq: { page, server } }) => {
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method !== 'model.options' || profile !== 'jasper') return answer(profile, method, params)
+    return { provider: 'openai-codex', providers: [
+      { slug: 'openrouter', name: 'OpenRouter', authenticated: true, models: ['example'], usage_note: 'rejected' },
+      { slug: 'openai-codex', name: 'Codex', authenticated: true, models: ['example'], usage: {
+        windows: [{ label: 'Current week', used_percent: 20 }] } },
+      { slug: 'zai', name: 'Z.AI', authenticated: true, models: ['example'], usage_note: 'unsupported' },
+    ] }
+  }
+  await jasper(page)
+  const meters = page.locator('.limit-stack').getByRole('button')
+  await expect(meters).toHaveCount(2)
+  await expect(meters.nth(0)).toHaveAccessibleName(/Codex.*80% left/)
+  await expect(meters.nth(1)).toHaveAccessibleName(/OpenRouter.*Key or sign-in rejected/)
+  await meters.nth(1).press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Usage remaining' })).toContainText('Key or sign-in rejected')
+  await page.keyboard.press('Escape')
+})
+
 test('Usage Bars changes the ring and spoken value together while preserving warnings and the draft', async ({
   hq: {page, server, resize},
 }) => {
