@@ -433,6 +433,9 @@ def assemble(src, mobile, *, profile=False):
     shutil.copy2(BASE / 'assets/HermesHQScreenSetup.zip', src / 'App/Resources/Screen/HermesHQScreenSetup.zip')
     # Copied chat text pastes as plain text, not percent-encoded.
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/copy-plain-text.patch', cwd=BASE)
+    if mobile:
+        # A new line inside a list carries the list on.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/composer-lists.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
