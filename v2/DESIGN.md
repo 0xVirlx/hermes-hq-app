@@ -386,6 +386,8 @@ Keep sensitive prompts in the live request. Require Submit for a staged answer. 
 
 Show only the choices offered for the current approval. Give people a moment to review a replacement card before enabling its buttons. Match each decision to the request, conversation and connection the person reviewed. If confirmation is lost, show that the response is unconfirmed and prevent a second send. Review OpenClaw requests here and respond in OpenClaw.
 
+Choose scheduled jobs in the Bot's own chat. When a group request includes a job list, offer only denial if the gateway allows it. A change to either the group list or the approval card requires a fresh review.
+
 Keep plain queued messages editable on gateways that allow it. Send plain text without extra model guidance or the batch question flag. Preserve prepared context, attachments and model overrides. Show **Edit** and **Send now** only for the actions the gateway offers on that message.
 
 While Hermes summarizes a running conversation, queue typed follow-ups in the same chat. Keep their order and the selected send mode. Once the summary ends, new messages can steer the reply again. If a send has already gone out and delivery is uncertain, keep **Check** available and never retry automatically.
