@@ -1070,7 +1070,7 @@ function LinkedQuestion({
               disabled={busy}
               onClick={() => void act({ action: 'protected', ticket })}
             >
-              {type === 'sudo' ? 'Enter administrator password on Mac…' : 'Enter securely on Mac…'}
+              {type === 'sudo' ? 'Enter administrator password…' : 'Enter securely…'}
             </button>
             <button
               className="link"

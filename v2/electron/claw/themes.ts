@@ -19,7 +19,7 @@ export async function themes(p: Page) {
       parts(
         current.mode,
         writable
-          ? 'These settings apply to your OpenClaw account. Use Appearance to follow the gateway on this Mac.'
+          ? 'These settings apply to your OpenClaw account. Use Appearance to follow the gateway on this computer.'
           : 'The gateway manages this appearance.',
       ),
       writable &&

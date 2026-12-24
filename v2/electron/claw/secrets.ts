@@ -178,7 +178,7 @@ export async function secrets(p: Page) {
   p.group('Gateway secrets', [
     row(
       'Secret store',
-      'This Mac displays names and host rules. Values stay on the gateway.',
+      'This computer displays names and host rules. Values stay on the gateway.',
       editor(p, entries),
       p.edit(
         'Import environment file',

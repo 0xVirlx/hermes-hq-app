@@ -74,10 +74,11 @@ test('keycaps follow menu accelerators and respect the context behind Open Quick
     {action:'search',label:'Open Quickly…'},
   ]
   const context = {chat:true, side:true, readOnly:false}
-  assert.equal(keycap('Control+Command+E'),'⌃⌘E')
-  assert.equal(keycap('CmdOrCtrl+Shift+Alt+N'),'⌥⇧⌘N')
-  assert.equal(keycap('Command+Plus'),'⌘+')
-  assert.deepEqual(menuMatches(items,'⇧⌘L',context),[items[0]])
+  const linux = process.platform === 'linux'
+  assert.equal(keycap('Control+Command+E'), linux ? 'Ctrl+Alt+E' : '⌃⌘E')
+  assert.equal(keycap('CmdOrCtrl+Shift+Alt+N'), linux ? 'Ctrl+Shift+Alt+N' : '⌥⇧⌘N')
+  assert.equal(keycap('Command+Plus'), linux ? 'Ctrl +' : '⌘+')
+  assert.deepEqual(menuMatches(items,linux ? 'Ctrl+Shift+L' : '⇧⌘L',context),[items[0]])
   assert.deepEqual(menuMatches(items,'commands',{...context,chat:false}),[items[0]])
   assert.equal(menuMatches(items,'delete',{...context,readOnly:true}).length,0)
   assert.equal(menuMatches(items,'delete',{...context,side:false}).length,0)

@@ -175,7 +175,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const files: Action = {
     icon: Paperclip,
     label: uiText("Add files"),
-    hint: '⌘ O',
+    hint: 'Ctrl+O',
     disabled: draftReadOnly,
     action: () => {
       if (!get().host?.readOnly && !get().threads[key]?.readonly) void chooseFiles(false, key)
@@ -471,7 +471,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     if(t.running)modes.push('queue')
     if(modes.length>1)plus.push({label:uiText("Send this message"),icon:ArrowUp,divider:true,
       sub:modes.map(m=>({label:m==='auto'?uiText("Auto"):m==='steer'?uiText("Steer"):uiText("Queue"),checked:m===mode,
-        hint:t.running&&m===alternate?(prefs.commandSend?'⌥ ⌘ Return':'⌘ Return'):undefined,action:()=>submit(m)}))})
+        hint:t.running&&m===alternate?(prefs.commandSend?'Ctrl+Alt+Enter':'Ctrl+Enter'):undefined,action:()=>submit(m)}))})
   }
   return (
     <div className="composer-container">

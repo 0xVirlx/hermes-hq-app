@@ -496,7 +496,8 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
           )}
           {edit.kind === 'tiles' && (
             <p>
-              Hermes will run the bundled tools with Node.js on this Mac. This Bot can list, read, create and
+
+              Hermes will run the bundled tools with Node.js on this computer. This Bot can list, read, create and
               update its managed Tile files, including files you unpin. You choose what to pin.
             </p>
           )}

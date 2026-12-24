@@ -147,8 +147,8 @@ export function reconcile(name:SyncName,mine:SyncValue,base:SyncValue|undefined,
     const extra = Object.fromEntries(Object.entries(data).filter(([key]) => !Object.hasOwn(known, key)))
     wire = { ...extra, ...merged }
   }
-  const update={v:1,at,by:'HQ Bot on Mac',data:wire}
-  if(Buffer.byteLength(JSON.stringify(update))>limit)throw Error('A sync record exceeds 60 KB. Changes are saved on this Mac.')
+  const update={v:1,at,by:process.platform === 'linux' ? 'HQ Bot on Linux' : 'HQ Bot on Mac',data:wire}
+  if(Buffer.byteLength(JSON.stringify(update))>limit)throw Error('A sync record exceeds 60 KB. Changes are saved on this computer.')
   return {merged,update}
 }
 

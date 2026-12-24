@@ -105,7 +105,7 @@ test('locked storage cannot drop, replace or select another saved account', (t) 
   cipher.decryptString = () => {
     throw new Error('private OS detail')
   }
-  assert.throws(() => open().add(credentials, 'Replace'), /Unlock Keychain/)
+  assert.throws(() => open().add(credentials, 'Replace'), /Unlock keyring/)
   assert.deepEqual(readFileSync(file), before)
 })
 

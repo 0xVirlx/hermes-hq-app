@@ -357,8 +357,8 @@ function AccountSettings({ profile, back }: SettingsProps) {
               <Row
                 detail={
                   replacing
-                    ? 'The current key stays in place until the new key verifies this setup. Call history stays on this Mac.'
-                    : 'Encrypted on this Mac for this gateway. The key goes only to samplehost.'
+                    ? 'The current key stays in place until the new key verifies this setup. Call history stays on this computer.'
+                    : 'Encrypted on this computer for this gateway. The key goes only to samplehost.'
                 }
               >
                 <label>

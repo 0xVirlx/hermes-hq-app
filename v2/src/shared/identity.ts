@@ -1,3 +1,4 @@
+import { linuxCopy } from './linuxCopy'
 import type {
   CanonicalProfileRow,
   CanonicalSessionListRow,
@@ -181,8 +182,8 @@ export function roomBot(room: Room): Bot {
 }
 export const keyFor = (profile: string, sid?: string) => profile + '::' + (sid ?? '')
 export const errorText = (e: unknown) =>
-  (e instanceof Error ? e.message : String(e))
+  linuxCopy((e instanceof Error ? e.message : String(e))
     .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
     .replace(/^(?:JsonRpcGatewayError|OpenClawError): (?:Error: )?(?=\S)/, '')
-    .slice(0, 480)
+    .slice(0, 480))
 export const safeName = (value: string) => value.replace(/[/\\:*?"<>|\u0000-\u001f]/g, '-').slice(0, 120)

@@ -23,6 +23,7 @@ export function ShellPage(){
  const counter=useRef(0)
  const api=useRef(new Map<string,ScreenActions>())
  const restricted=useHQ(s=>s.host?.readOnly)
+ const deviceUnlock=useHQ(s=>s.host?.platform==='darwin')
  const tab=current?.tabs.find(t=>t.key===current.selected)
  const key=tab?.key??''
  const phase=status[key]?.phase
@@ -128,7 +129,7 @@ export function ShellPage(){
    <h3>{current?.computer||uiText("Terminal")}</h3>
    {restricted?<p>{uiText("Terminal is unavailable while this gateway is read-only.")}</p>:
     current?.allowed?<p>{uiText("Open a shell on this computer. When you leave, disconnected shells can keep running for up to 15 minutes.")}</p>:
-    current?<p>Terminal can run commands and change files as the user running Hermes. All Bots on this computer share the same shells. This Mac will ask you to unlock Terminal when you open it.</p>:null}
+    current?<p>Terminal can run commands and change files as the user running Hermes. All Bots on this computer share the same shells.{current.requireUnlock ? ' HQ Bot will ask you to unlock Terminal when you open it.' : ''}</p>:null}
    {warning}
    <div className="shell-buttons">
     {current?.allowed?forget:<button className="secondary" type="button" onClick={()=>navigate('chat')}>{uiText("Back to chat")}</button>}
@@ -213,7 +214,7 @@ export function ShellPage(){
        </div>}
        <label>{uiText("Font")}<select aria-label={uiText("Font")} value={font.face} onChange={e=>editFont({...font,face:e.target.value as Face})}>{faces.map(f=><option key={f}>{f}</option>)}</select></label>
        <label>{uiText("Text size")}<select aria-label={uiText("Text size")} value={font.size} onChange={e=>editFont({...font,size:Number(e.target.value)})}>{Array.from({length:25},(_,i)=><option key={i}>{i+8}</option>)}</select></label>
-       <div className="shell-lock">{uiText("Require device unlock")}<Toggle label={uiText("Require device unlock")} disabled={pending} on={current.requireUnlock} change={enabled=>void run({action:'lock',enabled})}/></div>
+       {deviceUnlock&&<div className="shell-lock">{uiText("Require device unlock")}<Toggle label={uiText("Require device unlock")} disabled={pending} on={current.requireUnlock} change={enabled=>void run({action:'lock',enabled})}/></div>}
        <div className="shell-buttons">
         <button className="secondary" onClick={()=>{screen()?.clear();resume()}}>{uiText("Clear screen")}</button>
         <button className="secondary" disabled={!connected} onClick={()=>setActive({kind:'end',key,value:''})}>{uiText("End shell…")}</button>

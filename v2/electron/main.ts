@@ -202,6 +202,25 @@ import { setNetworkProxy } from './networkProxy'
 import { mkdirSync, rmSync } from 'node:fs'
 
 declare const HQ_MAC_BETA: boolean
+
+// Chromium only selects libsecret automatically on recognised GNOME/KDE
+// desktops. Hyprland, Sway, XFCE and plain window managers fall back to the
+// insecure basic_text backend, which HQ deliberately refuses to use for
+// credentials. Use the system keyring by default on Linux (KDE keeps its own
+// automatic choice). Users can still pass --password-store=basic explicitly.
+if (process.platform === 'linux' && process.env.HQ_BOT_TEST_KEYRING) {
+  app.commandLine.removeSwitch('password-store')
+  app.commandLine.appendSwitch('password-store', process.env.HQ_BOT_TEST_KEYRING)
+} else if (process.platform === 'linux' && !app.commandLine.hasSwitch('password-store')) {
+  const desktop = String(process.env.XDG_CURRENT_DESKTOP || process.env.XDG_SESSION_DESKTOP || process.env.DESKTOP_SESSION || '').toLowerCase()
+  if (!desktop.includes('kde') && !desktop.includes('plasma')) {
+    app.commandLine.appendSwitch('password-store', 'gnome-libsecret')
+  }
+}
+
+const linux = process.platform === 'linux'
+if (linux) app.setDesktopName('com.hqbot.linux')
+
 protocol.registerSchemesAsPrivileged([{scheme:'hq-plugin',privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}},{scheme:'hq-media',privileges:{standard:true,secure:true,stream:true,corsEnabled:true}}])
 installSystemCACertificates()
 
@@ -296,7 +315,7 @@ const gatewayTabs = new GatewayTabs(root, safeStorage, () => accounts.list(), (s
 )
 function updateBadge(){
   const count=background.unread+[...windows.values()].flatMap(w=>w.presence().bots).reduce((sum,b)=>sum+b.unread,0)
-  if(mac && app.isReady())app.setBadgeCount(Math.min(count,9999))
+  if((mac || linux) && app.isReady())app.setBadgeCount(Math.min(count,9999))
 }
 const shortcuts = new MacShortcuts((foreground, scope) => {
   if (!windows.size) activate()
@@ -390,7 +409,7 @@ const entry = pathToFileURL(index).href
 const combinedReads = new CombinedTaskReads()
 const taskIncarnations = new WeakMap<object, string>()
 function taskSources(): TaskSource[] {
-  const roots = [{ id: '', name: 'This Mac', engine: undefined }, ...accounts.list().gateways]
+  const roots = [{ id: '', name: linux ? 'This computer' : 'This Mac', engine: undefined }, ...accounts.list().gateways]
   return roots.map(({ id, name, engine }) => {
     if (engine === 'openclaw') return { id, name, incarnation: 'unsupported:' + id, unsupported: true,
       current: () => accounts.list().gateways.some(row => row.id === id && row.engine === 'openclaw'),
@@ -1830,7 +1849,7 @@ function desktop(id: string) {
       }
     },
     openClawFind:async()=>{
-      if(!mac)throw Error('Finish the connection in progress first.')
+      if(!mac)return []
       const flight=beginAttempt('probe','Finish the connection in progress first.')
       try{return await discoverOpenClaw(flight.attempt.signal)}
       finally{flight.finish()}
@@ -2015,8 +2034,8 @@ function desktop(id: string) {
       gatewayTabs.accountsChanged()
       background.forget(other)
       forgetReader(other)
-      if (!revoked) emit({ kind:'noticeError', detail:'Sharing stopped on this Mac. The gateway could not confirm removal.' })
-      if (!pushRemoved) emit({kind:'noticeError',detail:'The gateway could not confirm removal of this Mac. Generic push alerts may continue.'})
+      if (!revoked) emit({ kind:'noticeError', detail:'Sharing stopped on this computer. The gateway could not confirm removal.' })
+      if (!pushRemoved) emit({kind:'noticeError',detail:'The gateway could not confirm removal of this computer. Generic push alerts may continue.'})
       const {rm}=await import('node:fs/promises')
       await rm(removed,{force:true,recursive:true})
       return accounts.list(id)
@@ -2669,7 +2688,7 @@ function desktop(id: string) {
     speechClip:q=>gatewaySpeech(service,q),
     macShortcut: q => shortcuts.fromWindow(shortcutWindow, q),
     macShare: q => {
-      if (!mac) throw Error('Use the Mac Share menu.')
+      if (!mac) throw Error('Sharing is only available on macOS.')
       return shares.run(id, q, {
         root: dataRoot,
         files,
@@ -2684,7 +2703,7 @@ function desktop(id: string) {
       })
     },
     dockIcon:q=>{
-      if (!dockIcon) throw Error('Dock icons are only available on a Mac.')
+      if (!dockIcon) throw Error('Dock icon customization is only available on macOS.')
       return dockIcon.run(q)
     },
     macTasks:q=>{
@@ -2765,6 +2784,10 @@ function desktop(id: string) {
     return result
   }
   const boundsFile = join(dataRoot, 'window.json')
+  const linuxIconPath = linux
+    ? (app.isPackaged ? join(process.resourcesPath, 'hq-bot.png') : join(__dirname, '../../packaging/linux/icons/hq-bot.png'))
+    : undefined
+  const linuxIcon = linuxIconPath && existsSync(linuxIconPath) ? linuxIconPath : undefined
   function createWindow() {
     let bounds:unknown
     try{bounds=JSON.parse(readFileSync(boundsFile,'utf8'))}catch{/* First launch */}
@@ -2777,6 +2800,7 @@ function desktop(id: string) {
       minHeight: 500,
       title: app.name,
       show: false,
+      ...(linuxIcon ? { icon: linuxIcon } : {}),
       ...(mac
         ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } }
         : { autoHideMenuBar: true }),
@@ -3288,6 +3312,14 @@ else {
   })
   startupReady = app.whenReady().then(async () => {
     await hydrateMacLoginEnv({ isPackaged: app.isPackaged })
+    if (process.env.HQ_DIAGNOSTIC_STORAGE === '1')
+      console.log(
+        'HQ secure storage: ' +
+          (safeStorage.getSelectedStorageBackend?.() ?? 'unknown') +
+          ' (available: ' +
+          safeStorage.isEncryptionAvailable() +
+          ')',
+      )
     const proxySession = session.fromPartition('hq-net-proxy')
     installSystemNetwork({ app, session: proxySession, net })
     setNetworkProxy({ resolve: resolveSystemProxy, openTls: createProxyTlsSocket })

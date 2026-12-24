@@ -135,7 +135,8 @@ export function Backup() {
         >
           <div className="dialog-body">
             <p className="hint">
-              Only local preferences on this Mac are included. Bots, chats, files, prompts, credentials and
+
+              Only local preferences on this computer are included. Bots, chats, files, prompts, credentials and
               permissions stay as they are.
             </p>
             {preview ? (

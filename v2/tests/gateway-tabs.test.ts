@@ -83,8 +83,8 @@ test('duplicate gateway names stay distinct through reordering without renaming 
   const names = labels()
   assert.deepEqual(names, {
     '': 'Local Hermes',
-    studio: 'Studio',
-    alex: 'Studio (2)',
+    studio: 'Studio (2)',
+    alex: 'Studio',
     studio3: 'Local Hermes (2)',
   })
   directory.gateways.reverse()

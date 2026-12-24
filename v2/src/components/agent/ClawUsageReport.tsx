@@ -210,7 +210,7 @@ function UsageView({storage,profile}:{storage:string;profile:string}){
   if(query.creator&&!creators.some(([key])=>key===query.creator))creators.push([query.creator,'Selected identity'])
   return <div className="gateway-report claw-usage">
     <Section title={uiText("Usage report")} action={<div className="report-buttons">
-      <Button icon={pinned?PinOff:Pin} plain label={pinned?'Unpin usage view':mac?'Pin usage view on this Mac':'Pin usage view on this computer'} aria-pressed={pinned}
+      <Button icon={pinned?PinOff:Pin} plain label={pinned?'Unpin usage view':'Pin usage view on this computer'} aria-pressed={pinned}
         onClick={()=>update({pinned:!pinned})}/>
       <Button icon={RefreshCw} label={uiText("Refresh usage report")} plain disabled={response.loading} onClick={response.reload}/>
     </div>}>

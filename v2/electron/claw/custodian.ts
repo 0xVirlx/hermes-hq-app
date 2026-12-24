@@ -102,7 +102,7 @@ async function send(p: Page, state: Session, params: Data = {}, display = '', se
     try {
       p.host.ask.save([state.info, ...sessions(p).filter((s) => s.id !== sessionId)].slice(0, 8))
     } catch {
-      return 'The gateway responded. Unlock local storage to remember this session on this Mac.'
+      return 'The gateway responded. Unlock local storage to remember this session on this computer.'
     }
   }
   return ''

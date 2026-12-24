@@ -487,7 +487,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                     try {
                       localStorage.setItem('hq.jobIssues', JSON.stringify(next))
                     } catch {
-                      toast('This dismissal could not be saved on this Mac.')
+                      toast('This dismissal could not be saved on this computer.')
                     }
                   }}
                 >

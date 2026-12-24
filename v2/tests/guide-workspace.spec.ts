@@ -56,8 +56,9 @@ test('a reader can leave, resume via More, finish and return to the same draft',
   await button(page, 'Next').click()
   await button(page, 'Back').click()
   await button(page, 'Topics').click()
-  await button(page, 'Bring over local Mac drafts').click()
-  await expect(title).toHaveText(topics[3].title)
+  await button(page, process.platform === 'linux' ? 'Bring over local drafts' : 'Bring over local Mac drafts').click()
+  const importTitle = process.platform === 'linux' ? 'Bring over local drafts' : topics[3].title
+  await expect(title).toHaveText(importTitle)
   await page.keyboard.press('Escape')
   await expect(panel).toBeHidden()
   await expect(button(page, 'Moving from HQ 1?')).toHaveCount(0)
@@ -70,7 +71,7 @@ test('a reader can leave, resume via More, finish and return to the same draft',
   await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', reducedMotion: 'reduce' })
   await fromMore(page)
   await button(page, 'Resume guide').click()
-  await expect(title).toHaveText(topics[3].title)
+  await expect(title).toHaveText(importTitle)
   await checkLayout(page, info, 'compact')
   await panel.locator('.dialog-body').evaluate((el) => (el.scrollTop = el.scrollHeight))
   for (const topic of topics.slice(4)) {

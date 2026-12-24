@@ -34,7 +34,7 @@ export class FavoriteFolders {
       return folder
     } catch {
       this.local.clear(folder.grant)
-      throw Error('This Mac can no longer read that folder. Choose it again in Edit.')
+      throw Error('This computer can no longer read that folder. Choose it again in Edit.')
     }
   }
   async request(profile: string, startAt: string | undefined, { id, action }: Request) {

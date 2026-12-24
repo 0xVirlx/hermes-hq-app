@@ -496,14 +496,16 @@ export function Welcome() {
                   </div>
                   {advanced && (
                     <div className="welcome-choices welcome-advanced">
-                      {host?.platform === 'darwin' && (
+                      {(host?.platform === 'darwin' || host?.platform === 'linux') && (
                         <>
-                          <Choice
-                            icon={Cloud}
-                            title="Hermes Cloud"
-                            detail={uiText("Open or create a hosted Bot with Nous.")}
-                            action={() => set({ gatewayOpen: 'cloud' })}
-                          />
+                          {host?.platform === 'darwin' && (
+                            <Choice
+                              icon={Cloud}
+                              title="Hermes Cloud"
+                              detail={uiText("Open or create a hosted Bot with Nous.")}
+                              action={() => set({ gatewayOpen: 'cloud' })}
+                            />
+                          )}
                           <Choice
                             icon={KeyRound}
                             title={uiText("Connect with SSH")}

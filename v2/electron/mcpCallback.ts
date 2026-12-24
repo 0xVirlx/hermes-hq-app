@@ -58,7 +58,7 @@ export async function mcpCallback(port: number, receive: (value: Result) => void
         Error(
           port
             ? 'Close the app using the Shop Pay sign-in port and try again.'
-            : 'Cannot start the sign-in callback on this Mac.',
+            : 'Cannot start the sign-in callback on this computer.',
         ),
       ),
     )

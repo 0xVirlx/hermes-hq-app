@@ -142,7 +142,7 @@ export function ActionEditor({source,close,save}:{source:QuickAction;close:()=>v
  const {pages}=useHQ(s=>s.prefs.quickBoard)
  const host=useHQ(s=>s.host)
  const mismatch=gatewayIssue(a,host?.gatewayId,useHQ(s=>s.quickNativeGateway))
- const gateway=host?.gatewayName||'This Mac'
+ const gateway=host?.gatewayName||(host?.platform === 'linux' ? 'This computer' : 'This Mac')
  if(mismatch)return <Dialog label={uiText("Review gateway")} className="qa-dialog" onClose={close} header
    footer={<><button className="secondary" data-focus onClick={close}>{uiText("Cancel")}</button>
     <button className="primary" disabled={!host?.gatewayId||!!a.unreadable} onClick={()=>edit(copyForGateway(a,host!.gatewayId!))}>{uiText("Review a copy")}</button></>}>

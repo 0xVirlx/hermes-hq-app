@@ -244,7 +244,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         </button>
       </div>
       {mac && compact && host.canSwitchGateways && (
-        <GatewaySwitcher className="icon-button rail-gateway" label={'Switch gateway, ' + (host.gatewayName || 'This Mac')} above>
+        <GatewaySwitcher className="icon-button rail-gateway" label={'Switch gateway, ' + (host.gatewayName || (host.platform === 'linux' ? 'This computer' : 'This Mac'))} above>
           <ArrowRightLeft size={19} />
         </GatewaySwitcher>
       )}

@@ -256,7 +256,8 @@ export function CloudGateways({ cancel, close, inline }: Props) {
               <>
                 <p>{uiText("Sign in to see your hosted Hermes agents, wake a stopped agent or create a new one.")}</p>
                 <p className="hint">
-                  HQ saves your Cloud sign-in in secure storage on this Mac. Each dashboard has its own
+
+                  HQ saves your Cloud sign-in in secure storage on this computer. Each dashboard has its own
                   sign-in.
                 </p>
                 <button className="link" onClick={() => portal('agents')}>

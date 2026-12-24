@@ -228,7 +228,8 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                 ) : (
                   <>
                     <p className="hint">
-                      Add this Mac’s public key to the SSH user’s authorized keys on the host, or use a
+
+                      Add this computer’s public key to the SSH user’s authorized keys on the host, or use a
                       password once to add it.
                     </p>
                     <button type="button" className="link" onClick={() => void copy(review.publicKey)}>

@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { linuxCopy } from '../shared/linuxCopy'
 import {
   useCallback,
   useEffect,
@@ -60,9 +61,9 @@ export function Button({
   return (
     <button
       type="button"
-      aria-label={label}
+      aria-label={linuxCopy(label)}
       aria-busy={busy}
-      title={label}
+      title={linuxCopy(label)}
       className={`icon-button ${plain ? 'plain' : ''} ${className}`}
       {...rest}
     >
@@ -89,7 +90,7 @@ export function Toggle({
       type="button"
       role="switch"
       aria-checked={on}
-      aria-label={label}
+      aria-label={linuxCopy(label)}
       disabled={disabled}
       className="switch"
       onClick={() => change(!on)}
@@ -136,8 +137,8 @@ export function Row({
     <>
       {leading ?? (Icon && <Icon size={17} />)}
       <span className="row-body">
-        <span>{children}</span>
-        {detail && <small>{detail}</small>}
+        <span>{typeof children === 'string' ? linuxCopy(children) : children}</span>
+        {detail && <small>{typeof detail === 'string' ? linuxCopy(detail) : detail}</small>}
       </span>
       {right}
       {action && !right && <ChevronRight className="muted" size={16} />}
@@ -190,7 +191,7 @@ export function Select({
   options: (string | [string, string])[]
 }) {
   const pairs = options.map((o) => (typeof o === 'string' ? [o, o] : o))
-  const option=([id,name]:string[])=><option key={id} value={id}>{name}</option>
+  const option=([id,name]:string[])=><option key={id} value={id}>{linuxCopy(name)}</option>
   const groups=new Map<string,string[][]>()
   if(group) for(const pair of pairs){
     const label=group(pair[0])
@@ -199,10 +200,10 @@ export function Select({
   }
   return (
     <label className="select">
-      {pairs.find(([v]) => v === value)?.[1] || value}
+      {linuxCopy(pairs.find(([v]) => v === value)?.[1] || value)}
       <ChevronDown size={13} />
-      <select aria-label={label} disabled={disabled} value={value} onChange={(e) => change(e.target.value)}>
-        {group ? [...groups].map(([label,items])=><optgroup key={label} label={label}>{items.map(option)}</optgroup>):pairs.map(option)}
+      <select aria-label={linuxCopy(label)} disabled={disabled} value={value} onChange={(e) => change(e.target.value)}>
+        {group ? [...groups].map(([label,items])=><optgroup key={label} label={linuxCopy(label)}>{items.map(option)}</optgroup>):pairs.map(option)}
       </select>
     </label>
   )
@@ -570,11 +571,11 @@ export function Menu({
             {item.leading}
             {hasIcons && !Icon && !item.leading && <span className="menu-icon-space" aria-hidden />}
             <span className="menu-label" title={item.detail ? item.label : undefined}>
-              {item.label}
-              {item.detail && <small className="menu-detail">{item.detail}</small>}
+              {linuxCopy(item.label)}
+              {item.detail && <small className="menu-detail">{linuxCopy(item.detail)}</small>}
             </span>
             {item.checked && <Check size={15} />}
-            {item.hint && <small>{item.hint}</small>}
+            {item.hint && <small>{linuxCopy(item.hint)}</small>}
             {item.sub && <ChevronRight size={14} />}
           </button>
         </div>

@@ -15,7 +15,7 @@ type Props = {
 
 export function Review({ action, run, close, completed }: Props) {
   const bots = useHQ((s) => s.bots)
-  const gateway = useHQ((s) => s.host?.gatewayName || 'This Mac')
+  const gateway = useHQ((s) => s.host?.gatewayName || (s.host?.platform === 'linux' ? 'This computer' : 'This Mac'))
   const snippets = useHQ((s) => s.prefs.snippets)
   const preset = action.kind === 'send' || action.kind === 'prompt'
   const mode = delivery(action)

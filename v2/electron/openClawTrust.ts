@@ -46,7 +46,7 @@ function unavailableError(err?: unknown): OpenClawError {
   if (code && localNetCodes.has(code))
     return new OpenClawError(
       'CERTIFICATE_UNAVAILABLE',
-      'Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.',
+      'Could not reach the OpenClaw gateway. Check your firewall, network or VPN and allow HQ to reach this gateway.',
     )
   if (code === 'ECONNREFUSED')
     return new OpenClawError(

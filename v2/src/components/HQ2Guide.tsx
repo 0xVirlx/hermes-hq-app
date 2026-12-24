@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { linuxCopy } from '../shared/linuxCopy'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookOpen, X } from 'lucide-react'
 import scene from '../../assets/hq-dawn.svg'
@@ -107,7 +108,7 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
               <img src={scene} alt="" />
             </span>
           )}
-          {topic?.title ?? uiText("Moving from HQ 1 to HQ 2")}
+          {(topic ? linuxCopy(topic.title) : uiText("Moving from HQ 1 to HQ 2"))}
         </h2>
         {topic ? (
           topic.steps.map(({ label, mac, text }) =>
@@ -136,7 +137,7 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
                   }
                   detail={resume === offset ? 'Last opened' : undefined}
                 >
-                  {item.title}
+                  {linuxCopy(item.title)}
                 </Row>
               ))}
             </Section>

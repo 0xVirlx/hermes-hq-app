@@ -22,7 +22,7 @@ test('HQ envelopes merge changes without resurrecting removed entries or exposin
  const prior={'hqn.appearance':{at:10,v:{s:'dark'}},'hq.test.other':{at:9,v:{s:'retained'}}}
  const result=reconcile('settings',{'hqn.appearance':'light','apiKey':'secret'}, {'hqn.appearance':'dark'},{at:20,v:1,data:prior},2)
  assert.deepEqual(result.merged,{'hqn.appearance':'light'})
- assert.deepEqual(result.update,{v:1,at:21,by:'HQ Bot on Mac',data:{...prior,'hqn.appearance':{at:21,v:{s:'light'}}}})
+ assert.deepEqual(result.update,{v:1,at:21,by:process.platform === 'linux' ? 'HQ Bot on Linux' : 'HQ Bot on Mac',data:{...prior,'hqn.appearance':{at:21,v:{s:'light'}}}})
  assert.throws(()=>reconcile('settings',{},undefined,{at:2,v:2,data:{}},0))
  assert.throws(()=>reconcile('settings',{'hqn.appearance':'x'.repeat(62000)},undefined,undefined,0))
  const locked=outgoing({synced:['settings'],theme:'system',toolLayout:'rows',fileChanges:'hidden',appearance:{'hqn.attachmentLimitMb':5,'hqn.workingRing':false,'hqn.botMessageColour.{account}.password':'private'},snippets:[{text:'Secret'}],notifications:false} as unknown as Preferences)

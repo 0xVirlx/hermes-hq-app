@@ -20,8 +20,8 @@ function isDeviceGrant(device: unknown): device is OpenClawCredentials {
 type ClawAccount = { base: string; device: OpenClawCredentials }
 type Account = { id: string; name: string; credentials: RemoteCredentials | ClawAccount | SSHRecord }
 type Saved = { active: string; accounts: Account[] }
-const locked = 'HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.'
-const saveFailed = 'HQ couldn’t save your gateway securely. Unlock Keychain and try again.'
+const locked = 'HQ couldn’t open your saved gateways. Unlock keyring and reopen HQ.'
+const saveFailed = 'HQ couldn’t save your gateway securely. Unlock keyring and try again.'
 
 // One encrypted index, private to the desktop main process. A renderer gets
 // gateway labels and public origins only. Never parse or import another app's vault.
@@ -144,7 +144,7 @@ export class GatewayAccounts {
   }
   identity(id:string){
     const credentials=this.find(id).credentials
-    if ('device' in credentials) return {user:'This Mac',provider:'OpenClaw'}
+    if ('device' in credentials) return {user: process.platform === 'linux' ? 'This computer' : 'This Mac', provider:'OpenClaw'}
     if ('ssh' in credentials) return {user:credentials.ssh.user,provider:'SSH'}
     const {userId,provider='nous'}=credentials
     return {user:userId,provider}

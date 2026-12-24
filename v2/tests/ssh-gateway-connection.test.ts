@@ -126,9 +126,9 @@ test('agent discovery honors IdentityAgent none, prefers configured/env sockets,
 test('SSH error classifiers surface Local Network, refused, DNS, timeout and AllowTcpForwarding hints', () => {
   assert.match(
     classifySSHError(new AggregateError([Object.assign(new Error('secret'), { code: 'EHOSTUNREACH' })])),
-    /Local Network/,
+    /firewall/,
   )
-  assert.match(classifySSHError(Object.assign(new Error('x'), { code: 'EPERM' })), /Local Network/)
+  assert.match(classifySSHError(Object.assign(new Error('x'), { code: 'EPERM' })), /firewall/)
   assert.match(classifySSHError(Object.assign(new Error('x'), { code: 'ECONNREFUSED' })), /refused/)
   assert.match(classifySSHError(Object.assign(new Error('x'), { code: 'ENOTFOUND' })), /Tailscale/)
   assert.match(classifySSHError({ level: 'client-timeout', message: 'Timed out' }), /timed out/)

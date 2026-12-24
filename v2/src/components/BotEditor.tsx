@@ -498,7 +498,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
         </fieldset>
         {bot && claw && (
           <p className="bot-handle">
-            {managed ? 'Name and photo are shared on OpenClaw.' : 'Changing the shared name or photo requires management access.'} Description and face styling stay on this Mac.
+            {managed ? 'Name and photo are shared on OpenClaw.' : 'Changing the shared name or photo requires management access.'} Description and face styling stay on this computer.
           </p>
         )}
         {bot && !claw && !faceOnly && (

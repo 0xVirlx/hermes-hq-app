@@ -258,7 +258,7 @@ export function Screen({ bot }: { bot: Bot }) {
             <p>
               {lease.current.mac && cutText(paste)
                 ? 'Replace the remote clipboard and paste into the active window.'
-                : 'Send these keystrokes to the active window. Line breaks press Return.'}
+                : 'Send these keystrokes to the active window. Line breaks press Enter.'}
             </p>
             <textarea className="display-paste" readOnly aria-label={uiText("Text to paste")} rows={6} value={paste} />
           </div>

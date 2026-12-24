@@ -68,7 +68,7 @@ function transcript(meeting: Data, query = '', cursor = '') {
                 ['jsonl', 'JSON Lines'],
               ]),
             ],
-            'Save a copy of this meeting on your Mac · ' + title,
+            'Save a copy of this meeting on your computer · ' + title,
             async (v) => {
               const result = await p.call(
                 'transcripts.export',

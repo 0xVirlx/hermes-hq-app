@@ -297,7 +297,8 @@ export function OnePassword({
                   {status.connected
                     ? 'This replaces the saved connection for ' + status.bots + ' Bots.'
                     : 'This change applies across the gateway.'}{' '}
-                  Confirm on this Mac to continue.
+
+                  Confirm on this computer to continue.
                 </p>
                 <button
                   className="primary"

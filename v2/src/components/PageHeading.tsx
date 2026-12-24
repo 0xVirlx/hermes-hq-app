@@ -17,7 +17,7 @@ export function PageHeading({
   scope?: string
   source?: ReactNode
 }) {
-  const gateway = useHQ((s) => s.host?.gatewayName || 'This Mac')
+  const gateway = useHQ((s) => s.host?.gatewayName || (s.host?.platform === 'linux' ? 'This computer' : 'This Mac'))
   const canSwitch = useHQ((s) => s.host?.canSwitchGateways)
   const mac = useHQ((s) => s.host?.platform === 'darwin')
   const name = (

@@ -57,7 +57,7 @@ export async function setupStatus(
         label: 'Compatible phone assistant',
         ok: !!assistant?.enabled && assistant.compatible && assistant.name === setup.label,
       },
-      { label: 'Recording matches this Mac', ok: assistant?.recording === setup.recording },
+      { label: 'Recording matches this computer', ok: assistant?.recording === setup.recording },
     )
     if (outbound)
       checks.push({

@@ -7,9 +7,10 @@ import { openGateways } from '../native'
 
 export function TaskSourcePicker({ value, change }: { value: string; change: (value: string) => void }) {
   const [menu, showMenu] = useState<MenuPoint>()
-  const gateway = useHQ(s => s.host?.gatewayName || 'This Mac')
+  const platform = useHQ(s => s.host?.platform)
+  const gateway = useHQ(s => s.host?.gatewayName || (s.host?.platform === 'linux' ? 'This computer' : 'This Mac'))
   const catalog = useResource(() => window.hq.call('gatewayList', undefined), [], true)
-  const roots = [{ id: '', name: 'This Mac' }, ...(catalog.value?.gateways ?? [])]
+  const roots = [{ id: '', name: platform === 'linux' ? 'This computer' : 'This Mac' }, ...(catalog.value?.gateways ?? [])]
   const names = new Map(roots.map((row, i) => [row.id, row.name +
     (roots.filter(other => other.name === row.name).length > 1 ? ' ' + (roots.slice(0, i).filter(other => other.name === row.name).length + 1) : '')]))
   const current = catalog.value?.active ?? ''

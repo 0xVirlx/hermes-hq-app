@@ -161,7 +161,7 @@ export class Composio {
         this.file.check()
         const label = string(q.label).trim()
         if (!label || label.length > 80 || /[\x00-\x1f]/.test(label))
-          throw Error('Give this project a short name on this Mac.')
+          throw Error('Give this project a short name on this computer.')
         let key = string(q.key).trim()
         if (q.profile) {
           if (key) throw Error('Choose only one key source.')
@@ -201,7 +201,7 @@ export class Composio {
         this.file.clear()
         this.stopCallback?.()
         this.link = undefined
-        return { message: 'Forgot the key on this Mac. Bot access and connected apps are unchanged.' }
+        return { message: 'Forgot the key on this computer. Bot access and connected apps are unchanged.' }
       }
       if (q.action === 'unlink') {
         if (!g.shared || g.shared.allBots || current.grants.some((t) => t.state !== 'off'))
@@ -215,7 +215,7 @@ export class Composio {
         this.link = undefined
         return { message: 'Project unlinked. The accounts remain in your Composio dashboard.' }
       }
-      if (!matches(stored, g)) throw Error('Connect the gateway’s project on this Mac first.')
+      if (!matches(stored, g)) throw Error('Connect the gateway’s project on this computer first.')
       const p = stored
       if (q.action === 'access') {
         const changes = Object.entries(record(q.changes))

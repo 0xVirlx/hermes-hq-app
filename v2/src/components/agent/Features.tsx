@@ -1,4 +1,5 @@
 import { uiText } from '../../shared/localization'
+import { platformDisplayName } from '../../shared/linuxCopy'
 import {DashboardPages} from '../DashboardPages'
 import {ConnectorHealth} from '../ConnectorHealth'
 import {Shopping} from './Shopping'
@@ -726,7 +727,7 @@ function System({ bot, go }: FeatureProps) {
         {!remote && (
           <>
             <Row icon={HardDrive} detail={host?.machine} right={<small>HQ Bot {host?.version}</small>}>
-              {host?.platform === 'darwin' ? 'macOS' : host?.platform} {host?.system}
+              {platformDisplayName(host?.platform)} {host?.system}
             </Row>
             <Row
               icon={Server}

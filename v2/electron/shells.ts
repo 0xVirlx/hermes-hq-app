@@ -9,6 +9,7 @@ type Settings={owner:string;allowed:boolean;requireUnlock:boolean;size:number;fa
 type Context={
  owner:string
  computer:()=>string
+ canUnlock:()=>boolean
  foreground:()=>boolean
  confirm:(action:'allow'|'disable'|'forget')=>boolean
  unlock:()=>Promise<void>

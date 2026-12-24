@@ -152,7 +152,7 @@ export function FileViewer(){
   function ask(){
     if(!canAsk||changingPage||!question.trim()||!path)return
     // OpenClaw receives the attachment name and bytes, never its local path.
-    const context=(generated?'Page':'File')+(claw?'':remote?' on the gateway':' on this Mac')
+    const context=(generated?'Page':'File')+(claw?'':remote?' on the gateway':' on this computer')
     const reference=claw?(linked?.name||file.name).split(/[\\/]/).at(-1):path
     const info=[context+' — '+JSON.stringify(reference),remote&&!claw&&(origin?.sid||viewer.sid)?'Source chat — '+JSON.stringify(origin?.sid||viewer.sid):'',point?.version?'Version '+point.version:'',
       point?.selector?'Selected element — '+JSON.stringify(point.selector):'',

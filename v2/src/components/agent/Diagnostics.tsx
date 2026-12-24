@@ -179,7 +179,7 @@ function CompareUsage({days,local}:{days:number;local?:boolean}){
   },[enabled,days,JSON.stringify(profiles)])
   if(profiles.length<2)return null
   return <Section title={uiText("Compare Bots")}>
-    <Row action={()=>enable(!enabled)} detail={'Last '+days+' days on this Mac.'}>{enabled?uiText("Hide comparison"):uiText("Compare usage across Bots")}</Row>
+    <Row action={()=>enable(!enabled)} detail={'Last '+days+' days on this computer.'}>{enabled?uiText("Hide comparison"):uiText("Compare usage across Bots")}</Row>
     {enabled&&<>
       <Feedback {...result}/>
       {result.value?.map(({id,total})=><Row key={id} detail={total?
@@ -247,7 +247,7 @@ export function Logs({ bot, go }: FeatureProps) {
       </div>
       <h3 className="agent-heading">{uiText("Logs")}</h3>
       <p className="agent-note">
-        Latest lines from <strong>@{bot.id}</strong> on this Mac. Hermes masks recognized secrets. Review the
+        Latest lines from <strong>@{bot.id}</strong>  on this computer. Hermes masks recognized secrets. Review the
         text before sharing it.
       </p>
       <div className="agent-actions left">

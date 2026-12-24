@@ -19,7 +19,7 @@ export class SealedFile<T> {
     this.path=join(root,name+'.bin')
   }
   assertUnlocked(){
-    if (!this.cipher.isEncryptionAvailable() || this.cipher.getSelectedStorageBackend?.()==='basic_text')
+    if (!this.cipher.isEncryptionAvailable() || this.cipher.getSelectedStorageBackend?.() === 'basic_text')
       throw Error('Unlock secure storage to save offline data.')
   }
   read():T|undefined {

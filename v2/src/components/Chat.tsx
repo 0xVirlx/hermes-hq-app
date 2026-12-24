@@ -458,13 +458,13 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           at={at}
           quickActions={[
             { label: uiText("Share"), icon: navigationIcons.share, action: () => modal('share') },
-            { label: uiText("Find in chat"), icon: navigationIcons.search, hint: '⌘ F', action: () => findInChat() },
+            { label: uiText("Find in chat"), icon: navigationIcons.search, hint: 'Ctrl+F', action: () => findInChat() },
             botActions[0],
           ]}
           items={menuGroups([
             ...botActions.slice(1),
             ...(claw && t.sid ? [{ label: uiText("Side Chat"), hint: '/btw', disabled: !online, action: () => openSide(key) }] : []),
-            ...(!bot.members ? [{ label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', action: newChat }] : []),
+            ...(!bot.members ? [{ label: uiText("New chat"), icon: SquarePen, hint: 'Ctrl+Alt+N', action: newChat }] : []),
             ...(!claw && !bot.members && t.sid && !t.readonly && !t.archived
               ? [{ label: uiText("Branch chat"), icon: GitBranch, action: () => void branchChat(key) }]
               : []),

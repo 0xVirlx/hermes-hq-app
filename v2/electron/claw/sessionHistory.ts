@@ -228,7 +228,7 @@ export function sessionHistory(s: Data) {
                                   'Copy text',
                                   method,
                                   [],
-                                  'Copy the returned text to this Mac.',
+                                  'Copy the returned text to this computer.',
                                   async () => {
                                     await next.host.copy!(editor)
                                     return 'Text copied.'

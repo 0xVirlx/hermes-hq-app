@@ -20,7 +20,7 @@ type Section = {
 // Control names match an accessible label or data-setting-focus in the owning page.
 const sections: Record<SettingsTab, Section> = {
   General: {
-    aliases: 'this Mac app HQ Bot preferences account',
+    aliases: 'this computer app HQ Bot preferences account',
     controls: [
       ['My profile', 'local account photo display name avatar'],
       ['Check plugins at launch', 'plugin update reminders startup'],
@@ -66,8 +66,8 @@ const sections: Record<SettingsTab, Section> = {
       ['Usage Bars', 'usage limits allowance quota show used remaining percentage'],
       ['Working Ring', 'outline busy bot activity'],
       ['Thinking Bar', 'reasoning effort motion lightspeed afterburner calm'],
-      ['Dock icon', 'app icon macOS artwork'],
-      ['Dock icon appearance', 'macOS dark light automatic'],
+      ['Taskbar icon', 'app icon Linux artwork'],
+      ['Taskbar icon appearance', 'Linux dark light automatic'],
       ['Reset chat appearance','restore chat style'],
       ['Show Quick Action Field','quick actions by page show bottom text field show input outside chats bottom input nav bar'],
       ['Kanban in sidebar','board pin tab automatic show hide'],
@@ -112,10 +112,10 @@ const sections: Record<SettingsTab, Section> = {
       ['Main Bot','local gateway main chat star ask every time'],
       ['Bot for new chats','shortcut default bot ask every time'],
       ['System-wide New Chat','global shortcut hotkey command control option n'],
-      ['Recent chats in Dock','dock menu shortcuts favorites memo'],
+      ['Recent chats in the launcher','dock menu shortcuts favorites memo'],
       ['Share Menu','sharing extensions mac system settings share service'],
       ['Check spelling in messages', 'spellcheck spell check typing and sending'],
-      ['Send with ⌘ Return', 'command cmd enter shortcut newline'],
+      ['Send with Ctrl+Enter', 'command cmd enter shortcut newline'],
     ],
   },
   Notifications: {
@@ -342,10 +342,10 @@ export function preferenceResults(query: string, prefs: Preferences, host?: Host
       ![
         'Working Ring',
         'Thinking Bar',
-        'Dock icon',
-        'Dock icon appearance',
+        'Taskbar icon',
+        'Taskbar icon appearance',
         'Share Menu',
-        'Recent chats in Dock',
+        'Recent chats in the launcher',
         'System-wide New Chat',
         'Bot for Apple Shortcuts',
       ].includes(name)
@@ -377,25 +377,25 @@ export function gatewayResults(query: string, host?: HostInfo) {
     )
   )
     matches.push({ name: 'Gateways', detail: 'Switch gateways or manage saved connections' })
-  if (host?.platform === 'darwin') {
-    if (
-      /cloud|hosted/.test(term) &&
-      matchWords(
-        'Hermes Cloud hosted agents Desktop compute storage spending team Nous Portal gateway connect add',
-        term,
-      )
+  if (
+    host?.platform === 'darwin' &&
+    /cloud|hosted/.test(term) &&
+    matchWords(
+      'Hermes Cloud hosted agents Desktop compute storage spending team Nous Portal gateway connect add',
+      term,
     )
-      matches.push({ name: 'Hermes Cloud', detail: 'Manage hosted agents and desktops', entry: 'cloud' })
-    if (
-      translated('Connect with SSH') || (/ssh|tunnel|forward/.test(term) &&
-      matchWords('Connect with SSH key tunnel forwarded private previews remote gateway add', term))
-    )
-      matches.push({
-        name: 'Connect with SSH',
-        detail: 'Connect to a private Hermes dashboard',
-        entry: 'ssh',
-      })
-  }
+  )
+    matches.push({ name: 'Hermes Cloud', detail: 'Manage hosted agents and desktops', entry: 'cloud' })
+  if (
+    (host?.platform === 'darwin' || host?.platform === 'linux') &&
+    (translated('Connect with SSH') || (/ssh|tunnel|forward/.test(term) &&
+    matchWords('Connect with SSH key tunnel forwarded private previews remote gateway add', term)))
+  )
+    matches.push({
+      name: 'Connect with SSH',
+      detail: 'Connect to a private Hermes dashboard',
+      entry: 'ssh',
+    })
   if (
     translated('Connect to OpenClaw') || (/open ?claw/.test(term) &&
     matchWords('Connect to OpenClaw Open Claw gateway setup code token password sign in chat add', term))

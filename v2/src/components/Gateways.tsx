@@ -552,18 +552,20 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
               <p className="hint" role="status">
                 {opening !== undefined ? 'Opening gateway…' : 'Each gateway opens in its own HQ window.'}
               </p>
-              {host?.platform === 'darwin' && (
+              {(host?.platform === 'darwin' || host?.platform === 'linux') && (
                 <Section title={uiText("More ways to connect")}>
-                  <Row
-                    icon={Cloud}
-                    className={
-                      returnTo === 'cloud' ? 'gateway-description gateway-return' : 'gateway-description'
-                    }
-                    action={() => setEdit('cloud')}
-                    detail={uiText("Sign in with Nous to manage hosted agents and desktops.")}
-                  >
-                    Hermes Cloud
-                  </Row>
+                  {host?.platform === 'darwin' && (
+                    <Row
+                      icon={Cloud}
+                      className={
+                        returnTo === 'cloud' ? 'gateway-description gateway-return' : 'gateway-description'
+                      }
+                      action={() => setEdit('cloud')}
+                      detail={uiText("Sign in with Nous to manage hosted agents and desktops.")}
+                    >
+                      Hermes Cloud
+                    </Row>
+                  )}
                   <Row
                     icon={KeyRound}
                     className={

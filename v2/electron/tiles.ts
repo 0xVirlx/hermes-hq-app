@@ -357,7 +357,7 @@ export function tileOperations(
         cancelId: 0,
         noLink: true,
         message: 'Allow this synced tile for @' + clean(target.profile) + ' to read this file?',
-        detail: clean(filePath) + '\n\nThis tile was pinned on another device and has not been approved on this Mac yet.',
+        detail: clean(filePath) + '\n\nThis tile was pinned on another device and has not been approved on this computer yet.',
       })
       return response.response === 1 && !window.isDestroyed()
     })

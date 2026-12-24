@@ -403,7 +403,7 @@ export function Tiles({ bot, protect }: Props) {
           <button
             className="pill small"
             aria-pressed={visible}
-            title={visible ? 'Hide these previews on this Mac' : 'Remember these previews on this Mac'}
+            title={visible ? 'Hide these previews on this computer' : 'Remember these previews on this computer'}
             onClick={() => display(files, !visible, board)}
           >
             {visible ? <EyeOff size={16} /> : <Eye size={16} />}

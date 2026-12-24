@@ -274,7 +274,7 @@ function deviceDetails(selection: Entry) {
     const access = d && parts(roles(d).join(', '), strings(d.scopes).join(', '), d.approvedVia, date(d.approvedAtMs))
     p.group('Pairing', [
       row(
-        self ? 'This Mac' : title,
+        self ? (process.platform === 'linux' ? 'This computer' : 'This Mac') : title,
         id,
         !!d &&
           p.operation(
@@ -339,7 +339,7 @@ function deviceDetails(selection: Entry) {
             'device.token.rotate',
             [],
             own
-              ? 'Replace this Mac’s operator token. OpenClaw may reconnect immediately.'
+              ? 'Replace this computer’s operator token. OpenClaw may reconnect immediately.'
               : 'Replace the ' + role + ' token on ' + title + '. The device may need to sign in again.',
             { deviceId: id, role },
             {
@@ -408,7 +408,7 @@ export async function pairing(p: Page) {
         ...row(
           e.title,
           parts(
-            e.id === self ? 'This Mac' : '',
+            e.id === self ? (process.platform === 'linux' ? 'This computer' : 'This Mac') : '',
             e.node ? 'Node' : '',
             e.presence?.platform ?? e.device?.platform ?? e.node?.platform,
             e.device?.remoteIp ?? e.node?.remoteIp,

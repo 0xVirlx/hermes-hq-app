@@ -54,7 +54,7 @@ test('Terminal refuses unapproved or unavailable computers, stale owners and lat
    const ws=new Socket()
    sockets.push(ws)
    return ws as unknown as WS
- },e=>messages.push(e),{owner,computer:()=>owner,foreground:()=>foreground,confirm:()=>grants,
+ },e=>messages.push(e),{owner,computer:()=>owner,canUnlock:()=>true,foreground:()=>foreground,confirm:()=>grants,
    unlock:async()=>{await delay;if(!approved)throw Error('Canceled.')}})
  const page=randomUUID()
  const client=make('Studio')

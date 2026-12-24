@@ -255,13 +255,13 @@ test('private-network http:// probes cleanly and specific backend network errors
   await app.evaluate(() => (globalThis as typeof globalThis & { setProbeMode: (m: string) => void }).setProbeMode('self-signed'))
   await field.fill(address)
   await field.press('Enter')
-  await expect(alert).toContainText('Keychain Access')
+  await expect(alert).toContainText('system certificate store')
   await expect(alert).not.toContainText('Keep the other computer awake')
 
   await app.evaluate(() => (globalThis as typeof globalThis & { setProbeMode: (m: string) => void }).setProbeMode('local-net'))
   await field.fill(address)
   await field.press('Enter')
-  await expect(alert).toContainText('Local Network')
+  await expect(alert).toContainText(process.platform === 'linux' ? 'firewall' : 'Local Network')
   await expect(alert).not.toContainText('Keep the other computer awake')
 
   await page.keyboard.press('Escape')

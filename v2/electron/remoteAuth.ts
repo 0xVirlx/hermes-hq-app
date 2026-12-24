@@ -240,10 +240,10 @@ export function classifyNetworkError(error: unknown, url: string): string {
   const { code, message = '' } = inspectNetworkError(error)
   if (code && tlsCertCodes.has(code)) {
     if (code === 'ERR_TLS_CERT_ALTNAME_INVALID')
-      return 'Couldn’t verify the HTTPS gateway certificate because its hostname does not match this address. Check the address or certificate in macOS Keychain Access.'
+      return 'Couldn’t verify the HTTPS gateway certificate because its hostname does not match this address. Check the address or certificate in your system certificate store.'
     if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID')
       return 'Couldn’t verify the HTTPS gateway certificate because it is expired or not yet valid. Check the gateway certificate and clock.'
-    return 'Couldn’t verify the HTTPS gateway certificate. Trust its certificate or CA in macOS Keychain Access, then try again.'
+    return 'Couldn’t verify the HTTPS gateway certificate. Trust its certificate or CA in your system certificate store, then try again.'
   }
   if (
     isHttps &&
@@ -256,7 +256,7 @@ export function classifyNetworkError(error: unknown, url: string): string {
     return 'Couldn’t reach the HTTPS gateway — this port does not appear to speak HTTPS. Check the port and TLS configuration.'
   }
   if (code && localNetworkCodes.has(code))
-    return `Couldn’t reach the ${label}. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.`
+    return `Couldn’t reach the ${label}. Check your firewall, network or VPN and allow HQ to reach this gateway.`
   if (code === 'ECONNREFUSED')
     return `Couldn’t reach the ${label} because the connection was refused. Check that Hermes is running and the port is open.`
   if (code && dnsCodes.has(code))

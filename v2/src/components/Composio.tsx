@@ -114,7 +114,7 @@ function Project({
                 detail={
                   state.linked
                     ? 'Composio · Connected'
-                    : 'Connect this Mac to the existing gateway project to manage apps.'
+                    : 'Connect this computer to the existing gateway project to manage apps.'
                 }
               >
                 {state.label || (state.configured ? 'Existing gateway project' : uiText("Choose a project"))}
@@ -144,7 +144,8 @@ function Project({
           {mode === 'setup' && (
             <fieldset className="agent-form" disabled={action.busy || locked}>
               <label>
-                Project name on this Mac
+
+                Project name on this computer
                 <input
                   className="field"
                   autoFocus
@@ -197,9 +198,10 @@ function Project({
                 {state.configured
                   ? 'The key must match the existing project.'
                   : 'This creates a multi-account session in the selected project and saves the shared connection on the gateway.'}{' '}
-                HQ Bot verifies the key with Composio and encrypts it on this Mac. Bot grants are separate.
+
+                HQ Bot verifies the key with Composio and encrypts it on this computer. Bot grants are separate.
               </p>
-              {source && <p>Approve on this Mac to use the project key saved for @{source}.</p>}
+              {source && <p>Approve on this computer to use the project key saved for @{source}.</p>}
               <button
                 className="primary"
                 disabled={!label.trim() || (!ready && !source)}
@@ -228,7 +230,7 @@ function Project({
             <>
               <p>
                 {mode === 'forget'
-                  ? 'Remove the encrypted project key from this Mac? Connected accounts and Bot grants will stay in place.'
+                  ? 'Remove the encrypted project key from this computer? Connected accounts and Bot grants will stay in place.'
                   : state.all || grants.some((t) => t.state !== 'off')
                     ? 'Turn off All Bots, revoke current grants and check unavailable or conflicting servers before switching projects.'
                     : 'Remove this gateway’s project record and forget the local key? Accounts stay connected in Composio.'}
@@ -352,7 +354,8 @@ function Access({
       </p>
       {all && (
         <p>
-          New Bots will automatically receive the project key when this Mac connects and the gateway includes
+
+          New Bots will automatically receive the project key when this computer connects and the gateway includes
           them.
         </p>
       )}

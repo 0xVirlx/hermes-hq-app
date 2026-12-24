@@ -81,7 +81,7 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
         detail={
           !enabled
             ? 'Paused while notifications are off or this Bot is muted or hidden.'
-            : 'On this Mac while HQ is open in the background.'
+            : 'On this computer while HQ is open in the background.'
         }
         right={
           <Toggle

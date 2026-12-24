@@ -642,8 +642,8 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
               : transcript === undefined && automatic
                 ? wordsMode(prefs, get().host?.platform === 'darwin') === 'mac'
                   ? prefs.gatewayFallback && prefs.gatewayTranscription
-                    ? 'If this Mac hears no words, the gateway transcribes the recording. '
-                    : 'This Mac transcribes while you record. '
+                    ? 'If this computer hears no words, the gateway transcribes the recording. '
+                    : 'This computer transcribes while you record. '
                   : remote
                     ? 'Transcription sends audio to this gateway’s speech service. '
                     : 'Hermes uses this Bot’s speech service for transcripts. '

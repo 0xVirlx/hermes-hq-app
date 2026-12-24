@@ -16,7 +16,7 @@ export function attachmentLimitError(bytes: number, limit = defaultAttachmentMB)
     return limit < defaultAttachmentMB
       ? 'This file exceeds the ' +
           limit +
-          ' MB limit on this Mac. Change Largest attachment in Settings or choose a smaller file.'
+          ' MB limit on this computer. Change Largest attachment in Settings or choose a smaller file.'
       : 'Choose a file up to ' + defaultAttachmentMB + ' MB.'
 }
 

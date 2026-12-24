@@ -1166,7 +1166,7 @@ export async function changeBotHandle(bot: Bot, confirmation: string, next: stri
   const issue = handleIssue(next, state.bots.map(b => b.id))
   if (issue) throw Error(issue)
   if (state.bots.some(b => b.appRoom && b.members?.includes(profile)))
-    throw Error('Remove this Bot from its Mac-only groups before changing the handle.')
+    throw Error('Remove this Bot from its computer-only groups before changing the handle.')
   if (state.recording || state.workEdit || state.reply || Object.values(state.threads).some(t =>
     t.profile === profile && (t.loading || t.running || t.submitting || t.prompts.length || t.queued.length ||
       t.files.length || t.links?.length || t.quoted || t.branch || t.draftProject ||

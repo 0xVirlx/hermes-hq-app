@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { platformDisplayName } from '../shared/linuxCopy'
 import { allowance, planLeft, spentLine, usageBarsKey, usageDirection } from '../shared/allowance'
 import { Background } from './Background'
 import { forgetPicture } from '../wallpaper'
@@ -745,7 +746,7 @@ export function SettingsContent(props: PageProps) {
             {!claw && (
               <Row
                 detail={'Auto can start background work. Auto and Steer send corrections to the current reply. Queue waits for the next turn. Press ' +
-                  (p.commandSend ? '⌥ ⌘ Return' : '⌘ Return') + ' to switch once.'}
+                  (p.commandSend ? 'Ctrl+Alt+Enter' : 'Ctrl+Enter') + ' to switch once.'}
                 right={
                   <Select
                     label={uiText("Send while replying")}
@@ -1094,7 +1095,7 @@ function About({ bot, leave }: FeatureProps) {
           {isOpenClaw(host) ? 'OpenClaw' : remote ? uiText("Remote gateway") : 'Hermes Agent'}
         </Row>
         <Row icon={Monitor} right={<small>{host?.system}</small>}>
-          {host?.platform === 'darwin' ? 'macOS' : host?.platform}
+          {platformDisplayName(host?.platform)}
         </Row>
       </Section>
       <Feedback {...gateway} />

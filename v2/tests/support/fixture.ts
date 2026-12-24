@@ -1078,6 +1078,7 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HQ_BOT_TEST_HOME: dir,
+      ...(process.platform === 'linux' ? { HQ_BOT_TEST_KEYRING: process.env.HQ_BOT_TEST_KEYRING ?? 'gnome-libsecret' } : {}),
       HQ_FIXTURE_LARGE_LIST: largeTaskList ? '1' : '',
       HQ_BOT_WORKSPACE_FIXTURE: withWorkspace ? '1' : '',
       HQ_BOT_HERMES: bin,
@@ -1091,7 +1092,7 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
     }
     delete env.ELECTRON_RUN_AS_NODE
     // Keep text and content widths independent of the display and macOS scrollbar preference.
-    const displayArgs = visualReferences
+    const displayArgs = visualReferences && process.platform !== 'linux'
       ? ['--disable-gpu', '--force-device-scale-factor=1', '--force-color-profile=srgb', '--hide-scrollbars']
       : []
     const sample = withAgent === 'sample-usage' ? 'usage' : withTasks === 'sample' ? 'tasks' : undefined

@@ -39,7 +39,6 @@ export function useGatewayTheme() {
 
 export function GatewayThemeRows({ profile }: { profile: string }) {
   const prefs = useHQ(s => s.prefs)
-  const mac = useHQ(s => s.host?.platform === 'darwin')
   const readOnly = useHQ(s => s.host?.readOnly)
   const follow = prefs.followGatewayTheme
   const skin = String(prefs.appearance[themeKey(true)] || '')
@@ -72,11 +71,7 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
         if (action === 'save') report('Saved to the OpenClaw Control UI.')
         else if (action === 'pull') {
           if (!result.skin)
-            report(
-              mac
-                ? 'This theme has no matching built-in look on this Mac.'
-                : 'This theme has no matching built-in look on this computer.',
-            )
+            report('This theme has no matching built-in look on this computer.')
           else if (now.appearance[key] === appearance[key] && theme === now.theme) {
             pref({ appearance: chooseTheme(now.appearance, true, result.skin), theme: result.mode ?? theme })
             report('')
@@ -100,7 +95,7 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
     })
     void run('refresh')
     return () => { stopped = true; off() }
-  }, [profile, follow, mac])
+  }, [profile, follow])
   return <>
     <Row detail={uiText("Apply OpenClaw theme changes while connected to this gateway.")}
       right={<Toggle label={uiText("Follow gateway theme")} on={follow} change={on => pref({followGatewayTheme:on})}/>}>

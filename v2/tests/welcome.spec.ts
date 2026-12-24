@@ -52,7 +52,7 @@ test('welcome and guided local setup fit both appearances and preserve keyboard 
         .evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).blur()))
       await capture(page, info, 'home-' + width + '-' + colorScheme)
       await button(page, 'Set up Hermes').press('Enter')
-      await expect(page.getByRole('heading', { name: 'Set up this Mac' })).toBeFocused()
+      await expect(page.getByRole('heading', { name: process.platform === 'linux' ? 'Set up this computer' : 'Set up this Mac' })).toBeFocused()
       await capture(page, info, 'local-' + width + '-' + colorScheme)
       await page.keyboard.press('Escape')
       await expect(button(page, 'Set up Hermes')).toBeFocused()
@@ -89,7 +89,7 @@ test('a failed start provides a path to help and an explicit retry into chat', a
   }
   server.offline = false
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  await expect(page.getByRole('heading', { name: 'Set up this Mac' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: process.platform === 'linux' ? 'Set up this computer' : 'Set up this Mac' })).toBeVisible()
   await button(page, 'Try again').click()
   await expect(page.locator('#composer')).toBeVisible()
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
@@ -388,7 +388,7 @@ test('a locked gateway vault still opens the setup guide and Add gateway', async
     await page.keyboard.press('Escape')
     await button(page, 'Gateways').click()
     const gateways = page.getByRole('dialog', { name: 'Gateways', exact: true })
-    await expect(gateways).toContainText('Unlock Keychain')
+    await expect(gateways).toContainText('Unlock keyring')
     const add = gateways.getByRole('button', { name: 'Add gateway', exact: true })
     await expect(add).toBeEnabled()
     await add.click()

@@ -161,7 +161,7 @@ export function FolderChoice({ a, set }: FormProps) {
   return (
     <>
       <label>
-        Folder on {host?.gatewayName || 'this Mac'}
+        Folder on {host?.gatewayName || 'this computer'}
         <input
           value={a.folderPath || ''}
           readOnly={!remote}

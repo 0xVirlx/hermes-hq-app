@@ -214,7 +214,7 @@ export async function record(
       }
       if (clip.words()) return fixDictation(clip.words(), prefs.wordFixes)
       if (live?.source === 'mac' && !(relay && prefs.gatewayFallback && get().prefs.gatewayFallback))
-        throw Error('No words heard on this Mac. Check the speech model and language in Voice & microphone.')
+        throw Error('No words heard on this computer. Check the speech model and language in Voice & microphone.')
       // The microphone is already closed. A delayed response still belongs
       // to the original connection and must never resume a cancelled turn.
       let release!: () => void

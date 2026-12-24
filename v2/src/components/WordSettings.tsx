@@ -68,9 +68,9 @@ function SpeechModel({ language }: { language: string }) {
             : missing
               ? 'Download the speech model from Apple to use this language.'
               : model?.state === 'installed'
-                ? 'Ready on this Mac · ' + model.language
+                ? 'Ready on this computer · ' + model.language
                 : model
-                  ? 'Requires macOS 26 or later and a supported language.'
+                  ? 'Uses gateway transcription configured in Hermes.'
                   : 'Checking this language…'
         }
         right={
@@ -103,13 +103,13 @@ export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean })
       <Row
         detail={
           mode === 'mac'
-            ? 'Recognize on this Mac as you speak. Voice memos still include audio when sent.'
+            ? 'Recognize on this computer as you speak. Voice memos still include audio when sent.'
             : mode === 'gateway'
               ? 'Stream audio to this Bot’s gateway as you speak. If the stream fails, its speech service receives the completed clip. Charges may apply.'
               : mode === 'preview'
                 ? 'Send partial dictation audio to the selected speech service every five seconds. This can cost more. Only the final transcript enters your draft.'
                 : remote && !p.gatewayTranscription
-                  ? 'Choose on-device recognition or enable gateway transcription to record.'
+                  ? (mac ? 'Choose on-device recognition or enable gateway transcription to record.' : 'Enable gateway transcription to record.')
                   : 'Transcribe once you finish speaking.'
         }
         right={

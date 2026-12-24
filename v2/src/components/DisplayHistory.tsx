@@ -118,7 +118,7 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
      const archive=source?await window.hq.call('screenSetup',undefined):undefined
      if(get().key!==key||get().modal!==modal||get().host?.readOnly)return
      const text=archive?
-       'Help me set up live screen sharing on the Mac running Hermes. Verify the attached screen setup archive before opening it. Expected SHA-256 is '+archive.sha256+'. Review its setup instructions and explain the permissions needed for viewing and control. Wait for my confirmation before installing anything. After setup, verify viewing and control separately.':
+       'Help me set up live screen sharing on the computer running Hermes. Verify the attached screen setup archive before opening it. Expected SHA-256 is '+archive.sha256+'. Review its setup instructions and explain the permissions needed for viewing and control. Wait for my confirmation before installing anything. After setup, verify viewing and control separately.':
        'Help me set up live screen sharing on the computer running Hermes. Check what this computer supports and explain which permissions it needs. Wait for my confirmation before installing anything, changing permissions or restarting Hermes. Verify viewing and control separately.'
      const target=newDraftKey(bot.id)
      const prior=get().threads[target]

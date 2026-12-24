@@ -175,7 +175,7 @@ export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial
   }catch(e){
     if(stopped||started!==generation)return
     failures++
-    set({syncStatus:{at:get().syncStatus?.at,message:String(e).includes('60 KB')?'One record exceeds 60 KB. Your changes are saved here.':'Could not sync. Check the connection, secure storage and gateway version. Changes are saved on this Mac.'}})
+    set({syncStatus:{at:get().syncStatus?.at,message:String(e).includes('60 KB')?'One record exceeds 60 KB. Your changes are saved here.':'Could not sync. Check the connection, secure storage and gateway version. Changes are saved on this computer.'}})
   }finally{
     busy=false
     if(!stopped && ready()){

@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { runningOnLinux } from '../shared/linuxCopy'
 import { HostGuide } from './HostGuide'
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from 'react'
 import {
@@ -30,7 +31,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
   const [computer, choose] = useState('Mac or Linux')
   const [privateOnly, restrict] = useState(true)
   const message = [
-    'Help me connect HQ on my Mac to this computer running Hermes. Check where Hermes runs and how remote access is configured.',
+    'Help me connect HQ on my ' + (runningOnLinux() ? 'Linux computer' : 'Mac') + ' to this computer running Hermes. Check where Hermes runs and how remote access is configured.',
     privateOnly
       ? 'Keep access private to my Tailscale network. Do not enable public access.'
       : 'Explain how a public HTTPS address with Nous sign-in would work.',
@@ -61,9 +62,9 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
     } catch {
       fail(
         text === privateCommand
-          ? 'Couldn’t copy. Select the command and press ⌘ C.'
+          ? 'Couldn’t copy. Select the command and press Ctrl+C.'
           : text === message
-            ? 'Couldn’t copy. Open Show the message, select the text and press ⌘ C.'
+            ? 'Couldn’t copy. Open Show the message, select the text and press Ctrl+C.'
             : 'Couldn’t copy the link. Open the guide and copy its address from your browser.',
       )
     }
@@ -148,15 +149,17 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
       <details className="gateway-assist">
         <summary>{uiText("Use Terminal on Mac or Linux")}</summary>
         <p>
+
           On the computer running Hermes, open Terminal. This command downloads and runs HQ Connect to give
-          Hermes a private address. Review the Mac or Linux guide below before running it.
+          Hermes a private address. Review the setup guide below before running it.
         </p>
         <code className="gateway-command">{privateCommand}</code>
         <button className="secondary" onClick={() => void copyGuide(privateCommand)}>
           {copied === privateCommand ? 'Command copied' : 'Copy private setup command'}
         </button>
         <p>
-          Follow the Nous and Tailscale sign-in prompts. Join the same Tailscale network on this Mac. Copy the
+
+          Follow the Nous and Tailscale sign-in prompts. Join the same Tailscale network on this computer. Copy the
           HTTPS address below the QR code and return here.
         </p>
       </details>
@@ -393,9 +396,11 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
       fail(
         !options &&
           message.includes('Couldn’t reach the HTTPS gateway') &&
-          !/Local Network|certificate|plain HTTP|speak HTTPS|refused/i.test(message)
+          !/Local Network|certificate|plain HTTP|speak HTTPS|refused|firewall/i.test(message)
           ? message +
-              ' Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
+              (runningOnLinux()
+                ? ' Check your firewall, network or VPN and that this computer trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
+                : ' Keep the other computer awake. Check your firewall or Local Network permission and that this computer trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.')
           : message,
       )
     } finally {

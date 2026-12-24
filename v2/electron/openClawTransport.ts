@@ -355,7 +355,7 @@ export function classifyOpenClawConnectError(err: unknown, address: string): Ope
       )
     return new OpenClawError(
       'CONNECT_FAILED',
-      'Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.',
+      'Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in your system certificate store.',
     )
   }
   if (
@@ -371,7 +371,7 @@ export function classifyOpenClawConnectError(err: unknown, address: string): Ope
   if (code && localNetCodes.has(code))
     return new OpenClawError(
       'CONNECT_FAILED',
-      'Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.',
+      'Could not reach the OpenClaw gateway. Check your firewall, network or VPN and allow HQ to reach this gateway.',
     )
   if (code === 'ECONNREFUSED')
     return new OpenClawError(
@@ -635,7 +635,7 @@ export class OpenClawTransport {
       } catch {
         throw terminalError(
           'SAVE_FAILED',
-          'HQ couldn’t save the OpenClaw sign-in. Unlock Keychain and try again.',
+          'HQ couldn’t save the OpenClaw sign-in. Unlock keyring and try again.',
         )
       }
       this.current = next
@@ -719,12 +719,12 @@ export class OpenClawTransport {
         if (selfRotation) {
           if (receipt.tokenDelivery !== 'in-band' || receipt.role !== 'operator' ||
             (receipt.deviceId != null && receipt.deviceId !== target) || !secret(token))
-            return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+            return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this computer. Check its pairing.'))
           let nextScopes = this.current.scopes
           let nextManagement = this.current.management
           if (receipt.scopes !== undefined) {
             if (!Array.isArray(receipt.scopes) || receipt.scopes.some((s) => typeof s !== 'string' || !s))
-              return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+              return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this computer. Check its pairing.'))
             const returned = receipt.scopes as string[]
             const allowed = nextScopes ?? (nextManagement ? managementScopes : chatScopes)
             const effective = returned.includes('operator.admin')

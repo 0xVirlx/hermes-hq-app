@@ -62,7 +62,7 @@ async function share(item:Request){
   if(get().host?.readOnly||!item.sid)return
   try{
     merge(await window.hq.call('tileWork',{action:'add',item}))
-  }catch{toast('Tile request saved on this Mac. Reopen Tiles to check sync.')}
+  }catch{toast('Tile request saved on this computer. Reopen Tiles to check sync.')}
 }
 async function forget(item:Request){
   // Keep only the id for the lifetime of the shared request. A failed write
@@ -78,7 +78,7 @@ async function forget(item:Request){
   store(pending.filter(v=>v.id!==item.id))
   try{
     if(item.sid&&!get().host?.readOnly)await window.hq.call('tileWork',{action:'remove',id:item.id})
-  }catch{toast('Dismissed on this Mac. Other devices may still show this request.')}
+  }catch{toast('Dismissed on this computer. Other devices may still show this request.')}
 }
 
 // Sending a fresh chat promotes its draft to a Hermes session. Track that

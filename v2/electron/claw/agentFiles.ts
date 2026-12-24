@@ -186,7 +186,7 @@ export function filePreview(p: Page, file: Data, name: string, method: string) {
           'Save a copy',
           method,
           [],
-          'Choose a location for a copy of ' + name + ' on this Mac.',
+          'Choose a location for a copy of ' + name + ' on this computer.',
           () => save(p, name, data),
           { grant: 'write', sensitive: true },
         ),

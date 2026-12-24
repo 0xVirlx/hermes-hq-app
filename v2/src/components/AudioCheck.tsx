@@ -85,7 +85,7 @@ export function AudioCheck({ device }: { device: string }) {
           report('')
           listen(!active)
         }}
-        detail={message || 'Check input for eight seconds. Audio stays on this Mac and is never saved.'}
+        detail={message || 'Check input for eight seconds. Audio stays on this computer and is never saved.'}
         right={active ? <meter aria-label={uiText("Microphone level")} min={0} max={1} value={level} /> : undefined}
       >
         {active ? 'Stop microphone test' : uiText("Test microphone")}

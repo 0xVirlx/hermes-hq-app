@@ -40,6 +40,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   const [secret, setSecret] = useState('')
   const [error, fail] = useState(initialError)
   const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const linux = useHQ((s) => s.host?.platform === 'linux')
   const [pending, wait] = useState(false)
   const [approval, request] = useState<{ id?: string; checks: number; after: number }>()
   const [finding, look] = useState<'nearby' | 'certificate'>()
@@ -312,7 +313,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                       body.current?.querySelector<HTMLInputElement>('input[type=password]')?.focus()
                     }}
                   >
-                    <Laptop size={16} /> {mac ? 'Use this Mac · port 18789' : 'Use this computer · port 18789'}
+                    <Laptop size={16} /> {'Use this computer · port 18789'}
                   </button>
                 )}
               </div>
@@ -421,7 +422,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
               }}
             />
             {limited && <p className="hint">{uiText("This setup code allows chat access only.")}</p>}
-            {mac && !limited && <label className="gateway-check">
+            {!limited && (mac || linux) && <label className="gateway-check">
               <input type="checkbox" checked={management} onChange={e=>manage(e.target.checked)}/>
               Request management access
             </label>}

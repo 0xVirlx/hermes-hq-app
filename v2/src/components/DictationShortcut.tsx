@@ -34,8 +34,8 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
   const options: [string, string][] = [
     ['', 'Off'],
     ...(mac ? [[defaultDictationKey, '⇧ ⌘ D (Default)'] as [string, string]] : []),
-    ['KeyD', mac ? '⌃ ⌘ D' : 'Ctrl Alt D'],
-    ['KeyM', mac ? '⌃ ⌘ M' : 'Ctrl Alt M'],
+    ['KeyD', mac ? '⌃ ⌘ D' : 'Ctrl+Alt+D'],
+    ['KeyM', mac ? '⌃ ⌘ M' : 'Ctrl+Alt+M'],
   ]
   if (shortcut && !options.some(([id]) => id === shortcut.value))
     options.push([shortcut.value, shortcut.display])

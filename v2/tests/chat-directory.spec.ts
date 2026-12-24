@@ -375,7 +375,7 @@ test('QA03 All Bots combines persisted filters, groups and detail while mutation
     await expect(print).toContainText(label === 'Pin chat' ? 'Pinned' : 'Unread')
   }
   await filter.selectOption('unread')
-  await expect(sessions).toContainText('changes saved on this Mac')
+  await expect(sessions).toContainText('changes saved on this ' + (process.platform === 'darwin' ? 'Mac' : 'computer'))
   await expect(poster).toHaveCount(0)
   await expect(print).toBeVisible()
   await print.press('Shift+F10')

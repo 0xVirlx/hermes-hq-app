@@ -3,8 +3,21 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 
 function canAuthenticate(){
-  try{return process.platform==='darwin' && systemPreferences.canPromptTouchID()}
+  // macOS exposes Touch ID. Tests and other supported biometrics can mock the
+  // pair; Linux production has no Electron Touch ID bridge and uses the
+  // explicit native confirmation below.
+  try{return typeof systemPreferences.canPromptTouchID === 'function' && systemPreferences.canPromptTouchID()}
   catch{return false}
+}
+
+const linuxApproval: Record<keyof typeof reasons, [string, string, string]> = {
+  terminal: ['Allow Terminal on this computer?', 'Anyone who can open Terminal can run commands, read files and make changes as the user running Hermes. This permission only applies to this computer.', 'Allow Terminal'],
+  reveal: ['Reveal a saved value?', 'Show the saved value in HQ Bot after you confirm.', 'Reveal'],
+  deviceAccess: ['Allow Device Access?', 'Bots on this gateway can use the selected services after you confirm.', 'Allow Device Access'],
+  vault: ['Allow access to the saved passwords?', 'HQ Bot can read and update the vault after you confirm.', 'Allow Vault Access'],
+  phone: ['Approve the phone service change?', 'The change applies to the selected phone service after you confirm.', 'Approve'],
+  management: ['Allow OpenClaw management access?', 'OpenClaw can manage this connection after you confirm.', 'Allow'],
+  gatewayEdit: ['Approve this OpenClaw change?', 'The selected change applies to the gateway after you confirm.', 'Approve'],
 }
 
 const reasons = {
@@ -32,12 +45,25 @@ export async function approveDevice(scope: keyof typeof reasons) {
       )
     })
   }
-  if (!canAuthenticate()) throw Error(unavailable)
-  try {
-    await systemPreferences.promptTouchID(reasons[scope])
-  } catch {
-    throw Error(refused)
+  if (canAuthenticate()) {
+    try {
+      await systemPreferences.promptTouchID(reasons[scope])
+    } catch {
+      throw Error(refused)
+    }
+    return
   }
+  if (process.platform === 'linux') {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.isVisible())
+    if (!win || win.isDestroyed()) throw Error('Return to HQ Bot and try again.')
+    const [message, detail, button] = linuxApproval[scope]
+    const approved = dialog.showMessageBoxSync(win, {
+      type: 'warning', message, detail, buttons: ['Cancel', button], cancelId: 0, defaultId: 0, noLink: true,
+    }) === 1
+    if (!approved) throw Error(refused)
+    return
+  }
+  throw Error(unavailable)
 }
 
 // The privileged app renderer only receives completion. The value is shown

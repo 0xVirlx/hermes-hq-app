@@ -61,7 +61,7 @@ function target(p: Page, name: string, source: Source, detail = '') {
       ],
       'Display ' +
         name +
-        ' on this Mac. Private windows may be visible. Leaving this view releases the connection.',
+        ' on this computer. Private windows may be visible. Leaving this view releases the connection.',
       (v) => observe(p, source, name, v),
       { sensitive: true },
     ),

@@ -15,7 +15,7 @@ const source = readFileSync(
   'utf8',
 )
 const missing =
-  'This feature needs the local Hermes Agent source installation and a matching profile on this Mac.'
+  'This feature needs the local Hermes Agent source installation and a matching profile on this computer.'
 
 export function localRoster(profiles: Profiles) {
   const install = localSource()

@@ -293,7 +293,7 @@ function CallDetails({
         (removing ? (
           <Section title={uiText("Remove this call from history?")}>
             <Row>
-              Only the details and transcript for {call.to} on this Mac will be removed. samplehost keeps its own
+              Only the details and transcript for {call.to}  on this computer will be removed. samplehost keeps its own
               records.
             </Row>
             <div className="phone-actions">

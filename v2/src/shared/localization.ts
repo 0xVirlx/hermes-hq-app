@@ -1,4 +1,5 @@
 import catalog from './chinese.json'
+import { linuxCopy } from './linuxCopy'
 
 export type InterfaceLanguage = 'en' | 'zh-Hans' | 'zh-Hant'
 
@@ -23,9 +24,9 @@ const translations = new Map<string, string[]>(Object.entries(catalog))
 // Only pass app-owned labels here. Conversation text, account names and wire values
 // must stay verbatim even when they happen to match a label in the catalog.
 export function uiText(key: string, locale = language): string {
-  if (locale === 'en') return key
+  if (locale === 'en') return linuxCopy(key)
   const pair = translations.get(key)
-  return pair?.[locale === 'zh-Hant' ? 1 : 0] ?? key
+  return linuxCopy(pair?.[locale === 'zh-Hant' ? 1 : 0] ?? key)
 }
 
 export function labelMatches(label: string, query: string) {

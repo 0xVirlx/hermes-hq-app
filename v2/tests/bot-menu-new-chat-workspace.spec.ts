@@ -19,7 +19,7 @@ test('right-click Bot B while A is open starts B’s new chat and retains A’s 
   const items = menu.locator('[role^="menuitem"]')
   await expect(items.nth(0)).toContainText('Bot Info')
   await expect(items.nth(1)).toContainText('New chat')
-  await expect(items.nth(1)).toContainText('⌥ ⌘ N')
+  await expect(items.nth(1)).toContainText(process.platform === 'linux' ? 'Ctrl+Alt+N' : '⌥ ⌘ N')
   await page.screenshot({ path: evidence + '/menu-light.png', scale: 'css' })
   await items.nth(1).press('Enter')
   await expect(page.locator('.chat-title')).toContainText('Atlas')

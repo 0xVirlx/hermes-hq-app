@@ -303,7 +303,7 @@ export async function checkCall(api: samplehost, stored: StoredCall) {
     call.unconfirmed = true
     stored.asked = undefined
     call.question = undefined
-    return 'Call status is unavailable. Check the provider or use End call. This Mac won’t redial.'
+    return 'Call status is unavailable. Check the provider or use End call. This computer won’t redial.'
   } else {
     call.unconfirmed = false
     if (stored.stopAccepted && !awaitingStop(stored)) {

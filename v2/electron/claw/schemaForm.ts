@@ -79,7 +79,7 @@ export function environment(p: Page, env: unknown) {
       safe(value) === value && !/redacted|^[*•]+$/i.test(String(value))
     return row(key,visible ? 'Value hidden' : 'Protected',
       visible && !!p.host.reveal && p.edit('Show ' + key,'config.get',[],
-        'Show this environment value privately on this Mac.',async()=>{
+        'Show this environment value privately on this computer.',async()=>{
           const current = (await config(p)).value.env
           if ((at(current,'vars',key) ?? at(current,key)) !== value) throw Error('The value changed. Refresh first.')
           await p.host.reveal!(key,String(value))

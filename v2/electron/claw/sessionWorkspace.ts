@@ -129,9 +129,9 @@ function styles(v: Values) {
       'Search sessions',
       v.query,
       true,
-      'Search only this view. The search text stays on this Mac.',
+      'Search only this view. The search text stays on this computer.',
     ),
-    toggle('remember', 'Save these display settings on this Mac', true, 'Search terms are never saved.'),
+    toggle('remember', 'Save these display settings on this computer', true, 'Search terms are never saved.'),
   ]
 }
 function matches(p: Page, v: Values, d: Data) {
@@ -210,7 +210,7 @@ async function session(p: Page, key: string) {
       'Copy session key',
       'sessions.list',
       [],
-      'Copy ' + key + ' to the clipboard on this Mac.',
+      'Copy ' + key + ' to the clipboard on this computer.',
       async () => {
         await p.host.copy!(key)
         return 'Session key copied.'

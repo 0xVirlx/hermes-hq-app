@@ -13,7 +13,7 @@ const env = [
   'HERMES_DASHBOARD_PUBLIC_URL=https://your-host.your-tailnet.ts.net',
 ].join('\n')
 const common =
-  'Install Tailscale on the host and this Mac. Sign in to the same network. Enable MagicDNS and HTTPS certificates in the Tailscale admin console.'
+  'Install Tailscale on the host and this computer. Sign in to the same network. Enable MagicDNS and HTTPS certificates in the Tailscale admin console.'
 const serve = 'tailscale serve --bg 9119'
 const other = 'tailscale serve --bg --https=8443 9119'
 const dashboard = 'hermes dashboard --no-open'

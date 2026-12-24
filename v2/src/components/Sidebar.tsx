@@ -182,7 +182,7 @@ function botActions(bot: Bot): Action[] {
   const organize: Action[] = []
   if (!bot.members) {
     if (!host?.readOnly) details.push({
-      label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', action: () => newChatFor(bot.id),
+      label: uiText("New chat"), icon: SquarePen, hint: 'Ctrl+Alt+N', action: () => newChatFor(bot.id),
     })
     details.push(
       { label: uiText("Edit Face"), icon: Shapes, action: () => modal('editFace', bot.id) },
@@ -416,7 +416,7 @@ export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded:
       className="compact-toggle"
       icon={expanded ? PanelLeft : PanelLeftOpen}
       label={uiText(label)}
-      title={uiText(!narrow && expanded ? 'Collapse sidebar' : label) + ' (⌘B)'}
+      title={uiText(!narrow && expanded ? 'Collapse sidebar' : label) + ' (Ctrl+B)'}
       aria-controls={sessions ? 'session-list' : 'bot-list'}
       aria-keyshortcuts="Meta+B"
       aria-expanded={expanded}
@@ -569,7 +569,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     else void editBot(id, patch).then(commit).catch(toast)
   }
   const newMenu: Action[] = [
-    ...(!claw ? [{ label: uiText("New Bot"), icon: Shapes, hint: '⌥ ⇧ ⌘ N', disabled: readOnly, action: () => modal('new') }] :
+    ...(!claw ? [{ label: uiText("New Bot"), icon: Shapes, hint: 'Ctrl+Shift+Alt+N', disabled: readOnly, action: () => modal('new') }] :
       canOpenAgent(host, 'system', 'agentManager') ? [{label:uiText("Manage agents"),icon:Shapes,action:()=>openAgent('system','agentManager')}] : []),
     { label: uiText("Add Bots from gateways"), icon: Server, action: showLinkedBots },
     {
@@ -582,7 +582,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         else modal('newBotChatWith')
       },
     },
-    { label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', disabled: readOnly, action: newChat },
+    { label: uiText("New chat"), icon: SquarePen, hint: 'Ctrl+Alt+N', disabled: readOnly, action: newChat },
     ...(!claw ? [{ label: uiText("New group chat"), icon: Users, action: () => modal('group') }] : []),
     {
       label: uiText("New section"),
@@ -936,14 +936,14 @@ function BotFooter() {
     { label: uiText("Profile"), icon: UserIcon, action: () => modal('profile') },
     { label: uiText("Gateways"), icon: navigationIcons.gateway, action: () => set({ gatewayOpen: true }) },
     ...(!isOpenClaw(host) ? [{ label: uiText("Connect apps"), icon: navigationIcons.apps, action: () => modal('apps') }] : []),
-    { label: uiText("Settings"), leading: <navigationIcons.settings className="setting-mark" size={18} />, hint: '⌘ ,', action: () => settings(), divider: true },
+    { label: uiText("Settings"), leading: <navigationIcons.settings className="setting-mark" size={18} />, hint: 'Ctrl+,', action: () => settings(), divider: true },
     ...(canOpenAgent(host, 'settings')
       ? [{ label: uiText("Advanced Bot settings"), leading: <navigationIcons.advanced className="setting-mark" size={18} />, action: () => openAgent() }]
       : []),
     {
       label: uiText("Keyboard shortcuts"),
       icon: Keyboard,
-      hint: '⌘ /',
+      hint: 'Ctrl /',
       divider: true,
       action: () => modal('shortcuts'),
     },

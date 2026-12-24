@@ -37,7 +37,7 @@ type Ticket = { root: string; expires: number; revision: string } & (
 const stale = 'This review expired or changed. Review the details again.'
 const interrupted = 'The provider did not confirm the dial. Check samplehost before placing another call.'
 const stopUnconfirmed = 'End request unconfirmed. Check samplehost or try End call again.'
-const storageWarning = 'This Mac couldn’t save the call update. Keep HQ open and check secure storage.'
+const storageWarning = 'This computer couldn’t save the call update. Keep HQ open and check secure storage.'
 const valid = (v: unknown): v is Data => {
   const obj = record(v)
   return (
@@ -299,7 +299,7 @@ export class Phone {
         notice:
           saved.call.state === 'uncertain'
             ? interrupted
-            : 'Only the saved details are available on this Mac.',
+            : 'Only the saved details are available on this computer.',
       }
     const notice = await checkCall(this.client(data.account.key), saved)
     if (!data.account.callback) {
@@ -358,7 +358,7 @@ export class Phone {
       throw Error('Open a saved chat to place a call.')
     const guard = () => {
       if (this.root(profile) !== root) throw Error(stale)
-      if (!this.writable()) throw Error('This Mac is read-only.')
+      if (!this.writable()) throw Error('This computer is read-only.')
     }
     const data = this.read()
     this.watch(data)

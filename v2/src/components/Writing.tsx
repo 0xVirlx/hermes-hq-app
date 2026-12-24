@@ -111,7 +111,7 @@ export function Snippets() {
         {confirm ? (
           <p role="alert">
             {confirm === 'remove'
-              ? 'Delete this saved prompt from this Mac?'
+              ? 'Delete this saved prompt from this computer?'
               : 'Discard your changes to this prompt?'}
           </p>
         ) : edit ? (

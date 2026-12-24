@@ -1043,7 +1043,7 @@ export class Hermes {
               m.target?.profile !== m.profile,
           )
         ) {
-          throw new Error('Choose two to six different Bots from this Mac.')
+          throw new Error('Choose two to six different Bots from this computer.')
         }
       }
       if (this.makeClient === clientFor && bootstrap('default')) {

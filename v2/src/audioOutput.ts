@@ -66,8 +66,8 @@ export function watchAudioSession(interrupt: (reason: string) => void, profile?:
     if (document.hidden) interrupt('The window was hidden.')
   }
   const off = window.hq.listen((event) => {
-    if (event.kind === 'awake') interrupt('Your Mac woke from sleep.')
-    if (event.kind === 'audioInterrupted') interrupt('Your Mac became inactive. Start again when ready.')
+    if (event.kind === 'awake') interrupt('Your computer woke from sleep.')
+    if (event.kind === 'audioInterrupted') interrupt('Your computer became inactive. Start again when ready.')
     if (event.kind === 'releaseTools') interrupt('The active gateway changed.')
     if (
       profile &&

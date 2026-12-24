@@ -366,7 +366,7 @@ export function classifySSHError(error: unknown, isPasswordAuth = false): string
     return isPasswordAuth ? 'SSH did not accept this one-time password.' : refused
   const code = extractSSHCode(error)
   if (code && localNetCodes.has(code))
-    return 'Could not reach the SSH service. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.'
+    return 'Could not reach the SSH service. Check your firewall, network or VPN and allow HQ to reach this gateway.'
   if (code === 'ECONNREFUSED')
     return 'The SSH service refused the connection. Check that SSH is running on this host and port.'
   if (code && dnsCodes.has(code))
@@ -503,7 +503,7 @@ export function checkedSSHKey(saved?: string) {
     if (!(key instanceof Error)) return { privateKey, key }
     if (saved !== undefined) break
   }
-  throw Error('Could not open this Mac’s SSH key.')
+  throw Error('Could not open this computer’s SSH key.')
 }
 
 export class SSHSignIn {

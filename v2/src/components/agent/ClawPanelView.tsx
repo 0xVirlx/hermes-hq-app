@@ -6,7 +6,6 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 're
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ChevronLeft, Ellipsis, ExternalLink, RefreshCw, Search } from 'lucide-react'
-import { useHQ } from '../../store'
 import { errorText } from '../../shared/identity'
 import {
   clawTools,
@@ -347,7 +346,6 @@ type Props = {
   protect: FeatureProps['protect']
 }
 export function ClawPanelView({ section, profile, sessionKey, lock, protect, go }: Props) {
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
   const [panel, display] = useState<ClawPanel>()
   const [busy, wait] = useState(true)
   const [error, fail] = useState('')
@@ -730,7 +728,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
                   </Row>
                 ))}
                 {review.sensitive && (
-                  <Row>{mac ? 'Requires approval on this Mac.' : 'Requires approval on this computer.'}</Row>
+                  <Row>Requires approval on this computer.</Row>
                 )}
               </Section>
               <div className="claw-actions">
