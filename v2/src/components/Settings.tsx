@@ -3,6 +3,7 @@ import { allowance, planLeft, spentLine, usageBarsKey, usageDirection } from '..
 import { Background } from './Background'
 import { forgetPicture } from '../wallpaper'
 import { clearBackgrounds } from '../shared/wallpaper'
+import { isNousSlug } from '../shared/usageLimits'
 import { useUsage, useUsageProfile } from './useUsage'
 import {kanbanKey,kanbanMode,railAvailable} from '../shared/rail'
 import { hqLinks, interfaceFonts, textSizes } from '../shared/desktop'
@@ -961,7 +962,7 @@ function Usage({ bot, t, go }: FeatureProps) {
       u.topup_remaining_display ||
       u.total_spendable_display)
   )
-  const reported = groups.filter((group) => !(hasBars && group.slug === 'nous' && !group.windows.length))
+  const reported = groups.filter((group) => !(hasBars && isNousSlug(group.slug) && !group.windows.length))
   const num = (n?: number | null) => (n == null ? '—' : new Intl.NumberFormat().format(n))
   const ready = !limits.loading && !limits.error && !stats.loading
   return (

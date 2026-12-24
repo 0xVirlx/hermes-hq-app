@@ -2148,9 +2148,34 @@ function desktop(id: string) {
     linkWallet:q=>wallet.run(q),
     vault:vaultManager(serviceRpc,localOwnerRoot,vaultChanged),
     onePassword:q=>passwords.run(q),
-    providerSignIn:q=>providerAuth.run(q),
-    providerRotation:q=>providerRotation(service,q),
-    providerPool:q=>providerPool(service,q),
+    providerSignIn: async (q) => {
+      const result = await providerAuth.run(q)
+      if (
+        q.action === 'sign_out' ||
+        q.action === 'disconnect' ||
+        ((q.action === 'poll' || q.action === 'submit') && result.message === 'Signed in. Account list refreshed.')
+      ) {
+        hermes.readCache.invalidateDomain('misc')
+        emit({ kind: 'usageChanged', profile: q.profile, accounts: true })
+      }
+      return result
+    },
+    providerRotation: async (q) => {
+      const result = await providerRotation(service, q)
+      if (q.edit) {
+        hermes.readCache.invalidateDomain('misc')
+        emit({ kind: 'usageChanged', profile: q.profile, accounts: true })
+      }
+      return result
+    },
+    providerPool: async (q) => {
+      const result = await providerPool(service, q)
+      if (q.edit) {
+        hermes.readCache.invalidateDomain('misc')
+        emit({ kind: 'usageChanged', profile: q.profile, accounts: true })
+      }
+      return result
+    },
     browserCloud:({edit})=>browserCloud(service,edit,base=>watcher.checkViewers(base)),
     browserPolicy:browserPolicy(service,localOwnerRoot,profile=>watcher.changing(profile)),
     watchConfig:({profile,change,sources,review})=>{
