@@ -43,7 +43,9 @@ import { pageCommand } from './pageCommands'
 import { defaultPins, destinations, readPins, type Destination, type Workspace } from './workspace'
 import { filterHistory, mergeDraftTabs, readWindowTabs, rememberWindowTab, type WindowTab, type WindowHistory } from './shared/windowTabs'
 import type { GatewayTabSnapshot, GatewaySelection } from './shared/gatewayTabs'
-import { editGatewayTabs, receiveGatewayTabs, removeTabDestination, renameTabDestination } from './windowTabSync'
+import { rosterPrefs } from './shared/rosterView'
+import type { BotActivity, BotKind } from './shared/botView'
+import { editGatewayTabs, receiveGatewayTabs, removeTabDestination, renameTabDestination, shareRosterView } from './windowTabSync'
 import { defaultRail } from './shared/rail'
 import { canOpenAgent, canOpenWork, canOpenPreference, isOpenClaw, isRemote } from './shared/availability'
 import { needsReauth } from './shared/gateways'
@@ -279,6 +281,8 @@ export interface State {
   windowTabs: WindowTab[]
   windowHistory: WindowHistory
   gatewayTabs?: GatewayTabSnapshot
+  botKind: BotKind
+  botActivity: BotActivity
   windowJump?: GatewaySelection
   noChat?: boolean
   talkMuted?:boolean
@@ -524,6 +528,8 @@ for(const id of ['quick-actions','terminal'] as const)if(prefs.nativePins.includ
 if (!Array.isArray(prefs.tilePreviews)) prefs.tilePreviews = []
 export const useHQ = create<State>(() => ({
   windowTabs: readWindowTabs(read('windowTabs', [])),
+  botKind: 'all',
+  botActivity: 'all',
   windowHistory: { history: [], index: -1 },
   taskSidebar: true,
   taskChats: new Map(),
@@ -681,7 +687,7 @@ export async function changeReadOnly(enabled:boolean){
 export function muteBot(profile:string,hours?:number|'forever'){
   pref(changeMute(get().prefs,profile,hours))
 }
-export function pref(changes: Partial<Preferences>) {
+export function pref(changes: Partial<Preferences>, share = true) {
   const prev=get().prefs
   const {key,host}=get()
   const keys = Object.keys(changes) as (keyof Preferences)[]
@@ -712,6 +718,7 @@ export function pref(changes: Partial<Preferences>) {
     for (const k of keys) pendingBulkKeys.add(k)
     if (settingsTimer === undefined) settingsTimer = setTimeout(flushSettings, 150)
   } else save('settings', prefs)
+  if (share && get().gatewayTabs?.enabled && rosterPrefs.some(k => Object.hasOwn(changes, k))) shareRosterView()
 }
 export const toggle = <T extends string>(list: T[], key: T) =>
   list.includes(key) ? list.filter((k) => k !== key) : [...list, key]

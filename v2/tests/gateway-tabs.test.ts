@@ -301,3 +301,23 @@ test('a gateway can retire stale sessions and handles without revealing or enabl
     /available/,
   )
 })
+
+test('All Gateways keeps one set of view choices and one section order across windows and restarts', (t) => {
+  const { tabs, events, start } = fixture(t)
+  assert.equal(tabs.request('', { view: { botSort: 'manual' } }).view, undefined)
+  tabs.request('', { enabled: true })
+  const mine = { botKind: 'groups', botSort: 'manual', flatBots: true, gatewayOrder: ['studio', 'gone', 'studio'] } as const
+  events.length = 0
+  const shared = tabs.request('', { view: { ...mine, gatewayOrder: [...mine.gatewayOrder] }, seed: true })
+  const view = { botKind: 'groups', botSort: 'manual', flatBots: true, gatewayOrder: ['studio'] }
+  assert.deepEqual(shared.view, view)
+  assert.deepEqual(events.map((e) => [e.id, e.view]), [['studio', view]])
+  // A window that opens later follows the shared choices instead of replacing them.
+  assert.deepEqual(tabs.request('studio', { view: { botSort: 'recent' }, seed: true }).view, view)
+  tabs.focus('studio')
+  assert.deepEqual(events.at(-1)?.view, view)
+  const { botKind: _, ...kept } = view
+  assert.deepEqual(start().request('studio', {}).view, kept)
+  tabs.request('studio', { enabled: false })
+  assert.equal(tabs.request('', {}).view, undefined)
+})
