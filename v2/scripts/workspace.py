@@ -438,6 +438,8 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/composer-lists.patch', cwd=BASE)
         # A session opens with one slide.
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-session-open.patch', cwd=BASE)
+        # Inbox is a page under More, and can be a tab.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-inbox.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
