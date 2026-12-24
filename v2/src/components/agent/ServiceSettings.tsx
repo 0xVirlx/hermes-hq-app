@@ -313,8 +313,9 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
   )
 }
 import type { Discovery } from '../../../electron/customEndpoints'
-import { useUsage, useUsageProfile } from '../useUsage'
+import { useUsage, useUsageDirection, useUsageProfile } from '../useUsage'
 import { poolAllowance } from '../../shared/usageLimits'
+import { allowance, usageTitle } from '../../shared/allowance'
 
 const blank: EndpointDraft = {
   context: undefined,
@@ -672,6 +673,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
   const profile = bot.id
   const locked = useHQ((s) => s.host?.readOnly)
   const { rows } = useUsage(useUsageProfile(profile), { settings: true })
+  const direction = useUsageDirection()
   const data = useResource(() => window.hq.call('providerPool', { profile }), [profile])
   const action = useAction()
   const [provider, choose] = useState('')
@@ -698,6 +700,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
         <Feedback {...data} />
         {data.value?.map((e) => {
           const left = poolAllowance(rows, e.provider, e.id)
+          const usage = left == null ? undefined : allowance(left, 0, direction)
           return <Row
             key={e.provider + ':' + e.index}
             detail={[e.provider, e.status, e.manual ? 'Manual key' : 'Managed by provider']
@@ -715,7 +718,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
             }
           >
             {e.label || e.provider + ' #' + e.index}
-            {left != null && <span> · <meter aria-label={uiText("Allowance left")} min={0} max={100} value={left} /> {Math.floor(left)}% left</span>}
+            {usage && <span> · <meter aria-label={uiText(usageTitle(direction))} min={0} max={100} value={usage.fill} /> {usage.text}</span>}
           </Row>
         })}
         {[...new Set(data.value?.map(e => e.provider))].map(p => (

@@ -445,6 +445,9 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/chinese-approvals.patch',
         cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/openclaw-limits-direction.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
