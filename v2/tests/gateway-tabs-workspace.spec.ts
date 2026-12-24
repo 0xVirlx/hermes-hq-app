@@ -47,7 +47,7 @@ test('a second gateway enables the page switcher without moving the title', asyn
     // Both servers expose the same Bot IDs. A pin belongs to this gateway.
     const usage = (p: Page) => p.locator('.place-bar [data-place="usage"]')
     await remote.locator('.place-bar').getByRole('button', { name: 'More' }).click()
-    await remote.locator('#workspace-more').getByRole('button', { name: 'Pin Usage', exact: true }).click()
+    await remote.locator('#workspace-more').getByRole('button', { name: 'Pin Token Usage', exact: true }).click()
     await remote.keyboard.press('Escape')
     await expect(usage(remote)).toBeVisible()
     await remote.reload()
