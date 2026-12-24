@@ -77,7 +77,7 @@ import { localMainBot } from './shared/mainBot'
 import { record, errorText, isHeadMirror, keyFor, mainBotProfile, millis, roomAuthor, roomBot, string } from './shared/identity'
 import { DeferredChat, emptyThread, eventIn, isStreamDelta, streamDelta, streamEvents, mergeMessages, queueCancellation, short, updateQuestion } from './shared/messages'
 import { cleanPreviewText, previewSource } from './hq/bot-preview'
-import { lastShownMessage, unreadMessages, unreadTime, quietPreview } from './shared/chatPreview'
+import { alertMessages, lastShownMessage, unreadMessages, unreadTime, quietPreview } from './shared/chatPreview'
 import { notificationPreview } from './shared/notificationPreview'
 import { decisionMark } from './shared/conversationText'
 import { reviewDetails, type Card, type CardChoice } from './shared/chatCards'
@@ -2156,7 +2156,8 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
         thread.loading || accountChanges.get(profile) !== account || state.host?.gatewayId !== gateway ||
         isForeground(target, state, document.hasFocus() && !windowHidden())) return
     const visible = isOpenClaw(state.host) || profile.startsWith('room:') ? undefined :
-      new Set(unreadMessages(thread.rows).map(m => m.id))
+      new Set(alertMessages(thread.rows).map(m => m.id))
+    const unread = new Set(unreadMessages(thread.rows).map(m => m.id))
     const announced = new Set<string>()
     for (const event of receipts) {
       const stored = record(event.payload.persisted_turn).final_assistant_row_id
@@ -2166,7 +2167,7 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
       announced.add(row.id)
       if (thread.requested) {
         unseenSideReply(target, thread)
-      } else if (!get().prefs.unread.includes(profile)) pref({unread:[...get().prefs.unread, profile]})
+      } else if ((!visible || unread.has(row.id)) && !get().prefs.unread.includes(profile)) pref({unread:[...get().prefs.unread, profile]})
       notifyEvent(target, event, thread, row.text)
     }
   })
@@ -3984,7 +3985,10 @@ export function receive(ev: DesktopEvent) {
     )
       return
     if (ev.type === 'message.complete' && last && !isOpenClaw(get().host) && !ev.profile.startsWith('room:') &&
-        !unreadMessages(next.rows).some(m => m.id === last.id)) return
+        !alertMessages(next.rows).some(m => m.id === last.id)) return
+    // A collapsed scheduled report can alert without marking the Bot unread.
+    const collapsed = ev.type === 'message.complete' && last?.update?.kind === 'job' &&
+      !unreadMessages(next.rows).some(m => m.id === last.id)
     const checkAudience=ev.type==='message.complete' && last?.role==='assistant' && !last.update &&
       !isOpenClaw(get().host) && !ev.profile.startsWith('room:')
     if(checkAudience && quietPreview(last.text))return
@@ -4014,7 +4018,7 @@ export function receive(ev: DesktopEvent) {
       if (!viewed && !isForeground(key,state,document.hasFocus() && !windowHidden())) {
         if(next.requested){
           unseenSideReply(key, next)
-        }else if (!state.prefs.unread.includes(ev.profile)) pref({ unread: [...state.prefs.unread, ev.profile] })
+        }else if (!collapsed && !state.prefs.unread.includes(ev.profile)) pref({ unread: [...state.prefs.unread, ev.profile] })
         notifyEvent(key,ev,next,shown ? last.text : '')
       } else if(next.requested)noteSeen(key)
       else markSeen(ev.profile, when)

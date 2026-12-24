@@ -398,7 +398,7 @@ Offer **Dismiss** on [question cards](tests/question-dismissal.spec.ts). Close a
 
 #### Notifications, voice and results
 
-Count messages meant for the person in unread dots, badges and reply alerts. A routine with a readable report counts. Silent runs, background work and conversations between Bots stay quiet. In **All Gateways**, check the conversation on the gateway that sent the update. Keep a reply addressed to another Bot quiet. A report to you that mentions that Bot still counts. Preserve manual **Mark as Unread** and keep earlier unread replies visible when background work follows them.
+Count messages meant for the person in unread dots, badges and reply alerts. A scheduled report shown collapsed does not mark its Bot unread or add to a count or badge, though a readable one can still send a notification. A report shown open because it asks a question counts. Silent runs, background work and conversations between Bots stay quiet. In **All Gateways**, check the conversation on the gateway that sent the update. Keep a reply addressed to another Bot quiet. A report to you that mentions that Bot still counts. Preserve manual **Mark as Unread** and keep earlier unread replies visible when background work follows them.
 
 Keep the unread dot visible on hover and across restarts. Reading one conversation leaves the Bot marked until its other unread conversations are read or explicitly cleared.
 

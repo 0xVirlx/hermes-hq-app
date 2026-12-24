@@ -428,6 +428,7 @@ def assemble(src, mobile, *, profile=False):
         BASE / 'native/read-aloud-locked.patch',
         BASE / 'native/new-chat-receipts.patch',
         BASE / 'native/screen-setup.patch',
+        BASE / 'native/collapsed-reports-unread.patch',
         cwd=BASE)
     shutil.copy2(BASE / 'assets/HermesHQScreenSetup.zip', src / 'App/Resources/Screen/HermesHQScreenSetup.zip')
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
