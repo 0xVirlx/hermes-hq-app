@@ -445,6 +445,7 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/chinese-approvals.patch',
         BASE / 'native/token-usage-name.patch',
+        BASE / 'native/late-page-bar.patch',
         cwd=BASE)
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
