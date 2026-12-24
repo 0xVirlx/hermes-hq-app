@@ -448,6 +448,7 @@ def assemble(src, mobile, *, profile=False):
         BASE / 'native/late-page-bar.patch',
         BASE / 'native/switched-off-usage.patch',
         BASE / 'native/task-changes.patch',
+        BASE / 'native/proactivity-other-bots.patch',
         cwd=BASE)
     shutil.copy2(BASE / 'native/TaskPushWake.swift', src / 'App/Pages/Tasks/TaskPushWake.swift')
     if mobile:
