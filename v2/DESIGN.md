@@ -356,6 +356,8 @@ In a completed Hermes reply, show a bare `@session:profile/id` as **Open chat ·
 
 Keep both sides of the conversation in bubbles. Use a single [typing row](src/components/TypingRow.tsx) below them while the Bot works. Pair three dots with the Bot’s name and a short action, such as “Jasper is reading agenda.md…”. Show only the filename or a general action. Keep paths, commands and tool arguments in the details. Let a quick step linger until the next action or the first words of the reply. Add an elapsed clock after ten seconds. Keep the dots still with reduced motion.
 
+When the pointer or keyboard focus reaches a message, show its actions beside the bubble without moving the conversation: **React** when Message reactions is on, then **Reply**, **Copy message** and **⋯**. **React** opens the six reactions in one menu. A narrow chat shows **⋯** alone, and that menu holds the same actions.
+
 Open **Tool calls** from the active step. Use the same action in the panel while the call runs. Reserve the past tense for finished steps. Inside a reply thread, expand the steps in place so the thread stays open. Once the turn ends, fold its steps into a single disclosure above the reply. The **Show steps in all chats** switch hides both the action and the disclosure while leaving the dots, a general typing label and the inspector available.
 
 Keep housekeeping and progress quiet. Completed housekeeping can disappear, but an error always keeps its details. Fold short, settled progress beside its work only when a later answer survives. Keep the person’s own words, attachments and literal code intact. Never expose model-only notes through search, reading aloud, notifications or export.

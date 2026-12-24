@@ -347,7 +347,8 @@
   translate: 3px 0;
 }
 .message:hover .message-actions,
-.bubble-line:focus-within .message-actions {
+.bubble-line:focus-within .message-actions,
+.message-actions:has([aria-expanded='true']) {
   visibility: visible;
   opacity: 1;
   translate: none;
