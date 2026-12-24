@@ -326,7 +326,8 @@ test('All Gateways Together shares Mac tabs and navigation while each gateway ke
       await expect(tab(window, localName)).toBeVisible()
       await expect(tab(window, remoteName)).toBeVisible()
     }
-    const order = await tabs(remote).allTextContents()
+    // Pinning moves the tab to the front in both windows.
+    const order = [localName, ...(await tabs(remote).allTextContents()).filter((name) => name !== localName)]
     await tab(remote, localName).press('Shift+F10')
     await remote.getByRole('menuitem', { name: 'Pin tab', exact: true }).press('Enter')
     for (const window of [page, remote]) {

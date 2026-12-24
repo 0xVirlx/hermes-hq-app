@@ -131,20 +131,20 @@ test('the shared bar keeps Bot, room, and session identities and pins while draf
   assert.equal(saved.index, 1)
   assert.deepEqual(
     saved.tabs.map((t) => t.title),
-    ['Jasper', 'Jasper', 'Design team', 'Proofs', 'Print order'],
+    ['Proofs', 'Jasper', 'Jasper', 'Design team', 'Print order'],
   )
   assert.deepEqual(
-    saved.tabs.slice(3).map((t) => t.gateway),
+    [saved.tabs[0], saved.tabs[4]].map((t) => t.gateway),
     ['', 'studio'],
   )
-  assert.equal(saved.tabs[3].busy, true)
-  assert.equal(saved.tabs[3].unread, true)
+  assert.equal(saved.tabs[0].busy, true)
+  assert.equal(saved.tabs[0].unread, true)
   assert.doesNotMatch(JSON.stringify(events), /Private|draftKey|prompts|messages|token|https:/)
   assert.doesNotMatch(sealed().toString(), /Jasper|Proofs/)
   assert.doesNotMatch(cipher.decryptString(sealed()), /Private|busy|unread|history|jobs|https:/)
   tabs.closed('studio')
   const closed = tabs.request('', {})
-  assert.equal(closed.tabs[3].busy, true)
+  assert.equal(closed.tabs[0].busy, true)
   assert.equal(closed.tabs[4].busy, undefined)
   const restored = start().request('studio', {})
   assert.equal(restored.enabled, true)
@@ -154,8 +154,8 @@ test('the shared bar keeps Bot, room, and session identities and pins while draf
     restored.tabs.map((t) => t.title),
     saved.tabs.map((t) => t.title),
   )
-  assert.equal(restored.tabs[3].pinned, true)
-  assert.equal(restored.tabs[3].used, 1000)
+  assert.equal(restored.tabs[0].pinned, true)
+  assert.equal(restored.tabs[0].used, 1000)
   assert.ok(restored.tabs.every((t) => !t.busy))
 })
 
