@@ -122,7 +122,7 @@ export function GroupDecisions({t, chatKey, bot}:{t:Thread;chatKey:string;bot:Bo
           onClick={()=>{
             if(check&&confirm!==confirmChoice(choice)){review(confirmChoice(choice));return}
             void run({id,action:'respond',review:item,choice,revision:bot.roomRevision})
-          }}>{check&&confirm===confirmChoice(choice)?'Confirm '+responses[choice].toLowerCase():responses[choice]}</button>)}
+          }}>{check&&confirm===confirmChoice(choice)?'Confirm '+responses[choice].toLowerCase():uiText(responses[choice])}</button>)}
         {choices.some(choice=>confirm===confirmChoice(choice))&&<button className="link" disabled={sending} onClick={()=>review('')}>{uiText("Cancel")}</button>}
         {items.length>1&&<button className="link" disabled={sending} onClick={()=>{choose((index+1)%items.length);acceptPreview(fingerprintFor(items[(index+1)%items.length]));review('')}}>{uiText("Next request ·")} {items.length}</button>}
       </div>

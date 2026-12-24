@@ -473,7 +473,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               : []),
             ...(!claw ? threadActions(t, get().prefs) : []),
             ...(folders.length ? [{ label: uiText("Files"), icon: FolderOpen, sub: folders }] : []),
-          ], viewingActions(bot), botStatusActions(bot, true))}
+          ], viewingActions(bot).map((a) => ({ ...a, label: uiText(a.label) })), botStatusActions(bot, true))}
           close={() => menu(undefined)}
         />
       )}

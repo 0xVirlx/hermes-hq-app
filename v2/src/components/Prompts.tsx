@@ -367,7 +367,7 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
                   }
                   onClick={() => approval?void submit(choice):setAnswer(answer===bareChoice(choice)?'':bareChoice(choice))}
                 >
-                  {approval ? (labels[choice] ?? choice) : bareChoice(choice)}
+                  {approval ? (Object.hasOwn(labels, choice) ? uiText(labels[choice]) : choice) : bareChoice(choice)}
                   {!approval && (q.recommended===choice||bareChoice(choice)!==choice) && <small>{uiText("Recommended")}</small>}
                 </button>
               ),
