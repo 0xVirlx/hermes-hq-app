@@ -18,6 +18,14 @@ const reasons = {
   management:'approve OpenClaw management access',
   gatewayEdit:'approve a sensitive OpenClaw change',
 }
+
+const linuxApproval: Partial<Record<keyof typeof reasons, [string, string, string]>> = {
+  terminal: ['Allow Terminal on this computer?', 'Anyone who can open Terminal can run commands, read files and make changes as the user running Hermes. This permission only applies to this computer.', 'Allow Terminal'],
+  deviceAccess: ['Allow Device Access?', 'Bots on this gateway can use the selected services after you confirm.', 'Allow Device Access'],
+  phone: ['Approve the phone service change?', 'The change applies to the selected phone service after you confirm.', 'Approve'],
+  management: ['Allow OpenClaw management access?', 'OpenClaw can manage this connection after you confirm.', 'Allow'],
+  gatewayEdit: ['Approve this OpenClaw change?', 'The selected change applies to the gateway after you confirm.', 'Approve'],
+}
 export async function approveDevice(scope: keyof typeof reasons) {
   const unavailable = 'Unlock isn’t available. Check device sign-in in System Settings.'
   const refused = scope === 'terminal' ? 'Terminal stayed locked.' : 'Device approval cancelled.'
@@ -39,12 +47,29 @@ export async function approveDevice(scope: keyof typeof reasons) {
       )
     })
   }
-  if (!canAuthenticate()) throw Error(unavailable)
-  try {
-    await systemPreferences.promptTouchID(reasons[scope])
-  } catch {
-    throw Error(refused)
+  if (canAuthenticate()) {
+    try {
+      await systemPreferences.promptTouchID(reasons[scope])
+    } catch {
+      throw Error(refused)
+    }
+    return
   }
+  if (process.platform === 'linux') {
+    // Reveal and vault need a real system unlock. A click in a dialog is not enough.
+    if (scope === 'reveal' || scope === 'vault') throw Error(unavailable)
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.isVisible())
+    if (!win || win.isDestroyed()) throw Error('Return to HQ Bot and try again.')
+    const prompt = linuxApproval[scope]
+    if (!prompt) throw Error(unavailable)
+    const [message, detail, button] = prompt
+    const approved = dialog.showMessageBoxSync(win, {
+      type: 'warning', message, detail, buttons: ['Cancel', button], cancelId: 0, defaultId: 0, noLink: true,
+    }) === 1
+    if (!approved) throw Error(refused)
+    return
+  }
+  throw Error(unavailable)
 }
 
 // The privileged app renderer only receives completion. The value is shown
