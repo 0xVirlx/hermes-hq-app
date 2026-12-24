@@ -3768,6 +3768,11 @@ internal class HqModel(app: Application, private val disk: LocalStore,
             scheduleRevision++
             return
         }
+        if (event.name in TASKS_CHANGED && engine == Engine.HERMES) {
+            // An invalidation only: the list is read again before any reminder is set.
+            if (prefs.taskRemindersEnabled()) requestDeadlineRefresh()
+            return
+        }
         if (event.name == "request.cancel") pageTools.withdraw(account?.key.orEmpty(), profile, event.session, event.payload.text("id"))
         if (event.name == "preview.read" || event.name == "preview.act") {
             val request = event.rpcId ?: return

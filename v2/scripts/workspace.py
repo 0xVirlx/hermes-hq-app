@@ -446,10 +446,12 @@ def assemble(src, mobile, *, profile=False):
         BASE / 'native/chinese-approvals.patch',
         BASE / 'native/token-usage-name.patch',
         BASE / 'native/late-page-bar.patch',
+        BASE / 'native/task-changes.patch',
         cwd=BASE)
+    shutil.copy2(BASE / 'native/TaskPushWake.swift', src / 'App/Pages/Tasks/TaskPushWake.swift')
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
-            BASE / 'native/openclaw-limits-direction.patch', cwd=BASE)
+            BASE / 'native/openclaw-limits-direction.patch', BASE / 'native/task-changes-event.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

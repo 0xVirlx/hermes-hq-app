@@ -677,7 +677,8 @@ export class Hermes {
       this.emit({ kind: 'voice', profile, type, text: string(p.text || p.state || p.error) })
       return
     }
-    if (catalogEvent === 'tasks.changed') return this.emit({ kind: 'refresh', profile, tasks: true })
+    // The add-on's own event, whichever device or Bot changed the list.
+    if (catalogEvent === 'tasks.changed' || catalogEvent === 'plugin.hermes-hq-push.tasks.changed') return this.emit({ kind: 'refresh', profile, tasks: true })
     if (type === 'cron.changed') {
       this.readCache.invalidateDomain('misc', profile)
       return this.emit({ kind: 'refresh', profile, jobs: true })

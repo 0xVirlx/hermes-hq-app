@@ -1814,8 +1814,11 @@ test('shared task events refresh Tasks and runner detection preserves user jobs 
   try {
     const rows=await service.rpc('default','cron.manage',{action:'list'})
     assert.deepEqual(rows,{jobs:[normal]})
-    clients[0].emit('event',{type:'tasks.changed',payload:{rev:4}})
-    assert.deepEqual(events.at(-1),{kind:'refresh',profile:'default',tasks:true})
+    for(const type of ['tasks.changed','plugin.hermes-hq-push.tasks.changed']){
+      events.length=0
+      clients[0].emit('event',{type,payload:{}})
+      assert.deepEqual(events,[{kind:'refresh',profile:'default',tasks:true}])
+    }
   } finally { service.close() }
 })
 
