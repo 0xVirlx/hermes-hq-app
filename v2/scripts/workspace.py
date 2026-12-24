@@ -427,7 +427,9 @@ def assemble(src, mobile, *, profile=False):
         BASE / 'native/tailscale-addresses.patch',
         BASE / 'native/read-aloud-locked.patch',
         BASE / 'native/new-chat-receipts.patch',
+        BASE / 'native/screen-setup.patch',
         cwd=BASE)
+    shutil.copy2(BASE / 'assets/HermesHQScreenSetup.zip', src / 'App/Resources/Screen/HermesHQScreenSetup.zip')
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
