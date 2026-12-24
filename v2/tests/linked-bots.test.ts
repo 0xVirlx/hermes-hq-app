@@ -1137,3 +1137,24 @@ test('linked memo transcription requires opt-in, stays on the source and falls b
   assert.equal(sent.length, 0)
   links.close()
 })
+
+test('a linked chat shows the jobs in an approval and sends only the kept ones', async () => {
+  const { links, enable, open, state } = fixture()
+  await enable()
+  const token = open.token
+  const jobs = [{ index: 1, name: 'Morning brief', summary: 'daily' }, { index: 2, name: 'Water the plants', summary: 'weekly' }]
+  state.chat.prompts = [{
+    id: 'q', generation: 1, rpc: true, frame: 'f', title: 'Schedule these jobs?', type: 'approval',
+    detail: 'Schedule 2 jobs', choices: ['once', 'deny'], approval: { kind: 'schedule', jobs },
+  }]
+  const view = await links.request(open)
+  assert.deepEqual(view?.approval?.card?.jobs, jobs)
+  const once = { action: 'answer', ticket: view!.approval!.ticket, value: 'once', token } as const
+  await new Promise(resolve => setTimeout(resolve, 510))
+  for (const include of [undefined, [], [3], [1, 1]])
+    await assert.rejects(links.request({ ...once, ...(include ? { include } : {}) }), /job/i)
+  assert.equal(state.decisions.length, 0)
+  await links.request({ ...once, include: [2] })
+  assert.deepEqual(state.decisions.map(d => [d.value, d.include]), [['once', [2]]])
+  links.close()
+})

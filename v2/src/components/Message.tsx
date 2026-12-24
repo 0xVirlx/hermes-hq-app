@@ -95,6 +95,7 @@ import {
 import {Markers,usePlacements} from './Threads'
 import type { Placement } from './historyData'
 import {startThread,mainFor} from '../sideThreads'
+import { WithdrawSend } from './WithdrawSend'
 import type { Attachment, Message } from '../shared/types'
 import { workSummary } from '../shared/chat-steps'
 import {StepDisclosure,CopySteps} from './ToolOutput'
@@ -106,6 +107,7 @@ import { branchChat } from '../sessionActions'
 import {memoAsText, memoFallback} from '../shared/voiceMemo'
 import { GBrainCitation, GBrainSave, privateBrainChat } from './GBrainChat'
 import {MemoPlayer} from './VoiceMemo'
+import { ExpiredRule } from './ExpiredRule'
 import {speak,stopSpeaking} from '../voice'
 
 for (const [id, lang] of Object.entries({
@@ -415,6 +417,7 @@ function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
 }
 export function ToolStatus({ call, size }: { call: Message; size: number }) {
   if (call.pending) return <Spinner size={size} />
+  if (call.outcomeUnknown) return <CircleAlert aria-label={uiText("Outcome unknown")} size={size} className="outcome-unknown" />
   if (call.toolFailed) return <CircleAlert aria-label={uiText("Failed")} size={size} className="danger" />
   if (call.stopped) return <CircleStop aria-label={uiText("Stopped")} size={size} />
   if (call.outcomeUnavailable) return <CircleAlert aria-label={uiText("Result unavailable")} size={size} className="muted" />
@@ -976,6 +979,7 @@ export const Bubble = memo(function Bubble({
     return (
       <div data-mid={m.id} className="message-note" title={m.result}>
         {m.text}
+        {m.expiredRule && <ExpiredRule rule={m.expiredRule} chatKey={chatKey ?? key} />}
       </div>
     )
   return (
@@ -1130,7 +1134,7 @@ export const Bubble = memo(function Bubble({
                   toast(error)
                 }
               }}>{cancelling === m.uploadAttempt ? 'Cancelling…' : 'Cancel upload'}</button>
-            ) : uiText("Sending…")
+            ) : <>{uiText("Sending…")}<WithdrawSend m={m} chatKey={key} /></>
           ) : m.delivery === 'queued' ? (
             <>
               <span>{cancellingQueue ? 'Cancelling…' : uiText("Queued")}</span>
@@ -1145,6 +1149,7 @@ export const Bubble = memo(function Bubble({
                 <DeliveryRetry key={JSON.stringify([key, sid, m.id])} chatKey={key} id={m.id} missing={!!source.files?.some(f => f.missing)} /> :
                 source.files?.some(f => f.missing) ? <span>{uiText("Edit to replace missing files.")}</span> :
                   <button onClick={() => void send(undefined, false, m.id, key)}>{uiText("Retry")}</button>}
+              {m.delivery === 'unknown' && <WithdrawSend m={m} chatKey={key} />}
               <button
                 onClick={() => {
                   if (editFailed(m.id, key)) focusBox()

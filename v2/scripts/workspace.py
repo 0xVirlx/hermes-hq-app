@@ -284,6 +284,8 @@ def assemble(src, mobile, *, profile=False):
     run('node', BASE / 'scripts/setup-art.mjs', src, cwd=BASE)
     configure_phone_provider(src)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hermes-108.patch', cwd=BASE)
+    # Hermes 1.0.8 took the sign-in token off its page; both apps read the host's owner-only token file.
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/ssh-host-token.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-gpt-live-frameless.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/openclaw-compatibility.patch', BASE / 'native/phone-group-hold.patch', cwd=BASE)
@@ -454,6 +456,7 @@ def assemble(src, mobile, *, profile=False):
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/openclaw-limits-direction.patch', BASE / 'native/task-changes-event.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hermes-110.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

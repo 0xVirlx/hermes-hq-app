@@ -19,7 +19,7 @@ export class DirectoryReader{
     private markers?: ReadonlyMap<string, GatewayMarker>,
     private openClaw?: () => AgentDirectory,
     private sleeping: () => boolean = () => false,
-    private changes?: {offline():void; reconnected():void},
+    private changes?: {offline():void; reconnected():void; listing?():(names:string[])=>void},
     private photos?: (rows: Bot[], load: (profile: string) => Promise<unknown>) => Promise<Map<string, string>>) {}
   private client(profile:string){
     if(this.disposed || this.sleeping())throw Error('Gateway changed.')
@@ -44,7 +44,7 @@ export class DirectoryReader{
     return c
   }
   private async rows():Promise<GatewayPresence>{
-    const profiles=new Profiles(()=>this.client('default'))
+    const profiles=new Profiles(()=>this.client('default'),undefined,()=>this.changes?.listing?.())
     // A directory read has no UI owner for incoming chat events or approvals.
     const claw = this.openClaw?.()
     this.current = claw

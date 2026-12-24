@@ -22,6 +22,7 @@ import {splitLinks,uniqueLinks,withLinks} from './shared/draftLinks'
 import { draftTitleKey, readDraftTitle } from './draftTitle'
 import { chatTitle } from './shared/sessionReview'
 import { referenceMime } from './shared/composerReferences'
+import { replyRow, replyTarget, restoreQuote } from './shared/replyTo'
 import { persistFiles, readRecent, restoreAttachments, takeReplySelection, waitingForFiles, watchContinuity } from './continuity'
 import { trimHistory } from './historyBudget'
 import {migrateControls} from './shared/syncedControls'
@@ -2284,6 +2285,7 @@ export async function loadChat(
       if(payload.profile!==profile||!chat.sid||payload.sid!==chat.sid||removedSends.has(payload.id))continue
       retries.set(payload.id,payload)
       restored.push({id:payload.id,role:'user',time,files:payload.files,...(voiceRecordMessage(payload.text) ?? {text:requestText(payload.text)}),
+        ...(payload.replyTo ? replyRow(payload.replyTo) : {}),
         delivery:'unknown',run:admission,roomThread:payload.roomThread})
     }
     let committed = false
@@ -2964,6 +2966,9 @@ function forgetRetry(id: string) {
   retries.delete(id)
 }
 const removedSends = new Set<string>()
+const openSends = new Set<string>()
+const withdrawnSends = new Set<string>()
+export const sendPayload = (id: string) => retries.get(id)
 const savedSends = new Map<string,()=>void>()
 function sendPoint(rows: Message[]) {
   let after = 0, afterAt = 0
@@ -3046,6 +3051,9 @@ export async function send(
       (thread.quoted.excerpt ? thread.quoted.text.replace(/\n/g, '\n> ') : short(thread.quoted.text, 1000)) +
       '\n\n'
     : ''
+  // A structured reply keeps the quote out of the saved text. Groups, OpenClaw and unsaved rows still need it there.
+  const replyTo = !separate && !command && !thread.profile.startsWith('room:') && !isOpenClaw(get().host)
+    ? replyTarget(thread.quoted) : undefined
   const linked=linkOf(thread)
   const note=!background&&!command&&!retry&&typed&&!voice?returnNote(thread):undefined
   const typedOptions=mode&&!background&&!command&&!retry&&!voice&&!replyThread&&!note&&!linked?.[1].seeded?
@@ -3061,7 +3069,8 @@ export async function send(
     ...(note?{threadNote:note.text}:{}),
     profile: thread.profile,
     sid: thread.sid,
-    text: withLinks((quote + typed).trim(),links),
+    text: withLinks(((replyTo ? '' : quote) + typed).trim(),links),
+    ...(replyTo ? { replyTo } : {}),
     id,
     files: separate ? background?.files ?? [] : thread.files,
     fresh: key.includes('::draft-') && !thread.sid,
@@ -3085,6 +3094,7 @@ export async function send(
     uploadAttempt,
     role: 'user',
     ...(voiceRecordMessage(payload.text) ?? { text: requestText(payload.text) }),
+    ...(payload.replyTo ? replyRow(payload.replyTo) : {}),
     files: payload.files.map(f=>({...f,upload:'waiting' as const})),
     time: Date.now(),
     delivery: 'sending',
@@ -3111,6 +3121,7 @@ export async function send(
     clearSentDraft(id)
   }
   if(!retry&&!separate)savedSends.set(id,clearOriginal)
+  openSends.add(id)
   try {
     if (thread.profile.startsWith('room:')) {
       const receipt = await window.hq.call('sendGroup', delivery)
@@ -3123,6 +3134,7 @@ export async function send(
     }
     const receipt = await window.hq.call('send', delivery)
     if(background)background.receipt=receipt
+    if(withdrawnSends.has(id))return
     if(receipt.status!=='unknown'){
       if(payload.seedThread&&linked)setLink(linked[0],{seeded:false})
       if(note)for(const ref of note.refs)setLink(ref,{pendingNote:false})
@@ -3210,6 +3222,7 @@ export async function send(
     if (receipt.status === 'terminal' || receipt.status==='unknown')
       void loadChat(payload.fresh ? keyFor(thread.profile, receipt.sid) : key, true)
   } catch (e) {
+    if(withdrawnSends.has(id))return
     const reason = errorText(e)
     const lost = /time.*out|connection|closed|network|socket|disconnected/i.test(reason)
     update(key, (t) => ({
@@ -3227,6 +3240,8 @@ export async function send(
     if (!inline) toast(reason)
   } finally {
     savedSends.delete(id)
+    openSends.delete(id)
+    if(withdrawnSends.delete(id))void window.hq.call('recoveryRemove',{profile:thread.profile,id}).catch(toast)
     replay(key)
     finishLoad(key)
   }
@@ -3288,7 +3303,7 @@ export async function quickSend(profile:string,text:string,command=false,action?
 }
 export function restoreSend(
   key: string,
-  payload: Pick<Outgoing, 'text' | 'roomThread' | 'fresh' | 'draftTitle'>,
+  payload: Pick<Outgoing, 'text' | 'roomThread' | 'fresh' | 'draftTitle' | 'replyTo'>,
   files: Attachment[] = [],
 ) {
   const t = get().threads[key]
@@ -3318,7 +3333,7 @@ export function restoreSend(
   const restored=splitLinks(payload.text)
   if (prefix && restored.text.startsWith(prefix.trimStart()))
     restored.text=restored.text.slice(prefix.trimStart().length)
-  update(key, { files, quoted, links:restored.links.length?restored.links:undefined })
+  update(key, { files, quoted: payload.replyTo ? restoreQuote(payload.replyTo, t.rows) : quoted, links:restored.links.length?restored.links:undefined })
   setDraft(restored.text, key)
   return true
 }
@@ -3331,6 +3346,23 @@ export function editFailed(id: string, key: string) {
     discardFailed(id, key)
     return true
   }
+}
+// Hermes confirmed that this message will not run. Its ID is spent, so what comes back is a new message.
+export function takeBack(id: string, key: string, payload: Outgoing) {
+  const row = get().threads[key]?.rows.find(m => m.id === id)
+  const sending = openSends.has(id)
+  if (sending) withdrawnSends.add(id)
+  removedSends.add(id)
+  update(key, t => ({ ...t, ...(sending ? { submitting: false } : {}), rows: t.rows.filter(m => m.id !== id),
+    queued: t.queued.filter(q => q.input_id !== id) }))
+  if (!restoreSend(key, { ...payload, fresh: false }, payload.files)) {
+    const next = crypto.randomUUID()
+    retries.set(next, { ...payload, id: next })
+    update(key, t => ({ ...t, rows: [...t.rows, { time: Date.now(), ...row, id: next, role: 'user', text: row?.text ?? requestText(payload.text),
+      run: undefined, uploadAttempt: undefined, delivery: 'failed', result: 'Not sent' }] }))
+  }
+  forgetRetry(id)
+  if (!sending) void window.hq.call('recoveryRemove', { profile: payload.profile, id }).catch(toast)
 }
 export async function checkFailed(id:string,key=get().key) {
   const t=get().threads[key]
@@ -3621,7 +3653,7 @@ export function receive(ev: DesktopEvent) {
     accountChanges.set(ev.profile, (accountChanges.get(ev.profile) ?? 0) + 1)
     replyPictures.clear()
   }
-  if (ev.kind === 'serviceChanged' || ev.kind === 'usageChanged' || ev.kind === 'macPushChanged') return
+  if (ev.kind === 'serviceChanged' || ev.kind === 'usageChanged' || ev.kind === 'providerAuth' || ev.kind === 'macPushChanged') return
   if(ev.kind==='clawProgress'||ev.kind==='clawChange')return
   if (ev.kind === 'reviewConnection') {
     const { host, modal, gatewayOpen, recording, discardWork, workEdit, guardBotInfoClose } = get()
@@ -3637,7 +3669,7 @@ export function receive(ev: DesktopEvent) {
     if (ev.draft && !window.hq.utility && !document.querySelector('.mac-access')) toast('An email draft is ready in Settings → Device Access.')
     return
   }
-  if(ev.kind==='vaultChanged')return
+  if(ev.kind==='vaultChanged'||ev.kind==='userDeviceChanged')return
   if(ev.kind==='utilityAccess'){
     patchHost({ readOnly: ev.readOnly })
     return
@@ -3789,9 +3821,19 @@ export function receive(ev: DesktopEvent) {
       return
     }
     if(ev.action.startsWith('desk.'))return
+    if (ev.action === 'maintenance') {
+      const { modal, recording, discardWork } = get()
+      if (modal || recording || discardWork) return toast('Finish the open action in this window first.')
+      set({ gatewayOpen: undefined })
+      return openAgent('system', 'maintenance')
+    }
     if (ev.action === 'task' && ev.task) {
       if (get().modal || get().discardWork) return toast('Finish the open dialog to view Tasks.')
       return navigate('tasks', ev.profile, ev.task)
+    }
+    if (ev.action === 'providers') {
+      if (get().modal || get().discardWork) return toast('Finish the open dialog to view Provider accounts.')
+      return openAgent('model', 'provider-accounts', ev.profile)
     }
     command(ev.action, ev.profile, ev.sid)
     return

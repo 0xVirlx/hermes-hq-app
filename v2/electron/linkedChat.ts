@@ -42,6 +42,7 @@ import type { Upload } from './uploads'
 import type { Attachment, Bot, Chat, DesktopEvent, Ops, Outgoing, Receipt, Thread } from '../src/shared/types'
 import type { GatewayBot, GatewaySection } from '../src/shared/gateways'
 import type { SealedFile } from './continuity'
+import { jobsToKeep } from '../src/shared/approvalCard'
 
 export type LinkedClient = {
   owner?: { account: string; generation: string }
@@ -378,7 +379,8 @@ export class LinkedChats {
           items: [],
         }
       } else if (prompt.type === 'approval' && (choices.length || externalApproval))
-        approval = { ticket: link.review.ticket, title: prompt.title, detail: prompt.detail, choices }
+        approval = { ticket: link.review.ticket, title: prompt.title, detail: prompt.detail, choices,
+          ...(prompt.approval && !externalApproval ? { card: prompt.approval } : {}) }
     } else link.review = undefined
     const blocked = link.offline
       ? 'Connection lost. Reopen the chat to reconnect.'
@@ -834,6 +836,7 @@ export class LinkedChats {
           (q.value === 'once' && Date.now() - review.since < 500)
         )
           throw Error('Review the current request first.')
+        const include = jobsToKeep(prompt.approval, q.value, q.include)
         await this.verify(link)
         write()
         const current = link.thread!.prompts[0]
@@ -855,6 +858,7 @@ export class LinkedChats {
           frame: current.frame,
           review: review.review,
           value: q.value,
+          ...(include ? { include } : {}),
         })
         check()
         link.thread!.prompts = link.thread!.prompts.filter(

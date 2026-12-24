@@ -266,7 +266,7 @@ export type LinkedView = {
   prompt?: LinkedPrompt
   canSide?: boolean
   side?: import('./clawSide').SideState
-  approval?: { ticket: string; title: string; detail?: string; choices: ('once' | 'deny')[] }
+  approval?: { ticket: string; title: string; detail?: string; choices: ('once' | 'deny')[]; card?: import('./approvalCard').ApprovalCard }
   running: boolean
   blocked?: string
   disconnected?: boolean
@@ -281,7 +281,7 @@ export type LinkedRequest =
       | { action: 'pick' }
       | { action: 'memo'; data: ArrayBuffer; wave: number[]; typedTranscript?: string; transcribe?: boolean }
       | { action: 'remove' | 'saveFile'; file: string }
-      | { action: 'answer'; ticket: string; value: 'once' | 'deny' }
+      | { action: 'answer'; ticket: string; value: 'once' | 'deny'; include?: number[] }
       | { action: 'clarify'; ticket: string; answers?: string[]; dismiss?: boolean; explain?: boolean }
       | { action: 'protected'; ticket: string; decline?: boolean }
       | {
