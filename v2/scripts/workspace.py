@@ -426,6 +426,7 @@ def assemble(src, mobile, *, profile=False):
         BASE / 'native/teammate-dismissals.patch',
         BASE / 'native/tailscale-addresses.patch',
         BASE / 'native/read-aloud-locked.patch',
+        BASE / 'native/new-chat-receipts.patch',
         cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
