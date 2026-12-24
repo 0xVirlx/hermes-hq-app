@@ -21,6 +21,8 @@ export function nameChange(prefs:AdvancedPreferences,provider:string,label:strin
 }
 export const hiddenKeys=(prefs:AdvancedPreferences)=>new Set(
   Array.isArray(prefs.hidden)?prefs.hidden.filter((k):k is string=>typeof k==='string'):[])
+/** Switched off as a whole, whatever its single models say. */
+export const providerOff=(prefs:AdvancedPreferences,provider:string)=>hiddenKeys(prefs).has(menuKey(provider,'*'))
 export function hideModels(prefs:AdvancedPreferences,provider:string,ids:string[],hide:boolean):AdvancedPreferences{
  const hidden=hiddenKeys(prefs)
  for(const id of ids)if(hide)hidden.add(menuKey(provider,id));else hidden.delete(menuKey(provider,id))

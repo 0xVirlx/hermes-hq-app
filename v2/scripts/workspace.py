@@ -446,6 +446,7 @@ def assemble(src, mobile, *, profile=False):
         BASE / 'native/chinese-approvals.patch',
         BASE / 'native/token-usage-name.patch',
         BASE / 'native/late-page-bar.patch',
+        BASE / 'native/switched-off-usage.patch',
         BASE / 'native/task-changes.patch',
         cwd=BASE)
     shutil.copy2(BASE / 'native/TaskPushWake.swift', src / 'App/Pages/Tasks/TaskPushWake.swift')
