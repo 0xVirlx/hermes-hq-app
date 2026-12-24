@@ -4,6 +4,7 @@ import { body, row, screen, type Page } from './page'
 import { configuration } from './configEditor'
 import { decoded, save } from './transfers'
 import { logbook } from './logbook'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 function summary(p: Page, d: Data) {
   if (!d.summary) return
@@ -68,7 +69,7 @@ function transcript(meeting: Data, query = '', cursor = '') {
                 ['jsonl', 'JSON Lines'],
               ]),
             ],
-            'Save a copy of this meeting on your Mac · ' + title,
+            linuxCopy('Save a copy of this meeting on your Mac') + ' · ' + title,
             async (v) => {
               const result = await p.call(
                 'transcripts.export',

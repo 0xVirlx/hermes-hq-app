@@ -38,6 +38,7 @@ import { creationDefaults, categoryPicker, freshGroups, groupManager } from './s
 import { sessionFiles } from './sessionFiles'
 import { companion, sessionHistory, sessionStorage } from './sessionHistory'
 import { publish, sessionDiff } from './sessionGit'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 const defaults: Values = {
   status: 'active',
@@ -131,9 +132,9 @@ function styles(v: Values) {
       'Search sessions',
       v.query,
       true,
-      'Search only this view. The search text stays on this Mac.',
+      linuxCopy('Search only this view. The search text stays on this Mac.'),
     ),
-    toggle('remember', 'Save these display settings on this Mac', true, 'Search terms are never saved.'),
+    toggle('remember', linuxCopy('Save these display settings on this Mac'), true, 'Search terms are never saved.'),
   ]
 }
 function matches(p: Page, v: Values, d: Data) {
@@ -211,7 +212,7 @@ async function session(p: Page, key: string) {
       'Copy session key',
       'sessions.list',
       [],
-      'Copy ' + key + ' to the clipboard on this Mac.',
+      linuxCopy('Copy ') + key + linuxCopy(' to the clipboard on this Mac.'),
       async () => {
         await p.host.copy!(key)
         return 'Session key copied.'

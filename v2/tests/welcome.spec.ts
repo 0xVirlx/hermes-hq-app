@@ -390,7 +390,7 @@ test('a locked gateway vault still opens the setup guide and Add gateway', async
     await page.keyboard.press('Escape')
     await button(page, 'Gateways').click()
     const gateways = page.getByRole('dialog', { name: 'Gateways', exact: true })
-    await expect(gateways).toContainText('Unlock Keychain')
+    await expect(gateways).toContainText(process.platform === 'linux' ? 'Unlock keyring' : 'Unlock Keychain')
     const add = gateways.getByRole('button', { name: 'Add gateway', exact: true })
     await expect(add).toBeEnabled()
     await add.click()

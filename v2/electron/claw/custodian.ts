@@ -18,6 +18,7 @@ import { body, row, screen, type AskSession, type Page } from './page'
 import { openLink, wizardFields } from './wizard'
 import { custodianApprovals } from './approvals'
 import { providers } from './providers'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 const chat = 'openclaw.chat'
 const history = 'openclaw.chat.history'
@@ -102,7 +103,7 @@ async function send(p: Page, state: Session, params: Data = {}, display = '', se
     try {
       p.host.ask.save([state.info, ...sessions(p).filter((s) => s.id !== sessionId)].slice(0, 8))
     } catch {
-      return 'The gateway responded. Unlock local storage to remember this session on this Mac.'
+      return linuxCopy('The gateway responded. Unlock local storage to remember this session on this Mac.')
     }
   }
   return ''

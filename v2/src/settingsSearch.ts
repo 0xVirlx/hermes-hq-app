@@ -1,5 +1,6 @@
 import { macOrWindows } from './shared/computer'
 import { uiText } from './shared/localization'
+import { linuxCopy } from './shared/linuxCopy'
 import {categories as notificationCategories} from './shared/notifications'
 import { agentResults, categories, knownFields, fieldLabel, matchWords, pages, settingsPageLabels, words } from './shared/agent'
 import { canOpenAgent, canOpenPreference, canUseMicrophone, isOpenClaw, isRemote } from './shared/availability'
@@ -19,7 +20,7 @@ type Section = {
 }
 
 // Control names match an accessible label or data-setting-focus in the owning page.
-const sections: Record<SettingsTab, Section> = {
+const canonicalSections: Record<SettingsTab, Section> = {
   General: {
     aliases: 'this Mac app HQ Bot preferences account',
     controls: [
@@ -183,6 +184,24 @@ const checkIns = [
   ['Watch for & leave alone', 'Watch for', 'guidance ignore highlight'],
   ['Open items & history', 'Check-in history', 'check-in history past items cards dashboard page'],
 ] as const
+
+const sections: Record<SettingsTab, Section> = Object.fromEntries(
+  Object.entries(canonicalSections).map(([tab, section]) => [
+    tab,
+    {
+      ...section,
+      aliases: linuxCopy(section.aliases),
+      ...(section.controls
+        ? {
+            controls: section.controls.map(([label, aliases]) => [
+              linuxCopy(label),
+              linuxCopy(aliases),
+            ] as [string, string]),
+          }
+        : {}),
+    },
+  ]),
+) as Record<SettingsTab, Section>
 
 function settingsMatches(
   query: string,
@@ -369,7 +388,7 @@ export function preferenceResults(query: string, prefs: Preferences, host?: Host
         'Recent chats in Dock',
         'System-wide New Chat',
         'Bot for Apple Shortcuts',
-      ].includes(name)
+      ].map((label) => linuxCopy(label)).includes(name)
     )
   })
 }

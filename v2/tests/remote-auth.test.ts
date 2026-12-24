@@ -375,7 +375,7 @@ test('network errors classify TLS, HTTP-on-HTTPS, Local Network, refused and DNS
   for (const code of ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY']) {
     const text = classifyNetworkError(errWithCode(code), httpsUrl)
     assert.match(text, /HTTPS gateway/)
-    assert.match(text, /Keychain Access/)
+    assert.match(text, process.platform === 'linux' ? /system certificate store/ : /Keychain Access/)
     assert.doesNotMatch(text, /secret-host/)
   }
   assert.match(classifyNetworkError(errWithCode('ERR_TLS_CERT_ALTNAME_INVALID'), httpsUrl), /HTTPS gateway.*hostname/i)
@@ -389,8 +389,9 @@ test('network errors classify TLS, HTTP-on-HTTPS, Local Network, refused and DNS
   const aggregateUnreach = new TypeError('fetch failed', {
     cause: new AggregateError([Object.assign(new Error('secret'), { code: 'EHOSTUNREACH' })]),
   })
-  assert.match(classifyNetworkError(aggregateUnreach, httpsUrl), /HTTPS gateway.*Local Network/)
-  assert.match(classifyNetworkError(errWithCode('EPERM'), httpsUrl), /HTTPS gateway.*Local Network/)
+  const localNet = process.platform === 'linux' ? /firewall/ : /Local Network/
+  assert.match(classifyNetworkError(aggregateUnreach, httpsUrl), localNet)
+  assert.match(classifyNetworkError(errWithCode('EPERM'), httpsUrl), localNet)
   assert.match(classifyNetworkError(errWithCode('ECONNREFUSED'), httpsUrl), /HTTPS gateway.*refused/)
   assert.match(classifyNetworkError(errWithCode('ENOTFOUND'), httpsUrl), /HTTPS gateway.*Tailscale/)
   assert.match(classifyNetworkError(errWithCode('EAI_AGAIN'), 'http://192.168.1.5:9119/api/status'), /gateway.*Tailscale/)

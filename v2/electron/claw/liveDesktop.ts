@@ -14,6 +14,7 @@ import {
 } from './fields'
 import { buffer, observerUrl, socket } from './liveSocket'
 import { expired, row, screen, type Page } from './page'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 type Source =
   { kind: 'host' } | { kind: 'node'; nodeId: string } | { kind: 'environment'; environmentId: string }
@@ -59,9 +60,9 @@ function target(p: Page, name: string, source: Source, detail = '') {
               },
             ]),
       ],
-      'Display ' +
+      linuxCopy('Display ') +
         name +
-        ' on this Mac. Private windows may be visible. Leaving this view releases the connection.',
+        linuxCopy(' on this Mac. Private windows may be visible. Leaving this view releases the connection.'),
       (v) => observe(p, source, name, v),
       { sensitive: true },
     ),

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { string } from '../../src/shared/identity'
 import { date, lines, longField, parts, pick, rows, sensitiveEnv, text, textField, type Values, type Data } from './fields'
 import { row, screen, type Page } from './page'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 const hidden = /^(?:[*•]{3,}|__openclaw_redacted__|<redacted>|\[redacted\]|redacted|changeme)$/i
 export function secretBody(input: Values) {
@@ -178,7 +179,7 @@ export async function secrets(p: Page) {
   p.group('Gateway secrets', [
     row(
       'Secret store',
-      'This Mac displays names and host rules. Values stay on the gateway.',
+      linuxCopy('This Mac displays names and host rules. Values stay on the gateway.'),
       editor(p, entries),
       p.edit(
         'Import environment file',

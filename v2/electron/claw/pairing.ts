@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
 import { date, label, ours, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
 import { body, row, screen, type Page } from './page'
+import { linuxCopy } from '../../src/shared/linuxCopy'
+import { thisComputer } from '../../src/shared/computer'
 
 const roles = (d: Data) => [...new Set([...strings(d.roles), text(d.role)].filter(Boolean))]
 const name = (d: Data) => label(d, 'operatorLabel', 'displayName', 'clientId', 'deviceId', 'nodeId', 'id')
@@ -282,7 +284,7 @@ function deviceDetails(selection: Entry) {
     const access = d && parts(roles(d).join(', '), strings(d.scopes).join(', '), d.approvedVia, date(d.approvedAtMs))
     p.group('Pairing', [
       row(
-        self ? 'This Mac' : title,
+        self ? thisComputer(process.platform) : title,
         id,
         !!d &&
           p.operation(
@@ -347,7 +349,7 @@ function deviceDetails(selection: Entry) {
             'device.token.rotate',
             [],
             own
-              ? 'Replace this Mac’s operator token. OpenClaw may reconnect immediately.'
+              ? linuxCopy('Replace this Mac’s operator token. OpenClaw may reconnect immediately.')
               : 'Replace the ' + role + ' token on ' + title + '. The device may need to sign in again.',
             { deviceId: id, role },
             {
@@ -416,7 +418,7 @@ export async function pairing(p: Page) {
         ...row(
           e.title,
           parts(
-            e.id === self ? 'This Mac' : '',
+            e.id === self ? thisComputer(process.platform) : '',
             e.node ? 'Node' : '',
             e.presence?.platform ?? e.device?.platform ?? e.node?.platform,
             e.device?.remoteIp ?? e.node?.remoteIp,

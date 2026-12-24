@@ -77,7 +77,7 @@ test('OpenClaw device grants and Hermes logins on the same host restore to indep
   })
   assert.deepEqual(restored.openClaw(studio), { base, device: first })
   assert.deepEqual(restored.openClaw(personal), { base, device: second })
-  assert.deepEqual(restored.identity(personal), { user: 'This Mac', provider: 'OpenClaw' })
+  assert.deepEqual(restored.identity(personal), { user: process.platform === 'darwin' ? 'This Mac' : 'This computer', provider: 'OpenClaw' })
   assert.equal(restored.nativeAccount(personal), undefined)
   assert.equal(restored.isOpenClaw(remote), false)
   assert.equal(restored.isOpenClaw(''), false)
@@ -151,10 +151,11 @@ test('sign-in checks secure storage before redeeming a setup code or replacing a
   }
   const signal = new AbortController().signal
   cipher.isEncryptionAvailable = () => false
-  await assert.rejects(signIn.connect(app, input, signal), /Keychain/)
+  const lockedStorage = process.platform === 'linux' ? /Unlock keyring/ : /Unlock Keychain/
+  await assert.rejects(signIn.connect(app, input, signal), lockedStorage)
   cipher.isEncryptionAvailable = () => true
   cipher.getSelectedStorageBackend = () => 'basic_text'
-  await assert.rejects(signIn.connect(app, input, signal), /Keychain/)
+  await assert.rejects(signIn.connect(app, input, signal), lockedStorage)
   assert.equal(existsSync(file), false)
   cipher.getSelectedStorageBackend = () => 'keychain'
   const gateway = app.addOpenClaw(base, device(), 'Studio')
@@ -162,8 +163,8 @@ test('sign-in checks secure storage before redeeming a setup code or replacing a
   cipher.decryptString = () => {
     throw Error('Private storage error')
   }
-  await assert.rejects(signIn.connect(app, { ...input, gateway }, signal), /Keychain/)
-  await assert.rejects(signIn.connect(open(), input, signal), /Keychain/)
+  await assert.rejects(signIn.connect(app, { ...input, gateway }, signal), lockedStorage)
+  await assert.rejects(signIn.connect(open(), input, signal), lockedStorage)
   assert.equal(connect.mock.callCount(), 0)
   assert.deepEqual(readFileSync(file), before)
 })

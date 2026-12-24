@@ -13,6 +13,7 @@ import { record, string } from '../src/shared/identity'
 import { proxiedTlsConnection } from './networkProxy'
 import { pinnedConnection } from './openClawTrust'
 import { certificatePin, OpenClawError, openClawAddress } from '../src/shared/openClaw'
+import { linuxCopy } from '../src/shared/linuxCopy'
 export { OpenClawError, openClawAddress }
 
 // This type stays in Electron. One key per account, including retries of a pending pairing.
@@ -362,7 +363,7 @@ export function classifyOpenClawConnectError(err: unknown, address: string): Ope
       )
     return new OpenClawError(
       'CONNECT_FAILED',
-      'Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.',
+      linuxCopy('Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.'),
     )
   }
   if (
@@ -378,7 +379,7 @@ export function classifyOpenClawConnectError(err: unknown, address: string): Ope
   if (code && localNetCodes.has(code))
     return new OpenClawError(
       'CONNECT_FAILED',
-      'Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.',
+      linuxCopy('Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.'),
     )
   if (code === 'ECONNREFUSED')
     return new OpenClawError(
@@ -651,7 +652,7 @@ export class OpenClawTransport {
       } catch {
         throw terminalError(
           'SAVE_FAILED',
-          'HQ couldn’t save the OpenClaw sign-in. Unlock Keychain and try again.',
+          linuxCopy('HQ couldn’t save the OpenClaw sign-in. Unlock Keychain and try again.'),
         )
       }
       this.current = next
@@ -735,7 +736,7 @@ export class OpenClawTransport {
         if (selfRotation) {
           if (receipt.tokenDelivery !== 'in-band' || receipt.role !== 'operator' ||
             (receipt.deviceId != null && receipt.deviceId !== target) || !secret(token))
-            return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+            return reject(terminalError('ROTATION_FAILED',linuxCopy('OpenClaw did not return a valid grant for this Mac. Check its pairing.')))
           let nextScopes = this.current.scopes
           let nextManagement = this.current.management
           if (receipt.scopes !== undefined) {

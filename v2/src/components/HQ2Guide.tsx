@@ -6,6 +6,7 @@ import guide from '../shared/hq2Guide.json'
 import { get, modal, toast, useHQ } from '../store'
 import { Button, Dialog, Row, Section } from './ui'
 import './hq2Guide.css'
+import { linuxCopy } from '../shared/linuxCopy'
 
 const topics: { id: string; title: string; steps: { label: string; mac?: string; text?: string }[] }[] =
   guide.filter((topic) => topic.steps.some((step) => 'mac' in step || 'text' in step))
@@ -108,7 +109,7 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
               <img src={scene} alt="" />
             </span>
           )}
-          {topic?.title ?? uiText("Moving from HQ 1 to HQ 2")}
+          {(topic ? linuxCopy(topic.title) : uiText("Moving from HQ 1 to HQ 2"))}
         </h2>
         {topic ? (
           topic.steps.map(({ label, mac, text }) =>
@@ -137,7 +138,7 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
                   }
                   detail={resume === offset ? 'Last opened' : undefined}
                 >
-                  {item.title}
+                  {linuxCopy(item.title)}
                 </Row>
               ))}
             </Section>

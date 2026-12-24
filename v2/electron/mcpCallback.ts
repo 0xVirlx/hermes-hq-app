@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
+import { linuxCopy } from '../src/shared/linuxCopy'
 type Result = { state: string; iss?: string; code?: string; error?: string }
 export async function mcpCallback(port: number, receive: (value: Result) => void, accepting = () => true) {
   let origin = '',
@@ -58,7 +59,7 @@ export async function mcpCallback(port: number, receive: (value: Result) => void
         Error(
           port
             ? 'Close the app using the Shop Pay sign-in port and try again.'
-            : 'Cannot start the sign-in callback on this Mac.',
+            : linuxCopy('Cannot start the sign-in callback on this Mac.'),
         ),
       ),
     )

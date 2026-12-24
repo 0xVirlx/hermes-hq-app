@@ -6,6 +6,7 @@ import { agentOf, keyOf, openChat, sessionOf, sessionTitle } from './sessions'
 import { checkSessionReply, current } from './sessionCatalog'
 import { ClawSideChats } from '../clawSide'
 import { bytes } from './systems'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 export function companion(s: Data, local = new ClawSideChats()) {
   const sid = keyOf(s),
@@ -228,7 +229,7 @@ export function sessionHistory(s: Data) {
                                   'Copy text',
                                   method,
                                   [],
-                                  'Copy the returned text to this Mac.',
+                                  linuxCopy('Copy the returned text to this Mac.'),
                                   async () => {
                                     await next.host.copy!(editor)
                                     return 'Text copied.'

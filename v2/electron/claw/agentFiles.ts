@@ -20,6 +20,7 @@ import { decoded, picture, save } from './transfers'
 import { skillManager } from './skills'
 import { schedules } from './schedules'
 import { memorySettings } from './memory'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 const limit = 160000
 const markdown = (name: string) => /\.(md|markdown|mdx)$/i.test(name)
@@ -188,7 +189,7 @@ export function filePreview(p: Page, file: Data, name: string, method: string) {
           'Save a copy',
           method,
           [],
-          'Choose a location for a copy of ' + name + ' on this Mac.',
+          linuxCopy('Choose a location for a copy of ') + name + linuxCopy(' on this Mac.'),
           () => save(p, name, data),
           { grant: 'write', sensitive: true },
         ),

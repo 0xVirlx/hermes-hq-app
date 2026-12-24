@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import SSH, { type Client, type IdentityCallback, type ParsedKey, type SFTPWrapper } from 'ssh2'
 import type { SSHChoice, SSHChallenge, SSHHost } from '../src/shared/ssh'
+import { linuxCopy } from '../src/shared/linuxCopy'
 
 export type SSHLogin = SSHHost & { fingerprint: string; privateKey?: string; agentKey?: string }
 export type SSHRecord = { base: string; ssh: SSHLogin }
@@ -373,7 +374,7 @@ export function classifySSHError(error: unknown, isPasswordAuth = false): string
     return isPasswordAuth ? 'SSH did not accept this one-time password.' : refused
   const code = extractSSHCode(error)
   if (code && localNetCodes.has(code))
-    return 'Could not reach the SSH service. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.'
+    return linuxCopy('Could not reach the SSH service. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.')
   if (code === 'ECONNREFUSED')
     return 'The SSH service refused the connection. Check that SSH is running on this host and port.'
   if (code && dnsCodes.has(code))
@@ -510,7 +511,7 @@ export function checkedSSHKey(saved?: string) {
     if (!(key instanceof Error)) return { privateKey, key }
     if (saved !== undefined) break
   }
-  throw Error('Could not open this Mac’s SSH key.')
+  throw Error(linuxCopy('Could not open this Mac’s SSH key.'))
 }
 
 export class SSHSignIn {

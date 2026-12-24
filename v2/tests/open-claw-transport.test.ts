@@ -590,7 +590,7 @@ test('OpenClaw transport classifies TLS, Local Network, refused, DNS and HTTP up
     wss,
   )
   assert.equal(tlsErr.code, 'CONNECT_FAILED')
-  assert.match(tlsErr.message, /TLS certificate.*Check certificate.*Keychain Access/)
+  assert.match(tlsErr.message, process.platform === 'linux' ? /TLS certificate.*Check certificate.*system certificate store/ : /TLS certificate.*Check certificate.*Keychain Access/)
   assert.doesNotMatch(tlsErr.message, /secret-host/)
 
   const altErr = classifyOpenClawConnectError(
@@ -612,11 +612,11 @@ test('OpenClaw transport classifies TLS, Local Network, refused, DNS and HTTP up
     wss,
   )
   assert.equal(localNet.code, 'CONNECT_FAILED')
-  assert.match(localNet.message, /Local Network/)
+  assert.match(localNet.message, process.platform === 'linux' ? /firewall/ : /Local Network/)
 
   assert.match(
     classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'EPERM' }), wss).message,
-    /Local Network/,
+    process.platform === 'linux' ? /firewall/ : /Local Network/,
   )
   assert.match(
     classifyOpenClawConnectError(Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), wss).message,

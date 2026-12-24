@@ -3,6 +3,7 @@ import { record } from '../../src/shared/identity'
 import { label, longField, parts, pick, pretty, rows, text, textField, toggle } from './fields'
 import { body, row, screen, type Page } from './page'
 import { jsonValue } from './configEditor'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 export async function themes(p: Page) {
   p.watch('users.prefs.changed')
@@ -19,7 +20,7 @@ export async function themes(p: Page) {
       parts(
         current.mode,
         writable
-          ? 'These settings apply to your OpenClaw account. Use Appearance to follow the gateway on this Mac.'
+          ? linuxCopy('These settings apply to your OpenClaw account. Use Appearance to follow the gateway on this Mac.')
           : 'The gateway manages this appearance.',
       ),
       writable &&

@@ -2,6 +2,7 @@ import { record } from '../../src/shared/identity'
 import { config, patch } from './config'
 import { at, numberField, parts, pathPatch, pick, safe, sensitive, sensitiveEnv, strings, text, textField, toggle, validKey, type Data } from './fields'
 import { row, screen, type Page, type Screen } from './page'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 
 export function field(schema: Data, current: unknown, title: string) {
   const options = strings(schema.enum)
@@ -79,7 +80,7 @@ export function environment(p: Page, env: unknown) {
       safe(value) === value && !/redacted|^[*•]+$/i.test(String(value))
     return row(key,visible ? 'Value hidden' : 'Protected',
       visible && !!p.host.reveal && p.edit('Show ' + key,'config.get',[],
-        'Show this environment value privately on this Mac.',async()=>{
+        linuxCopy('Show this environment value privately on this Mac.'),async()=>{
           const current = (await config(p)).value.env
           if ((at(current,'vars',key) ?? at(current,key)) !== value) throw Error('The value changed. Refresh first.')
           await p.host.reveal!(key,String(value))

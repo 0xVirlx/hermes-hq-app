@@ -3,6 +3,7 @@ import { isIP, type Socket } from 'node:net'
 import type { ClientOptions } from 'ws'
 import { getNetworkProxy, resolveProxyRule } from './networkProxy'
 import { certificatePin, openClawAddress, OpenClawError } from '../src/shared/openClaw'
+import { linuxCopy } from '../src/shared/linuxCopy'
 
 function endpoint(input: string) {
   const url = new URL(openClawAddress(input))
@@ -46,7 +47,7 @@ function unavailableError(err?: unknown): OpenClawError {
   if (code && localNetCodes.has(code))
     return new OpenClawError(
       'CERTIFICATE_UNAVAILABLE',
-      'Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.',
+      linuxCopy('Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.'),
     )
   if (code === 'ECONNREFUSED')
     return new OpenClawError(

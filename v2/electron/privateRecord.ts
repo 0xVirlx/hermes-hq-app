@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { linuxCopy } from '../src/shared/linuxCopy'
 
 export type SecureCipher = Pick<
   typeof import('electron').safeStorage,
@@ -19,7 +20,7 @@ export class PrivateRecord<T> {
       const value = randomUUID()
       if (this.cipher.decryptString(this.cipher.encryptString(value)) !== value) throw Error()
     } catch {
-      throw Error('Unlock secure storage on this Mac and try again.')
+      throw Error(linuxCopy('Unlock secure storage on this Mac and try again.'))
     }
   }
   read() {
@@ -30,7 +31,7 @@ export class PrivateRecord<T> {
       if (!this.valid(data)) throw Error()
       return data
     } catch {
-      throw Error('Could not read this account. Unlock secure storage on this Mac and try again.')
+      throw Error(linuxCopy('Could not read this account. Unlock secure storage on this Mac and try again.'))
     }
   }
   write(data: T) {
@@ -43,7 +44,7 @@ export class PrivateRecord<T> {
       renameSync(temp, this.path)
     } catch {
       rmSync(temp, { force: true })
-      throw Error('Could not save this account securely. Check Keychain access.')
+      throw Error(linuxCopy('Could not save this account securely. Check Keychain access.'))
     }
   }
   clear() {

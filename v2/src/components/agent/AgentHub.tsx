@@ -177,7 +177,8 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     : sections
         .map((group) => ({
           ...group,
-          name: isOpenClaw(host) && group.name === 'Hermes services' ? 'OpenClaw' : group.name,
+          name: group.name === 'This Mac' ? thisComputer(host?.platform)
+            : isOpenClaw(host) && group.name === 'Hermes services' ? 'OpenClaw' : group.name,
           items: group.items
             .filter(({ route }) =>
               route.page === 'preferences'
@@ -213,7 +214,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   const active =
     groups.find((group) => group.items.some((item) => same(item.route, route))) ??
     groups.find((group) => group.items.some((item) => same(item.route, destination)))
-  const mac = !reviewOpen && active?.name === 'This Mac'
+  const mac = !reviewOpen && active?.name === thisComputer(host?.platform)
   const current =
     active?.items.find((item) => same(item.route, route)) ??
     active?.items.find((item) => same(item.route, destination))

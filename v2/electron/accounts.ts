@@ -8,6 +8,8 @@ import { isOpenClawCredentials, openClawAddress, type OpenClawCredentials } from
 import { isHermesCloud } from '../src/shared/browserSetup'
 import type { AccessToken } from '../src/shared/gateways'
 import type { RemoteGatewayState } from '../src/shared/types'
+import { linuxCopy } from '../src/shared/linuxCopy'
+import { thisComputer } from '../src/shared/computer'
 
 type Cipher = {
   isEncryptionAvailable(): boolean
@@ -24,8 +26,8 @@ type ClawAccount = { base: string; device: OpenClawCredentials; access?: AccessT
 const validClawAccess = (base: string, access?: AccessToken) => access === undefined || (base.startsWith('wss://') && validAccess(access))
 type Account = { id: string; name: string; credentials: RemoteCredentials | ClawAccount | SSHRecord }
 type Saved = { active: string; accounts: Account[] }
-const locked = 'HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.'
-const saveFailed = 'HQ couldn’t save your gateway securely. Unlock Keychain and try again.'
+const locked = linuxCopy('HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.')
+const saveFailed = linuxCopy('HQ couldn’t save your gateway securely. Unlock Keychain and try again.')
 
 // One encrypted index, private to the desktop main process. A renderer gets
 // gateway labels and public origins only. Never parse or import another app's vault.
@@ -149,7 +151,7 @@ export class GatewayAccounts {
   }
   identity(id:string){
     const credentials=this.find(id).credentials
-    if ('device' in credentials) return {user:'This Mac',provider:'OpenClaw'}
+    if ('device' in credentials) return {user: thisComputer(process.platform), provider:'OpenClaw'}
     if ('ssh' in credentials) return {user:credentials.ssh.user,provider:'SSH'}
     const {userId,provider='nous'}=credentials
     return {user:userId,provider}

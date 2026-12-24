@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { record, string } from '../src/shared/identity'
 import { activeCall, phoneText, type PhoneLine, type PhoneCall, type CallQuestion } from '../src/shared/phone'
+import { linuxCopy } from '../src/shared/linuxCopy'
 import {
   ownerPrefix,
   answerPrefix,
@@ -315,7 +316,7 @@ export async function checkCall(api: samplehost, stored: StoredCall) {
     call.unconfirmed = true
     stored.asked = undefined
     call.question = undefined
-    return 'Call status is unavailable. Check the provider or use End call. This Mac won’t redial.'
+    return linuxCopy('Call status is unavailable. Check the provider or use End call. This Mac won’t redial.')
   } else {
     call.unconfirmed = false
     if (stored.stopAccepted && !awaitingStop(stored)) {

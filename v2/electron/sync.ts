@@ -4,6 +4,7 @@ import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
 import {questionDigests} from '../src/shared/questionDismissals'
 import {SealedFile,type VaultCipher} from './continuity'
 import {record,string} from '../src/shared/identity'
+import { linuxCopy } from '../src/shared/linuxCopy'
 import {allowedSetting,libraryKeys,mergeDocument,sameValue,sessionKeys,stringList,syncNames,syncPrefix,
   type SyncAnswer,type SyncData,type SyncName,type SyncRequest,type SyncValue} from '../src/shared/sync'
 type Data=Record<string,unknown>
@@ -148,7 +149,7 @@ export function reconcile(name:SyncName,mine:SyncValue,base:SyncValue|undefined,
     wire = { ...extra, ...merged }
   }
   const update={v:1,at,by:'HQ Bot on Mac',data:wire}
-  if(Buffer.byteLength(JSON.stringify(update))>limit)throw Error('A sync record exceeds 60 KB. Changes are saved on this Mac.')
+  if(Buffer.byteLength(JSON.stringify(update))>limit)throw Error(linuxCopy('A sync record exceeds 60 KB. Changes are saved on this Mac.'))
   return {merged,update}
 }
 

@@ -4,6 +4,7 @@ import { folderHint } from '../src/shared/folderPreferences'
 import type { FolderGrant, Ops } from '../src/shared/types'
 import type { Folders } from './folders'
 import type { RemoteFolders } from './remoteFolders'
+import { linuxCopy } from '../src/shared/linuxCopy'
 
 type Consent = { profile: string; owner: string; path: string; grant: string; fingerprint?: string }
 type Request = NonNullable<Ops['folderOpen'][0]['favorite']>
@@ -40,7 +41,7 @@ export class FavoriteFolders {
       return folder
     } catch {
       this.local.clear(folder.grant)
-      throw Error('This Mac can no longer read that folder. Choose it again in Edit.')
+      throw Error(linuxCopy('This Mac can no longer read that folder. Choose it again in Edit.'))
     }
   }
   async request(profile: string, startAt: string | undefined, { id, action }: Request) {
