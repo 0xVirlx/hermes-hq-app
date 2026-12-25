@@ -154,7 +154,7 @@ test('Detailed Logging adds request lines, and an error’s own words never leav
     lines.push(line)
   }
   app.start()
-  assert.deepEqual(app.settings(), { detailed: true, performance: true })
+  assert.deepEqual(app.settings(), { detailed: true, performance: false })
   const read = () => {
     app.files()
     return readFileSync(app.log, 'utf8')

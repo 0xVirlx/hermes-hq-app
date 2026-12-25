@@ -110,6 +110,8 @@ export class Fixture {
   titles = new Map<string, string>()
   liveSessions = new Set<string>()
   pendingQuestions = new Map<string, Data>()
+  /** Server requests still open in a chat. Every resume lists them again under the same id. */
+  openRequests = new Map<string, Data[]>()
   archivedSessions = new Set<string>()
   hostedAvailable=true
   hiddenGroupSessions=new Set<string>()
@@ -245,6 +247,7 @@ export class Fixture {
       last_sequence: this.seq.get(id) || 0,
       subscription_id: 'sub-' + id,
       revision: this.sessionRevisions.get(id) ?? 1,
+      ...(this.openRequests.has(id) ? { open_requests: this.openRequests.get(id) } : {}),
       prompts: this.pendingQuestions.has(id) ? [this.pendingQuestions.get(id)] : [],
       pending:[...this.queueReceipts.values()].filter(q=>q.ref.session_id===id).concat(
         this.active.has(id) ? { admission_id: this.active.get(id), status: 'started', text: '', ref: { session_id: id } } : []),
@@ -364,7 +367,7 @@ export class Fixture {
         return {
           sessions: [...new Set([...this.active.keys(), ...this.waiting, ...this.liveSessions])].map((id) => ({
             id: 'live-' + id, session_key: id, title: this.titles.get(id) ?? '', current: false,
-            status: this.waiting.has(id) || (this.liveSessions.has(id) && this.pendingQuestions.has(id)) ? 'waiting'
+            status: this.waiting.has(id) || (this.liveSessions.has(id) && (this.pendingQuestions.has(id) || this.openRequests.get(id)?.length)) ? 'waiting'
               : this.active.has(id) ? 'working' : 'idle',
           })),
         }

@@ -291,10 +291,13 @@ test('Diagnostics shows this launch and copies a report without private details'
   await expect(dialog).toContainText('Could not load the shelf. token=[redacted]')
   await expect(dialog).toContainText('App ready')
   await expect(dialog.locator('.section', { hasText: 'Reconnects since launch' })).toContainText('Connected')
-  // Both switches start on, as on iPhone, and stay where they are put.
+  // Detailed logging starts on. Sending timings waits for a choice, and both stay where they are put.
   const detailed = dialog.getByRole('switch', { name: 'Detailed Logging' })
   const performance = dialog.getByRole('switch', { name: 'Send Performance Logs to Hermes' })
   await expect(detailed).toBeChecked()
+  await expect(performance).not.toBeChecked()
+  await expect(button(page, 'Mark a Slow Moment')).toHaveCount(0)
+  await performance.click()
   await expect(performance).toBeChecked()
   await button(page, 'Mark a Slow Moment').click()
   await expect(button(page, 'Marked')).toBeVisible()

@@ -611,11 +611,12 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const tiles = prefs.pinnedLook !== 'rows'
   const remote = useRemoteRoster(other, bots, {
     kind, activity, term, now, sort: botViewSort(prefs.botSort, prefs.rowOrder),
+    hidden: prefs.showHiddenBots !== false && !prefs.collapsed.includes('Hidden Bots'),
   }, tiles ? Math.max(0, maxTiles - linked.pins.length) : Infinity)
   const [moved, announce] = useState('')
   // A search looks through hidden Bots too. They keep working, so their name still finds them.
   const found = term ? bots.filter(b => matchesBotView(b, kind, activity, working.includes(b.id), now) &&
-    matchesBotSearch(b, term, other.enabled ? other.own : ''))
+    matchesBotSearch(b, term, other.enabled ? other.own : '', ...(b.members ?? []).map(id => bots.find(m => m.id === id)?.name)))
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || botSortTime(b) - botSortTime(a)) : []
   const showsRemotePins = prefs.botVisibility !== 'none'
   const showsRemote = other.enabled && (!prefs.botVisibility || prefs.botVisibility === 'all')

@@ -660,7 +660,7 @@ export class OpenClawChat {
     }
     return this.summaries.request
   }
-  async roster(q: Ops['roster'][0] = {}, directory = false): Promise<Bot[]> {
+  async roster(q: Ops['roster'][0] = {}, directory: boolean | 'words' = false): Promise<Bot[]> {
     if (q.restart || q.start) this.close()
     const version = ++this.rosterVersion
     const wire = (this.wire ??= this.newWire())
@@ -686,7 +686,8 @@ export class OpenClawChat {
             limit: 300,
             includeGlobal: true,
             includeDerivedTitles: false,
-            includeLastMessage: false,
+            // The shared Bots list shows last messages. Every other directory leaves them out.
+            includeLastMessage: directory === 'words',
             includeActivitySummary: false,
           })
         : this.summariesForRoster()
@@ -733,7 +734,7 @@ export class OpenClawChat {
         session: sid,
         photo: photos.has(id),
         ...(image ? {avatarRevision:avatarRevision(image)} : {}),
-        preview: directory ? '' : preview(summary),
+        preview: directory === true ? '' : preview(summary),
         lastActive: timestamp(summary),
       })
     }

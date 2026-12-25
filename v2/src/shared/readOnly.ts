@@ -266,6 +266,8 @@ export function allowsRead(key: keyof Ops, payload: unknown) {
   switch (key) {
     case 'gatewaySessions':
       return q.action === 'list' || q.action === 'open' || q.action === 'close'
+    case 'gatewayRequests':
+      return q.action === 'list' || q.action === 'close'
     case 'linkedSidebar':
     case 'linkedBots':
       return true

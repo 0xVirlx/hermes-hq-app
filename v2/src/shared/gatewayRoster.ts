@@ -1,3 +1,4 @@
+import { cleanPreviewText } from '../hq/bot-preview'
 import { matchesSearch } from './botSearch'
 import { botSortTime } from './identity'
 import { matchesBotView, type BotActivity, type BotKind, type BotSort } from './botView'
@@ -12,8 +13,20 @@ export type RemoteBot = {
   engine?: 'openclaw'
   bot: GatewayBot
   tag: boolean
+  /** A group chat's first members, from the same gateway, for its faces. */
+  faces?: GatewayBot[]
+  /** Hidden on its gateway. Only a search with Hidden Bots open lists it, marked. */
+  hidden?: boolean
 }
-export type RemoteView = { kind: BotKind; activity: BotActivity; term: string; sort: BotSort; now: number }
+export type RemoteView = {
+  kind: BotKind
+  activity: BotActivity
+  term: string
+  sort: BotSort
+  now: number
+  /** Hidden Bots is open, so a search looks through them too, as on the iPhone. */
+  hidden?: boolean
+}
 export type RemoteRoster = {
   tiles: RemoteBot[]
   pinned: RemoteBot[]
@@ -26,8 +39,9 @@ export const remoteKey = ({ gateway, bot }: RemoteBot) => JSON.stringify([gatewa
 export const remoteName = ({ bot, gatewayName, tag }: RemoteBot) =>
   bot.name + (tag ? ' · ' + gatewayName : '')
 
-/** What the shared list needs to know about one of this window's Bots. */
-export function gatewayBotFacts(bot: Bot, manual: string[] | undefined): Partial<GatewayBot> {
+/** What the shared list needs to know about one of this window's Bots. `words` adds its
+ * last message, role and group members, which only All Gateways Together may show. */
+export function gatewayBotFacts(bot: Bot, manual: string[] | undefined, words = false): Partial<GatewayBot> {
   const at = manual?.indexOf(bot.id) ?? -1
   return {
     ...(bot.lastActive > 0 ? { lastActive: bot.lastActive } : {}),
@@ -36,7 +50,31 @@ export function gatewayBotFacts(bot: Bot, manual: string[] | undefined): Partial
     // A gateway's own first Bot starts pinned there. That default is not a choice to pin it here.
     ...(bot.pinned && !bot.primary && bot.id !== 'default' ? { pinned: true } : {}),
     ...(at >= 0 ? { order: at } : {}),
+    ...(words ? gatewayBotWords(bot) : {}),
   }
+}
+function gatewayBotWords(bot: Bot): Partial<GatewayBot> {
+  const preview = cleanPreviewText(bot.preview ?? '').slice(0, 300)
+  return {
+    ...(preview ? { preview } : {}),
+    ...(bot.description && !bot.members ? { role: bot.description.slice(0, 160) } : {}),
+    ...(bot.members?.length ? { members: bot.members.slice(0, 8) } : {}),
+    ...(bot.members && bot.description ? { people: bot.description.slice(0, 600) } : {}),
+  }
+}
+
+/** What a search can find a Bot by: the same fields as this window's own rows. */
+function searchText({ bot, gatewayName }: RemoteBot, known: ReadonlyMap<string, GatewayBot>) {
+  return [
+    bot.name,
+    bot.room ? '' : bot.profile,
+    gatewayName,
+    bot.role ?? '',
+    bot.preview ?? '',
+    bot.people ?? '',
+    // A member's id can be a hidden seat number, so only names count.
+    ...(bot.members ?? []).flatMap((id) => known.get(id)?.name ?? []),
+  ]
 }
 
 const time = (b: GatewayBot) => botSortTime({ lastActive: b.lastActive ?? 0, createdAt: b.created } as Bot)
@@ -73,11 +111,15 @@ export function remoteRoster(
   const filtering = !!view.term || view.activity !== 'all'
   const pins: RemoteBot[] = []
   for (const { section, name } of online) {
+    // A group's members are Bots of the same gateway, never a same-named Bot of another.
+    const known = new Map([...section.bots, ...(section.hidden ?? [])].map((b) => [b.profile, b]))
+    const joined = (bot: GatewayBot) => (bot.members ?? []).flatMap((id) => known.get(id) ?? []).slice(0, 2)
     const make = (bot: GatewayBot, global: boolean): RemoteBot => ({
       gateway: section.id,
       gatewayName: name,
       engine: section.engine,
       bot,
+      ...(bot.room && bot.members ? { faces: joined(bot) } : {}),
       tag: global || filtering || (used.get(bot.name.toLowerCase()) ?? 0) > 1,
     })
     const matches = (b: GatewayBot) =>
@@ -90,10 +132,12 @@ export function remoteRoster(
       )
     const visible = section.bots.filter(matches)
     if (view.term) {
+      const secret = view.hidden ? (section.hidden ?? []).filter(matches) : []
       out.results.push(
-        ...visible
-          .filter((b) => matchesSearch([b.name, b.room ? '' : b.profile, name], view.term))
-          .map((b) => make(b, false)),
+        ...[
+          ...visible.map((b) => make(b, false)),
+          ...secret.map((b) => ({ ...make(b, false), hidden: true })),
+        ].filter((row) => matchesSearch(searchText(row, known), view.term)),
       )
       continue
     }

@@ -1,6 +1,6 @@
 import { uiText } from '../../shared/localization'
-import { createContext, useContext, useEffect, type ReactNode } from 'react'
-import { get, selectBot, set, toast, useHQ } from '../../store'
+import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react'
+import { get, loadMain, loadShareChat, selectBot, set, toast, useHQ } from '../../store'
 import type { QuickAction } from '../../shared/quickActions'
 import { presenceOf, usePresence } from '../../botPresence'
 import { Prompt } from '../Prompts'
@@ -8,7 +8,8 @@ import { useResource } from '../ui'
 import { errorText } from '../../shared/identity'
 import { windowHidden } from '../../windowVisibility'
 import { activityRows, gatewayHealth, type ActivityRead } from './activityModel'
-import { openRequests, otherRequests, unopenedRequests, waitingChats, type OtherRequest } from './requests'
+import { openRequests, otherRequests, unopenedRequests, waitingChats, type OtherRequest, type WaitingChat } from './requests'
+import { GatewayPrompt, useGatewayRequests } from './GatewayRequest'
 import { safeSummary, savedSession } from './savedSession'
 
 export const reportsActivity = (a: QuickAction) =>
@@ -103,9 +104,45 @@ async function openOwner(profile: string, sid: string) {
   toast('This conversation is unavailable. Refresh Favorites.')
 }
 
-// Another gateway keeps its requests in its own window. The shared Bots list
-// already says which of its Bots are waiting, so the card can lead there.
-function useOtherRequests(tick: number, only?: string): OtherRequest[] {
+// The words of a request are only in its chat. Read each waiting one in the
+// background, up to three at a time. Nothing is selected, marked read or answered.
+function useWaitingChats(waiting: WaitingChat[], read: unknown) {
+  const tried = useRef<{ read: unknown; keys: Set<string>; running: number }>({ read, keys: new Set(), running: 0 })
+  const online = useHQ((s) => s.status === 'online')
+  const latest = useRef(waiting)
+  latest.current = waiting
+  const rows = JSON.stringify(waiting.map((w) => [w.profile, w.sid]))
+  useEffect(() => {
+    const state = tried.current
+    if (state.read !== read) {
+      state.read = read
+      state.keys.clear()
+    }
+    const next = () => {
+      if (!online || get().status !== 'online') return
+      for (const { profile, sid } of latest.current) {
+        const key = JSON.stringify([profile, sid])
+        if (state.running >= 3) return
+        if (state.keys.has(key)) continue
+        state.keys.add(key)
+        state.running++
+        const main = get().bots.find((b) => b.id === profile)?.session === sid
+        // A chat that cannot be read keeps its row, which leads there.
+        void (main ? loadMain(profile) : loadShareChat(profile, sid))
+          .catch(() => {})
+          .finally(() => {
+            state.running--
+            next()
+          })
+      }
+    }
+    next()
+  }, [rows, read, online])
+}
+
+// Bots the shared list already calls waiting. They stand in for a gateway whose
+// requests could not be read, and lead to its own window.
+function useOtherRequests(tick: number, only?: string) {
   const shared = useHQ((s) => (s.gatewayTabs?.enabled ? s.gatewayTabs : undefined))
   const names = shared?.gateways.filter((g) => g.id !== shared.id) ?? []
   const ids = JSON.stringify(names.map((g) => g.id))
@@ -121,10 +158,20 @@ function useOtherRequests(tick: number, only?: string): OtherRequest[] {
       if (event.kind === 'gatewayRosterChanged' && !windowHidden()) reload()
     })
   }, [on, reload])
-  return on ? otherRequests(value, names) : []
+  // A Bot there starting or finishing to wait is a reason to read its requests again.
+  const marked = on ? otherRequests(value, names) : []
+  const { list, error, loading } = useGatewayRequests(on, ids + JSON.stringify(marked.map((o) => [o.gateway, o.sid])), tick)
+  return {
+    here: on ? shared?.gateways.find((g) => g.id === shared.id)?.name : undefined,
+    requests: list?.requests ?? [],
+    rows: marked.filter((o) => !list?.read.includes(o.gateway)),
+    unchecked: list?.unchecked ?? [],
+    error,
+    loading,
+  }
 }
 
-async function openOther({ gateway, profile, sid }: OtherRequest) {
+async function openOther({ gateway, profile, sid }: Pick<OtherRequest, 'gateway' | 'profile' | 'sid'>) {
   try {
     await window.hq.call('gatewayUse', { id: gateway, profile, sid })
   } catch (error) {
@@ -143,45 +190,91 @@ function Requests({ a }: { a: QuickAction }) {
     a.bot,
   )
   const waiting = unopenedRequests(snapshot?.reads ?? [], Object.values(threads), a.bot)
+  useWaitingChats(waiting, snapshot)
+  const readOnly = useHQ((s) => s.host?.readOnly)
   const others = useOtherRequests(tick, a.bot)
-  const count = requests.length + waiting.length + others.length
+  const count = requests.length + waiting.length + others.requests.length + others.rows.length
+  // With several gateways on one card, every row says which one it is.
+  const place = others.here ? others.here + ' · ' : ''
+  const missed = (
+    <>
+      {others.loading && <small role="status">{uiText('Checking other gateways…')}</small>}
+      {!!others.unchecked.length && (
+        <small>{uiText('Not checked: %@').replace('%@', () => others.unchecked.join(', '))}</small>
+      )}
+      {others.error && <small role="status">{others.error}</small>}
+    </>
+  )
   // Say so when only this window's chats could be checked.
   const checked = !!snapshot && snapshot.reads.every((r) => (a.bot && a.bot !== r.profile) || r.waiting)
+  // No all-clear before every gateway has answered or is named as not checked.
+  if (!count && others.loading) return missed
   if (!count)
     return a.kind === 'approvals' ? (
       <>
         <strong>{uiText('No Approvals Waiting')}</strong>
         <small>{uiText('Tool permissions and bot questions show here for one-tap answers.')}</small>
         {!checked && <small>{uiText('Only open chats were checked.')}</small>}
+        {missed}
       </>
     ) : (
-      <small>{uiText(checked ? 'No pending requests.' : 'No pending requests in open chats.')}</small>
+      <>
+        <small>{uiText(checked ? 'No pending requests.' : 'No pending requests in open chats.')}</small>
+        {missed}
+      </>
     )
   return (
     <>
       <small role="status">{uiText('%@ waiting').replace('%@', String(count))}</small>
+      {readOnly && !!requests.length && (
+        <small role="status">
+          {uiText('This window is read-only. Allow changes to this gateway to answer.')}
+        </small>
+      )}
       {requests.map(({ id, chatKey, thread, question }) => (
-        <section className="qa-request" key={id} aria-label={name(thread.profile)}>
+        <section className="qa-request" key={id} aria-label={place + name(thread.profile)}>
           <button className="link" onClick={() => void selectBot(thread.profile, thread.sid)}>
-            {uiText('Open')} {name(thread.profile)}
+            {uiText('Open')} {place}
+            {name(thread.profile)}
           </button>
-          {question.type === 'approval' || question.type === 'clarify' ? (
-            <Prompt q={question} t={thread} chatKey={chatKey} />
+          {question.type === 'approval' || question.type === 'clarify' || question.type === 'device' ? (
+            <Prompt q={question} t={thread} chatKey={chatKey} listed />
           ) : (
             <small>{uiText('A reply is needed.')}</small>
           )}
         </section>
       ))}
       {waiting.map((w) => (
-        <section className="qa-request" key={'waiting|' + w.profile + '|' + w.sid} aria-label={name(w.profile)}>
+        <section className="qa-request" key={'waiting|' + w.profile + '|' + w.sid} aria-label={place + name(w.profile)}>
           <button className="link" onClick={() => void openOwner(w.profile, w.sid)}>
-            {uiText('Open')} {name(w.profile)}
+            {uiText('Open')} {place}
+            {name(w.profile)}
             {w.title && ' · ' + safeSummary(w.title)}
           </button>
           <small>{uiText('Status unconfirmed. Open chat to review.')}</small>
         </section>
       ))}
-      {others.map((o) => (
+      {others.requests.map((r) => (
+        <section className="qa-request" key={'request|' + r.ticket} aria-label={r.name + ' · ' + r.bot}>
+          <button className="link" onClick={() => void openOther(r)}>
+            {uiText('Open')} {r.name} · {r.bot}
+          </button>
+          {r.question ? (
+            <GatewayPrompt key={r.ticket} r={r} question={r.question} />
+          ) : (
+            <small>
+              {uiText(
+                r.ownChat
+                  ? 'A reply is needed.'
+                  : r.openClaw
+                    ? 'Respond in OpenClaw'
+                    : 'Status unconfirmed. Open chat to review.',
+              )}
+            </small>
+          )}
+        </section>
+      ))}
+      {others.rows.map((o) => (
         <section
           className="qa-request"
           key={'other|' + o.gateway + '|' + o.profile}
@@ -193,6 +286,7 @@ function Requests({ a }: { a: QuickAction }) {
           <small>{uiText(o.openClaw ? 'Respond in OpenClaw' : 'Status unconfirmed. Open chat to review.')}</small>
         </section>
       ))}
+      {missed}
     </>
   )
 }

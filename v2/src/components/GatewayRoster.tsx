@@ -1,6 +1,6 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useState, type DragEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Info, KeyRound, MessageCircle, MoreHorizontal, Pencil, RefreshCw, Server, Settings2, Shapes, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, EyeOff, Info, KeyRound, MessageCircle, MoreHorizontal, Pencil, RefreshCw, Server, Settings2, Shapes, Zap } from 'lucide-react'
 import { pref, set, toast, useHQ } from '../store'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import { Button, anchor, keyboardContext, Menu, useResource, type Action, type MenuPoint } from './ui'
@@ -83,7 +83,7 @@ function useRemoteChildren(rows: RemoteBot[], sections: GatewaySection[] | undef
   const groups = new Map<string, { profile: string; mode: string }[]>()
   for (const row of rows) {
     const choice = placement(botChats[remoteKey(row)] ?? mode)
-    if (choice === 'off' || row.bot.room) continue
+    if (choice === 'off' || row.bot.room || row.hidden) continue
     groups.set(row.gateway, [...(groups.get(row.gateway) ?? []), { profile: row.bot.profile, mode: choice }])
   }
   const query = JSON.stringify([...groups])
@@ -109,8 +109,19 @@ function useRemoteChildren(rows: RemoteBot[], sections: GatewaySection[] | undef
   return found.query === query ? found.rows : new Map()
 }
 
+/** A group shows its photo or two of its members, as a group of this window does. */
+function RemoteFace({ bot, faces, size }: { bot: RemoteBot['bot']; faces?: RemoteBot['faces']; size: number }) {
+  if (bot.face?.image || !faces || faces.length < 2) return <LinkedFace bot={bot} size={size} />
+  return (
+    <span className="group-face" style={{ width: size, height: size }}>
+      {faces.map((member) => <LinkedFace key={member.profile} bot={member} size={size * 0.7} />)}
+    </span>
+  )
+}
+
 function RemoteRow({ row, tile, chats, hidden }: { row: RemoteBot; tile?: boolean; chats?: GatewayChildren; hidden?: boolean }) {
-  const { bot, gateway, gatewayName, engine, tag } = row
+  const { bot, gateway, gatewayName, engine, tag, faces } = row
+  const secret = hidden || row.hidden
   const status = bot.attention
     ? uiText('Needs you')
     : bot.working
@@ -122,7 +133,10 @@ function RemoteRow({ row, tile, chats, hidden }: { row: RemoteBot; tile?: boolea
   const linked = useHQ((s) => !!s.linkedBots?.find((source) => source.id === gateway)?.bots.some((b) => b.profile === bot.profile))
   const target = { id: gateway, profile: bot.profile }
   const openChat = () => (linked ? openLinkedBot(gateway, bot.profile) : void open(gateway, bot.profile, bot.attention))
+  // The last message, as this window's own rows show it. Without one, what the Bot does.
+  const nothing = !bot.lastActive && !bot.room ? uiText('No messages yet') : ''
   const quiet = bot.room ? uiText('Group chat') : tag ? '@' + bot.profile : engine === 'openclaw' ? 'OpenClaw' : gatewayName
+  const line = bot.attention || bot.working ? status : bot.preview || status || bot.role || nothing || quiet
   return (
     <>
       <div className={'bot-entry' + (tile ? ' tile' : '') + (bot.unread ? ' unread' : '')}
@@ -135,6 +149,8 @@ function RemoteRow({ row, tile, chats, hidden }: { row: RemoteBot; tile?: boolea
         <button
           className="bot-button"
           data-gateway={gateway}
+          data-hidden={secret || undefined}
+          aria-description={tile ? undefined : bot.preview}
           title={bot.name + ' · ' + gatewayName}
           onClick={openChat}
           onKeyDown={keyboardContext}
@@ -145,21 +161,26 @@ function RemoteRow({ row, tile, chats, hidden }: { row: RemoteBot; tile?: boolea
             bot.attention ? uiText('Needs you') : '',
             bot.unread ? uiText('%@ unread').replace('%@', String(bot.unread)) : '',
             bot.working ? uiText('Working') : '',
+            row.hidden ? uiText('Hidden') : '',
           ]
             .filter(Boolean)
             .join(', ')}
         >
           <span className="bot-portrait">
-            <LinkedFace bot={bot} size={tile ? 60 : 40} />
+            <RemoteFace bot={bot} faces={faces} size={tile ? 60 : 40} />
             {tile && (bot.unread > 0 || bot.working) && (
               <span aria-hidden="true" className={'badge' + (bot.working ? ' busy' : '')} />
             )}
           </span>
           <span className="bot-text">
-            <span className="bot-name">{tile ? bot.name : remoteName(row)}</span>
-            <small>{tile ? gatewayName : status || quiet}</small>
+            <span className="bot-name">
+              {tile ? bot.name : remoteName(row)}
+              {row.hidden && <EyeOff size={12} />}
+            </span>
+            <small className={!tile && bot.attention ? 'attention' : undefined}>{tile ? gatewayName : line}</small>
             {!tile && <BotTime at={bot.lastActive} />}
           </span>
+          {!tile && bot.unread > 0 && <span aria-hidden="true" className="unread-dot" />}
         </button>
         {menu && (
           <Menu
@@ -167,7 +188,7 @@ function RemoteRow({ row, tile, chats, hidden }: { row: RemoteBot; tile?: boolea
             close={() => show(undefined)}
             items={[
               { label: uiText('Open Chat'), icon: MessageCircle, action: openChat },
-              ...(!bot.room && !hidden
+              ...(!bot.room && !secret
                 ? [{ label: uiText('View Chats'), icon: navigationIcons.history,
                     action: () => (linked ? openLinkedBot(gateway, bot.profile, true) : void open(gateway, bot.profile, undefined, true)) }]
                 : []),

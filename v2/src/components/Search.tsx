@@ -211,7 +211,21 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
     if (q) for (const section of others) {
       const links = new Set(linkedBots?.find(source => source.id === section.id)?.bots.map(bot => bot.profile))
       for (const bot of section.bots) {
-        if (links.has(bot.profile) || !matchWords([bot.name, bot.room ? '' : '@' + bot.profile, section.name].join(' '), q)) continue
+        if (links.has(bot.profile)) continue
+        if (q.length > 1 && bot.preview && !matchWords([bot.name, '@' + bot.profile, section.name].join(' '), q) &&
+            matchesSearch([bot.preview], q)) {
+          hits.push({
+            key: JSON.stringify(['last-elsewhere', section.id, bot.profile]),
+            section: 'Last messages',
+            icon: <LinkedFace bot={bot} size={28} />,
+            name: bot.name + ' · ' + section.name,
+            detail: short(bot.preview, 120),
+            unread: !!bot.attention || bot.unread > 0,
+            action: () => { modal(); void openElsewhere(section.id, bot.profile, bot.attention) },
+          })
+          continue
+        }
+        if (!matchWords([bot.name, bot.room ? '' : '@' + bot.profile, section.name].join(' '), q)) continue
         hits.push({
           key: JSON.stringify(['elsewhere', section.id, bot.profile]),
           section: 'Other gateways',

@@ -159,6 +159,15 @@ test('Directory mode requests compact metadata only and discards unsolicited pre
   assert.equal((await chat.sessions({ profile })).sessions[0].source, 'OpenClaw')
 })
 
+test('The shared Bots list asks a closed gateway for last messages in the same single read', async () => {
+  const { chat, calls } = fixture()
+  const [bot] = await chat.roster({}, 'words')
+  assert.equal(bot.preview, 'Home')
+  const lists = calls.filter((c) => c.method === 'sessions.list')
+  assert.equal(lists.length, 1)
+  assert.equal(lists[0].params.includeLastMessage, true)
+})
+
 test('The latest authenticated socket owns every tab and old disconnects or callbacks are ignored', async () => {
   const { chat, events, sockets, mock } = fixture()
   await chat.roster()

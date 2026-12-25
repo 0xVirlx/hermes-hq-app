@@ -364,7 +364,7 @@ test('QA16 approvals and Needs You fence changed digests and competing taps agai
   expect(sent(server)).toEqual([])
 })
 
-test('QA16 the approvals card answers every request, questions too, and leads to a chat not opened yet', async ({
+test('QA16 the approvals card answers every request, questions too, also in a chat not opened yet', async ({
   hq: { page, server },
 }) => {
   server.liveSessions.add('atlas-main')
@@ -380,8 +380,10 @@ test('QA16 the approvals card answers every request, questions too, and leads to
   await seed(page, [item('approvals', 'Decisions')])
   const decisions = card(page, 'Decisions')
   await expect(decisions).toContainText('1 waiting')
-  await expect(decisions).toContainText('Status unconfirmed. Open chat to review.')
-  await expect(decisions).not.toContainText('mv notes')
+  // Its words are read in the background. Nothing is selected or answered.
+  await expect(decisions).toContainText('mv notes')
+  await expect(decisions).not.toContainText('Status unconfirmed. Open chat to review.')
+  await expect(favorites(page)).toBeVisible()
   server.send('jasper', 'jasper-main', 'clarify.request', {
     prompt_id: 'color',
     reason: 'The proof needs a cover.',
@@ -403,6 +405,42 @@ test('QA16 the approvals card answers every request, questions too, and leads to
     page.getByRole('group', { name: 'Hermes request' }).getByText('mv notes').first(),
   ).toBeVisible()
   expect(server.calls.filter((c) => c.method === 'approval.respond')).toEqual([])
+})
+
+test('QA16 a chat not opened yet, and a second request in one chat, are answered from the card', async ({
+  hq: { page, server },
+}) => {
+  const approval = (id: string, command: string) => ({
+    prompt_id: id,
+    description: command,
+    command,
+    choices: ['once', 'deny'],
+  })
+  server.liveSessions.add('atlas-main')
+  server.pendingQuestions.set('atlas-main', { kind: 'approval', execution_generation: 1, ...approval('away', 'mv notes') })
+  await jasper(page)
+  await seed(page, [item('approvals', 'Decisions')])
+  const decisions = card(page, 'Decisions')
+  const away = decisions.getByRole('region', { name: 'Atlas' })
+  await expect(away).toContainText('mv notes')
+  server.send('jasper', 'jasper-main', 'approval.request', approval('first', 'cp proof'))
+  server.send('jasper', 'jasper-main', 'approval.request', approval('second', 'cp cover'))
+  await expect(decisions).toContainText('3 waiting')
+  const second = decisions.getByRole('region', { name: 'Jasper' }).filter({ hasText: 'cp cover' })
+  await expect(second.getByRole('button', { name: /^Next request/ })).toHaveCount(0)
+  await button(second, 'Deny').click()
+  const answers = () =>
+    server.calls
+      .filter((c) => c.method === 'approval.respond')
+      .map((c) => [c.profile, c.params.session_id, c.params.prompt_id, c.params.choice])
+  await expect.poll(answers).toEqual([['jasper', 'jasper-main', 'second', 'deny']])
+  await button(away, 'Allow once').click()
+  await expect.poll(answers).toEqual([
+    ['jasper', 'jasper-main', 'second', 'deny'],
+    ['atlas', 'atlas-main', 'away', 'once'],
+  ])
+  await expect(away).toHaveCount(0)
+  await expect(favorites(page)).toBeVisible()
 })
 
 test('QA16 Needs You lists failed and overdue jobs of every Bot and names a Bot it could not check', async ({

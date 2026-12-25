@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { isRemote } from '../shared/availability'
-import type { GatewaySection } from '../shared/gateways'
+import { withoutWords, type GatewaySection } from '../shared/gateways'
 import { useHQ } from '../store'
 
 const none: GatewaySection[] = []
@@ -35,7 +35,8 @@ export function useOtherBots(wanted: boolean) {
         if (live) update(join(known?.sections ?? none))
         if (!ids || (known && Date.now() - known.at < gap)) return
         const read = online(await window.hq.call('gatewayDirectory', { refresh: true }))
-        full = { own, ids, at: Date.now(), sections: read }
+        // The kept copy outlives a sign-out by minutes, so it holds no messages.
+        full = { own, ids, at: Date.now(), sections: read.map(withoutWords) }
         if (live) update(join(read))
       })
       // A locked vault leaves search with this gateway only. Gateways itself says why.

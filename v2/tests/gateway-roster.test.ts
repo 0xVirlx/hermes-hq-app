@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { gatewayBotFacts, remoteName, remoteRoster, type RemoteView } from '../src/shared/gatewayRoster'
-import { safePresence, type GatewayBot, type GatewaySection } from '../src/shared/gateways'
+import { safePresence, withoutWords, type GatewayBot, type GatewaySection } from '../src/shared/gateways'
 import { allowsRead } from '../src/shared/readOnly'
 import { DirectoryReader } from '../electron/gatewayDirectory'
 import { CloudSleep } from '../electron/cloudSleep'
@@ -42,12 +42,12 @@ const names = [
 const studio = section(
   'studio',
   [
-    bot('otto', { lastActive: now - 9 * day }),
+    bot('otto', { lastActive: now - 9 * day, preview: 'Paint the café door', role: 'Decorator' }),
     bot('wren', { lastActive: now - day, pinned: true }),
     bot('ivy', { lastActive: now - 2 * day, working: true }),
-    bot('room:1', { name: 'Cover team', lastActive: now - day, room: true }),
+    bot('room:1', { name: 'Cover team', lastActive: now - day, room: true, members: ['ivy', 'juno', 'herald'] }),
   ],
-  [bot('juno', { lastActive: now - day })],
+  [bot('juno', { lastActive: now - day, preview: 'The lamp list is ready' })],
 )
 const claw = section(
   'claw',
@@ -89,7 +89,10 @@ test('six faces fit at the top, and a Bot pinned as a link is not drawn twice', 
 test('search and filters cover every gateway', () => {
   assert.deepEqual(ids(roster(view({ term: 'otto' })).results), ['otto', 'scout'])
   assert.deepEqual(roster(view({ term: 'otto' })).results.map(remoteName), ['Otto · Studio', 'Otto · Claw'])
-  assert.equal(roster(view({ term: 'juno' })).results.length, 0)
+  // The last message, the role and a group's members find a row, as on the iPhone.
+  assert.deepEqual(ids(roster(view({ term: 'cafe door' })).results), ['otto'])
+  assert.deepEqual(ids(roster(view({ term: 'decorator' })).results), ['otto'])
+  assert.deepEqual(ids(roster(view({ term: 'juno' })).results), ['room:1'])
   // A gateway's own name finds the Bots on it.
   assert.deepEqual(ids(roster(view({ term: 'claw' })).results).sort(), ['main', 'scout'])
   const groups = roster(view({ kind: 'groups' }))
@@ -99,6 +102,37 @@ test('search and filters cover every gateway', () => {
   )
   assert.deepEqual(ids(roster(view({ activity: 'active' })).groups.get('studio')), ['ivy'])
   assert.deepEqual(ids(roster(view({ activity: 'older' })).groups.get('studio')), ['otto'])
+})
+
+test('a group is found by the names of its members, never by a hidden seat id', () => {
+  const s = section('studio', [
+    bot('room:2', { name: 'Porch', room: true, members: ['linked:seat-hexbe'], people: 'Juno' }),
+  ])
+  const found = (term: string) =>
+    ids(remoteRoster([s], names, [], view({ term }), 6, new Set()).results)
+  assert.deepEqual([found('juno'), found('hexbe'), found('linked')], [['room:2'], [], []])
+})
+
+test('a search shows another gateway’s hidden Bots only while Hidden Bots is open, and marks them', () => {
+  assert.deepEqual(roster(view({ term: 'lamp list' })).results, [])
+  const [found, ...rest] = roster(view({ term: 'lamp list', hidden: true })).results
+  assert.deepEqual([found.bot.profile, found.hidden, rest.length], ['juno', true, 0])
+  // Without a search it stays in Hidden Bots alone.
+  assert.deepEqual(ids(roster(view({ hidden: true })).groups.get('studio')), ['room:1', 'ivy', 'otto'])
+})
+
+test('a group’s faces and members come from its own gateway, never a same-named Bot elsewhere', () => {
+  const other = section('claw', [bot('ivy', { name: 'Marlow' })])
+  const rows = remoteRoster([studio, other], names, [], view({ term: 'cover' }), 6, new Set()).results
+  assert.deepEqual(
+    rows[0].faces?.map((b) => b.name),
+    ['Ivy', 'Juno'],
+  )
+  const marlow = remoteRoster([studio, other], names, [], view({ term: 'marlow' }), 6, new Set()).results
+  assert.deepEqual(
+    marlow.map((r) => [r.gateway, r.bot.profile]),
+    [['claw', 'ivy']],
+  )
 })
 
 test('a hand-made order stays only under Manual', () => {
@@ -118,7 +152,7 @@ test('a hand-made order stays only under Manual', () => {
   )
 })
 
-test('facts carry placement and never a message', () => {
+test('facts carry a message only for the shared list, bounded and cleaned', () => {
   const b = {
     id: 'otto',
     name: 'Otto',
@@ -142,6 +176,35 @@ test('facts carry placement and never a message', () => {
     state: 'offline',
     bots: [],
   })
+})
+
+test('last messages are bounded, stay in one line and can be taken out again', () => {
+  const b = { id: 'otto', name: 'Otto', description: 'Decorator', lastActive: 5 } as unknown as Bot
+  const said = '**Done.**\nThe door is [painted](https://example.com)'
+  assert.deepEqual(gatewayBotFacts({ ...b, preview: said }, undefined, true), {
+    lastActive: 5,
+    preview: 'Done. The door is painted',
+    role: 'Decorator',
+  })
+  // Machine notes and silent answers are not messages.
+  assert.equal(gatewayBotFacts({ ...b, preview: '[SILENT]' }, undefined, true).preview, undefined)
+  const many = Array.from({ length: 500 }, (_, i) =>
+    bot('b' + i, { preview: 'a\u0000\n' + 'x'.repeat(5000), role: 'r'.repeat(900), members: ['otto'] }),
+  )
+  const full = safePresence({ state: 'online', bots: many, hidden: many }, false, true)
+  assert.equal(full.bots[0].preview?.length, 300)
+  assert.equal(full.bots[0].preview?.startsWith('a xxx'), true)
+  assert.equal(full.bots[0].role?.length, 160)
+  // Only a group has members.
+  assert.equal(full.bots[0].members, undefined)
+  const total = [...full.bots, ...full.hidden!].reduce(
+    (sum, row) => sum + (row.preview?.length ?? 0) + (row.role?.length ?? 0),
+    0,
+  )
+  assert.ok(total <= 100_000, String(total))
+  for (const plain of [safePresence({ state: 'online', bots: many }), withoutWords(full)])
+    assert.ok([...plain.bots, ...(plain.hidden ?? [])].every((row) => !('preview' in row) && !('role' in row)))
+  assert.deepEqual(safePresence({ state: 'offline', bots: many }, true, true), { state: 'offline', bots: [] })
 })
 
 test('a closed gateway’s directory marks pinned and hidden Bots from its roster alone', async (t) => {
@@ -194,7 +257,7 @@ test('a closed gateway’s directory marks pinned and hidden Bots from its roste
   assert.deepEqual(calls, ['profiles.list'])
 })
 
-test('chats under another gateway’s Bots come only from an open window that permits them', async () => {
+test('chats under another gateway’s Bots come only from an owner that permits them', async () => {
   const chat = (sid: string, time: number) => ({
     sid,
     name: 'Chat ' + sid,

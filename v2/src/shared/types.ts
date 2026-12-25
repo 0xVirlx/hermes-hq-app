@@ -366,6 +366,8 @@ export type DesktopEvent =
   | { kind: 'gatewayDirectoryChanged'; view: string; sections: import('./gateways').BrowseSection[] }
   | { kind: 'openingHistory'; id: string; profile: string; sid: string; rows: Message[] }
   | { kind: 'linkedChat'; token: string; view: import('./linkedBots').LinkedView }
+  /** The Approvals card should ask again what waits on the other gateways. */
+  | { kind: 'gatewayRequests' }
   | import('./macShortcuts').ShortcutEvent
   | { kind: 'reviewConnection'; address: string }
   | import('./appLinks').AppLinkEvent
@@ -876,6 +878,10 @@ export type Ops = import('./diagnostics').DiagnosticsOps &
     linkedChat: [
       import('./linkedBots').LinkedRequest & Followed,
       import('./linkedBots').LinkedView | undefined,
+    ]
+    gatewayRequests: [
+      import('./gatewayRequests').GatewayRequestsCall,
+      import('./gatewayRequests').GatewayRequestsReply,
     ]
     gatewayRemove: [{ id: string }, RemoteGatewayState]
     gatewayPending: [{ id: string }, import('./memoTakes').GatewayPending]

@@ -17,7 +17,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react'
-import type { Question, Thread } from '../shared/types'
+import type { Ops, Question, Thread } from '../shared/types'
 import { get, loadChat, toast, toggle, update, useHQ } from '../store'
 import {
   explainFirst,
@@ -95,6 +95,22 @@ type PromptProps = {
   chatKey?: string
   dictating?: boolean
   /** A live call already listens for the answer. */ onCall?: boolean
+  /** Every request of the chat is listed already, so none hides behind a Next button. */
+  listed?: boolean
+  host?: PromptHost
+}
+/** A request on another gateway. It has no chat in this window's store, so its card says where words go. */
+export type PromptHost = {
+  name: string
+  claw: boolean
+  /** Why it cannot be answered here. */
+  blocked?: string
+  online: boolean
+  update: (change: (q: Question) => Question) => void
+  /** Still the request this card was drawn for. */
+  current: () => boolean
+  answer: (input: Ops['answer'][0]) => Promise<{ remaining?: string[] }>
+  refresh: () => Promise<void>
 }
 export function Prompt(props: PromptProps) {
   const { q, t, chatKey } = props
@@ -112,7 +128,7 @@ export function Prompt(props: PromptProps) {
     )
   return <Request {...props} />
 }
-function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
+function Request({ q, t, chatKey, dictating, onCall, listed, host }: PromptProps) {
   const key = chatKey ?? get().key
   const review = promptReview(q)
   const reviewKey = JSON.stringify([t.profile, t.sid, q.frame, review])
@@ -124,8 +140,10 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
   const [reviewed, ready] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [always, confirmAlways] = useState('')
-  const name = useHQ((s) => s.bots.find((b) => b.id === t.profile)?.name)
-  const online = useHQ((s) => s.status === 'online')
+  const ownName = useHQ((s) => s.bots.find((b) => b.id === t.profile)?.name)
+  const ownOnline = useHQ((s) => s.status === 'online')
+  const name = host ? host.name : ownName
+  const online = host ? host.online : ownOnline
   const approval = q.type === 'approval'
   const clarify = q.type === 'clarify'
   const schedule = !!scheduleTitle(q.approval)
@@ -133,7 +151,11 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
   const [everyJob, askEveryJob] = useState('')
   const needsContext = clarify && !hasQuestionContext(q)
   const container = useRef<HTMLDivElement>(null)
-  const count = t.prompts.length
+  const count = listed ? 1 : t.prompts.length
+  const edit = (next: (q: Question) => Question) =>
+    host
+      ? host.update(next)
+      : update(key, (old) => ({ ...old, prompts: old.prompts.map((p) => (p === q ? next(p) : p)) }))
   const questionCount = q.questions?.length ?? 0
   const toggleSize = () => {
     protect('')
@@ -145,10 +167,7 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
           ?.querySelector<HTMLElement>(q.minimized ? '.request-toolbar button:last-child' : 'button')
           ?.focus({ preventScroll: true })
       })
-    update(key, (old) => ({
-      ...old,
-      prompts: old.prompts.map((p) => (p === q ? { ...p, minimized: !q.minimized } : p)),
-    }))
+    edit((p) => ({ ...p, minimized: !q.minimized }))
   }
   useEffect(() => {
     if (!approval || q.minimized) return
@@ -173,8 +192,10 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
     protect('')
     identify('')
   }, [q.frame, review, expired, t.promptDisconnected, t.profile, t.sid])
-  const claw = useHQ((s) => s.host?.engine === 'openclaw')
-  const readOnly = useHQ((s) => s.host?.readOnly)
+  const ownClaw = useHQ((s) => s.host?.engine === 'openclaw')
+  const ownLock = useHQ((s) => s.host?.readOnly)
+  const claw = host ? host.claw : ownClaw
+  const readOnly = host ? !!host.blocked : ownLock
   const busy =
     dictating ||
     readOnly ||
@@ -200,10 +221,7 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
   const answer = persistent ? draft.answer : secret
   const change = (patch: Partial<typeof draft>) => {
     if (busy || !persistent) return
-    update(key, (old) => ({
-      ...old,
-      prompts: old.prompts.map((p) => (p === q ? { ...p, draft: { ...draft, ...patch } } : p)),
-    }))
+    edit((p) => ({ ...p, draft: { ...draft, ...patch } }))
   }
   const choose = (picks: Record<string, string[]>) => change({ picks })
   const setAnswers = (answers: Record<string, string>) => change({ answers })
@@ -255,8 +273,9 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
     if (
       busy ||
       (approval && (reviewed !== reviewKey || (kept.none && value !== 'deny'))) ||
-      latest?.sid !== t.sid ||
-      latest?.prompts[0] !== q
+      (host
+        ? !host.current()
+        : latest?.sid !== t.sid || !(listed ? latest.prompts.includes(q) : latest.prompts[0] === q))
     )
       return
     if (q.expiresAt && q.expiresAt <= Date.now()) {
@@ -268,43 +287,44 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
     try {
       const { sid } = t
       if (!sid) throw new Error('Reopen this conversation first.')
-      const reply = await whileAnswering(q, t, () =>
-        window.hq.call('answer', {
-          anchor: t.rows.findLast((r) => !r.pending && !r.delivery)?.id,
-          ...(dismiss ? { dismiss: true, dismissedCall: pendingClarifyCall(t.rows, q) } : {}),
-          lock,
-          nativeInput: action === 'mac' || undefined,
-          managerTicket,
-          profile: t.profile,
-          id: q.id,
-          sid,
-          generation: q.generation,
-          type: q.type,
-          rpc: q.rpc,
-          review,
-          frame: q.frame,
-          ...(kept.include && value !== 'deny' ? { include: kept.include } : {}),
-          reason: q.reasonAllowed && value === 'deny' ? answer.trim() || undefined : undefined,
-          value:
-            q.protectedKind === 'save' && value && identifier.trim()
-              ? JSON.stringify({ identifier: identifier.trim(), password: value })
-              : q.protectedKind === 'code'
-                ? value.trim()
-                : value,
-          answers:
-            !dismiss && q.questions
-              ? Object.fromEntries(
-                  q.questions.map(({ qid, multi_select }, index) => {
-                    if (Object.hasOwn(q.locked ?? {}, qid)) return [qid, q.locked![qid]]
-                    if (action === 'explain') return [qid, index === 0 ? explainFirst : null]
-                    return [qid, multi_select ? JSON.stringify(multi(qid, answers[qid])) : answers[qid]]
-                  }),
-                )
-              : undefined,
-        }),
-      )
+      const send = (input: Ops['answer'][0]): Promise<Ops['answer'][1]> =>
+        host ? host.answer(input) : whileAnswering(q, t, () => window.hq.call('answer', input))
+      const reply = await send({
+        anchor: t.rows.findLast((r) => !r.pending && !r.delivery)?.id,
+        ...(dismiss ? { dismiss: true, dismissedCall: pendingClarifyCall(t.rows, q) } : {}),
+        lock,
+        nativeInput: action === 'mac' || undefined,
+        managerTicket,
+        profile: t.profile,
+        id: q.id,
+        sid,
+        generation: q.generation,
+        type: q.type,
+        rpc: q.rpc,
+        review,
+        frame: q.frame,
+        ...(kept.include && value !== 'deny' ? { include: kept.include } : {}),
+        reason: q.reasonAllowed && value === 'deny' ? answer.trim() || undefined : undefined,
+        value:
+          q.protectedKind === 'save' && value && identifier.trim()
+            ? JSON.stringify({ identifier: identifier.trim(), password: value })
+            : q.protectedKind === 'code'
+              ? value.trim()
+              : value,
+        answers:
+          !dismiss && q.questions
+            ? Object.fromEntries(
+                q.questions.map(({ qid, multi_select }, index) => {
+                  if (Object.hasOwn(q.locked ?? {}, qid)) return [qid, q.locked![qid]]
+                  if (action === 'explain') return [qid, index === 0 ? explainFirst : null]
+                  return [qid, multi_select ? JSON.stringify(multi(qid, answers[qid])) : answers[qid]]
+                }),
+              )
+            : undefined,
+      })
       if (reply.cancelled) return
       if (lock && reply.remaining?.length) {
+        if (host) return edit((p) => ({ ...p, locked: { ...p.locked, [lock.qid]: lock.answer } }))
         update(key, (s) => ({
           ...s,
           prompts: s.prompts.map((p) =>
@@ -315,6 +335,8 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
         }))
         return
       }
+      // The gateway's list says what is left there.
+      if (host) return
       update(key, (s) =>
         s.sid !== t.sid || s.profile !== t.profile
           ? s
@@ -341,7 +363,7 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
         })
     } catch (e) {
       toast(e)
-      if (!q.rpc) void loadChat(key, true)
+      if (!host && !q.rpc) void loadChat(key, true)
     } finally {
       working(false)
     }
@@ -508,7 +530,9 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
           {(q.detail || q.toolExplanation) && (
             <p className="question-context">{q.detail || q.toolExplanation}</p>
           )}
-          {needsContext && <p className="question-context">{uiText('Check the chat above for context.')}</p>}
+          {needsContext && !host && (
+            <p className="question-context">{uiText('Check the chat above for context.')}</p>
+          )}
           {!q.questions?.length && <QuestionHeading text={q.title} />}
           {q.multi && <small>{uiText('Choose any that apply.')}</small>}
         </>
@@ -539,14 +563,19 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
               // A disconnected transcript is marked loading to prevent stale
               // approvals. The user can still ask to reestablish the session.
               setRefreshing(true)
-              void loadChat(key, false, t.promptDisconnected ? 'retry' : undefined).finally(() =>
-                setRefreshing(false),
-              )
+              void (
+                host ? host.refresh() : loadChat(key, false, t.promptDisconnected ? 'retry' : undefined)
+              ).finally(() => setRefreshing(false))
             }}
           >
-            {uiText('Refresh chat')}
+            {uiText(host ? 'Refresh' : 'Refresh chat')}
           </button>
         </div>
+      ) : host?.blocked ? (
+        <>
+          {q.questions?.map((item) => <QuestionHeading key={item.qid} text={item.question} />)}
+          <small role="status">{host.blocked}</small>
+        </>
       ) : (
         <>
           {q.restored && <small>{uiText('Restored after Hermes restarted')}</small>}
@@ -613,7 +642,7 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
                     onChange={(e) => setAnswers({ ...answers, [item.qid]: e.target.value })}
                   />
                 )}
-                {clarify && !onCall && !secure && !item.closed && (
+                {clarify && !onCall && !host && !secure && !item.closed && (
                   <FieldDictation
                     key={reviewKey + item.qid}
                     profile={t.profile}
@@ -714,7 +743,7 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
                     : 'No decisions are available for this request.'}
               </small>
             )}
-            {approval && claw && !choices.length && !q.approvalSent && (
+            {approval && claw && !host && !choices.length && !q.approvalSent && (
               <button
                 className="secondary"
                 type="button"
@@ -798,7 +827,7 @@ function Request({ q, t, chatKey, dictating, onCall }: PromptProps) {
                       placeholder={uiText('Login name')}
                     />
                   )}
-                  {clarify && !onCall && !secure && !q.questions && (
+                  {clarify && !onCall && !host && !secure && !q.questions && (
                     <FieldDictation
                       key={reviewKey}
                       profile={t.profile}

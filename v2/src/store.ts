@@ -5364,7 +5364,12 @@ export function receive(ev: DesktopEvent) {
     if (get().status === 'online') void loadRoster('poll')
     return
   }
-  if (ev.kind === 'linkedChat' || ev.kind === 'linkedBotsChanged' || ev.kind === 'gatewayDirectoryChanged')
+  if (
+    ev.kind === 'linkedChat' ||
+    ev.kind === 'gatewayRequests' ||
+    ev.kind === 'linkedBotsChanged' ||
+    ev.kind === 'gatewayDirectoryChanged'
+  )
     return
   if (ev.kind === 'usageChanged' && ev.accounts) {
     accountChanges.set(ev.profile, (accountChanges.get(ev.profile) ?? 0) + 1)
@@ -6305,6 +6310,8 @@ export function start() {
         s.prefs.seen === old.prefs.seen &&
         s.prefs.botSort === old.prefs.botSort &&
         s.prefs.rowOrder === old.prefs.rowOrder &&
+        s.gatewayTabs?.enabled === old.gatewayTabs?.enabled &&
+        s.prefs.roomOrder === old.prefs.roomOrder &&
         s.prefs.unread === old.prefs.unread &&
         s.sideUnread === old.sideUnread &&
         s.prefs.muteUntil === old.prefs.muteUntil &&
@@ -6333,16 +6340,19 @@ export function start() {
         else chats.set(t.profile, [t])
       }
       const visible = state.bots.filter((b) => !b.hidden)
-      const markers = visible
-        .filter((b) => !b.members)
-        .map((b) => ({
-          profile: b.id,
-          through: state.prefs.seen[b.id] ?? b.lastActive,
-          mutedUntil: state.prefs.muted.includes(b.id)
-            ? Number.MAX_SAFE_INTEGER
-            : state.prefs.muteUntil[b.id] || 0,
-          unread: hasUnread(b, state.prefs),
-        }))
+      const markers = visible.map((b) => ({
+        profile: b.id,
+        through: state.prefs.seen[b.id] ?? b.lastActive,
+        mutedUntil: state.prefs.muted.includes(b.id)
+          ? Number.MAX_SAFE_INTEGER
+          : state.prefs.muteUntil[b.id] || 0,
+        unread: hasUnread(b, state.prefs),
+      }))
+      // Hidden ones first, so a long list never drops one.
+      const groups = Object.entries(state.prefs.roomOrder)
+        .filter(([, place]) => place.hidden || place.pinned)
+        .map(([profile, { hidden, pinned }]) => ({ profile, hidden, pinned }))
+        .sort((a, b) => Number(!!b.hidden) - Number(!!a.hidden))
       const alerts = {
         notifications: state.prefs.notifications,
         showBody: state.prefs.showBody,
@@ -6357,12 +6367,14 @@ export function start() {
       const main = localMainBot(state)
       const order =
         botViewSort(state.prefs.botSort, state.prefs.rowOrder) === 'manual' ? state.prefs.rowOrder : undefined
+      // Last messages leave this window only while its Bots share one list. A draft never does.
+      const words = !!state.gatewayTabs?.enabled
       const portrait = (b: Bot, head: Bot['head']) => {
-        const image = b.members || !b.image ? undefined : rosterPhoto(b.image, publishPresence) || undefined
+        const image = b.image ? rosterPhoto(b.image, publishPresence) || undefined : undefined
         return {
-          face: b.members ? undefined : { shape: b.shape, color: b.color, head, image },
+          face: { shape: b.shape, color: b.color, head, image },
           photoPending:
-            (!b.members && !image && (b.image ? true : !!(b.photo || b.hasAvatar) && !b.avatarChecked)) ||
+            (!image && (b.image ? true : !b.members && !!(b.photo || b.hasAvatar) && !b.avatarChecked)) ||
             undefined,
         }
       }
@@ -6374,7 +6386,7 @@ export function start() {
           working: false,
           unread: 0,
           ...portrait(b, b.head),
-          ...gatewayBotFacts(b, order),
+          ...gatewayBotFacts(b, order, words),
         }))
       const data = {
         state: state.status,
@@ -6382,6 +6394,7 @@ export function start() {
           ? { signedOut: true }
           : {}),
         markers,
+        groups,
         alerts,
         hidden,
         bots: visible.map((b) => {
@@ -6389,7 +6402,7 @@ export function start() {
           const needs = own.find((t) => t.prompts.length || t.groupActions?.length)
           const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head
           return {
-            ...gatewayBotFacts(b, order),
+            ...gatewayBotFacts(b, order, words),
             profile: b.id,
             name: b.name,
             working: own.some((t) => t.running),

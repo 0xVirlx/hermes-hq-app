@@ -42,7 +42,7 @@ test('bots of other gateways follow the same words', () => {
       id: 'b',
       name: 'Studio',
       state: 'online' as const,
-      bots: [{ profile: 'juno', name: 'Junó', unread: 0, working: false }],
+      bots: [{ profile: 'juno', name: 'Junó', unread: 0, working: false, preview: 'Ordered the tiles' }],
     },
   ]
   const found = (term: string) =>
@@ -56,4 +56,5 @@ test('bots of other gateways follow the same words', () => {
     ).results.map((r) => r.bot.profile)
   assert.deepEqual(found('studio juno'), ['juno'])
   assert.deepEqual(found('juno home'), [])
+  assert.deepEqual(found('ordered tiles'), ['juno'])
 })

@@ -348,11 +348,11 @@ export class AppDiagnostics {
     }
     return { ...view, text: this.text(view) }
   }
-  /** Both switches start on, as on iPhone. */
+  /** Detailed logging stays on this Mac and starts on. Sending timings to Hermes is off until someone turns it on. */
   settings() {
     const saved = record(this.load<Record<string, unknown>>('settings.json')[0])
     this.detailed = saved.detailed !== false
-    return { detailed: this.detailed, performance: saved.performance !== false }
+    return { detailed: this.detailed, performance: saved.performance === true }
   }
   saveSettings(next: { detailed: boolean; performance: boolean }) {
     this.detailed = next.detailed

@@ -40,6 +40,7 @@
 .qa-card progress {width:100%;accent-color:var(--accent-ink)}
 .qa-card .prompt {margin:0;max-width:100%}
 .qa-request {display:grid;gap:6px;min-width:0}
+.qa-request>.link {justify-self:start}
 .qa-request+.qa-request {border-top:1px solid var(--line);padding-top:10px}
 .qa-ask,.qa-answer,.qa-job,.qa-step {display:grid;min-width:0;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}
 .qa-job>.link {justify-self:start;text-align:left}

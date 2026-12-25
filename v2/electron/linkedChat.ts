@@ -60,6 +60,7 @@ import type {
   Page,
   Receipt,
   Thread,
+  WaitingChats,
 } from '../src/shared/types'
 import type { GatewayBot, GatewaySection } from '../src/shared/gateways'
 import type { SealedFile } from './continuity'
@@ -93,6 +94,8 @@ export type LinkedClient = {
   aheadLocked?(locked: boolean): void
   hermes?: boolean
   roster(): Promise<Bot[]>
+  /** Chats that wait for a person on every Bot. Only Hermes has such a list. */
+  waiting?(): Promise<WaitingChats>
   mainSession(bot: Bot): Promise<string | undefined>
   open(input: { profile: string; sid?: string }): Promise<Chat>
   sessions?(profile: string, cursor?: string, check?: () => void): Promise<Ops['sessions'][1]>

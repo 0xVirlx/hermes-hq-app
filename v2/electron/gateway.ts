@@ -270,6 +270,8 @@ export class Hermes {
   private clientState = new WeakMap<GatewayClient, 'connecting' | 'online' | 'reconnecting' | 'offline'>()
   private clientBootstrapFailed = new WeakSet<GatewayClient>()
   private previewVersion = new Map<string, number>()
+  /** Follows chats for a list only. Requests it cannot show belong to someone else. */
+  onlooker = false
   readonly waiting = new WaitingReader({
     client: () => this.client('default'),
     rows: () => this.profiles.rows,
@@ -1040,7 +1042,9 @@ export class Hermes {
         'vault.save_login',
       ].includes(method)
     ) {
-      frame.fail(-32601, 'This request is unavailable in HQ Bot.')
+      // An onlooker only steps aside. Where Hermes counts that, it settles nothing before the window that can answer.
+      if (this.onlooker) frame.decline?.('This chat is not open here.')
+      else frame.fail(-32601, 'This request is unavailable in HQ Bot.')
       return
     }
     const question = presentQuestion(
@@ -1100,6 +1104,7 @@ export class Hermes {
       },
       p,
     )
+    const again = this.requests.get(ref(profile, sid, id))?.question
     if (question.type === 'approval') {
       this.approvalFrames.delete(ref(profile, sid, question.approvalId ?? id))
       const key = this.approvalKey(profile, sid, question)
@@ -1117,6 +1122,9 @@ export class Hermes {
         if (q.id !== id) this.promptDeadlines.delete(alias)
       }
     }
+    // Every resume delivers what is still open again. In a list it stays the same request
+    // until it is settled, its words change or the connection does.
+    if (this.onlooker && again && promptReview(again) === promptReview(question)) question.frame = again.frame
     this.requests.set(ref(profile, sid, id), { frame, question })
     this.emit({ kind: 'request', profile, sid, request: question })
   }
@@ -1263,9 +1271,11 @@ export class Hermes {
           question_id: qid,
           answer,
         })
-        if (result.status !== 'ok' || this.requests.get(key) !== target)
+        // It may have been delivered again meanwhile. The same frame is still the same request.
+        const now = this.requests.get(key)?.question
+        if (result.status !== 'ok' || !now || now.frame !== q.frame)
           throw Error('This question has expired or changed.')
-        q.locked = { ...q.locked, [qid]: answer }
+        q.locked = now.locked = { ...q.locked, ...now.locked, [qid]: answer }
         const remaining =
           result.remaining ??
           q.questions.filter((item) => !Object.hasOwn(q.locked!, item.qid)).map((item) => item.qid)

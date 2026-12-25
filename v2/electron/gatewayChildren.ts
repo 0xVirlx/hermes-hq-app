@@ -5,9 +5,10 @@ import type { OwnerReads, ReadOwner } from './ownerReads'
 
 const changed = 'This gateway changed. Refresh and try again.'
 
-/** Chat titles under another gateway's Bots, for the shared Bots list. Only an
- * open gateway window that still permits a Bot can supply them, and a gateway
- * without a window has none. Nothing here opens a chat or keeps a copy. */
+/** Chat titles under another gateway's Bots, for the shared Bots list. Only the
+ * gateway's own window, or its connection for the shared list while that window
+ * is closed, can supply them, and only for a Bot it still permits. Nothing here
+ * opens a chat or keeps a copy. */
 export async function gatewayChildren(
   reads: OwnerReads<SidebarBatch>,
   owner: ReadOwner<SidebarBatch> | undefined,

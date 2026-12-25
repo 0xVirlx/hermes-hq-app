@@ -248,16 +248,21 @@ import { GatewaySourceBroker } from './gatewaySourceBroker'
 import { GatewaySessions, readGatewaySessions } from './gatewaySessions'
 import { OwnerReads, type ReadOwner } from './ownerReads'
 import { gatewayChildren } from './gatewayChildren'
+import { TogetherRoster } from './togetherRoster'
+import { RoomPlaces } from './roomPlaces'
+import { readMarkers } from './closedRoster'
+import { LocalHermes, localRunning } from './localHermes'
 import { hermesSidebar, type SidebarBatch } from './linkedHistory'
 import { toBot } from '../src/shared/identity'
-import { LinkedChats } from './linkedChat'
+import { LinkedChats, type LinkedClient } from './linkedChat'
+import { GatewayRequests } from './gatewayRequests'
 import { LinkedProfiles, type ProfileSource } from './linkedProfile'
 import { previewBytes } from './linkedReading'
 import { readLinkedBots } from '../src/shared/linkedBots'
 import {BackgroundGateways} from './backgroundGateways'
 import {BackgroundAlerts,alertPreferences,type AlertPreferences} from './backgroundAlerts'
 import {clawAlerts,hermesAlerts} from './alertSources'
-import {safePresence,type GatewayPresence,type GatewaySection} from '../src/shared/gateways'
+import {safePresence,withoutWords,type GatewayPresence,type GatewaySection} from '../src/shared/gateways'
 import { RosterPhotos } from './rosterPhotos'
 import { normalizeGateway, signInRemote, inspectGateway } from './remoteAuth'
 import { accessSignIn } from './accessSignIn'
@@ -304,7 +309,7 @@ import { SSHSignIn } from './sshIdentity'
 import { sshPreviewTarget } from '../src/shared/ssh'
 import { SSHGateway } from './sshGateway'
 import { remoteAttach } from './remoteTransport'
-import { clientFor, hydrateMacLoginEnv, hydrateWindowsInstall, localCommand, localInstallation } from './connection'
+import { clientFor, hermesHomeDir, hydrateMacLoginEnv, hydrateWindowsInstall, localCommand, localInstallation } from './connection'
 import {
   createProxyTlsSocket,
   installSystemCACertificates,
@@ -757,10 +762,50 @@ const sourceBroker = new GatewaySourceBroker(() => {
       },
     }
   })
-}, undefined, undefined, (id,value) => background.report(id,value))
+}, undefined, undefined, (id,value) => {
+  if (!id) localHermes.report(value.state === 'online')
+  background.report(id,value); together.report(id,value)
+})
+const localHermes = new LocalHermes(() => localInstallation() !== 'missing',
+  () => localRunning(join(process.env.HERMES_HOME || hermesHomeDir(), 'gateway_state.json')))
+// Gateways without a window that All Gateways Together keeps connected for its Bots list.
+const together = new TogetherRoster<SidebarBatch>({
+  wanted: () => sourceBroker.ids().filter(id => gatewayTabs.sharing(id) && !windows.has(id) && !sleeping(id) && (!!id || localHermes.wanted())),
+  dropped: id => sourceBroker.dropped(id),
+  retain: id => sourceBroker.retain(id),
+  read: id => sourceBroker.read(id),
+  changed: () => { for (const [id, window] of windows) if (gatewayTabs.sharing(id)) window.emit({ kind: 'gatewayRosterChanged' }) },
+})
+const roomPlaces = new RoomPlaces(id => new SealedFile(id ? join(root, 'gateways', id) : root, safeStorage, 'room-places'))
+/** Chat titles of a closed gateway in the shared list, for the Bots its own roster shows. */
+function closedOwner(id: string): ReadOwner<SidebarBatch> | undefined {
+  if (!gatewayTabs.sharing(id) || windows.has(id) || !together.has(id)) return
+  const section = sourceBroker.peek(id)
+  if (section?.state !== 'online') return
+  const mains = directory.get(id)?.mains ?? new Map<string, string | undefined>()
+  const shown = section.bots.filter(b => !b.room).map(b => b.profile)
+  const incarnation = JSON.stringify([directoryGeneration.get(id), shown.map(p => [p, mains.get(p)])])
+  return {
+    id, incarnation, permits: profile => shown.includes(profile),
+    read: current => together.batch(id, incarnation, async () => {
+      if (accounts.isOpenClaw(id)) {
+        const chat = openClawClient(accounts, id, () => {})
+        try {
+          await chat.roster({}, true)
+          return await chat.sidebar(current)
+        } finally { chat.close() }
+      }
+      const closed = closedGatewayHttp(connectionFor(id)('default'),
+        id ? (route, init) => accounts.session(id).authenticatedFetch(route, init) : undefined,
+        () => { if (!directory.has(id)) releaseGateway(id) })
+      try { return await hermesSidebar(closed.http, current, profile => mains.get(profile)) }
+      finally { closed.close() }
+    }),
+  }
+}
 // Closed accounts may advertise labels, never an authenticated read handle.
-const sidebarReads: OwnerReads<SidebarBatch> = new OwnerReads(source => windows.get(source)?.sessionOwner(), sourceBroker.budget)
-accounts.onDirectoryChange = () => { sourceBroker.changed(); shellMachinesChanged() }
+const sidebarReads: OwnerReads<SidebarBatch> = new OwnerReads(source => windows.has(source) ? windows.get(source)!.sessionOwner() : closedOwner(source), sourceBroker.budget)
+accounts.onDirectoryChange = () => { sourceBroker.changed(); together.sync(false); shellMachinesChanged() }
 const backgroundAlerts=new BackgroundAlerts((id,handlers)=>{
   if(!accounts.isOpenClaw(id))return hermesAlerts(connectionFor(id)('default'),handlers,profile=>connectionFor(id)(profile))
   const names=new OpenClawProfiles(join(root,'gateways',id),safeStorage)
@@ -785,7 +830,7 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
       const chat = openClawClient(accounts, id, () => {})
       const profiles = new OpenClawProfiles(join(root, 'gateways', id), safeStorage)
       return {
-        roster: async () => profiles.apply(await chat.roster({}, true)),
+        roster: async (_input, words) => profiles.apply(await chat.roster({}, words ? 'words' : true)),
         photo: profile => chat.rpc(profile, 'profiles.get_asset', { name: profile, asset: 'avatar' }),
         close: () => chat.close(),
       }
@@ -793,7 +838,8 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
       offline: () => sourceBroker.offline(id),
       reconnected: () => { void sourceBroker.reconnected(id).catch(() => sourceBroker.offline(id)) },
       ...(id && mac && !accounts.isOpenClaw(id) ? { listing: () => userDevices().listing(id) } : {}),
-    }, (rows, load) => rosterPhotos.read(id, photoGrant(id), rows, load))
+    }, (rows, load, wait) => rosterPhotos.read(id, photoGrant(id), rows, load, wait),
+    { on: () => gatewayTabs.sharing(id), places: () => roomPlaces.of(id), marks: () => roomPlaces.marks(id) })
   if (!gatewayInUse(id)) accounts.release(id)
 }
 // Which Bots on other machines may use this Mac. One authority serves every window.
@@ -816,7 +862,7 @@ function connectionFor(id:string, current: () => void = () => {}, userDevice?: D
 }
 // Terminal tabs in one window can run on another saved gateway.
 function shellMachinesChanged() { for (const window of windows.values()) window.shells.machinesChanged() }
-function gatewayInUse(id: string): boolean { return windows.has(id) || [...windows.values()].some(window => window.linked.uses(id) || window.shells.uses(id)) }
+function gatewayInUse(id: string): boolean { return windows.has(id) || [...windows.values()].some(window => window.linked.uses(id) || window.otherRequests.uses(id) || window.shells.uses(id)) }
 function releaseGateway(id: string) {
   if (!gatewayInUse(id)) accounts.release(id)
 }
@@ -835,19 +881,33 @@ function letGo(id: string) {
 function hold(id: string) {
   if (!awake.has(id) && !windows.has(id)) awake.set(id, { release: sourceBroker.retain(id), at: Date.now() })
 }
-async function gatewayDirectory(refresh:boolean, linkedSource?:string):Promise<GatewaySection[]>{
+/** `words` keeps last messages, roles and group members. Only a window that shares its Bots list may ask for them. */
+async function gatewayDirectory(refresh:boolean, linkedSource?:string, words=false):Promise<GatewaySection[]>{
+  if (words) {
+    together.sync()
+    // One owner is enough for a gateway someone woke or reconnected.
+    for (const id of [...awake.keys()]) if (together.has(id)) letGo(id)
+  }
+  // Hermes on this Mac starts from its own window, so its row leads there and never offers to reconnect.
+  const closedLocal = <T extends GatewayPresence>(s: T, id: string): T =>
+    words && !id && s.state === 'offline' && !windows.has(id) ? {...s, state:'closed', bots:[]} : s
   const sections = sourceBroker.sections().filter(s => linkedSource === undefined || s.id === linkedSource)
+    .map(s => closedLocal(s, s.id))
+    .map(s => words ? s : withoutWords(s))
     .map(s => background.refreshing(s.id) ? {...s, background:true} : s)
   for (const [id, held] of awake) {
     if (windows.has(id) || !sections.some(s => s.id === id)) { if (linkedSource === undefined) letGo(id) }
     else if (Date.now() - held.at > 60_000) { held.at = Date.now(); void sourceBroker.read(id) }
   }
-  if (!refresh) return sections.map(s => !s.sleeping && !windows.has(s.id) && !background.refreshing(s.id) && !awake.has(s.id)
+  if (!refresh) return sections.map(s => !s.sleeping && !windows.has(s.id) && !background.refreshing(s.id) && !awake.has(s.id) && !together.has(s.id)
     ? {...s, state:'closed' as const, bots:[]} : s)
-  return Promise.all(sections.map(async source => ({...source, ...await sourceBroker.read(source.id)})))
+  return Promise.all(sections.map(async source => {
+    const read = closedLocal(await sourceBroker.read(source.id), source.id)
+    return {...source, ...(words ? read : withoutWords(read))}
+  }))
 }
 function openDesktop(id: string, refresh = false, stayInPicker = false) {
-  if (refresh) for (const window of windows.values()) window.linked.invalidate(id)
+  if (refresh) for (const window of windows.values()) { window.linked.invalidate(id); window.otherRequests.invalidate(id) }
   forgetReader(id)
   // Signing in from Add Bots should leave the picker in front. Refresh an
   // existing source's credentials without opening or activating its window.
@@ -1407,18 +1467,8 @@ function desktop(id: string) {
   // current Hermes home so changing HERMES_HOME cannot redirect a message.
   const localSource = 'local:' + alertScope('')
   const linkFile = new SealedFile<import('../src/shared/linkedBots').LinkedSource[]>(dataRoot, safeStorage, 'linked-bots-' + alertScope(id))
-  const linked: LinkedChats = new LinkedChats(id,
-    {
-      read: () => readLinkedBots(linkFile.read()).map(s => s.id === localSource ? { ...s, id: '' } : s),
-      save: rows => linkFile.save(rows.map(s => s.id ? s : { ...s, id: localSource })),
-    },
-    // The link picker needs identities only. Keep activity and pending
-    // request identifiers in the separate All Gateways directory.
-    async (refresh, source) => (await gatewayDirectory(refresh, source)).map(section => ({
-      ...section,
-      bots: section.bots.map(({profile, name, face}) => ({profile, name, face, unread: 0, working: false})),
-    })),
-    (source, notify) => conversationClient(sourceBroker, alertScope(source), source, (source, check) => {
+  const linkedClient = (source: string, notify: (event: DesktopEvent) => void, onlooker = false): LinkedClient =>
+    conversationClient(sourceBroker, alertScope(source), source, (source, check) => {
       if (source) accounts.name(source) // Validate the saved account before deriving a path.
       const path = source ? join(root, 'gateways', source) : root
       const appearance = accounts.isOpenClaw(source) ? new OpenClawProfiles(path, safeStorage) : undefined
@@ -1470,12 +1520,14 @@ function desktop(id: string) {
         }
         return sourceFiles.bytesFor(file)
       }
+      if (client instanceof Hermes) client.onlooker = onlooker
       return {
         hermes: client instanceof Hermes,
         roster: async () => {
           const bots = await client.roster({})
           return appearance ? appearance.apply(bots) : bots
         },
+        waiting: client instanceof Hermes ? () => client.waiting.read() : undefined,
         mainSession: async bot => client instanceof Hermes ? client.mainSession(bot.id, true) : bot.session,
         open: input => client.open(input, true),
         sessions: async (profile, cursor, check) => {
@@ -1569,11 +1621,45 @@ function desktop(id: string) {
           if (source && !windows.has(source) && !directory.has(source) && !background.refreshing(source)) releaseGateway(source)
         },
       }
-    }),
+    })
+  const linked: LinkedChats = new LinkedChats(id,
+    {
+      read: () => readLinkedBots(linkFile.read()).map(s => s.id === localSource ? { ...s, id: '' } : s),
+      save: rows => linkFile.save(rows.map(s => s.id ? s : { ...s, id: localSource })),
+    },
+    // The link picker needs identities only. Keep activity and pending
+    // request identifiers in the separate All Gateways directory.
+    async (refresh, source) => (await gatewayDirectory(refresh, source)).map(section => ({
+      ...section,
+      bots: section.bots.map(({profile, name, face}) => ({profile, name, face, unread: 0, working: false})),
+    })),
+    linkedClient,
     gatewayLocked,
     (token, view) => emit({ kind: 'linkedChat', token, view }),
     sidebarReads,
   )
+  // Requests on the other gateways, for the Approvals card. Only while All Gateways Together is on.
+  const sharedWith = (other: string): boolean => mac && other !== id && gatewayTabs.sharing(id) &&
+    gatewayTabs.request(id, {}).gateways.some(g => g.id === other)
+  const otherRequests: GatewayRequests = new GatewayRequests({
+    shares: sharedWith,
+    locked: gatewayLocked,
+    readOnly: () => readOnly || deviceReadOnly,
+    gateways: async () => {
+      if (!mac || !gatewayTabs.sharing(id)) return []
+      const sections = await gatewayDirectory(false)
+      return gatewayTabs.request(id, {}).gateways.filter(g => g.id !== id).map(({ id: other, name }) => {
+        const section = sections.find(s => s.id === other)
+        return {
+          id: other, name, openClaw: section?.engine === 'openclaw',
+          online: section?.state === 'online' && !section.sleeping,
+          waiting: (section?.bots ?? []).flatMap(b => b.attention ? [{ profile: b.profile, sid: b.attention }] : []),
+        }
+      })
+    },
+    create: (source, notify) => linkedClient(source, notify, true),
+    changed: () => emit({ kind: 'gatewayRequests' }),
+  })
   const linkedProfiles = new LinkedProfiles(target => linked.includes(target), gatewayLocked,
     source => sourceBroker.conversation(source, (source, check): ProfileSource => {
       if (source) accounts.name(source)
@@ -2400,7 +2486,7 @@ function desktop(id: string) {
         sourceBroker.changed(id)
         sessionsChanged()
       }
-      for (const window of windows.values()) window.linked.accessChanged(id)
+      for (const window of windows.values()) { window.linked.accessChanged(id); window.otherRequests.accessChanged() }
       shellMachinesChanged()
       hermes.invalidateReadCache()
       utilities.send({kind:'utilityAccess',readOnly:readOnly||deviceReadOnly})
@@ -2779,7 +2865,7 @@ function desktop(id: string) {
       const previous = summary
       summary=safePresence(state?.state === 'online' && Array.isArray(state.bots)
         ? {...state, bots:rosterPhotos.live(id, photoGrant(id), state.bots),
-            ...(Array.isArray(state.hidden) ? {hidden:rosterPhotos.live(id, photoGrant(id), state.hidden)} : {})} : state, true)
+            ...(Array.isArray(state.hidden) ? {hidden:rosterPhotos.live(id, photoGrant(id), state.hidden)} : {})} : state, true, gatewayTabs.sharing(id))
       if (previous.state !== summary.state)
         for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
       if (previous.state !== summary.state) {
@@ -2788,6 +2874,7 @@ function desktop(id: string) {
         syncDraftUploads()
       }
       sourceBroker.changed(id)
+      together.sync(false)
       if (windows.size > 1 && gatewayTabs.sharing(id) &&
           JSON.stringify(previous) !== JSON.stringify(summary)) {
         for (const [other, context] of windows)
@@ -2802,10 +2889,10 @@ function desktop(id: string) {
       }
       deliverAlert()
       if (summary.state === 'online') discoverTasks()
-      markers=Array.isArray(state.markers)?state.markers.slice(0,500).filter(m=>
-        typeof m?.profile==='string' && m.profile.length<=512 && Number.isFinite(m.through) &&
-        Number.isFinite(m.mutedUntil) && typeof m.unread==='boolean'
-      ).map(({profile,through,mutedUntil,unread})=>({profile,through,mutedUntil,unread})):[]
+      const marks = readMarkers(state.markers)
+      try { roomPlaces.note(id, state.groups, marks) } catch { /* Locked secure storage. Groups then stay out of this gateway's closed list. */ }
+      // Alerts and background checks follow each Bot's own chat. Groups have alerts of their own.
+      markers=[...marks.values()].filter(m => !m.profile.startsWith('room:')).slice(0,500)
       alertPrefs=alertPreferences(state.alerts)
       push?.presence({...safePresence(summary),markers,alerts:state.alerts})
       updateBadge()
@@ -2837,14 +2924,15 @@ function desktop(id: string) {
       return {}
     },
     gatewayDirectory: async ({refresh})=>{
-      return (await gatewayDirectory(refresh===true))
-      .map(section => ({...section, ...safePresence(section, true)}))
+      const words = gatewayTabs.sharing(id)
+      return (await gatewayDirectory(refresh===true, undefined, words))
+      .map(section => ({...section, ...safePresence(section, true, words)}))
     },
     gatewayChildren: q => {
       const listed = () => gatewayTabs.sharing(id) && gatewayTabs.request(id,{}).gateways.some(g => g.id === q.id)
       if (!mac || !q || typeof q.id !== 'string' || q.id === id || !listed())
         throw Error('Open Bots with All Gateways Together enabled.')
-      return gatewayChildren(sidebarReads, windows.get(q.id)?.sessionOwner(), q.id, q.choices, listed)
+      return gatewayChildren(sidebarReads, windows.has(q.id) ? windows.get(q.id)!.sessionOwner() : closedOwner(q.id), q.id, q.choices, listed)
     },
     linkedBots: async q => {
       const target = q.edit ?? q.info
@@ -2863,6 +2951,10 @@ function desktop(id: string) {
     },
     linkedSidebar: q => linked.sidebar(q),
     linkedChat: q => linked.request(q),
+    gatewayRequests: q => {
+      if (!asking || asking !== win?.webContents) throw Error('Open Favorites in this gateway’s own window.')
+      return otherRequests.request(q)
+    },
     linkedProfile: q => linkedProfiles.request(q),
     gatewaySessions: q => {
       if (!mac || !asking || asking !== win?.webContents || !gatewayTabs.sharing(id))
@@ -2882,7 +2974,10 @@ function desktop(id: string) {
     gatewayTabs: request => {
       if (!mac) throw Error('Shared window tabs are available on Mac.')
       const snapshot = gatewayTabs.request(id, request)
-      if (!snapshot.enabled) for (const context of windows.values()) context.clearSessions()
+      if (!snapshot.enabled) {
+        together.sync(false)
+        for (const context of windows.values()) context.clearSessions()
+      }
       return snapshot
     },
     gatewayUse: ({ id: next, profile, sid, page, historyIndex, activationId, directory: chats }) => {
@@ -2952,16 +3047,18 @@ function desktop(id: string) {
       timings.forget(other)
       userDevices().forgetGateway(other)
       for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: other })
-      for (const window of windows.values()) window.linked.invalidate(other)
+      for (const window of windows.values()) { window.linked.invalidate(other); window.otherRequests.invalidate(other) }
       removedPhone.clear()
       notificationRoutes?.forget(other)
       pushGateways?.forget(other)
       donations.forget(donated)
+      roomPlaces.forget(other)
       void tileWidgets?.forget(identity).catch(() => console.warn('Could not remove the widget pictures.'))
       void tasksWidget?.forget(identity).catch(() => console.warn('Could not remove the widget’s tasks.'))
       shares.forget(other)
       gatewayTabs.accountsChanged()
       background.forget(other)
+      together.sync(false)
       if (mac) try { macAlarms.forget(accountDigest(identity)) } catch { notify('Alarms set by this gateway could not be removed from this Mac.') }
       if(hosted&&mac&&!accounts.list().gateways.some(g=>cloudHost(g.base)===cloudHost(hosted)))await cloudDesktop.signOut(hosted,cloud.portal.account).catch(()=>
         notify(onThisComputer('The gateway was removed, but its Hermes Desktop sign-in could not be deleted from this Mac.', process.platform)))
@@ -3227,7 +3324,7 @@ function desktop(id: string) {
         if (viewOnly !== deviceReadOnly) {
           if (viewOnly) clawTools?.clear()
           deviceReadOnly = viewOnly
-          for (const window of windows.values()) window.linked.accessChanged(id)
+          for (const window of windows.values()) { window.linked.accessChanged(id); window.otherRequests.accessChanged() }
           utilities.send({kind:'utilityAccess',readOnly:readOnly||deviceReadOnly})
         }
       }
@@ -4101,6 +4198,7 @@ function desktop(id: string) {
       files.thumbnails?.clear()
       continuity.endRestore()
       linked.close()
+      otherRequests.close()
       shortcuts.disconnect(shortcutWindow)
       macTasks.close()
       utilities.close()
@@ -4171,6 +4269,8 @@ function desktop(id: string) {
         covered:notice=>!!macPush?.delivers({gateway:id,scope},notice),
         send:notice=>later.send(notice),clear:target=>later.clear(target),dispose:()=>later.dispose()})
       }
+      try { roomPlaces.closed(id) } catch { /* Locked secure storage keeps the last saved marks. */ }
+      if (!id) localHermes.report(true)
       background.closed(id,markers)
       sourceBroker.changed(id)
     }})
@@ -4212,6 +4312,7 @@ function desktop(id: string) {
     sessionOwner, sessionsSource, clearSessions: () => gatewaySessions.clear(),
     sourceGeneration:()=>sourceGeneration,
     linked,
+    otherRequests,
     shells,
     select:(chat:GatewaySelection)=>{destination=chat;deliverSelection()},
     call,
@@ -4242,6 +4343,7 @@ function desktop(id: string) {
       if (old !== viewing || !win || win.isDestroyed()) return
       continuity.endRestore()
       linked.invalidate(id)
+      otherRequests.close()
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()
       providerAuth.clear()
@@ -4262,6 +4364,7 @@ function desktop(id: string) {
       combinedTaskDestination = undefined
       continuity.endRestore()
       linked.close()
+      otherRequests.close()
       reveal.clear()
       passwords.clear();wallet.clear();mcpAccounts.clear();nous.clear();composio.clear();dashboard.clear()
       providerAuth.clear()

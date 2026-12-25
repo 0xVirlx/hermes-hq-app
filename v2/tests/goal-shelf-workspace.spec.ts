@@ -4,7 +4,12 @@ import { close, openTasks, type Row } from './support/remote-tasks'
 test.skip(process.platform !== 'darwin', 'Remote Tasks is a Mac workspace destination.')
 
 const ago = (days: number) => new Date(Date.now() - days * 864e5).toISOString()
-const day = (days: number) => ago(-days).slice(0, 10)
+/** A due date is a calendar day here, not in UTC, which is already tomorrow in a western evening. */
+const day = (days: number) => {
+  const date = new Date()
+  date.setDate(date.getDate() + days)
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+}
 const goal = (id: string, more: object): Row => ({
   id,
   rev: 1,
