@@ -1,5 +1,5 @@
 import { record, string } from '../../src/shared/identity'
-import type { ClawField } from '../../src/shared/clawTools'
+import { fieldShown, type ClawField } from '../../src/shared/clawTools'
 import { maskSecrets } from '../../src/shared/maskSecrets'
 
 export type Data = Record<string, unknown>
@@ -62,15 +62,16 @@ export const safe = (raw: unknown, limit = 4000) =>
     )
     .replace(/\x00/g, '')
     .slice(0, limit)
-export function scrub(value: unknown, depth = 0): unknown {
-  if (depth > 18) return '[more]'
-  if (typeof value === 'string') return safe(value, 64000)
-  if (Array.isArray(value)) return value.slice(0, 500).map((v) => scrub(v, depth + 1))
+// `all` keeps every entry, for an answer the person asked to see whole.
+export function scrub(value: unknown, depth = 0, all = false): unknown {
+  if (depth > (all ? 100 : 18)) return '[more]'
+  if (typeof value === 'string') return safe(value, all ? Infinity : 64000)
+  if (Array.isArray(value)) return (all ? value : value.slice(0, 500)).map((v) => scrub(v, depth + 1, all))
   if (!value || typeof value !== 'object') return value
   return Object.fromEntries(
     Object.entries(value)
-      .slice(0, 500)
-      .map(([k, v]) => [k, sensitive(k) ? '[redacted]' : scrub(v, depth + 1)]),
+      .slice(0, all ? undefined : 500)
+      .map(([k, v]) => [k, sensitive(k) ? '[redacted]' : scrub(v, depth + 1, all)]),
   )
 }
 export const pretty = (v: unknown) => JSON.stringify(scrub(v) ?? null, null, 2).slice(0, 128000)
@@ -121,6 +122,7 @@ export const pick = (
     help,
   }
 }
+export const ours = <T extends object>(item: T): T & { ours: true } => ({ ...item, ours: true })
 export const numberField = (key: string, label: string, value: unknown, optional = false): ClawField => ({
   ...textField(key, label, value, optional),
   kind: 'number',
@@ -146,7 +148,22 @@ export const checklist = (
   limit: 128000,
   optional,
 })
-export function selected(field: ClawField, value: string): number[] {
+// Every choice once, in the sequence the person chose.
+export const orderField = (
+  key: string,
+  label: string,
+  choices: NonNullable<ClawField['choices']>,
+  help?: string,
+): ClawField => ({
+  key,
+  label,
+  choices,
+  kind: 'order',
+  initial: JSON.stringify(choices.map((_, i) => i)),
+  limit: 128000,
+  help,
+})
+export function selected(field: ClawField, value: string, ordered = false): number[] {
   let a: unknown
   try {
     a = JSON.parse(value)
@@ -161,7 +178,9 @@ export function selected(field: ClawField, value: string): number[] {
     new Set(a).size !== a.length
   )
     throw Error('The available items changed. Refresh the list.')
+  if (ordered && a.length !== n) throw Error('The available items changed. Refresh the list.')
   if (!field.optional && !a.length) throw Error('Select at least one item.')
+  if (ordered) return a
   return a.sort((i, j) => i - j)
 }
 export function cleanField(field: ClawField): ClawField {
@@ -175,6 +194,9 @@ export function cleanField(field: ClawField): ClawField {
     label: safe(field.label),
     help: safe(field.help),
     initial,
+    placeholder: field.placeholder && safe(field.placeholder),
+    suggest: field.suggest?.filter((s) => safe(s, 200) === s).slice(0, 200),
+    complete: field.complete?.filter((s) => safe(s, 200) === s).slice(0, 2000),
     choices: field.choices?.map((item) => ({
       label: safe(item.label, 512),
       group: safe(item.group),
@@ -191,8 +213,15 @@ export function readFields(fields: ClawField[], raw: unknown) {
     result: Values = Object.create(null)
   if (Object.keys(obj).some((k) => !fields.some((f) => f.key === k)))
     throw Error('This form changed. Refresh and try again.')
+  const entered: Values = Object.create(null)
+  for (const [key, value] of Object.entries(obj)) if (typeof value === 'string') entered[key] = value
   for (const field of fields) {
     if (!validKey(field.key)) throw Error('This form is unavailable.')
+    // A question that was not asked has no answer, whatever the form kept.
+    if (!fieldShown(field, fields, entered)) {
+      result[field.key] = field.kind === 'toggle' ? 'false' : field.kind === 'checklist' ? '[]' : ''
+      continue
+    }
     const raw = Object.hasOwn(obj, field.key) ? obj[field.key] : (field.initial ?? '')
     if (
       typeof raw !== 'string' ||
@@ -209,7 +238,10 @@ export function readFields(fields: ClawField[], raw: unknown) {
       throw Error('Check ' + field.label + '.')
     if (field.kind === 'number' && value && !Number.isFinite(Number(value)))
       throw Error('Enter a valid number.')
-    result[field.key] = field.kind === 'checklist' ? JSON.stringify(selected(field, value)) : value
+    result[field.key] =
+      field.kind === 'checklist' || field.kind === 'order'
+        ? JSON.stringify(selected(field, value, field.kind === 'order'))
+        : value
   }
   return result
 }

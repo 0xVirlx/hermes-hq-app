@@ -1,11 +1,15 @@
 import {MessageCircle,LayoutGrid,Minus} from 'lucide-react'
 import {nativeTools,openNative,type NativeTool} from './native'
 import {isGatewayTool} from './shared/gatewayTools'
+import {isPluginPage,pluginPageLabel} from './shared/pluginPages'
+import {openPluginPlace} from './pluginPages'
 import {clawPlaces} from './shared/clawSections'
 import {settings,get,modal,workProfile,navigate,openAgent,returnToBots} from './store'
 import {destinations, type Destination} from './workspace'
 import {workRoute} from './shared/gatewayActions'
-import {isDivider,isWork,railAvailable,inWindow,workspaceEntries} from './shared/rail'
+import {isDivider,isWork,railAvailable,inWindow,isSettingsPlace,settingsPlaces,workspaceEntries} from './shared/rail'
+import {onShow,retap} from './retap'
+import {openFilesPlace} from './filesPlaces'
 import {isOpenClaw} from './shared/availability'
 import type {HostInfo} from './shared/types'
 
@@ -48,7 +52,7 @@ export function railItem(id:string){
   if(isDivider(id))return {label:'Separator',icon:Minus}
   if(id==='bots')return {label:'Chat',icon:MessageCircle}
   if(id==='sessions'||isWork(id))return {label:destinations[id].label,icon:destinations[id].icon}
-  const name = id === 'home' ? 'Chat' : id === 'workspace-gateways' ? 'Manage gateways'
+  const name = isPluginPage(id) ? pluginPageLabel(id, get().host?.pluginPages) : id === 'home' ? 'Chat' : id === 'workspace-gateways' ? 'Manage gateways'
     : id === 'settings' ? 'Settings' : id === 'config:voice' ? 'Voice & microphone'
     : id === 'marketplace' ? 'Skills & Plugins'
     : id === 'connectors' ? 'Built-in Connectors'
@@ -74,13 +78,23 @@ export function openWork(page: Destination, profile?: string) {
 
 export function openRail(id:string){
  if(isDivider(id)||!railAvailable(id,get().host))return
+ if(onShow(id))return retap()
+ if(isSettingsPlace(id)){
+  const place=settingsPlaces[id]
+  return 'tab' in place?settings(place.tab):openAgent(place.page,place.query,workProfile())
+ }
  if(id==='usage')return openAgent('system',isOpenClaw(get().host)?'usage':'gateway-usage',workProfile())
  if(id==='command-center')return openAgent('system','maintenance',workProfile())
  if(id==='workspace-gateways')return openNative('gateway')
+ if(id==='artifacts')return openFilesPlace('library')
+ if(id==='review')return openFilesPlace('changes')
+ // Files always lands on the library, even while Changes is open.
+ if(id==='files'&&get().filesView?.page==='changes')return openFilesPlace('library')
  if(id==='home')return returnToBots()
  if(id==='settings')return settings('General')
  if(id==='config:voice')return settings('Voice & microphone')
  if(id==='device-access')return settings('Device Access')
+ if(isPluginPage(id))return void openPluginPlace(id,workProfile())
  if(isGatewayTool(id))return modal(id,workProfile())
  if(get().host?.engine==='openclaw'&&Object.hasOwn(clawPlaces,id))return openAgent('system',clawPlaces[id],workProfile())
  if(isWork(id))return openWork(id)

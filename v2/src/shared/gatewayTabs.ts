@@ -47,4 +47,6 @@ export type GatewaySelection = {
   page?: Workspace['page']
   historyIndex?: number
   activationId?: string
+  /** Shows the Bot's chat list instead of opening its chat. */
+  directory?: true
 }

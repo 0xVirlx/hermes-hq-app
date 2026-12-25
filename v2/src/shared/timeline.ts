@@ -5,6 +5,7 @@ import { decisionMark, publicAnswer, requestText, responseText, scheduled, resta
 import type { Message } from './types'
 import { assistantText, displayText, hiddenBody, hiddenMessage, typedRequest } from './displayContent'
 import { mediaWords } from './mediaText'
+import { withoutPhoneNote } from './phoneNote'
 import { backgroundResult, deliveryTarget, processNotice } from './backgroundText'
 import { injectedBotRow } from './botExchanges'
 import { declaredPresentation, provenanceFooter, wakeNotice } from './internalNotice'
@@ -83,7 +84,10 @@ export function fallbackNotice(data:Record<string,unknown>, preferred?:string): 
   if (!actual || actual===original)return
   const provider=safeLabel(d.provider||data.fallback_provider)
   const detail=safeLabel(d.reason||data.fallback_reason||d.detail)
-  return {title:[(original ? original+' → ':'Using ')+actual,provider].filter(Boolean).join(' · '), detail: detail||undefined}
+  const title=[(original ? original+' → ':'Using ')+actual,provider].filter(Boolean).join(' · ')
+  return {title, detail: detail||undefined, ...(detail ? {notice:{
+    primary:original||'primary', fallback:actual, reason:detail, fallbackProvider:provider||undefined, raw:title+'\n'+detail,
+  }} : {})}
 }
 
 export function recoveryKind(message:string):Message['recovery'] {
@@ -131,6 +135,8 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
   if (exchange !== undefined) return exchange ?? undefined
   const label = safeLabel(meta.display_text)
   const notice = (text: string): Visible => ({ role: 'note', text, protectedTurn: true })
+  // A phone keeps its note about calls in the stored message.
+  if (speaker === 'user') raw = withoutPhoneNote(raw) ?? raw
   const text = raw.replace(/\r\n/g, '\n').trim()
   if (kind === 'content_refused') return notice('Message withheld by the safety filter.')
   if (kind === 'failed_turn') {
@@ -173,7 +179,7 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
   }
   if (kind==='model_fallback') {
     const summary=fallbackNotice(meta)
-    return summary?{...notice(summary.detail||summary.title),update:{kind:'notice',title:summary.title}}:label?notice(label):undefined
+    return summary?{...notice(summary.detail||summary.title),update:{kind:'notice',title:summary.title},fallback:summary}:label?notice(label):undefined
   }
   if (kind === 'skill_invocation') {
     const cmd = requestText(text) || label

@@ -6,6 +6,8 @@ export function busyMode(appearance:AdvancedPreferences,fallback:BusyMode):BusyM
  const value=appearance['hqn.sendWhileBusy']
  return value==='queue'||value==='steer'||value==='auto'?value:fallback
 }
+/** Only a Hermes chat can start background work. The saved choice stays as it is on OpenClaw. */
+export function availableMode(mode:BusyMode,openClaw:boolean):BusyMode{return openClaw&&mode==='auto'?'steer':mode}
 export function oppositeMode(mode:BusyMode):BusyMode{return mode==='queue'?'steer':'queue'}
 export function conversationText(text:string){
  const value=text.trim()

@@ -1,3 +1,4 @@
+import { say } from './dialogText'
 import type { AutoUpdater, Dialog, MenuItem } from 'electron'
 import type { HostInfo } from '../src/shared/types'
 
@@ -114,8 +115,8 @@ export function betaUpdates(
       void dialog.showMessageBox({
         type: 'info',
         noLink: true,
-        message: 'You’re up to date',
-        detail: 'HQ 2 Preview ' + cleanCopy(version) + ' is the latest beta.',
+        message: say('You’re up to date'),
+        detail: say('HQ 2 Preview %@ is the latest beta.', cleanCopy(version)),
       })
     }
     manual = false
@@ -128,9 +129,9 @@ export function betaUpdates(
       void dialog.showMessageBox({
         type: 'warning',
         noLink: true,
-        message: 'Couldn’t update HQ 2 Preview',
+        message: say('Couldn’t update HQ 2 Preview'),
         detail:
-          'Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.',
+          say('Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.'),
       })
     }
     manual = false
@@ -143,10 +144,10 @@ export function betaUpdates(
       const { response } = await dialog.showMessageBox({
         type: 'info',
         noLink: true,
-        message: 'HQ 2 Preview ' + cleanCopy(ready) + ' is ready',
+        message: say('HQ 2 Preview %@ is ready', cleanCopy(ready)),
         detail:
-          'Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.',
-        buttons: ['Restart and Install', 'Later'],
+          say('Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.'),
+        buttons: [say('Restart and Install'), say('Later')],
         defaultId: 1,
         cancelId: 1,
       })

@@ -98,3 +98,40 @@ test('proposal review binds the real Bot and session and never repeats an undone
   expect(await added()).toHaveLength(0)
   expect((await list()).tasks.some((t) => t.title === 'Return the binder')).toBe(false)
 })
+
+test('an added task can be undone from its card, and Ask to Help sends its own message', async ({
+  hq: { page, server },
+}) => {
+  test.slow()
+  const list = () => page.evaluate(() => window.hq.call('tasks', { profile: 'default' }))
+  const make = (title: string) => page.evaluate((title) =>
+    window.hq.call('taskCreate', { profile: 'default', fields: { title, who: 'me' } }), title)
+  const [paper, stale] = [await make('Order paper samples'), await make('Call the print shop')]
+  const rows = server.threads.get('jasper-main')!
+  for (const [i, t] of [paper, stale].entries())
+    rows.push({ role: 'tool', row_id: 850 + i, name: 'tasks_add', tool_call_id: 'add-' + i, args: { title: t.title }, text: JSON.stringify({ task: t }) })
+  await page.getByTitle('Jasper', { exact: true }).click()
+  const card = (title: string) => page.locator('article.result-card.task').filter({ hasText: title })
+  const composer = page.locator('#composer')
+  await composer.fill('Keep this draft')
+
+  await page.evaluate(({ id, rev }) =>
+    window.hq.call('taskUpdate', { profile: 'default', id, rev, fields: { notes: 'Edited in Tasks' } }), stale)
+  await card(stale.title).getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(card(stale.title).getByRole('alert')).toContainText('The task changed')
+  expect((await list()).tasks.some((t) => t.id === stale.id)).toBe(true)
+
+  await card(paper.title).getByRole('button', { name: 'Ask Jasper to Help' }).click()
+  await expect.poll(() => server.calls.filter((c) => c.method === 'prompt.submit').length).toBe(1)
+  expect(String(server.calls.find((c) => c.method === 'prompt.submit')!.params.text)).toContain('(Task id ' + paper.id + ')')
+  await expect(page.getByText('Help me with “Order paper samples”', { exact: true }).first()).toBeVisible()
+  await expect(card(paper.title).getByRole('button', { name: 'Ask Jasper to Help' })).toHaveCount(0)
+  await expect(composer).toHaveValue('Keep this draft')
+
+  const undo = card(paper.title).getByRole('button', { name: 'Undo', exact: true })
+  await expect(undo).toBeEnabled()
+  await undo.click()
+  await expect(card(paper.title)).toContainText('Removed from Tasks')
+  await expect(undo).toHaveCount(0)
+  expect((await list()).tasks.some((t) => t.id === paper.id)).toBe(false)
+})

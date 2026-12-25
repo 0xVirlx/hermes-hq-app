@@ -61,7 +61,8 @@ export function FaceThemes({
   basic: { shape: string; color: string; selected: boolean }
   photo: boolean
   choose: PickHead
-  useBasic: () => void
+  /** Left out where only drawn faces can be saved. */
+  useBasic?: () => void
 }) {
   return (
     <>
@@ -84,10 +85,10 @@ export function FaceThemes({
             </button>
           )
         })}
-        <button type="button" aria-pressed={basic.selected && !photo} onClick={useBasic}>
+        {useBasic && <button type="button" aria-pressed={basic.selected && !photo} onClick={useBasic}>
           <Face bot={basic} still size={36} />
           Basic
-        </button>
+        </button>}
       </div>
     </>
   )

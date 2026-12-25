@@ -3,10 +3,13 @@ import type {InboxListResult} from '../vendor/hermes/gateway-contract.generated'
 import type { Bot } from '../src/shared/types'
 import { quietPreview } from '../src/shared/chatPreview'
 import {Profiles} from './profiles'
+import { errorText } from '../src/shared/identity'
+import { gatewayBotFacts } from '../src/shared/gatewayRoster'
 import { inboxPage } from '../src/shared/inbox'
-import {safePresence,type GatewayPresence,type GatewayMarker} from '../src/shared/gateways'
+import {needsReauth,safePresence,type GatewayPresence,type GatewayMarker} from '../src/shared/gateways'
 
-/** The combined directory receives display labels, Bot photos, counts and a chat identifier.
+/** The combined directory receives display labels, Bot photos, counts, placement, last active
+ * times and a chat identifier.
  * No account tokens, prompt contents, preview text or file grants travel with it. */
 type AgentDirectory = { roster(input: {}): Promise<Bot[]>; photo?(profile: string): Promise<unknown>; close(): void }
 export class DirectoryReader{
@@ -48,23 +51,27 @@ export class DirectoryReader{
     // A directory read has no UI owner for incoming chat events or approvals.
     const claw = this.openClaw?.()
     this.current = claw
-    let shown: Bot[], pictures: Map<string, string> | undefined
+    let rows: Bot[], pictures: Map<string, string> | undefined
     try {
-      shown = (claw ? await claw.roster({}) : await profiles.list()).filter(b=>!b.hidden)
-      pictures = await this.photos?.(shown, async profile => claw ? claw.photo?.(profile)
+      rows = claw ? await claw.roster({}) : await profiles.list()
+      // Photos have a time limit. The Bots in the list come before the hidden ones.
+      const first = [...rows.filter(b => !b.hidden), ...rows.filter(b => b.hidden)]
+      pictures = await this.photos?.(first, async profile => claw ? claw.photo?.(profile)
         : this.client('default').request('profiles.get_asset', {name:profile, asset:'avatar'}))
     } finally {
       claw?.close()
       if (claw && this.current === claw) this.current = undefined
     }
-    const bots=shown.map(b=>{
+    const facts = (b:Bot) => ({profile:b.id,name:b.name,working:false,unread:0,
+      face:{...b,image:pictures?.get(b.id)},...gatewayBotFacts(b,undefined)})
+    const bots=rows.filter(b=>!b.hidden).map(b=>{
       const mark=this.markers?.get(b.id)
       const preview = profiles.rows.get(b.id)?.canonical_session?.preview
       const unread=mark && mark.mutedUntil<=Date.now() &&
         (mark.unread || b.lastActive>mark.through+1000 && !(preview && quietPreview(preview)))
-      return {profile:b.id,name:b.name,working:false,unread:unread?1:0,face:{...b,image:pictures?.get(b.id)}}
+      return {...facts(b),unread:unread?1:0}
     })
-    return safePresence({state:'online',bots},true)
+    return safePresence({state:'online',bots,hidden:rows.filter(b=>b.hidden).map(facts)},true)
   }
   private async withInbox(roster:GatewayPresence):Promise<GatewayPresence>{
     if(roster.state!=='online')return roster
@@ -81,9 +88,9 @@ export class DirectoryReader{
         } catch { /* A legacy gateway can have a roster without an Inbox. */ }
       }
     }))
-    return safePresence({state:'online',bots})
+    return safePresence({...roster,bots})
   }
-  read(rosterOnly=false){
+  read(rosterOnly=false):Promise<GatewayPresence>{
     if(this.disposed || this.sleeping()){
       this.reset()
       return Promise.resolve({state:'offline' as const,bots:[]})
@@ -95,9 +102,9 @@ export class DirectoryReader{
     if(!rosterOnly && this.flight)return this.flight
     // All Gateways can share the roster with the picker. Only All Gateways
     // needs to wait for per-profile inboxes, and it enriches its own copy.
-    this.roster??=this.rows().catch(()=>{
+    this.roster??=this.rows().catch((error):GatewayPresence=>{
       this.reset()
-      return {state:'offline' as const,bots:[]}
+      return {state:'offline',bots:[],...(needsReauth(errorText(error)) ? {signedOut:true} : {})}
     }).finally(()=>{this.roster=undefined})
     if(rosterOnly || this.markers || this.openClaw)return this.roster
     this.flight=this.roster.then(rows=>this.withInbox(rows))

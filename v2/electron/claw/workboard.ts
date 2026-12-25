@@ -32,6 +32,7 @@ import {
   status,
   work,
   type Work,
+  labelField,
 } from './workData'
 import { sessionBoard } from './workSessions'
 import { statuses, tile } from './workCard'
@@ -207,7 +208,7 @@ function createCard(selected: string, template: string) {
             pick('status', 'Status', statuses(data.statuses), 'todo'),
             pick('priority', 'Priority', priorities, 'normal'),
             textField('agent', 'Assigned agent', '', true),
-            textField('labels', 'Labels', '', true, 'Separate labels with commas.'),
+            labelField(data.cards),
             ...(list.length
               ? [pick('session', 'Link conversation', [['-', 'No conversation'], ...list])]
               : []),

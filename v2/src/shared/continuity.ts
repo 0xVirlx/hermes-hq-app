@@ -38,6 +38,7 @@ export function rosterCopy(bots: Bot[]): Bot[] {
     photo:!!b.photo, session:clip(b.session)||undefined,lastActive:Number(b.lastActive)||0,
     createdAt: Number.isFinite(b.createdAt) ? b.createdAt : undefined,
     members: b.members?.slice(0,100).map(id=>clip(id)),
+    ...(typeof b.roomKey==='string'?{roomKey:clip(b.roomKey)}:{}),
   }))
 }
 export function publicRows(rows: Message[]) {

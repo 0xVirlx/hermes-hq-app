@@ -35,7 +35,7 @@ export const destinations = {
   sessions: { label: 'Sessions', icon: History, detail: 'Chats across all Bots' },
 } as const
 export type Destination = keyof typeof workDestinations
-export type Workspace = { page: Exclude<keyof typeof destinations, 'skills'>; profile: string; task?: string; taskView?: import('./shared/taskViews').TaskDestination }
+export type Workspace = { page: Exclude<keyof typeof destinations, 'skills'>; profile: string; task?: string; newTask?: boolean; taskView?: import('./shared/taskViews').TaskDestination }
 export const workPages = Object.keys(workDestinations) as Destination[]
 export const defaultPins: Destination[] = ['board', 'jobs', 'files']
 export function readPins(value: unknown): Destination[] {

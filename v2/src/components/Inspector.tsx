@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { suggestsBetterVoice, usualVoice } from '../shared/localVoices'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpRight,
@@ -15,6 +16,7 @@ import {
   Search,
   Settings,
   SquarePen,
+  Users,
   Volume2,
   X,
 } from 'lucide-react'
@@ -31,12 +33,13 @@ import {
   set,
   showFile,
   toast,
-  useHQ,
-} from '../store'
+  useHQ, openOutside } from '../store'
 import { openWork } from '../rail'
 import { workRoute } from '../shared/gatewayActions'
 import { isOpenClaw, isRemote } from '../shared/availability'
+import { BrowserProfileRow } from './BrowserProfileRow'
 import {DisplayHistory} from './DisplayHistory'
+import { CloudScreen } from './CloudScreen'
 import {SavedProgress} from './WorkShelf'
 import { libraryItems } from './utilityIndex'
 import { useUtilityIndex } from './useUtilityIndex'
@@ -51,6 +54,7 @@ import { Face, faceSize } from './Face'
 import { formatBytes } from './Message'
 import { OtherSessions } from './OtherSessions'
 import {Helpers} from './Helpers'
+import { BotVoiceRow } from './LiveVoicePicker'
 import { ToolCalls } from './ToolCalls'
 
 export function Editable({
@@ -137,13 +141,15 @@ export function useVoices() {
   }, [])
   return voices
 }
-export function VoiceSelector({ profile }: { profile: string }) {
+/** `hint` says where macOS keeps better voices, while only its plain ones are installed. */
+export function VoiceSelector({ profile, hint }: { profile: string; hint?: boolean }) {
   const voices = useVoices()
   const prefs = useHQ((s) => s.prefs)
   const gatewaySpeech = useHQ((s) => !isOpenClaw(s.host) && !s.host?.readOnly && gatewayVoiceEnabled(s.prefs))
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
   const [expanded, expand] = useState(false)
   const setting = voiceProfile(profile)
-  const current = voices.find((v) => v.voiceURI === setting.voice) || voices.find((v) => v.default)
+  const current = voices.find((v) => v.voiceURI === setting.voice) || usualVoice(voices, navigator.languages)
   const save = (changes: Partial<typeof setting>) =>
     pref({ voices: { ...prefs.voices, [profile]: { ...setting, ...changes } } })
   return (
@@ -165,6 +171,9 @@ export function VoiceSelector({ profile }: { profile: string }) {
       >
         {uiText("Voice")}
       </Row>
+      {hint && mac && suggestsBetterVoice(voices, navigator.languages) && (
+        <p className="settings-note">{uiText("For a more natural voice, choose or download one in System Settings › Accessibility › Spoken Content › System Voice.")}</p>
+      )}
       {expanded && (
         <>
           {!gatewaySpeech&&<Row
@@ -220,6 +229,8 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [confirm, request] = useState(false)
   const { status, thumbnail } = resource.value || {}
+  // Hermes Cloud includes Screen on its larger agents. There is nothing to install on a smaller one.
+  const small = useHQ((s) => !!s.host?.cloudAgent) && status?.installed === false
   const onMac = status?.display === 'This Mac'
   const label = status?.running
     ? onMac
@@ -232,7 +243,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
     : status?.supported === false
       ? 'Unavailable'
       : status?.installed === false
-        ? 'Setup required'
+        ? small ? 'Screen Isn’t Included' : 'Setup required'
         : resource.error
           ? 'Offline'
           : resource.loading
@@ -288,7 +299,8 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
           </button>
         )}
       </div>
-      <DisplayHistory key={bot.id} bot={bot} setup={!!(resource.error||status?.supported===false||status?.installed===false)} command={status?.install_command}/>
+      {small && <div className="cloud-screen"><CloudScreen name={bot.name} /></div>}
+      <DisplayHistory key={bot.id} bot={bot} managed={small} setup={!small && !!(resource.error||status?.supported===false||status?.installed===false)} command={status?.install_command}/>
       <Feedback {...resource} />
       {status && (
         <Section
@@ -331,7 +343,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
               {uiText("Stopping the display can interrupt active work.")}
             </Row>
           )}
-          {!status.installed && status.install_command && (
+          {!status.installed && !small && status.install_command && (
             <Row detail={<code>{status.install_command}</code>}>{uiText("Set up in Terminal")}</Row>
           )}
         </Section>
@@ -343,6 +355,7 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
   const remote = useHQ((s) => isRemote(s.host))
   const claw = useHQ(s=>s.host?.engine==='openclaw')
   const hasJobs = useHQ((s) => !!workRoute(s.host, 'jobs'))
+  const canGroup=useHQ(s=>s.status==='online'&&!s.host?.readOnly)
   const groups=useHQ(s=>s.bots).filter(b=>b.members?.includes(bot.id)&&!b.hidden)
   const { recent, tools, files } = useMemo(() => {
     const recent: Message[] = []
@@ -404,11 +417,13 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
           {uiText("Chat history")}
         </Row>
       </Section>
-      {groups.length>0&&<Section title={uiText("Group chats")}>{groups.map(room=>
-        <Row key={room.id} action={()=>modal('roomInfo',room.id)}><span className="member"><GroupFace bot={room} size={28}/>{room.name}</span></Row>)}</Section>}
-      {!claw && <Section title={uiText("Computer")}><Computer bot={bot} /></Section>}
+      {(groups.length>0||!claw)&&<Section title={uiText("Group chats")}>{groups.map(room=>
+        <Row key={room.id} action={()=>modal('roomInfo',room.id)}><span className="member"><GroupFace bot={room} size={28}/>{room.name}</span></Row>)}
+        {!claw&&<Row icon={Users} action={canGroup?()=>modal('addToGroup',bot.id):undefined}>{uiText("Add to Group Chat…")}</Row>}</Section>}
+      {!claw && <Section title={uiText("Computer")}><Computer bot={bot} /><BrowserProfileRow key={bot.id} profile={bot.id}/></Section>}
       <Section title={remote ? uiText("Read aloud") : uiText("Voice chat")}>
         <VoiceSelector profile={bot.id} />
+        <BotVoiceRow bot={bot} />
       </Section>
     </>
   )
@@ -478,7 +493,7 @@ export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean
                 icon={Link2}
                 right={<ArrowUpRight size={14} />}
                 detail={<span className="ellipsis">{url}</span>}
-                action={() => void window.hq.call('external', { url }).catch(toast)}
+                action={() => openOutside(url)}
               >
                 {host}
               </Row>

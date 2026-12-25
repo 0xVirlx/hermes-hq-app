@@ -231,7 +231,7 @@ export class GatewaySourceBroker {
     const targetKey = (value: Pick<Offer, 'id' | 'profile' | 'sid' | 'stamp'>) => JSON.stringify([value.id, value.profile, value.sid, value.stamp])
     const prior = new Map([...view.offers].filter(([,value]) => value.expires > this.now()).map(entry => [targetKey(entry[1]), entry]))
     const offers = new Map<string, Offer>()
-    const sections = this.sections().map(section => {
+    const sections = this.sections().map(({hidden: _hidden, ...section}) => {
       const source = this.source(section.id)!
       const offer = (profile?: string, sid?: string) => {
         const scope = this.scope(source)

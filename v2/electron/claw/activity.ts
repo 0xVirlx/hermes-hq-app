@@ -4,7 +4,8 @@ import { at, date, label, parts, pick, rows, text, textField, toggle, type Data,
 import { body, row, screen, type Page } from './page'
 import { agentOf, isConversation, keyOf, openChat, people, sessionSource, sessionTitle } from './sessions'
 import { artifacts } from './artifacts'
-import { audit, inspectLink, runLink } from './audit'
+import { audit, inspectLink, inspectRun, runLink } from './audit'
+import { ToolFeed } from './toolFeed'
 
 const listMethod = 'sessions.list'
 const recapMethod = 'sessions.activitySummary.ensure'
@@ -198,10 +199,15 @@ async function feed(p: Page, v: Values = filters) {
       items.map((d) => session(p, d)),
     )
 }
-function live(status = 'all', include = false) {
+function live(status = 'all', include = false, feed = new ToolFeed()) {
   return screen('Live activity', async (p) => {
+    p.watch('sessions.changed')
     p.refreshAfter = 5000
+    feed.attach(p)
+    const inspect = inspectRun(p) || undefined
+    p.feed = () => ({ id: feed.id, events: feed.events, inspect })
     const data = await p.call(listMethod, { ...base, activeOnly: true })
+    feed.name(rows(data.sessions).map((d) => [keyOf(d), parts(agentOf(d), sessionTitle(d))] as const))
     const list = rows(data.sessions).filter(
       (d) =>
         keyOf(d) &&
@@ -212,7 +218,7 @@ function live(status = 'all', include = false) {
       row(
         'Filter activity',
         status,
-        p.link('Filter activity', (v) => live(v.status, v.include === 'true'), [
+        p.link('Filter activity', (v) => live(v.status, v.include === 'true', feed), [
           pick('status', 'Status', ['all', 'running', 'done', 'error'], status),
           toggle('include', 'Include scheduled and background runs', include),
         ]),

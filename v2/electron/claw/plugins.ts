@@ -1,3 +1,4 @@
+import { pluginSettings } from './pluginSettings'
 import { record, string } from '../../src/shared/identity'
 import { at, label, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
 import { body, row, screen, type Completed, type Page } from './page'
@@ -234,6 +235,9 @@ export function installedPlugin(id: string, title: string) {
         write &&
           (installed ? item.origin !== 'bundled' : browseCatalog) &&
           installer(p, { ...t, pluginId: installId }, installed ? 'update' : 'install'),
+        installed &&
+          p.can('config.get', 'admin') &&
+          p.link('Settings', pluginSettings(id, t.name)),
         write &&
           installed &&
           p.operation(

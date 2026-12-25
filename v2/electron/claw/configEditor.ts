@@ -17,7 +17,9 @@ import {
   type Data,
   type Values,
 } from './fields'
+import { applyConfig } from './applyConfig'
 import { body, row, screen, type Page } from './page'
+import { configFacts, showConfigState } from './configState'
 import { changedLists, config, patch, removedKeys, withRemovals, type Config } from './config'
 
 export function jsonValue(raw: string): unknown {
@@ -50,8 +52,7 @@ const pathOf = (input: string) => {
   if (path.some((k) => !validKey(k) || sensitive(k))) throw Error('Choose a public configuration path.')
   return path
 }
-function editValue(p: Page, base: Config, path: string[], raw: unknown) {
-  const title = path.join('.')
+export function editValue(p: Page, base: Config, path: string[], raw: unknown, title = path.join('.')) {
   const value = pretty(raw)
   if (
     !base.valid ||
@@ -129,6 +130,7 @@ export async function configuration(p: Page) {
   const base = await config(p)
   const contents = pretty(base.value)
   const editable = base.hash && base.valid
+  showConfigState(p, base, () => config(p))
   p.group('Configuration', [
     row(
       base.valid ? 'Gateway settings' : 'Check configuration',
@@ -164,6 +166,7 @@ export async function configuration(p: Page) {
         (v) => pathPatch(pathOf(v.path), jsonValue(v.value)),
       ),
     ),
+    ...configFacts(base),
     !editable &&
       row('Editing unavailable', 'Refresh after the gateway reports a valid configuration revision.'),
   ])
@@ -204,8 +207,16 @@ export async function configuration(p: Page) {
               const latest = await config(p)
               if (latest.hash !== base.hash)
                 throw Error('Configuration changed. Refresh and review the current version.')
-              await p.call(method, { raw: v.raw, baseHash: base.hash }, 'admin', 35000)
-              return 'Configuration submitted. Reconnect to check its state if the gateway restarted.'
+              const change = { raw: v.raw, baseHash: base.hash }
+              if (method === 'config.apply')
+                return applyConfig(
+                  p,
+                  change,
+                  (now) => !!now.hash && now.hash !== base.hash,
+                  'Configuration saved and applied.',
+                )
+              await p.call(method, change, 'admin', 35000)
+              return 'Configuration saved to disk.'
             },
             {
               danger: true,

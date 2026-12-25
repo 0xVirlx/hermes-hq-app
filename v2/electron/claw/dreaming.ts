@@ -17,6 +17,7 @@ import {
   type Data,
   type Values,
 } from './fields'
+import { dreamScene } from './dreamScene'
 import { memoryHealth, slot } from './memory'
 import { body, row, screen, type Page } from './page'
 
@@ -310,6 +311,11 @@ export async function dreaming(p: Page) {
   const d = wrongAgent(rawDreaming.agentId, p.profile) ? {} : rawDreaming
   const hasDreaming = !!status.dreaming && !wrongAgent(rawDreaming.agentId, p.profile)
   const base = await optionalConfig(p)
+  const engine = base ? slot(base) : ''
+  if (base || Object.keys(status).length) {
+    const saved = at(base?.value, 'plugins', 'entries', engine, 'config', 'dreaming', 'enabled')
+    p.scene = dreamScene(hasDreaming ? d : undefined, (d.enabled ?? saved) === true, engine)
+  }
   if (base) await p.part('Dreaming preferences', () => preferences(p, base, d))
   else if (hasDreaming)
     p.group('All agents', [

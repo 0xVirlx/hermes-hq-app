@@ -406,6 +406,18 @@ async function loadHarness(entry: string, extraStubs?: Record<string, string>): 
             contents: 'export function ProviderMark() { return null }',
             loader: 'js',
           }))
+
+          b.onLoad({ filter: /PlatformMark\.tsx$/ }, () => ({
+            contents: 'export function PlatformMark() { return null }',
+            loader: 'js',
+          }))
+          // Vite lists the wallpaper files. esbuild cannot.
+          b.onLoad({ filter: /wallpaperArt\.ts$/ }, () => ({ contents: 'export const wallpaperURL = () => undefined', loader: 'js' }))
+          // The PDF reader loads on demand from files only the app's own build provides.
+          b.onLoad({ filter: /PdfPreview\.tsx$/ }, () => ({
+            contents: 'export default function PdfPreview() { return null }',
+            loader: 'js',
+          }))
           b.onResolve({ filter: /\?(?:raw|url)/ }, (args) => ({ path: args.path, namespace: 'asset' }))
           b.onLoad({ filter: /\.(css|svg|png|webp|woff2?)$/, namespace: 'file' }, () => ({
             contents: 'export default ""',

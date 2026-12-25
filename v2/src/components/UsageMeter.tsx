@@ -8,6 +8,7 @@ import { providerMark } from '../shared/header-model'
 import { primaryWindow, type ProviderLimits } from '../shared/usageLimits'
 import { ProviderMark } from './ProviderMark'
 import { Button } from './ui'
+import { allowanceId, ResetReminder, useResetReminders } from './ResetReminder'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 
 const resetDate = new Intl.DateTimeFormat(undefined, {
@@ -342,6 +343,7 @@ function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window
   const attributes = { className: 'limit-allowance', 'data-tone': tone(group, left) }
   if (resetsAt == null) return <div {...attributes}>{reading}</div>
   return (
+    <div className="limit-row">
     <button
       {...attributes}
       type="button"
@@ -352,11 +354,14 @@ function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window
     >
       {reading}
     </button>
+    <ResetReminder group={group} window={w} name={name(group)} low={tone(group, left) !== 'normal'} now={now} />
+    </div>
   )
 }
 
 function Allowances({ group, now }: { group: ProviderLimits; now: number }) {
   const windows = keyed(group.windows, (w) => [w.label, !!w.modelOnly, !!w.expiresAt])
+  useResetReminders(group.windows.map((w) => allowanceId(group, w)))
   if (!windows.length) return null
   return (
     <div className="limit-allowances" role="group" aria-label={uiText("Allowance windows")}>

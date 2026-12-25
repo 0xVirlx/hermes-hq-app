@@ -52,6 +52,13 @@ export function replyForPerson(rows: Message[], id:string, text:string) {
   return alertMessages(rows).some(m=>m.id===last.id)
 }
 
+/** What the latest finished turn left for the person, or `none` when it left nothing. */
+export function finishedReply(rows: Message[]): { kind: 'reply' | 'failed' | 'none'; text: string } {
+  const last = rows.findLast(m => (m.role === 'assistant' || m.role === 'error' || m.update?.kind === 'job') && !m.pending && !m.commentary)
+  if (!last || unreadMessages(rows).at(-1)?.id !== last.id) return { kind: 'none', text: '' }
+  return { kind: last.role === 'error' ? 'failed' : 'reply', text: last.text }
+}
+
 export function unreadTime(rows: Message[], more: boolean) {
   const last = unreadMessages(rows).at(-1)
   // Unknown times or incomplete history cannot disprove a new reply.

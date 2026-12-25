@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {busyMode,typedSend,oppositeMode} from '../src/shared/busyMode'
+import {availableMode,busyMode,typedSend,oppositeMode} from '../src/shared/busyMode'
 import {requestText} from '../src/shared/conversationText'
 import {ConversationModes,correctReply,questionGuidance} from '../electron/conversationModes'
 import type {Thread} from '../src/shared/types'
@@ -16,6 +16,7 @@ test('busy settings prefer a synced choice and a shortcut changes one plain mess
  assert.equal(busyMode({},'steer'),'steer')
  assert.equal(busyMode({'hqn.sendWhileBusy':'queue'},'auto'),'queue')
  assert.equal(busyMode({'hqn.sendWhileBusy':'garbage'},'auto'),'auto')
+ assert.deepEqual([availableMode('auto',true),availableMode('queue',true),availableMode('auto',false)],['steer','queue','auto'])
  assert.equal(oppositeMode('queue'),'steer')
  assert.equal(oppositeMode('auto'),'queue')
  assert.equal(typedSend(base,'auto')?.steerGeneration,7)

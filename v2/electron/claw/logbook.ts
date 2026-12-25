@@ -1,6 +1,6 @@
 import { record } from '../../src/shared/identity'
 import { date, label, longField, parts, rows, strings, text, type Data } from './fields'
-import { body, row, screen, type Page } from './page'
+import { body, row, screen, worded, type Page } from './page'
 import { decoded, picture } from './transfers'
 import { installedPlugin } from './plugins'
 
@@ -103,8 +103,18 @@ function dayScreen(day: string) {
       const d = await p.call('logbook.timeline', params)
       const s = record(d.stats),
         cards = rows(d.cards)
+      const tracked = Number(s.trackedMs) || 0
       if (d.stats)
         p.group('Time', [
+          tracked > 0 && {
+            ...worded('Day at a glance', [
+              [
+                '%@% focus',
+                String(Math.round((Math.max(0, tracked - (Number(s.distractionMs) || 0)) / tracked) * 100)),
+              ],
+            ]),
+            ours: true,
+          },
           row('Tracked', minutes(s.trackedMs)),
           row('Distractions', minutes(s.distractionMs)),
           ...[...rows(s.categories), ...rows(s.apps)].map((item) =>

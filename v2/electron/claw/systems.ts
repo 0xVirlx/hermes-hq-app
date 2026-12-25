@@ -1,7 +1,7 @@
 import { record } from '../../src/shared/identity'
 import { optionalConfig, patch } from './config'
 import { at, date, label, parts, rows, safe, strings, text, type Data } from './fields'
-import { row, screen, type Page } from './page'
+import { row, screen, worded, type Page } from './page'
 
 export const envParams = { includeDesktopSetup: true, includePreparedDetails: true }
 export const environmentName = (d: Data) => label(d, 'displayName', 'label', 'name', 'id')
@@ -10,7 +10,7 @@ export const bytes = (n: unknown) => {
   const order = Math.min(4, Math.floor(Math.log(Math.max(1, n)) / Math.log(1024)))
   return Number((n / 1024 ** order).toFixed(1)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][order]
 }
-const duration = (n: unknown) => {
+export const duration = (n: unknown) => {
   if (typeof n !== 'number' || n < 0) return ''
   const minutes = Math.floor(n / 60000)
   return [Math.floor(minutes / 1440) + 'd', (Math.floor(minutes / 60) % 24) + 'h', (minutes % 60) + 'm']
@@ -21,7 +21,7 @@ function ratio(total: unknown, free: unknown) {
   if (typeof total !== 'number' || total <= 0 || typeof free !== 'number' || free < 0 || free > total) return
   return 100 * (1 - free / total)
 }
-function meters(p: Page, key: string, d: Data) {
+export function meters(p: Page, key: string, d: Data) {
   const total = d.memoryTotalBytes ?? d.memTotal
   const free = d.memoryFreeBytes ?? d.memFree
   const loads = d.loadAverage ?? d.loadAvg
@@ -173,6 +173,18 @@ function machine(type: 'node' | 'worker', id: string) {
       row('Capabilities', strings(device.capabilities ?? device.caps).join(', ') || 'None reported'),
       !!strings(device.commands).length && row('Commands', strings(device.commands).join(', ')),
     ])
+    await p.part('Related sessions', async () => {
+      const response = node ? await p.optional('environments.list', envParams) : data
+      if (!response) return
+      const bound = rows(response.environments).find((d) => d.id === (node ? 'node:' + id : id))
+      const attached = at(bound, 'worker', 'attachedSessionIds')
+      const count = Array.isArray(attached) ? attached.length : 0
+      const detail = worded('Related sessions', [
+        count ? ['Attached sessions: %@', String(count)] : ['No related sessions in the loaded list.'],
+        ['Bindings from the loaded session list. A binding is not proof that a turn executed here.'],
+      ])
+      p.group('Related sessions', [{ ...detail, ours: true }], true)
+    })
   })
 }
 export async function systems(p: Page) {

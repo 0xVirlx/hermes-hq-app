@@ -280,7 +280,7 @@ async function configuration(p: Page, base: Config) {
           d.auth === 'oauth' &&
           at(d, 'oauth', 'identity') !== 'per-requester' &&
           !at(d, 'oauth', 'authProfileId')
-        return row(
+        const entry = row(
           name,
           parts(
             on ? 'Enabled' : 'Disabled',
@@ -317,6 +317,9 @@ async function configuration(p: Page, base: Config) {
               true,
             ),
         )
+        return d.auth === 'oauth'
+          ? { ...entry, copy: { label: 'Copy login command', text: 'openclaw mcp login ' + name } }
+          : entry
       }),
   )
 }
@@ -443,9 +446,20 @@ async function discover(p: Page, sessionKey: string) {
       ),
   )
 }
+const commands = [
+  'openclaw mcp status --verbose',
+  'openclaw mcp doctor --probe',
+  'openclaw mcp login <name>',
+  'openclaw mcp reload',
+]
 export async function mcp(p: Page) {
   const base = await optionalConfig(p)
   if (base) await p.part('Server settings', () => configuration(p, base))
+  p.group(
+    'MCP operator commands',
+    commands.map((text) => ({ ...row(text), copy: { label: 'Copy command', text } })),
+    true,
+  )
   if (!p.can('mcp.app.discover')) return
   const choices = await chats(p)
   const primary = p.wire.session

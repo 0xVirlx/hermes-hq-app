@@ -7,6 +7,7 @@ import {
   lines,
   longField,
   numberField,
+  ours,
   parts,
   pathPatch,
   pick,
@@ -305,6 +306,26 @@ export async function search(p: Page, model: Data = {}) {
           },
         ),
     ),
+    !!p.host.newChat &&
+      ours(
+        row(
+          'Test in chat',
+          'Open a new chat with this agent and model selected. Nothing is sent automatically.',
+          p.edit(
+            'Test in chat',
+            'webSearch.status',
+            [],
+            'Open a new chat with this agent and model selected. Nothing is sent automatically.',
+            async () => {
+              const provider = text(model.modelProvider),
+                id = text(model.modelId)
+              p.host.newChat!(p.profile, provider && id ? { provider, id } : undefined)
+              return ''
+            },
+            { grant: 'write' },
+          ),
+        ),
+      ),
     row(
       'Web search defaults',
       parts(

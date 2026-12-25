@@ -70,7 +70,7 @@ ELECTRON_HELPER_ALLOWED_ENTITLEMENTS = frozenset({
     'com.apple.security.cs.allow-jit',
 })
 NATIVE_RESOURCE_ALLOWED_ENTITLEMENTS = frozenset()
-NATIVE_RESOURCE_BINARIES = ('HQTerminalUnlock', 'HQLiveWords', 'HQMacAccess.node', 'HQReminders.node')
+NATIVE_RESOURCE_BINARIES = ('HQTerminalUnlock', 'HQLiveWords', 'HQMapPicture', 'HQMacAccess.node', 'HQReminders.node')
 
 
 def read_electron_fuses(binary_path):
