@@ -59,6 +59,7 @@ import {
   useJobChoices,
 } from './ApprovalDetails'
 import { scheduleTitle } from '../shared/approvalCard'
+import { QuestionContext } from './QuestionContext'
 import { load } from '../lazy'
 
 const ConnectionCard = lazy(() => load.connectionCard().then((m) => ({ default: m.ConnectionCard })))
@@ -79,11 +80,12 @@ function Expiry({ at }: { at: number }) {
   ) : null
 }
 
-function QuestionHeading({ text }: { text: string }) {
+function QuestionHeading({ text, formatContext = false }: { text: string; formatContext?: boolean }) {
   const { context, title } = questionParts(text)
   return (
     <>
-      {context && <p className="question-context">{context}</p>}
+      {context &&
+        (formatContext ? <QuestionContext text={context} /> : <p className="question-context">{context}</p>)}
       <h3>{title}</h3>
     </>
   )
@@ -196,6 +198,23 @@ function Request({ q, t, chatKey, dictating, onCall, listed, host }: PromptProps
   const ownLock = useHQ((s) => s.host?.readOnly)
   const claw = host ? host.claw : ownClaw
   const readOnly = host ? !!host.blocked : ownLock
+  // Offer to move a login only after this gateway says 1Password can do it.
+  const [movable, allowMove] = useState('')
+  const moveFrame = q.rpc && !host && !claw && q.vaultOrigin ? q.frame : undefined
+  useEffect(() => {
+    if (!moveFrame) return
+    let current = true
+    void window.hq
+      .call('onePassword', { profile: t.profile, action: 'status' })
+      .then(({ status }) => {
+        if (current && status?.supported && status.connected && status.move && status.password)
+          allowMove(moveFrame)
+      })
+      .catch(() => {})
+    return () => {
+      current = false
+    }
+  }, [moveFrame, t.profile])
   const busy =
     dictating ||
     readOnly ||
@@ -487,7 +506,7 @@ function Request({ q, t, chatKey, dictating, onCall, listed, host }: PromptProps
         q.frame &&
         !claw &&
         !busy &&
-        (q.onePasswordUnlock || q.vaultOrigin) &&
+        (q.onePasswordUnlock || (q.vaultOrigin && movable === q.frame)) &&
         (manager?.frame === q.frame ? (
           <OnePassword
             profile={t.profile}
@@ -527,13 +546,9 @@ function Request({ q, t, chatKey, dictating, onCall, listed, host }: PromptProps
       {clarify ? (
         <>
           {sending && <Spinner />}
-          {(q.detail || q.toolExplanation) && (
-            <p className="question-context">{q.detail || q.toolExplanation}</p>
-          )}
-          {needsContext && !host && (
-            <p className="question-context">{uiText('Check the chat above for context.')}</p>
-          )}
-          {!q.questions?.length && <QuestionHeading text={q.title} />}
+          {(q.detail || q.toolExplanation) && <QuestionContext text={q.detail || q.toolExplanation || ''} />}
+          {needsContext && !host && <p className="question-context">{uiText('Check the chat above for context.')}</p>}
+          {!q.questions?.length && <QuestionHeading text={q.title} formatContext />}
           {q.multi && <small>{uiText('Choose any that apply.')}</small>}
         </>
       ) : (
@@ -606,7 +621,7 @@ function Request({ q, t, chatKey, dictating, onCall, listed, host }: PromptProps
               </div>
             ) : (
               <div key={item.qid}>
-                <QuestionHeading text={item.question} />
+                <QuestionHeading text={item.question} formatContext={clarify} />
                 {item.optional && <small>{uiText('Optional')}</small>}
                 {item.multi_select && <small>{uiText('Choose any that apply.')}</small>}
                 <div className="prompt-options">

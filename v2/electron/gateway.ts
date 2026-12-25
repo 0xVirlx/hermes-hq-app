@@ -72,7 +72,7 @@ import {
 import { ExpiredRules } from './expiredRules'
 import { extractFiles, interruptedReply, questionOf, short, toMessages, plain } from '../src/shared/messages'
 import { cleanPreviewText } from '../src/hq/bot-preview'
-import { lastShownMessage, unreadTime, replyForPerson } from '../src/shared/chatPreview'
+import { lastShownMessage, unreadTime, replyForPerson, withheldTurn } from '../src/shared/chatPreview'
 import { displayText, hiddenBody, hiddenMessage } from '../src/shared/displayContent'
 import { visibleLinkedChat } from './linkedHistory'
 import { botDeliveryCommand } from '../src/shared/backgroundText'
@@ -80,6 +80,7 @@ import { phoneNoteFor } from '../src/shared/phoneNote'
 import { phoneResultHeader } from '../src/shared/phone'
 import { visibleRow } from '../src/shared/timeline'
 import { checkpoint, DisplayHistory } from './displayHistory'
+import { mixedQueuePreviews } from './mixedQueuePreview'
 import { publicRows } from '../src/shared/continuity'
 import { lockedDetail, lockedError } from '../src/shared/lockedChat'
 import { compressionReceipt } from './compression'
@@ -88,6 +89,7 @@ import { editGoal } from './goalEdit'
 import { submitReply } from '../src/shared/replyTo'
 import { ConnectionCards } from './connectionCards'
 import { WaitingReader } from './liveChats'
+import { ReplyGate } from './replyGate'
 
 const TITLE = 'Bot Chat'
 const HISTORY_PAGE_SIZE = 90
@@ -245,6 +247,17 @@ function checkFolder(
     throw Error('Hermes could not confirm the project folder. Your message was not sent.')
 }
 export class Hermes {
+  private replies = new ReplyGate(
+    (event) => this.emit(event),
+    async (profile, sid) => {
+      const { source } = await this.storedPage(profile, sid, 48)
+      if (source.reset) throw Error('These messages changed. Reopen the chat.')
+      return source.rows
+    },
+  )
+  replyRetry({ profile, sid, run }: Ops['replyRetry'][0]) {
+    return this.replies.retry(profile, sid, run)
+  }
   defaultFolder?: (profile: string) => Promise<string>
   foundFolder?: (profile: string, path: unknown) => Promise<string>
   private async newChatFolder(profile: string) {
@@ -709,6 +722,7 @@ export class Hermes {
   }
   private offline(profile: string, c: GatewayClient, reconnecting = false) {
     if (this.clients.get(profile) !== c) return
+    this.replies.reset(profile)
     this.connections.set(c, ++this.nextConnection)
     this.readCache.invalidateProfile(profile)
     this.readCache.invalidateDomain('sessions', '*')
@@ -1002,7 +1016,7 @@ export class Hermes {
         : resolved
           ? { ...p, resolved_files: resolved }
           : p
-    this.emit({
+    this.replies.pass({
       kind: 'chat',
       profile,
       sid,
@@ -1953,9 +1967,23 @@ export class Hermes {
     return recentChats([...page.sessions, ...older.flat()], main, new Set(pins))
   }
   async sessions(q: Ops['sessions'][0]): Promise<W.CanonicalListResult> {
-    const page = await this.readSessions(q, false)
-    this.waiting.note(q.profile, page.sessions)
-    return page
+    const list = await this.readSessions(q, false)
+    this.waiting.note(q.profile, list.sessions)
+    // Preserve the HTTP-only roster path: ordinary previews must not attach a
+    // websocket (or consume a second reachability admission) just to list chats.
+    if (!list.sessions.some((row) => /^\[User message\](?:\s|$)/.test(row.preview ?? ''))) return list
+    const client = this.client(q.profile)
+    const current = this.currentConnection(q.profile, client)
+    const shown = await mixedQueuePreviews(
+      list,
+      async (sid) => {
+        const { source } = await this.storedPage(q.profile, sid, 18)
+        return source.reset ? [] : source.rows
+      },
+      (sid) => ({ submitted: (id, text) => this.conversation.matches(q.profile, sid, id, text) }),
+    )
+    if (!current()) throw Error('The connection changed. Reopen the chat list.')
+    return shown
   }
   private async readSessions(
     { profile, scope, query, cursor }: Ops['sessions'][0],
@@ -2157,7 +2185,16 @@ export class Hermes {
       ) {
         // Keep only inert text from the already fetched sidebar preview. This
         // never substitutes for a subscription or a freshly loaded transcript.
-        const recent = identified && !row.running ? publicRows(rows.slice(-8)).filter((r) => r.text) : []
+        // Whether a reply was written to another Bot is often only known from a row
+        // further up: classify first, cut after. A window that starts mid-turn
+        // cannot say anything about what comes before its first request.
+        const from = next ? rows.findIndex((m) => m.role === 'user' || m.author || m.update) : 0
+        const recent =
+          identified && !row.running && from >= 0
+            ? publicRows(rows.slice(from))
+                .slice(-8)
+                .filter((r) => r.text)
+            : []
         const opening = recent.length
           ? { rows: recent, version: historyVersion, until: Date.now() + 60_000 }
           : undefined
@@ -2166,10 +2203,11 @@ export class Hermes {
       return preview
     })
   }
-  async replyAudience({ profile, sid, id, text }: Ops['replyAudience'][0]) {
+  async replyAudience({ profile, sid, id, text, run, row }: Ops['replyAudience'][0]) {
     // Do not attach, capture files, grant previews or alter the transcript cache.
     const { source } = await this.storedPage(profile, sid, 48)
     if (source.reset || source.session_id !== sid) return true
+    if (withheldTurn(source.rows, run, row)) return 'withheld'
     return replyForPerson(toMessages(source.rows), id, text)
   }
   private async storedPage(profile: string, sid: string, limit: number, cursor?: string) {
@@ -2560,7 +2598,9 @@ export class Hermes {
         generation: snapshot.execution_generation ?? 0,
         held: snapshot.queue_held ?? false,
         interruptedReply: interruptedReply(pending),
-        queued: pending.filter((p) => p.status === 'queued' && p.display_kind !== 'hidden'),
+        queued:
+          (this.replies.pending(profile, session_id, pending),
+          pending.filter((p) => p.status === 'queued' && p.display_kind !== 'hidden')),
         prompts: [
           ...prompts.map((p) => this.pendingQuestion(profile, session_id, p)),
           ...requests,

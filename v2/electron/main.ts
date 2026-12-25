@@ -68,6 +68,7 @@ import {dialogLanguage,say} from './dialogText'
 import {chatCommands,dockCommands,goCommands,menuState,restoreWindow} from './desktopMenu'
 import type {DesktopMenu} from '../src/shared/desktop'
 import { betaUpdates } from './betaUpdates'
+import { writeUpdaterFailure } from './updaterFailures'
 import { MediaWindows } from './mediaWindows'
 import { bindInlinePage } from './inlinePage'
 import { Files, replyImageBytes, replyImageType } from './files'
@@ -190,7 +191,7 @@ import * as maintenance from './maintenance'
 import { skillReview } from './skillReview'
 import {chatPulls,linkProjectFolder,mergedChats,projectRepository,reviewProject,updateProjectReview} from './projectReview'
 import {projectDirectory} from '../src/shared/projectChats'
-import { ViewingLease } from './viewing'
+import { OwnedViewing } from './ownedViewing'
 import {gatewayReadMark} from './readMark'
 import {scopedHistory} from './scopedHistory'
 import {ScreenShots} from './screenShots'
@@ -804,6 +805,7 @@ function closedOwner(id: string): ReadOwner<SidebarBatch> | undefined {
   }
 }
 // Closed accounts may advertise labels, never an authenticated read handle.
+const ownerSessionSync = new Map<string, boolean>()
 const sidebarReads: OwnerReads<SidebarBatch> = new OwnerReads(source => windows.has(source) ? windows.get(source)!.sessionOwner() : closedOwner(source), sourceBroker.budget)
 accounts.onDirectoryChange = () => { sourceBroker.changed(); together.sync(false); shellMachinesChanged() }
 const backgroundAlerts=new BackgroundAlerts((id,handlers)=>{
@@ -1523,6 +1525,14 @@ function desktop(id: string) {
       if (client instanceof Hermes) client.onlooker = onlooker
       return {
         hermes: client instanceof Hermes,
+        http: client instanceof Hermes ? gatewayHttp(client, source ? fetch : undefined) : undefined,
+        readMark: client instanceof Hermes ? async (profile, sid, through, current) => {
+          const enabled = () => ownerSessionSync.get(alertScope(source)) === true
+          if (!enabled()) throw Error(uiText('Read sync is not enabled for this source.', interfaceLanguage(app.getPreferredSystemLanguages())))
+          return gatewayReadMark(gatewayHttp(client, source ? fetch : undefined),
+            {profile, sid, intent: {unread: false, through}}, () => client.mainSession(profile, true),
+            () => { check(); return enabled() && current() })
+        } : undefined,
         roster: async () => {
           const bots = await client.roster({})
           return appearance ? appearance.apply(bots) : bots
@@ -1541,6 +1551,7 @@ function desktop(id: string) {
           return live ? { ...stored, sessions: [...stored.sessions, ...live.sessions] } : stored
         },
         answer: input => client.answer(input),
+        ...(client instanceof Hermes ? { replyRetry: (profile: string, sid: string, run: string) => client.replyRetry({profile,sid,run}) } : {}),
         stop: (profile, sid, generation) => client.rpc(profile, 'session.interrupt', {session_id: sid, execution_generation: generation}),
         model: input => client.modelChange(input),
         effort: input => client.sessionChange(input),
@@ -1637,6 +1648,7 @@ function desktop(id: string) {
     gatewayLocked,
     (token, view) => emit({ kind: 'linkedChat', token, view }),
     sidebarReads,
+    token => viewing?.release(token) ?? Promise.resolve(),
   )
   // Requests on the other gateways, for the Approvals card. Only while All Gateways Together is on.
   const sharedWith = (other: string): boolean => mac && other !== id && gatewayTabs.sharing(id) &&
@@ -1898,10 +1910,13 @@ function desktop(id: string) {
     prepare: (path, message, writable) => shares.forShortcut(path, message, { root: dataRoot, files, writable }),
   }
   let away = false, suspended = false, switchedUser = false
-  const makeViewing = () => !claw ? new ViewingLease(service, () =>
-    canWriteAccount() && !away && !suspended && !switchedUser &&
+  const viewingActive = () => !away && !suspended && !switchedUser &&
     !!win?.isFocused() && win.isVisible() && !win.isMinimized() &&
-    powerMonitor.getSystemIdleState(120) === 'active', profile => syncScope(profile, false)) : undefined
+    powerMonitor.getSystemIdleState(120) === 'active'
+  const makeViewing = () => new OwnedViewing(viewingActive, {
+    key: 'host', http: service, owner: profile => syncScope(profile, false),
+    current: () => !claw && canWriteAccount() && !linked.hasOpen(),
+  })
   let viewing = makeViewing()
   const localReminders = reminderStore(hermes.profiles)
   const macTasks = new MacTasks({
@@ -2860,8 +2875,19 @@ function desktop(id: string) {
       pairing.clear()
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
-    gatewayViewing: targets => viewing?.update(targets),
+    gatewayViewing: targets => {
+      if (!Array.isArray(targets) || targets.length > 2) throw Error(uiText('Choose a visible conversation.', interfaceLanguage(app.getPreferredSystemLanguages())))
+      if (!targets.length) return viewing?.update([])
+      if (targets.some(target => target.linked)) {
+        if (targets.length !== 1) throw Error(uiText('Choose one linked conversation.', interfaceLanguage(app.getPreferredSystemLanguages())))
+        return viewing?.update(targets, linked.viewing(targets[0]))
+      }
+      if (linked.hasOpen()) return viewing?.update([])
+      return viewing?.update(targets, {key:'host',http:service,owner:profile=>syncScope(profile,false),
+        current:()=>!claw&&canWriteAccount()&&!linked.hasOpen()})
+    },
     gatewayPresence: state=>{
+      ownerSessionSync.set(alertScope(id), state.sessionSync === true)
       const previous = summary
       summary=safePresence(state?.state === 'online' && Array.isArray(state.bots)
         ? {...state, bots:rosterPhotos.live(id, photoGrant(id), state.bots),
@@ -3355,6 +3381,7 @@ function desktop(id: string) {
       return result
     },
     replyAudience: q=>claw ? true : hermes.replyAudience(q),
+    replyRetry: q=>claw ? undefined : hermes.replyRetry(q),
     verifySession: q => claw ? false : hermes.verifySession(q),
     history: async (q) => {
       const page=claw ? await claw.history(q) : await hermes.history(q)
@@ -4107,6 +4134,7 @@ function desktop(id: string) {
     const awake=()=>{suspended=false;hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
     const withdraw = () => { void viewing?.update() }
+    w.on('focus', () => emit({kind:'viewingRefresh'}))
     w.on('blur', withdraw)
     w.on('hide', withdraw)
     w.on('minimize', withdraw)
@@ -4482,7 +4510,7 @@ function setup() {
         (id) => Menu.getApplicationMenu()?.getMenuItemById(id),
         (phase) => {
           for (const window of windows.values()) window.emit({ kind: 'appUpdate', phase })
-        })
+        }, undefined, failure => writeUpdaterFailure(app.getPath('logs'), failure))
     }
   }
   let priorMenu=''

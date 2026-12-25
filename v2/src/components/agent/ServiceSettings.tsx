@@ -921,6 +921,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                     ·{' '}
                     <meter
                       aria-label={uiText(usageTitle(direction))}
+                      aria-valuetext={usage.text}
                       min={0}
                       max={100}
                       value={usage.fill}

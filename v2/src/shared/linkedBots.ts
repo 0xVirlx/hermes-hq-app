@@ -309,10 +309,17 @@ export type LinkedRow = {
   thought?: string
   thoughtSeconds?: number
   steps?: import('./types').Message[]
+  /** Opaque display identity, not a gateway message ID or action ticket. */
+  key?: string
+  activity?: { title: string; rows: LinkedRow[] }
+  notice?: { title: string; question?: boolean }
   role: 'user' | 'assistant' | 'error'
   text: string
   files?: LinkedFile[]
   isVoiceMemo?: boolean
+  historyUntil?: number
+  /** A neutral place for a reply whose stored row could not be read. */
+  unverified?: boolean
   joined?: boolean
   streaming?: boolean
   /** Tapbacks on this message, and whether the reader can add one. Reading view only. */
@@ -377,7 +384,7 @@ export type LinkedView = {
 export type LinkedRequest =
   | ({ action: 'open'; token: string; reading?: { thoughts?: boolean } } & LinkedDestination)
   | ({ token: string; scope?: string; owner?: ConversationOwner } & (
-      | { action: 'stop' | 'read' | 'earlier' }
+      | { action: 'stop' | 'read' | 'earlier' | 'retryReply' }
       | { action: 'viewFile'; file: string }
       | { action: 'output'; step: string; offset?: number; full?: boolean }
       | { action: 'transcript'; format: import('./transcript').TranscriptFormat; plain?: boolean; redact?: boolean }

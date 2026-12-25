@@ -46,12 +46,12 @@ test('a closure keeps the real offer open, completion can be undone and a stale 
   expect((await latest(b.id)).status).toBe('open')
   await page.evaluate(
     ({ id, rev }) =>
-      window.hq.call('taskUpdate', { profile: 'default', id, rev, fields: { notes: 'Updated in Tasks' } }),
+      window.hq.call('taskUpdate', { profile: 'default', id, rev, fields: { title: 'Renamed in Tasks' } }),
     c,
   )
   await card(c).getByRole('button', { name: 'Mark done' }).click()
   await expect(card(c).getByRole('alert')).toContainText('The task changed')
-  expect(await latest(c.id)).toMatchObject({ status: 'open', notes: 'Updated in Tasks' })
+  expect(await latest(c.id)).toMatchObject({ status: 'open', title: 'Renamed in Tasks' })
   await card(daily).getByRole('button', {name:'Mark done'}).click()
   await expect(card(daily).getByRole('status')).toHaveText('Completed. The next occurrence is open in Tasks.')
   await expect(card(daily).getByRole('button', {name:/Undo completion|Mark done/})).toHaveCount(0)

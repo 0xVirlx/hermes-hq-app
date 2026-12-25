@@ -83,6 +83,8 @@ export type BotEdit = Partial<
   headRevision?: number
   /** The section is only renamed: a Bot still filed under this name keeps the section's id. */
   sectionFrom?: string
+  /** IPC-only: a color choice must not replace the picture. Never persisted. */
+  preservePhoto?: boolean
 }
 export type RoomFile = Required<Omit<W.GroupsAttachmentDownloadParams, 'profile'>>
 export interface Attachment {
@@ -107,6 +109,10 @@ export interface Attachment {
   at?: number
 }
 export interface Message {
+  /** A reply whose stored row could not be read yet: the admission to check again. */
+  replyCheck?: string
+  /** Words of a turn whose answer went to another Bot; folded with the exchange. */
+  forBot?: boolean
   id: string
   /** Display marker preserved when a memo is reduced to text for offline reading. */
   isVoiceMemo?: boolean
@@ -170,6 +176,8 @@ export interface Message {
   thoughtSeconds?: number
   outputWarning?: string
   commentary?: boolean
+  /** Window-local accepted admission awaiting an authoritative history echo. */
+  sent?: { owner: string; sid: string; storedId?: string; groupSource?: string; generation: number; until: number }
   delivery?: 'sending' | 'queued' | 'failed' | 'unknown'
   uploadAttempt?: string
   /** A projection of a summarized, truncated or command turn cannot be resubmitted as plain text. */
@@ -738,7 +746,11 @@ export type RemoteGatewayState = {
     access?: true
   }[]
 }
-export type Viewing = { profile: string; session: string }
+export type Viewing = {
+  profile: string
+  session: string
+  linked?: { token: string; scope?: string; owner: import('./linkedBots').ConversationOwner }
+}
 export type Ops = import('./diagnostics').DiagnosticsOps &
   import('./desktopThemes').DesktopThemeOps &
   import('./addOns').AddOnOps &
@@ -1437,7 +1449,11 @@ export type Ops = import('./diagnostics').DiagnosticsOps &
     placePicture: [import('./placeMap').PlaceView, string | undefined]
     cardPhoto: [import('./cardPhotos').CardPhotoRequest, import('./cardPhotos').CardPhoto]
     reminderSchedule: [{ rows: import('../../electron/quitReminders').Deadline[] }, string[]]
-    replyAudience: [{ profile: string; sid: string; id: string; text: string }, boolean]
+    replyRetry: [{ profile: string; sid: string; run: string }, void]
+    replyAudience: [
+      { profile: string; sid: string; id: string; text: string; run?: string; row?: number },
+      boolean | 'withheld',
+    ]
     notify: [import('./notifications').Notice, void]
     /** What runs in this window, for the menu bar. */
     liveProgress: [import('./liveProgress').LiveProgress, void]

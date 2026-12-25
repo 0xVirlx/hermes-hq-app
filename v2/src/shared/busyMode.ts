@@ -15,7 +15,8 @@ export function conversationText(text:string){
 }
 export function typedSend(t:Thread,mode:BusyMode){
  if(t.profile.startsWith('room:')||t.files.length||t.links?.length||t.quoted||t.branch||t.held||
-    t.prompts.length||t.queued.length||t.readonly||t.archived||!conversationText(t.draft)||
+    t.prompts.length||t.queued.length||t.rows?.some(row => row.role==='user' && (row.delivery==='queued'||row.delivery==='unknown'))||
+    t.readonly||t.archived||!conversationText(t.draft)||
     t.sid&&!t.modelSession)return
  const chosen=mode==='auto'&&t.sid&&!t.autoGuidance?'steer':mode
  // During a summary there's no live model request to redirect. Keep the

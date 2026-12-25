@@ -27,7 +27,7 @@ import {
 } from 'lucide-react'
 import { splitLinks, uniqueLinks, withLinks } from '../shared/draftLinks'
 import { commandInput } from '../shared/hermesCommands'
-import { bareChoice } from '../shared/questions'
+import { bareChoice, questionParts } from '../shared/questions'
 import { sideLimit } from '../shared/clawSide'
 import { errorText } from '../shared/identity'
 import { maxChatFiles } from '../shared/attachmentLimit'
@@ -64,6 +64,7 @@ import { LinkedExport } from './LinkedExport'
 import { LinkedFileViewer } from './LinkedFileViewer'
 import { replyQuote, underQuote, type ReplyQuote } from '../shared/replyQuote'
 import { LinkedReadingContext, type LinkedAct, type LinkedAction, type LinkedReading } from './linkedReading'
+import { QuestionContext } from './QuestionContext'
 import { TypingContent } from './TypingRow'
 import { MemoPlayer, VoiceMemo } from './VoiceMemo'
 import { MicHold, offerHold, startsHold } from '../shared/micHold'
@@ -202,6 +203,16 @@ function MainChat({
       void window.hq.call('linkedChat', { action: 'close', token }).catch(() => {})
     }
   }, [target, attempt, draftKey, readableThoughts])
+  const visibility = useHQ(s => s.modal === 'linkedChat' && s.linkedTarget === target && !s.gatewayOpen)
+  useEffect(() => {
+    const owner = view?.owner
+    const session = owner?.session
+    if (!visibility || choosing || view?.blocked || !view?.writable || !owner || !session) return
+    const value = {profile: owner.bot, session, linked: {token: current.current, scope: view.scope, owner}}
+    useHQ.setState({linkedViewing: value})
+    return () => { if (useHQ.getState().linkedViewing === value) useHQ.setState({linkedViewing: undefined}) }
+  }, [visibility, choosing, view?.blocked, view?.writable, view?.owner?.account, view?.owner?.generation,
+    view?.owner?.bot, view?.owner?.session, view?.session?.id, view?.scope])
   const ticket = view?.approval?.ticket
   const jobs = useJobChoices(view?.approval?.card, ticket ?? '')
   useEffect(() => {
@@ -708,6 +719,7 @@ function MainChat({
                 input.current?.focus({ preventScroll: true })
               }}
               earlier={view?.earlier && !view.disconnected ? async () => { await act({ action: 'earlier' }) } : undefined}
+              retry={() => void act({ action: 'retryReply' })}
               empty={
                 !view ? (
                   <Feedback loading={!error} error={error || undefined} reload={() => retry((n) => n + 1)} />
@@ -951,6 +963,7 @@ function Conversation({
   find,
   closeFind,
   earlier,
+  retry,
   empty,
   children,
 }: {
@@ -962,13 +975,14 @@ function Conversation({
   find?: { selection: string }
   closeFind: () => void
   earlier?: () => Promise<void>
+  retry: () => void
   empty: ReactNode
   children: ReactNode
 }) {
   const log = useRef<HTMLDivElement>(null)
   const { scroll, jump } = useTranscriptScroll(draftKey, view?.session?.id)
   const rows = view?.rows ?? []
-  const groups = rows.map((row, index) => ({ id: row.id ?? String(index), join: !!row.joined, row }))
+  const groups = rows.map((row, index) => ({ id: row.id ?? row.key ?? String(index), join: !!row.joined, row }))
   const history = useMemo(() => (view?.rows ?? []).flatMap((row) => row.cards?.flatMap(({ card }) => card ?? []) ?? []), [view?.rows])
   if (sending) groups.push({ id: 'sending', join: false, row: sending })
   useLayoutEffect(() => {
@@ -993,7 +1007,7 @@ function Conversation({
           )}
           {!groups.length && empty}
           <HistoryWindow groups={groups} scroll={scroll} find={!!find} onEarlier={earlier && !busy ? () => void earlier() : undefined}>
-            {(index) => <LinkedBubble row={groups[index].row} history={history} />}
+            {(index) => <LinkedBubble row={groups[index].row} history={history} disabled={busy || !!sending} retry={retry} />}
           </HistoryWindow>
           {(sending || view?.running) && !view?.blocked && !rows.some((r) => r.streaming) && (
             <div className="working-indicator" role="status">
@@ -1211,12 +1225,15 @@ function LinkedQuestion({
     )
   return (
     <section className="linked-approval" aria-label={uiText("Review request")}>
-      {prompt.detail && <pre>{prompt.detail}</pre>}
+      {prompt.detail && (type === 'clarify' ? <QuestionContext text={prompt.detail} inert/> : <pre>{prompt.detail}</pre>)}
       {type === 'clarify' ? (
         <>
-          {items.map((item, i) => (
-            <fieldset disabled={busy || item.locked} key={i}>
-              <legend>{item.question}</legend>
+          {items.map((item, i) => {
+            const {context,title}=questionParts(item.question)
+            return <div key={i}>
+              {context && <QuestionContext text={context} inert/>}
+            <fieldset disabled={busy || item.locked}>
+              <legend>{title}</legend>
               {item.locked ? (
                 <small>{uiText("Answered")}</small>
               ) : (
@@ -1255,7 +1272,8 @@ function LinkedQuestion({
                 </>
               )}
             </fieldset>
-          ))}
+            </div>
+          })}
           <div className="linked-actions">
             <button
               disabled={

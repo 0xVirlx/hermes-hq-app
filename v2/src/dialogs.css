@@ -53,6 +53,12 @@
   grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 12px 6px;
 }
+.face-options .face-color-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  text-align: left;
+}
 .face-extras, .face-ideas {
   margin-top: 16px;
   font-size: var(--type-control);

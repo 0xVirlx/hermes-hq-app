@@ -779,7 +779,8 @@ button.working-indicator:hover,
 .user-content .sent-link {max-width:100%;display:flex;justify-content:flex-start;gap:5px;font-size:var(--type-control);text-decoration:underline;text-underline-offset:3px;color:inherit}
 .sent-link svg{flex:none}
 .link-form{display:grid;gap:var(--gap-standard)}
-.composer:focus-within {
+.composer:focus-within,
+.selection-quote-bar:focus-within {
   border-color: color-mix(in srgb, var(--text) 14%, transparent);
 }
 .compose-bar {
@@ -1541,6 +1542,7 @@ button.working-indicator:hover,
 .question-prompt .request-toolbar {color:var(--muted); margin-bottom:var(--gap-compact);}
 .question-prompt h3 {font-size:var(--type-message); line-height:1.4; font-weight:550; white-space:pre-wrap;}
 .question-context {font-size:var(--type-body); line-height:1.45; white-space:pre-wrap; color:var(--muted); margin-bottom:var(--gap-compact);}
+.question-context.markdown {white-space:normal; user-select:text; overflow-wrap:anywhere;}
 .question-prompt .question-form .link {color:var(--blue); font-size:var(--type-control);}
 .question-prompt .prompt-options small {margin-left:4px;}
 .prompt .locked-answer {margin:var(--gap-compact) 0; color:var(--muted);}
@@ -1633,4 +1635,58 @@ button.working-indicator:hover,
   font-size: var(--type-control);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Solid page backing keeps transcript glyphs out of the nonmodal reply field. */
+.selection-quote-bar {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--gap-compact);
+  width: min(300px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  padding: 3px 6px 3px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 17px;
+  background: var(--pop);
+  color: var(--text);
+  box-shadow: var(--composer-shadow);
+}
+.selection-quote-bar:has(.send) { width: min(380px, calc(100vw - 32px)); }
+.selection-quote-bar textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  max-height: 118px;
+  resize: none;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-control);
+  line-height: 1.4;
+  padding: 5px 0;
+  overflow-y: auto;
+}
+.selection-quote-bar textarea::placeholder { color: var(--muted); }
+.selection-quote-action {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: var(--radius-small);
+  font-size: var(--type-control);
+  white-space: nowrap;
+}
+.selection-quote-action:hover { background: var(--hover); }
+.selection-quote-bar .send { background: var(--accent); color: var(--on-accent); border-radius: 50%; width: var(--control-compact); min-width: var(--control-compact); height: var(--control-compact); }
+::highlight(hq-selection-quote) { background: color-mix(in srgb, var(--blue) 24%, var(--pane)); color: var(--text); }
+.user-content blockquote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid currentColor;
+  white-space: pre-wrap;
 }

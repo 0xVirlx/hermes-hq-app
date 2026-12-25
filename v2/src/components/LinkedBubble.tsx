@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
+  ChevronDown,
   Clipboard,
   Copy,
   FileText,
@@ -26,6 +27,7 @@ import { LinkedFileChip } from './LinkedFileViewer'
 import { linkedFile, linkedMessage, useLinkedReading } from './linkedReading'
 import { lookUp } from './selectionMenu'
 import { LongText } from './LongText'
+import { SentHistoryStatus } from './SentHistoryStatus'
 import {
   formatClock,
   LinkedReplyContext,
@@ -39,7 +41,17 @@ import { OutputReader } from './ToolOutput'
 import { anchor, Button, copy, Menu, menuGroups, type Action, type MenuPoint } from './ui'
 
 /** One message of a linked chat, with everything a reader can do that stays in that chat. */
-export function LinkedBubble({ row, history }: { row: LinkedRow; history: Card[] }) {
+export function LinkedBubble({
+  row,
+  history,
+  disabled,
+  retry,
+}: {
+  row: LinkedRow
+  history: Card[]
+  disabled?: boolean
+  retry: () => void
+}) {
   const reading = useLinkedReading()
   const { name, look, open, reply: answerTo, side, find, read, react, writable } = reading
   const language = useHQ((s) => s.prefs.language)
@@ -73,6 +85,43 @@ export function LinkedBubble({ row, history }: { row: LinkedRow; history: Card[]
     },
     [look],
   )
+  if (row.unverified)
+    return (
+      <div className="note reply-check" role="status">
+        {uiText('Couldn’t check this reply.')}{' '}
+        <button className="reveal-steps" disabled={disabled} onClick={retry}>
+          {uiText('Try again')}
+        </button>
+      </div>
+    )
+  if (row.notice)
+    return (
+      <details className="chat-update" open={row.notice.question || undefined}>
+        <summary>
+          <ChevronDown size={14} />
+          <span title={row.notice.title}>{row.notice.title}</span>
+        </summary>
+        <div className="markdown">
+          <MarkdownBody text={row.text} inert="linked" />
+        </div>
+      </details>
+    )
+  if (row.activity)
+    return (
+      <details className="chat-update activity-group">
+        <summary>
+          <ChevronDown size={14} />
+          {row.activity.title}
+        </summary>
+        <div>
+          {row.activity.rows.map((member, index) => (
+            <div className="activity-member" key={member.key ?? index}>
+              <LinkedBubble row={member} history={history} disabled={disabled} retry={retry} />
+            </div>
+          ))}
+        </div>
+      </details>
+    )
   if (row.steps)
     return (
       <OutputReader.Provider value={reader}>
@@ -292,6 +341,7 @@ export function LinkedBubble({ row, history }: { row: LinkedRow; history: Card[]
           })}
         </div>
       )}
+      {row.historyUntil && <SentHistoryStatus until={row.historyUntil} />}
       {at && <Menu at={at} close={() => menu(undefined)} items={actions()} />}
     </div>
   )

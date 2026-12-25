@@ -1,3 +1,4 @@
+import { SentHistoryStatus } from './SentHistoryStatus'
 import { uiText } from '../shared/localization'
 import { useShallow } from 'zustand/react/shallow'
 import { canCancelQueuedMessage } from '../shared/messages'
@@ -442,7 +443,9 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({ text, inert }
   const [paused, pause] = useState<symbol>()
   useEffect(() => {
     if (!tail) return
-    const timer = setTimeout(() => pause(revision), 180)
+    const timer = setTimeout(() => {
+      if(!document.querySelector('.message[data-selection-held]'))pause(revision)
+    }, 180)
     return () => clearTimeout(timer)
   }, [tail, revision])
   let changing: ReactNode
@@ -640,6 +643,20 @@ export function FileChip({
 }
 // Draw each delivered file where the Bot put it, between the words around it.
 function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
+  const root=useRef<HTMLDivElement>(null)
+  const saved=useRef(m)
+  const newest=useRef(m)
+  newest.current=m
+  const [,refresh]=useState(0)
+  const message=root.current?.closest('.message')
+  const held=message?.hasAttribute('data-selection-held')
+  if(!held)saved.current=m
+  m=saved.current
+  useEffect(()=>{
+    const release=()=>{if(saved.current!==newest.current)refresh(n=>n+1)}
+    document.addEventListener('hq-selection-release',release)
+    return ()=>document.removeEventListener('hq-selection-release',release)
+  },[])
   const parts = useMemo(() => replyParts(m.text, m.files), [m.text, m.files])
   const related = useMemo(
     () => (m.files?.length ? parts.flatMap((part) => part.files ?? []) : undefined),
@@ -647,7 +664,7 @@ function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
   )
   if (!parts.length) return null
   return (
-    <div className="markdown">
+    <div className="markdown" ref={root}>
       {parts.map((part, i) => {
         if (part.files)
           return part.files.map((file, j) => (
@@ -1367,12 +1384,12 @@ export const Bubble = memo(function Bubble({
         <details
           data-mid={m.id}
           className="chat-update"
-          open={!!(m.update.question || m.update.attention || focus)}
+          open={!!(m.update.question || focus)}
           {...updateMenu.row}
         >
           <summary>
             <ChevronDown size={14} />
-            {m.update.title}
+            <span title={m.update.title}>{m.update.title}</span>
           </summary>
           <div className="markdown">
             {m.update.kind === 'command' ? <pre>{m.text}</pre> : <MarkdownBody text={m.text} />}
@@ -1413,6 +1430,11 @@ export const Bubble = memo(function Bubble({
         {updateMenu.node}
       </>
     )
+  if (m.replyCheck) return <div className="note reply-check" role="status" data-mid={m.id}>{uiText(m.text)} <button className="reveal-steps" onClick={() => {
+    const thread = get().threads[chatKey || get().key]
+    if (thread?.sid) void window.hq.call('replyRetry', { profile: thread.profile, sid: thread.sid, run: m.replyCheck! })
+      .catch(() => toast(uiText('Couldn’t check this reply.')))
+  }}>{uiText('Try again')}</button></div>
   const failover = m.role === 'note' ? fallbackRow(m.text) : undefined
   if (failover && 'view' in failover)
     return <FallbackNote id={m.id} view={failover.view} profile={profile} linked={!!chatKey} />
@@ -1798,6 +1820,7 @@ export const Bubble = memo(function Bubble({
           )}
         </div>
       )}
+      {m.sent && !m.delivery && <SentHistoryStatus until={m.sent.until} />}
       {at && (
         <Menu
           at={at}

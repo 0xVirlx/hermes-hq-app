@@ -1,3 +1,4 @@
+import { mergeSentHistory, sentHistory } from '../src/shared/sentHistory'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
@@ -31,7 +32,7 @@ import {
   fileLinks,
   updateQuestion,
 } from '../src/shared/messages'
-import { joinsPrevious } from '../src/shared/chat-steps'
+import { chunks, joinsPrevious, type Chunk } from '../src/shared/chat-steps'
 import { ordinaryChat } from '../src/shared/sessionVisibility'
 import { record } from '../src/shared/identity'
 import {
@@ -75,6 +76,8 @@ import { jobsToKeep } from '../src/shared/approvalCard'
 export type LinkedClient = {
   owner?: { account: string; generation: string }
   check?(): void
+  http?: import('./gatewayHttp').GatewayHttp
+  readMark?(profile: string, sid: string, through: number, current: () => boolean): Promise<unknown>
   stop?(profile: string, sid: string, generation: number): Promise<unknown>
   model?(input: Ops['modelChange'][0]): Promise<unknown>
   effort?(input: Extract<Ops['sessionChange'][0], { action: 'reasoning' }>): Promise<Ops['sessionChange'][1]>
@@ -116,6 +119,7 @@ export type LinkedClient = {
     params: Record<string, unknown>,
   ): Promise<unknown>
   answer?(input: Ops['answer'][0]): Promise<unknown>
+  replyRetry?(profile: string, sid: string, run: string): Promise<unknown>
   send(input: Outgoing, assigned: (sid: string) => void, upload: Upload): Promise<Receipt>
   close(): void
 }
@@ -146,6 +150,7 @@ type Link = {
   unlisted?: string
   cards: Map<string, CardRef>
   photos: WeakMap<Card, Attachment>
+  presentation?: Map<string, string>
   upload?: AbortController
   side?: LinkedView['side']
   /** What a reviewed /undo, /retry or /compress was shown for. */
@@ -162,6 +167,7 @@ type Link = {
   awaitingReceipt?: boolean
   offline?: boolean
   readOnly?: boolean
+  readThrough?: string
   timer?: ReturnType<typeof setTimeout>
 }
 const changed = 'This link changed. Reopen the Bot from the list.'
@@ -223,6 +229,7 @@ export class LinkedChats {
     private readOnly: (id: string) => boolean,
     private publish: (token: string, view: LinkedView) => void,
     private sidebarReads?: OwnerReads<SidebarBatch>,
+    private retireViewing?: (token: string) => Promise<void>,
   ) {}
 
   private unsure = new Map<string, string>()
@@ -461,8 +468,16 @@ export class LinkedChats {
       seen.set(message.id, count + 1)
       return rowId(thread.sid, message.id + (count ? ':' + count : ''))
     }
+    const displayKey = (id: string) => {
+      const keys = link.presentation ??= new Map()
+      const scoped = JSON.stringify([thread.sid, id])
+      if (!keys.has(scoped)) keys.set(scoped, randomUUID())
+      return keys.get(scoped)!
+    }
     let previous: Thread['rows'][number] | undefined
-    for (const message of thread.rows) {
+    const project = (messages: Thread['rows']): LinkedView['rows'] => {
+    const rows: LinkedView['rows'] = []
+    for (const message of messages) {
       const { role, text, isVoiceMemo, files: visible } = memoAsText(message)
       let files = visible
       if (link.client.hermes && message.text.includes('](')) {
@@ -499,6 +514,7 @@ export class LinkedChats {
         if (id) {
           const full = readingCards(thread, message, id, answers, (key, ref) => link.cards.set(key, ref))
           rows.push({
+            key: displayKey('cards:' + message.id),
             role: 'assistant',
             text: role === 'assistant' ? text : '',
             id,
@@ -511,7 +527,7 @@ export class LinkedChats {
               return { ...card, ...full[i], ...(photo && { photo: grant(photo) }) }
             }),
           })
-        } else rows.push({ role: 'assistant', text: '', cards })
+        } else rows.push({ key: displayKey('cards:' + message.id), role: 'assistant', text: '', cards })
         previous = undefined
         // A step that is drawn as a card is not listed again, except an edit.
         if (role === 'assistant' || (id && !editTools.has(message.name || ''))) continue
@@ -524,9 +540,20 @@ export class LinkedChats {
         previous = undefined
         continue
       }
+      if (message.replyCheck) {
+        rows.push({ key: displayKey(message.id), role: 'assistant', text: '', unverified: true })
+        previous = undefined
+        continue
+      }
+      if (message.update) {
+        rows.push({ key: displayKey(message.id), role: 'assistant', text,
+          notice: { title: message.update.title, question: message.update.question } })
+        previous = undefined
+        continue
+      }
       if (role !== 'assistant' && role !== 'user' && role !== 'error') continue
       if (!text && !files?.length) continue
-      const row: LinkedView['rows'][number] = { role, text }
+      const row: LinkedView['rows'][number] = { key: displayKey(message.id), role, text }
       if (id) {
         row.id = id
         const badges =
@@ -545,12 +572,33 @@ export class LinkedChats {
         }
       }
       if (isVoiceMemo) row.isVoiceMemo = true
+      if (message.sent && !message.delivery) row.historyUntil = message.sent.until
       // Send presentation flags only. Message IDs, authors and turn data stay here.
       if (joinsPrevious(message, previous)) row.joined = true
       if (role === 'assistant' && message.pending && thread.streamId === message.id) row.streaming = true
       previous = message
       if (files?.length) row.files = files.map(grant)
       rows.push(row)
+    }
+    return rows
+    }
+    // Classify with source provenance in main, then send display-only members.
+    // Never pass gateway IDs, tool arguments or writable cards to the renderer.
+    const members = (group: Chunk): Thread['rows'] => group.message ? [group.message]
+      : group.source ? [group.source] : group.tools ?? []
+    const projection = chunks(thread.rows, true, thread.running ? thread.turn?.id : undefined, { busy: thread.running })
+    for (const group of projection.groups) {
+      if (group.activity) {
+        const children = project(group.activity.flatMap(members))
+        if (children.length) rows.push({ key: displayKey(group.id), role: 'assistant', text: '',
+          activity: { title: group.title!, rows: children } })
+        continue
+      }
+      const shown = project(members(group))
+      const steps = rows.at(-1)?.steps
+      // Steps on either side of a hidden row are one run of work.
+      if (steps && shown[0]?.steps) steps.push(...shown.shift()!.steps!)
+      rows.push(...shown)
     }
     link.downloads = downloads
     const writable = this.writable(link)
@@ -841,7 +889,12 @@ export class LinkedChats {
   /** A fresh read of the chat keeps a model that still waits for the next message. */
   private renew(link: Link, chat: Chat) {
     const { modelOverride } = link.thread!
-    link.thread = { ...emptyThread(link.profile), ...chat, ...(modelOverride && { modelOverride }) }
+    link.thread = {
+      ...emptyThread(link.profile),
+      ...chat,
+      rows: mergeSentHistory(link.thread!, chat, link.token),
+      ...(modelOverride && { modelOverride }),
+    }
   }
   /** The next change must name the chat as this one left it. */
   private async reread(link: Link, sid: string) {
@@ -1124,6 +1177,14 @@ export class LinkedChats {
     }
     const profile = link.profile
     switch (q.action) {
+      case 'retryReply': {
+        check()
+        if (!thread.sid || !link.client.replyRetry) throw Error(changed)
+        for (const row of thread.rows)
+          if (row.replyCheck) await link.client.replyRetry(profile, thread.sid, row.replyCheck)
+        check()
+        break
+      }
       case 'stop': {
         write()
         if (!thread.sid || !thread.running || !link.client.stop)
@@ -1677,6 +1738,10 @@ export class LinkedChats {
       else
         link.thread =
           event.kind === 'request' ? updateQuestion(link.thread, event.request) : eventIn(link.thread, event)
+      // A checked reply of a delivered turn may belong inside a Bot exchange,
+      // which only stored history can tell.
+      if (event.kind === 'chat' && event.payload.reply_check === 'shown')
+        setTimeout(() => void this.recheck(link), 100)
     }
     this.publishSoon(link)
   }
@@ -1685,6 +1750,18 @@ export class LinkedChats {
       link.timer = undefined
       if (this.link === link) this.publish(link.token, this.state(link))
     }, 60)
+  }
+
+  private async recheck(link: Link) {
+    const thread = link.thread
+    if (this.link !== link || link.offline || !thread?.sid || link.sending) return
+    try {
+      const chat = await link.client.open({ profile: link.profile, ...(link.selected ? { sid: thread.sid } : {}) })
+      checkChat(chat, link.profile)
+      if (this.link !== link || link.offline || link.thread !== thread || chat.sid !== thread.sid) return
+      link.thread = { ...emptyThread(link.profile), ...chat, rows: mergeSentHistory(thread, chat, link.token) }
+      this.publish(link.token, this.state(link))
+    } catch { /* The live reply stays; the next open reads history again. */ }
   }
 
   async request(q: LinkedRequest): Promise<LinkedView | undefined> {
@@ -1971,6 +2048,8 @@ export class LinkedChats {
             ...(answer && { decision: decisionMark(text) }),
             ...(files.length ? { files } : {}),
             run: receipt.run,
+            ...(link.client.hermes && { sent: sentHistory({ ...link.thread, sid: receipt.sid,
+              generation: Math.max(link.thread.generation, receipt.generation ?? 0) }, link.token) }),
             ...(receipt.status === 'queued' && { delivery: 'queued' as const }),
             time: Date.now(),
           },
@@ -1989,7 +2068,8 @@ export class LinkedChats {
             // This snapshot supersedes progress from before the terminal
             // receipt. Keep frames that arrived during the read itself.
             link.early.splice(0, beforeHistory)
-            link.thread = { ...emptyThread(link.profile), ...chat }
+            link.thread = { ...emptyThread(link.profile), ...chat,
+              rows: mergeSentHistory(link.thread!, chat, link.token) }
           }
         } catch {
           // The send succeeded. Reconnect to check history without resending.
@@ -2020,6 +2100,44 @@ export class LinkedChats {
   private replay(link: Link) {
     link.awaitingReceipt = false
     for (const event of link.early.splice(0)) this.event(link, event)
+  }
+
+  hasOpen() { return !!this.link }
+
+  viewing(q: import('../src/shared/types').Viewing): import('./ownedViewing').ViewingOwner {
+    const link = this.link
+    const claim = q.linked
+    const valid = () => {
+      try {
+        return !!link && this.current(link) && this.writable(link) && !link.directory &&
+          !!link.client.hermes && !!link.client.http && !!claim && claim.token === link.token &&
+          claim.scope === link.scope && q.profile === link.profile && q.session === this.route(link)?.session &&
+          isDeepStrictEqual(claim.owner, this.route(link)) && !!link.thread?.sid && !!link.thread.storedId &&
+          !link.thread.subscriptionOnly && !link.thread.loading && !link.thread.error
+      } catch { return false }
+    }
+    if (!link || !valid()) throw Error(changed)
+    const identity = link.client.owner!
+    const key = link.token + ':' + JSON.stringify([link.scope, q.profile, q.session, identity])
+    return {
+      key,
+      http: request => link.client.http!(request),
+      // Withdrawal needs transport authority, not continued selection of this view.
+      owner: profile => {
+        try { link.client.check?.(); return profile === link.profile ? JSON.stringify(identity) : undefined }
+        catch { return undefined }
+      },
+      current: valid,
+      read: async visible => {
+        const current = () => valid() && visible()
+        if (!current() || !link.client.readMark || !link.thread || link.selected) return
+        const through = Math.max(0, ...link.thread.rows.map(row => row.time ?? 0))
+        const stamp = JSON.stringify([q.session, through])
+        if (!through || link.readThrough === stamp) return
+        await link.client.readMark(q.profile, q.session, through, current)
+        if (current()) link.readThrough = stamp
+      },
+    }
   }
 
   uses(source: string) {
@@ -2072,6 +2190,10 @@ export class LinkedChats {
     clearTimeout(link?.timer)
     link?.upload?.abort()
     if (link) for (const release of link.memos.values()) release()
-    link?.client.close()
+    if (link) {
+      const finish = () => link.client.close()
+      if (this.retireViewing) void this.retireViewing(link.token).then(finish, finish)
+      else finish()
+    }
   }
 }

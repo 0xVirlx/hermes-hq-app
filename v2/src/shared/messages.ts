@@ -1,5 +1,6 @@
 import { trackSuggestion } from './promptSuggestion'
 import type { UserContext } from './userText'
+import { mixedQueue } from './mixedQueue'
 import type {
   CanonicalPendingPrompt,
   StoredTranscriptRow,
@@ -328,6 +329,15 @@ export function toMessages(
   const out: Message[] = []
   const questionSources = new Map<string, string>()
   let triggered: Message['update']
+  // Turns whose answer the gateway kept for another Bot.
+  const toBot = new Set(
+    input.flatMap((row) => {
+      const meta = displayMetadata(row.display_metadata)
+      return meta.bot_reply_withheld === true && typeof meta.silence_admission_id === 'string'
+        ? [meta.silence_admission_id]
+        : []
+    }),
+  )
   for (const row of input) {
     const questionSource = storedQuestionSource(row, questionSources)
     if (hiddenMessage(row)) continue
@@ -410,11 +420,36 @@ export function toMessages(
       })
       continue
     }
-    const visible = visibleRow(
-      row,
-      text,
-      row === firstUser ? context : context?.submitted ? { submitted: context.submitted } : undefined,
-    )
+    const projectionContext =
+      row === firstUser ? context : context?.submitted ? { submitted: context.submitted } : undefined
+    const mixed = mixedQueue(row, text, projectionContext)
+    if (mixed) {
+      // Keep one physical user identity and its attachments. Synthetic notices
+      // have stable child identities, never a storage-row span of their own.
+      const person = visibleRow(row, text, projectionContext)!
+      out.push({
+        ...person,
+        ...extractFiles(mixed.words, true),
+        id,
+        time,
+        protectedTurn: true,
+        ...(string(row.admission_id) ? { run: string(row.admission_id) } : {}),
+        ...rowReactions(row),
+      })
+      mixed.notes.forEach((text, index) => {
+        const notice = visibleRow({ role: 'user', display_kind: 'internal_notification' }, text)
+        if (notice)
+          out.push({
+            ...notice,
+            id: id + ':mixed:' + index,
+            time,
+            ...(string(row.admission_id) ? { run: string(row.admission_id) } : {}),
+          })
+      })
+      triggered = undefined
+      continue
+    }
+    const visible = visibleRow(row, text, projectionContext)
     // A job posted as a request can wake the Bot without delivering a report.
     // Tool steps between the trigger and its answer do not end that turn.
     if (row.role === 'user') triggered = visible?.update?.kind === 'job' ? visible.update : undefined
@@ -446,6 +481,8 @@ export function toMessages(
         : extractFiles(visible.text, visible.role === 'user')
     if (!parts.text && !parts.files.length) continue
     out.push({
+      ...(row.role === 'assistant' &&
+        toBot.has(String(displayMetadata(row.display_metadata).silence_admission_id)) && { forBot: true }),
       id,
       time,
       ...visible,
@@ -720,6 +757,21 @@ export function eventIn(
     )
       return chat
   }
+  if (type === 'reply.checked') {
+    next.rows = next.rows.flatMap((m) =>
+      m.replyCheck !== run
+        ? [m]
+        : p.withheld === true
+          ? []
+          : toMessages([{ ...p, role: 'assistant' }]).map((checked) => ({
+              ...checked,
+              id: m.id,
+              time: m.time,
+              run,
+            })),
+    )
+    return next
+  }
   if (type.startsWith('subagent.')) {
     next.helpers = helperEvent(chat.helpers ?? [], type, p, now)
     return next
@@ -859,7 +911,19 @@ export function eventIn(
       next.compacting = false
       next.waitingReason = undefined
       next.pendingThought = undefined
-      if (
+      const mixed = mixedQueue({ ...p, role: 'user' }, displayText(p))
+      if (mixed) {
+        const projected = toMessages([{ ...p, role: 'user', row_id: undefined }])
+        projected.forEach((row, index) =>
+          replace({
+            ...row,
+            id: index ? id + ':mixed:' + (index - 1) : id,
+            run,
+            time: now,
+            protectedTurn: true,
+          }),
+        )
+      } else if (
         (p.display_kind && !['user', 'normal', 'message'].includes(string(p.display_kind))) ||
         botAuthor(p)
       ) {
@@ -1127,6 +1191,15 @@ export function eventIn(
       next.thinkingSince = undefined
       next.compacting = false
       next.waitingReason = undefined
+      if (p.reply_check === 'failed' && run)
+        replace({
+          role: 'note',
+          id: id + '-check',
+          time: now,
+          run,
+          replyCheck: run,
+          text: 'Couldn’t check this reply.',
+        })
       if ((type === 'error' || p.status === 'error' || p.error) && visible?.role !== 'error') {
         const why =
           publicAnswer(

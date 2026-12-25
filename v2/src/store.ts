@@ -22,6 +22,7 @@ import { headKey } from './hq/heads/head'
 import { startViewing } from './viewing'
 import { editDraft, markStream, presenceChanged } from './threadViews'
 import { stepLine } from './liveLine'
+import { mergeSentHistory, sentHistory } from './shared/sentHistory'
 import { create } from 'zustand'
 import type { LinkedSource, LinkedDestination } from './shared/linkedBots'
 import { isViewer, type GatewayEntry } from './shared/utilityWindows'
@@ -409,6 +410,7 @@ export interface State {
   linkedTarget?: LinkedDestination
   /** Info or an editor for a Bot on another gateway. */
   linkedProfile?: import('./shared/linkedBots').LinkedTarget & { page: 'info' | 'edit' | 'face' }
+  linkedViewing?: import('./shared/types').Viewing
   gatewayRename?: import('./shared/gatewaySessions').SessionDispatch
   windowTabs: WindowTab[]
   windowHistory: WindowHistory
@@ -1605,8 +1607,13 @@ export async function editBot(profile: string, changes: BotEdit) {
     return
   }
   const updated = await window.hq.call('edit', { profile, changes })
-  const { photoData, head, headRevision: _revision, sectionFrom: _from, ...metadata } = changes
-  if (head !== undefined || changes.shape || photoData !== undefined) savedPortrait(profile)
+  const { photoData, head, headRevision: _revision, sectionFrom: _from, preservePhoto, ...metadata } = changes
+  const portrait =
+    preservePhoto && (updated.hasAvatar || updated.photo)
+      ? get().bots.find((b) => b.id === profile)
+      : undefined
+  if (!preservePhoto && (head !== undefined || changes.shape || photoData !== undefined))
+    savedPortrait(profile)
   patchBot(profile, {
     ...metadata,
     ...(changes.name ? { name: updated.name } : {}),
@@ -1624,13 +1631,16 @@ export async function editBot(profile: string, changes: BotEdit) {
             ? {
                 hasAvatar: updated.hasAvatar,
                 photo: updated.photo,
-                image: updated.image,
-                avatarChecked: !!updated.image,
+                image: portrait?.image ?? updated.image,
+                avatarChecked: portrait?.avatarChecked ?? !!updated.image,
               }
             : {}),
         }
       : {}),
   })
+  const saved = get().bots.find((b) => b.id === profile)
+  if (preservePhoto && saved && !saved.avatarChecked && (saved.avatarRevision || saved.photo))
+    void fetchPortrait(saved, rosterVersion)
   const pinned = get().prefs.pinned
   if (changes.pinned === true && changes.hidden !== true)
     pref({ pinned: [...pinned.filter((id) => id !== profile), profile] })
@@ -2579,7 +2589,7 @@ async function roomPage(
     saved.identity === identity &&
     !previous.error &&
     !previous.cachedAt &&
-    !previous.rows.some((row) => row.delivery) &&
+    !previous.rows.some((row) => row.delivery || row.sent) &&
     roomInfo?.latest_seq != null &&
     saved.seq <= until &&
     until - saved.seq <= limit
@@ -2753,6 +2763,15 @@ async function historyPage(profile: string, sid: string, cursor: string) {
 let requestN = 0
 const loading = new Map<string, number>()
 const accountChanges = new Map<string, number>()
+function sentOwner() {
+  const host = get().host
+  return JSON.stringify([
+    host?.gatewayId,
+    host?.favoriteAccountDigest,
+    host?.account?.provider,
+    host?.account?.user,
+  ])
+}
 // Whose chats these are. A refresh must not change it, or lists blank while they reload.
 export function sessionDirectoryScope(profile: string) {
   const { host, gatewayTabs } = get()
@@ -3084,7 +3103,7 @@ export async function loadChat(
     !thread.running &&
     !thread.prompts.length &&
     !thread.queued.length &&
-    !thread.rows.some((m) => m.delivery || m.pending)
+    !thread.rows.some((m) => m.delivery || m.pending || m.sent)
       ? verifiedPages.get(thread.rows)
       : undefined
   let reveal: ReturnType<typeof setTimeout> | undefined
@@ -3255,8 +3274,15 @@ export async function loadChat(
       const continuing =
         same && chat.running && chat.generation === old.generation && chat.epoch === old.epoch
       const partial = continuing ? old.rows.filter((m) => m.pending && !m.id.startsWith('row:')) : []
-      const liveRows = partial.length || pending.length ? mergeMessages(rows, [...partial, ...pending]) : rows
-      if (chat.historyToken && !partial.length && !pending.length && liveRows === chat.rows)
+      const streamed = partial.length || pending.length ? mergeMessages(rows, [...partial, ...pending]) : rows
+      const liveRows = mergeSentHistory(old, chat, sentOwner(), streamed)
+      if (
+        chat.historyToken &&
+        !partial.length &&
+        !pending.length &&
+        !liveRows.some((row) => row.sent) &&
+        liveRows === chat.rows
+      )
         verifiedPages.set(liveRows, chat.historyToken)
       const prompts = chat.prompts.map((q) =>
         withToolExplanation(q, liveRows, continuing ? old.turn?.id : undefined),
@@ -3348,6 +3374,22 @@ export async function loadChat(
           : {}),
         ...(!keepNewerSession ? { session: chat.sid } : {}),
       })
+      // A reply can arrive with this read instead of its live event. In front it
+      // is seen now, without waiting for the next focus. Keep a manual mark.
+      const state = get(),
+        bot = state.bots.find((b) => b.id === profile),
+        open = state.threads[key]
+      if (
+        bot &&
+        open &&
+        !open.loading &&
+        !open.error &&
+        !open.cachedAt &&
+        !state.prefs.unread.includes(profile) &&
+        hasUnread(bot, state.prefs) &&
+        isForeground(key, state, document.hasFocus() && !windowHidden())
+      )
+        markSeen(profile)
     }
   } catch (e) {
     // A disconnect can drop this load before its own request fails. Show the
@@ -4162,9 +4204,25 @@ export async function sendQueued(key: string, payload: Outgoing) {
   retries.set(payload.id, { ...payload, ...sendPoint(thread.rows), sid: thread.sid, queued: thread.running })
   await send(undefined, false, payload.id, key)
 }
-export async function sendTyped(key: string, picked?: BusyMode) {
+type SelectionSend = { text: string; roomThread?: string; admitted?: boolean }
+export async function sendTyped(key: string, picked?: BusyMode, selection?: SelectionSend) {
   const thread = get().threads[key]
   if (!thread || checkingReferences.has(key)) return
+  if (selection) {
+    if (thread.archived || thread.branch || (get().key !== key && get().reply?.key !== key)) return false
+    await send(
+      selection.text,
+      false,
+      undefined,
+      key,
+      false,
+      undefined,
+      selection.roomThread,
+      picked ?? sendMode(get().prefs),
+      selection,
+    )
+    return !!selection.admitted
+  }
   const references = thread.files.filter((file) => file.mime === referenceMime)
   if (references.length && !mustQueue(thread, key)) {
     // Keep an invalid selection in the composer, where it can be replaced.
@@ -4389,11 +4447,13 @@ export async function send(
   },
   replyThread?: string,
   mode?: BusyMode,
+  selection?: SelectionSend,
 ): Promise<void> {
   const thread = get().threads[key]
   if (get().host?.readOnly) return toast(readOnlyMessage)
   // Only a message from the composer waits. Other senders need their receipt now.
   const deferring = text === undefined && mode !== undefined && !!thread && mustQueue(thread, key)
+  if (selection && (thread?.archived || thread?.branch)) return
   if (!thread || thread.readonly || (!deferring && (thread.loading || thread.submitting || thread.error)))
     return
   if (!deferring && thread.requested && !thread.sid)
@@ -4402,7 +4462,7 @@ export async function send(
     return toast('Reconnect before sending. Your draft is saved.')
   // A spoken turn has its own text. Opening Talk from Favorites must never
   // pick up the composer's files, links, reply target, or pending edit.
-  const separate = !!background || voice
+  const separate = !!background || voice || !!selection
   if (!separate && !retryId && waitingForFiles(get(), key)) return toast('Checking saved attachments…')
   if (
     voice &&
@@ -4457,8 +4517,18 @@ export async function send(
   const linked = linkOf(thread)
   const note = !background && !command && !retry && typed && !voice ? returnNote(thread) : undefined
   const typedOptions =
-    mode && !background && !command && !retry && !voice && !replyThread && !note && !linked?.[1].seeded
-      ? typedSend(thread, mode)
+    mode &&
+    !background &&
+    !command &&
+    !retry &&
+    !voice &&
+    (!replyThread || !!selection) &&
+    !note &&
+    !linked?.[1].seeded
+      ? typedSend(
+          selection ? { ...thread, draft: typed, files: [], links: undefined, quoted: undefined } : thread,
+          mode,
+        )
       : undefined
   if (isOpenClaw(get().host) && thread.running && !typedOptions && !deferring)
     return toast('Use a plain text follow-up or wait for the OpenClaw reply to finish.')
@@ -4492,7 +4562,8 @@ export async function send(
           key: thread.draftProject.key,
           ...(thread.draftProject.folder && { folder: true }),
         },
-        roomThread: separate ? undefined : (replyThread ?? thread.quoted?.roomThread),
+        roomThread:
+          selection?.roomThread ?? (separate ? undefined : (replyThread ?? thread.quoted?.roomThread)),
         model: background ? undefined : thread.modelOverride,
         ...(background?.page ? { page: background.page } : {}),
         ...(command
@@ -4509,6 +4580,7 @@ export async function send(
   // cancellation token. Background actions have their own receipt owner.
   const uploadAttempt = payload.files.length && !separate ? crypto.randomUUID() : undefined
   const delivery = uploadAttempt ? { ...payload, uploadAttempt } : payload
+  const acceptedOwner = sentOwner()
   const optimistic: Message = {
     id,
     uploadAttempt,
@@ -4519,6 +4591,7 @@ export async function send(
     time: Date.now(),
     delivery: 'sending',
   }
+  if (selection) selection.admitted = true
   // Only the first dispatch takes the message out of the queue. A retry belongs to the recovery journal.
   retries.set(id, { ...payload, outbox: undefined })
   // A quiet validation is older than this send. Its eventual response
@@ -4552,7 +4625,22 @@ export async function send(
       const receipt = await window.hq.call('sendGroup', delivery)
       if (receipt.accepted === false) throw new Error('Hermes did not accept this group message.')
       clearOriginal()
-      update(key, { submitting: false, running: true })
+      update(key, (t) => ({
+        ...t,
+        submitting: false,
+        running: true,
+        rows: t.rows.map((row) =>
+          row.id === id
+            ? {
+                ...row,
+                delivery: undefined,
+                uploadAttempt: undefined,
+                files: finishUploads(row.files),
+                sent: sentHistory(t, acceptedOwner),
+              }
+            : row,
+        ),
+      }))
       forgetRetry(id)
       void loadChat(key, true)
       return
@@ -4604,6 +4692,13 @@ export async function send(
                 uploadAttempt: undefined,
                 files: finishUploads(r.files),
                 run: correction ? undefined : receipt.run,
+                sent:
+                  !unknown && !correction && !isOpenClaw(get().host)
+                    ? sentHistory(
+                        { ...t, sid: receipt.sid, generation: receipt.generation ?? t.generation },
+                        acceptedOwner,
+                      )
+                    : undefined,
                 delivery: queued ? 'queued' : unknown ? 'unknown' : undefined,
               }
             : r,
@@ -5214,24 +5309,42 @@ export async function syncGroups() {
   }
 }
 // A reconnect can leave the triggering turn outside the loaded page.
-function verifyReply(key: string, ev: ChatFrame, thread: Thread, last: Message, deliver: () => void) {
+function verifyReply(key: string, ev: ChatFrame, thread: Thread, last: Message, deliver?: () => void) {
   const gateway = get().host?.gatewayId
   const seen = get().prefs.seen[ev.profile]
   const account = accountChanges.get(ev.profile)
   const sid = thread.storedId || thread.requested || ev.sid
+  const saved = record(ev.payload.persisted_turn).final_assistant_row_id
   void window.hq
     .call('replyAudience', {
       profile: ev.profile,
       sid,
       id: last.id,
       text: last.text.length <= 8192 ? last.text : '',
+      run: ev.run,
+      row: typeof saved === 'number' ? saved : undefined,
     })
     .catch(() => true)
     .then((visible) => {
       const now = get()
       const active = now.threads[key]
+      if (visible === 'withheld') {
+        // The streamed answer has no stored counterpart to replace it.
+        if (
+          now.host?.gatewayId === gateway &&
+          accountChanges.get(ev.profile) === account &&
+          active?.sid === ev.sid
+        )
+          update(key, (old) => ({ ...old, rows: old.rows.filter((m) => m.id !== last.id) }))
+        return
+      }
+      // Live frames do not say who started the turn. Stored rows do, so a reply
+      // written to another Bot is read back and folded rather than left loose.
+      if (!visible && now.host?.gatewayId === gateway && active?.sid === ev.sid) revalidate(key)
+      // In the chat being read this only holds back a withheld answer.
       if (
-        !visible ||
+        !deliver ||
+        (!visible && !isForeground(key, now, document.hasFocus() && !windowHidden())) ||
         (!thread.requested && now.prefs.seen[ev.profile] !== seen) ||
         now.host?.gatewayId !== gateway ||
         accountChanges.get(ev.profile) !== account ||
@@ -5909,14 +6022,15 @@ export function receive(ev: DesktopEvent) {
           ).trim()))
     )
       return
-    if (
+    // The person's own message is in the rows under the run it started. Any
+    // other turn can end with a reply the gateway kept for the Bot that asked.
+    const ownTurn = !!ev.run && next.rows.some((m) => m.role === 'user' && m.run === ev.run)
+    const quiet =
       ev.type === 'message.complete' &&
-      last &&
+      !!last &&
       !isOpenClaw(get().host) &&
       !ev.profile.startsWith('room:') &&
       !alertMessages(next.rows).some((m) => m.id === last.id)
-    )
-      return
     // A collapsed scheduled report can alert without marking the Bot unread.
     const collapsed =
       ev.type === 'message.complete' &&
@@ -5928,7 +6042,8 @@ export function receive(ev: DesktopEvent) {
       !last.update &&
       !isOpenClaw(get().host) &&
       !ev.profile.startsWith('room:')
-    if (checkAudience && quietPreview(last.text)) return
+    const silent = quiet || (!!checkAudience && quietPreview(last.text))
+    if (silent && (ownTurn || !checkAudience)) return
     const deliver = () => {
       const shown = ev.type === 'message.complete' && last && lastShownMessage(next.rows)?.id === last.id
       const body =
@@ -5984,13 +6099,8 @@ export function receive(ev: DesktopEvent) {
       } else if (next.requested) noteSeen(key)
       else markSeen(ev.profile, when)
     }
-    if (
-      checkAudience &&
-      !next.rows.some((m) => m.role === 'user' && !!ev.run && m.run === ev.run) &&
-      !isForeground(key, get(), document.hasFocus() && !windowHidden())
-    ) {
-      verifyReply(key, ev, next, last, deliver)
-    } else deliver()
+    if (checkAudience && !ownTurn) verifyReply(key, ev, next, last, silent ? undefined : deliver)
+    else deliver()
   } else notifyEvent(key, ev, next, '')
 }
 
@@ -6314,6 +6424,7 @@ export function start() {
         s.prefs.roomOrder === old.prefs.roomOrder &&
         s.prefs.unread === old.prefs.unread &&
         s.sideUnread === old.sideUnread &&
+        s.prefs.synced === old.prefs.synced &&
         s.prefs.muteUntil === old.prefs.muteUntil &&
         s.prefs.muted === old.prefs.muted &&
         s.prefs.mainBots === old.prefs.mainBots &&
@@ -6393,6 +6504,7 @@ export function start() {
         ...(state.status === 'offline' && isRemote(state.host) && needsReauth(state.error)
           ? { signedOut: true }
           : {}),
+        sessionSync: state.prefs.synced.includes('sessions'),
         markers,
         groups,
         alerts,

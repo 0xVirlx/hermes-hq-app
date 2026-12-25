@@ -13,6 +13,7 @@ const reads = new Set<keyof Ops>([
   'historyThumbnail',
   'verifySession',
   'replyAudience',
+  'replyRetry',
   'settingsIndex',
   'menuCommands',
   'commandHistory',

@@ -83,6 +83,13 @@ test('Auto tags only this account and chat after a matching start in either orde
   assert.equal(text(second),undefined)
  }finally{rmSync(root,{recursive:true,force:true})}
 })
+test('a waiting receipt blocks later steering even before the pending-queue event arrives', () => {
+ for (const delivery of ['queued','unknown'] as const) for (const mode of ['auto','steer','queue'] as const) {
+   const rows = [{id:'first',role:'user' as const,time:1,text:'First waiting message',delivery}]
+   assert.equal(typedSend({...base,rows},mode),undefined)
+ }
+})
+
 const ack={execution_generation:7,text:'correction'}
 const refused={...ack,status:'rejected',delivered:false}
 async function attempt(...responses:unknown[]){

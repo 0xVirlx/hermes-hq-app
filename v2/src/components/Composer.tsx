@@ -112,6 +112,8 @@ import { draftRevision, suggestionScope } from '../composerSuggestions'
 import { useGatewayScope } from './sessionDirectory'
 import { gatewayScope } from '../sessionReads'
 import { errorText } from '../shared/identity'
+import { SelectionQuoteBar, type SelectedQuote } from './SelectionQuoteBar'
+import { appendSelectionQuote } from '../shared/selectionQuotes'
 
 function Waveform({ ref }: { ref: Ref<(value: number) => void> }) {
   const [volume, level] = useState(0)
@@ -188,6 +190,9 @@ export function Composer({
     return { ...base, draft: nextDraft, ...(liveRows ? { rows: liveRows } : {}) }
   }, [meta, draft, liveRows, frame])
   const owner = useGatewayScope()
+  const selectionOwner = useHQ((s) =>
+    gatewayScope(s.host && { ...s.host, readOnly: false }, s.gatewayTabs?.id),
+  )
   const takeKey = memoScope(owner, key, t.profile, t.sid)
   const savedMemo = useSyncExternalStore(memoRecovery.subscribe, () => memoRecovery.has(takeKey))
   const scope = useMemo(
@@ -676,6 +681,8 @@ export function Composer({
     }
   }, [captureFor, key, chatKey, readOnly])
   async function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const origin = get().threads[key]
+    const scope = gatewayScope(get().host, get().gatewayTabs?.id)
     const files = Array.from(e.clipboardData.files)
     if (!files.length || pictureOfText(e.clipboardData, files)) return
     e.preventDefault()
@@ -697,6 +704,15 @@ export function Composer({
           }),
         ),
       )
+      const now = get(),
+        target = now.threads[key]
+      if (
+        !target ||
+        target.profile !== origin?.profile ||
+        target.sid !== origin?.sid ||
+        gatewayScope(now.host, now.gatewayTabs?.id) !== scope
+      )
+        return toast(uiText('The chat changed. Attach the file again.'))
       await addFiles(staged, key)
     } catch (err) {
       toast(err)
@@ -802,8 +818,117 @@ export function Composer({
         })),
       })
   }
+  const inlineOptions =
+    !bot.members &&
+    !chatKey &&
+    typedSend({ ...t, draft: 'selected reply', files: [], links: undefined, quoted: undefined }, prefs.mode)
+  const inlineBlocked =
+    readOnly ||
+    !online ||
+    !!t.archived ||
+    !!t.cachedAt ||
+    t.loading ||
+    !!t.error ||
+    !!t.readonly ||
+    t.submitting ||
+    transcribing ||
+    listening ||
+    !!(t.requested && !t.sid) ||
+    (claw && t.running && !inlineOptions)
+  function stageQuote(selection: SelectedQuote, reply: string) {
+    const state = get(),
+      thread = state.threads[key],
+      target = input.current
+    if (
+      !target ||
+      !thread ||
+      !canEditDraft(state.host, thread) ||
+      thread.archived ||
+      gatewayScope(state.host, state.gatewayTabs?.id) !== owner ||
+      (state.key !== key && state.reply?.key !== key)
+    )
+      return false
+    const value = appendSelectionQuote(thread.draft, selection.text, reply)
+    target.focus({ preventScroll: true })
+    target.setSelectionRange(target.value.length, target.value.length)
+    // Chromium's editing command keeps the textarea's native undo stack (setDraft alone does not).
+    const suffix = value.slice(thread.draft.length)
+    if (!document.execCommand('insertText', false, suffix)) setDraft(value, key)
+    else if (get().threads[key]?.draft !== value) setDraft(value, key)
+    target.setSelectionRange(value.length, value.length)
+    target.scrollTop = target.scrollHeight
+    return true
+  }
+  function handoffQuote(
+    selection: SelectedQuote,
+    reply: string,
+    event: ClipboardEvent<HTMLTextAreaElement> | import('react').DragEvent<HTMLDivElement>,
+  ) {
+    const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
+    const files = Array.from(data.files)
+    if (!files.length || ('clipboardData' in event && pictureOfText(data, files))) return false
+    event.preventDefault()
+    event.stopPropagation()
+    if (draftReadOnly || t.archived) return false
+    if (!stageQuote(selection, reply)) return false
+    if ('clipboardData' in event) void paste(event)
+    else {
+      const origin = get().threads[key],
+        scope = gatewayScope(get().host, get().gatewayTabs?.id)
+      void Promise.all(files.map((file) => window.hq.dropped(file)))
+        .then((files) => {
+          const now = get(),
+            target = now.threads[key]
+          if (
+            !target ||
+            target.profile !== origin?.profile ||
+            target.sid !== origin?.sid ||
+            gatewayScope(now.host, now.gatewayTabs?.id) !== scope
+          )
+            return toast(uiText('The chat changed. Attach the file again.'))
+          return addFiles(files, key)
+        })
+        .catch(toast)
+    }
+    return true
+  }
   return (
     <div className="composer-container">
+      <SelectionQuoteBar
+        scope={JSON.stringify([selectionOwner, key, t.profile, t.sid])}
+        surface={() => input.current?.closest<HTMLElement>('.reply-pane,.chat') ?? null}
+        commandSend={prefs.commandSend}
+        blocked={!!inlineBlocked}
+        readOnly={draftReadOnly || !!t.archived}
+        sendLabel={
+          inlineOptions && inlineOptions.steerGeneration !== undefined
+            ? uiText('Steer reply')
+            : t.running
+              ? uiText('Queue message')
+              : uiText('Send reply')
+        }
+        quote={stageQuote}
+        handoff={handoffQuote}
+        send={async (selection, reply, alternate) => {
+          const state = get(),
+            thread = state.threads[key]
+          if (
+            !thread ||
+            inlineBlocked ||
+            thread.archived ||
+            !canEditDraft(state.host, thread) ||
+            gatewayScope(state.host, state.gatewayTabs?.id) !== owner
+          )
+            return false
+          const text = appendSelectionQuote('', selection.text, reply)
+          const choice =
+            !bot.members && !chatKey ? (alternate ? oppositeMode(prefs.mode) : prefs.mode) : 'queue'
+          return !!(await sendTyped(key, choice, {
+            text,
+            roomThread: thread.rows.find((row) => row.id === selection.message)?.roomThread,
+          }))
+        }}
+      />
       {savedMemo && !chatKey && !readOnly && !t.readonly && (
         <button
           className="phone-chip"

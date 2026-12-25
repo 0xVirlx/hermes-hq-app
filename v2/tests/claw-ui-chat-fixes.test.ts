@@ -336,6 +336,7 @@ const virtualModules = new Map<string, string>([
     'virtual:react-dom',
     `
     export const flushSync = (fn) => fn()
+    export const createPortal = (children) => children
     `,
   ],
   [

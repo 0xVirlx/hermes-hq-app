@@ -82,6 +82,9 @@ body:has(.mac-shell) .linked-chat.session-drawer header {
   color: var(--muted);
   font-size: var(--type-control);
 }
+.linked-chat .linked-status .link {
+  min-height: 24px;
+}
 .linked-chat .linked-approval {
   background: var(--soft);
   border-radius: var(--radius-group);

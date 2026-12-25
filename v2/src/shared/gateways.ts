@@ -86,6 +86,7 @@ export type BrowseResult = {sections?:BrowseSection[]; local?:{profile:string; s
 // include them in a GatewaySection returned to another account's window.
 export type GatewayMarker = {profile: string; through: number; mutedUntil: number; unread: boolean}
 export type GatewaySnapshot = GatewayPresence & {
+  sessionSync?: boolean
   markers: GatewayMarker[]
   /** The groups this device hid or pinned here, for the shared Bots list while this window is closed. */
   groups?: {profile:string; hidden?:boolean; pinned?:boolean}[]
