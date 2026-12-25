@@ -29,7 +29,7 @@ export function clawHost(
   const approveOnLinux = async (scope?: 'reveal' | 'pairing') => {
     const win = owner()
     await approveDevice(clawApprovalScope(scope))
-    if (!win || win.isDestroyed() || owner() !== win) throw Error('Return to this gateway window to continue.')
+    if (!win || win.isDestroyed()) throw Error('Return to this gateway window to continue.')
     if (!(await waitForFocus(() => usable(win) && owner() === win)))
       throw Error('Return to this gateway window to continue.')
   }

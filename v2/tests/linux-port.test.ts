@@ -60,6 +60,18 @@ function assertTinyApp(home: string, versions: readonly string[]) {
   assert.ok(statSync(join(data, 'applications', 'com.hqbot.linux.desktop')).isFile())
   assert.equal(existsSync(join(data, 'hq-bot.lock')), false)
 }
+function writeApp(dir: string, version: string) {
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'hq-bot'), '#!/bin/sh\nexit 0\n')
+  chmodSync(join(dir, 'hq-bot'), 0o755)
+  writeFileSync(join(dir, 'version.txt'), version)
+}
+function printedRestoreCommands(stderr: string) {
+  const lines = stderr.split('\n')
+  const start = lines.indexOf('To restore it, first make sure no installer is running, then run:')
+  assert.notEqual(start, -1, stderr)
+  return lines.slice(start + 1).filter((line) => /^  (rmdir|mv|rm) /.test(line))
+}
 function makeBuild(dir: string, version: string) {
   mkdirSync(dir)
   writeFileSync(join(dir, 'hq-bot'), '#!/bin/sh\nexit 0\n')
@@ -396,31 +408,156 @@ test('install.sh --uninstall and --purge honor the lock and touch nothing', () =
   }
 })
 
-test('install.sh names a saved old backup and how to restore it when the lock exists', () => {
+test('install.sh printed restore commands restore a valid backup, including special paths', () => {
   const root = join(import.meta.dirname, '..')
   const script = join(root, 'packaging/linux/install.sh')
-  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-lock-backup-'))
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-restore-commands-'))
   try {
     const build = join(temp, 'build')
-    tinyBuild(build, 'old')
+    tinyBuild(build, 'build')
+    const special = 'data space $dollar "double" \'single\' \\ slash'
+    for (const [name, data] of [
+      ['plain', join(temp, 'home-plain', '.local', 'share')],
+      ['special', join(temp, 'home-special', special)],
+    ] as const) {
+      const home = join(temp, name === 'plain' ? 'home-plain' : 'home-special')
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+      const lock = join(data, 'hq-bot.lock')
+      const backup = join(data, 'hq-bot.old.saved')
+      const saved = join(backup, 'old')
+      const dest = join(data, 'hq-bot')
+      mkdirSync(data, { recursive: true })
+      writeApp(saved, 'saved-' + name)
+      mkdirSync(lock)
+      const result = spawnSync('bash', [script, build], { env, encoding: 'utf8' })
+      assert.notEqual(result.status, 0, result.stderr)
+      assert.match(result.stderr, /Another HQ Bot install or removal is running/)
+      assert.match(result.stderr, /first make sure no installer is running/i)
+      assert.doesNotMatch(result.stderr, /rm -rf/)
+      const commands = printedRestoreCommands(result.stderr)
+      assert.equal(commands.length, 3, result.stderr)
+      assert.match(commands[0], /^  rmdir /)
+      assert.match(commands[1], /^  mv -- /)
+      assert.match(commands[2], /^  rmdir /)
+      const run = spawnSync('bash', ['-e', '-c', commands.join('\n')], { env, encoding: 'utf8' })
+      assert.equal(run.status, 0, run.stderr + '\n' + commands.join('\n') + '\n' + result.stderr)
+      assert.equal(readFileSync(join(dest, 'version.txt'), 'utf8'), 'saved-' + name)
+      assert.equal(statSync(join(dest, 'hq-bot')).isFile(), true)
+      assert.equal(existsSync(lock), false)
+      assert.equal(existsSync(backup), false)
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh does not offer restore commands when DEST exists, even as a dangling symlink', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-restore-dest-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'build')
+    for (const dangling of [false, true]) {
+      const home = join(temp, dangling ? 'home-link' : 'home-present')
+      const data = join(home, '.local', 'share')
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+      const lock = join(data, 'hq-bot.lock')
+      const backup = join(data, 'hq-bot.old.saved')
+      const saved = join(backup, 'old')
+      const dest = join(data, 'hq-bot')
+      mkdirSync(data, { recursive: true })
+      writeApp(saved, 'saved')
+      if (dangling) symlinkSync(join(temp, 'missing'), dest)
+      else writeApp(dest, 'working')
+      mkdirSync(lock)
+      const result = spawnSync('bash', [script, build], { env, encoding: 'utf8' })
+      assert.notEqual(result.status, 0, result.stderr)
+      assert.ok(result.stderr.includes(saved), `stderr must name ${saved}: ${result.stderr}`)
+      assert.doesNotMatch(result.stderr, /rm -rf/)
+      assert.doesNotMatch(result.stderr, /mv --/)
+      assert.doesNotMatch(result.stderr, /^  rmdir .*hq-bot\.old/m)
+      assert.equal(readFileSync(join(saved, 'version.txt'), 'utf8'), 'saved')
+      if (dangling) {
+        assert.equal(lstatSync(dest).isSymbolicLink(), true)
+        assert.equal(existsSync(join(temp, 'missing')), false)
+      } else {
+        assert.equal(readFileSync(join(dest, 'version.txt'), 'utf8'), 'working')
+      }
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh says nothing for an empty backup and only names a half-deleted backup', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-restore-incomplete-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'build')
+    for (const kind of ['empty', 'half'] as const) {
+      const home = join(temp, 'home-' + kind)
+      const data = join(home, '.local', 'share')
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+      const lock = join(data, 'hq-bot.lock')
+      const backup = join(data, 'hq-bot.old.' + kind)
+      mkdirSync(data, { recursive: true })
+      if (kind === 'empty') mkdirSync(backup)
+      else {
+        mkdirSync(join(backup, 'old'), { recursive: true })
+        writeFileSync(join(backup, 'old', 'partial.txt'), 'partial')
+      }
+      mkdirSync(lock)
+      const result = spawnSync('bash', [script, build], { env, encoding: 'utf8' })
+      assert.notEqual(result.status, 0, result.stderr)
+      assert.doesNotMatch(result.stderr, /rm -rf/)
+      assert.doesNotMatch(result.stderr, /mv --/)
+      assert.doesNotMatch(result.stderr, /To restore it/)
+      if (kind === 'empty') {
+        assert.equal(result.stderr.includes('hq-bot.old.empty'), false, result.stderr)
+      } else {
+        assert.ok(result.stderr.includes(join(backup, 'old')), result.stderr)
+        assert.equal(readFileSync(join(backup, 'old', 'partial.txt'), 'utf8'), 'partial')
+      }
+      assert.equal(existsSync(join(data, 'hq-bot')), false)
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh names all valid backups and prints no commands when several exist', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-restore-many-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'build')
     const home = join(temp, 'home')
     const data = join(home, '.local', 'share')
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
-    execFileSync('bash', [script, build], { env, encoding: 'utf8' })
     const lock = join(data, 'hq-bot.lock')
+    const first = join(data, 'hq-bot.old.first')
+    const second = join(data, 'hq-bot.old.second')
+    const empty = join(data, 'hq-bot.old.empty')
+    mkdirSync(data, { recursive: true })
+    writeApp(join(first, 'old'), 'first')
+    writeApp(join(second, 'old'), 'second')
+    mkdirSync(empty)
     mkdirSync(lock)
-    const saved = join(data, 'hq-bot.old.saved', 'old')
-    mkdirSync(saved, { recursive: true })
-    writeFileSync(join(saved, 'version.txt'), 'only-copy')
     const result = spawnSync('bash', [script, build], { env, encoding: 'utf8' })
-    assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /Another HQ Bot install or removal is running/)
-    assert.ok(result.stderr.includes(lock), result.stderr)
-    assert.ok(result.stderr.includes(saved), `stderr must name ${saved}: ${result.stderr}`)
-    assert.match(result.stderr, /restore/i)
-    assert.ok(result.stderr.includes(`mv -- "${saved}" "${join(data, 'hq-bot')}"`), result.stderr)
-    assert.equal(readFileSync(join(saved, 'version.txt'), 'utf8'), 'only-copy')
-    assert.equal(readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8'), 'old')
+    assert.notEqual(result.status, 0, result.stderr)
+    assert.ok(result.stderr.includes(join(first, 'old')), result.stderr)
+    assert.ok(result.stderr.includes(join(second, 'old')), result.stderr)
+    assert.equal(result.stderr.includes('hq-bot.old.empty'), false, result.stderr)
+    assert.doesNotMatch(result.stderr, /^\s+(rmdir|mv|rm) /m, result.stderr)
+    assert.doesNotMatch(result.stderr, /rm -rf/)
+    assert.equal(existsSync(join(data, 'hq-bot')), false)
+    assert.equal(existsSync(lock), true)
+    assert.equal(readFileSync(join(first, 'old', 'version.txt'), 'utf8'), 'first')
+    assert.equal(readFileSync(join(second, 'old', 'version.txt'), 'utf8'), 'second')
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }

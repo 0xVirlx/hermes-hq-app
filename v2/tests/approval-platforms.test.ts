@@ -264,3 +264,56 @@ test('Linux OpenClaw approval refuses when the original gateway window closes du
     restore()
   }
 })
+
+test('Linux OpenClaw approval started from a separate Settings window waits for it to regain focus', async () => {
+  const restore = setPlatform('linux')
+  try {
+    approvals = []
+    const settings = mockWindow(true)
+    const main = mockWindow(true)
+    let owner: Electron.BrowserWindow | null = settings.win
+    approve = async () => {
+      settings.focus(false)
+      owner = main.win
+      setTimeout(() => {
+        owner = settings.win
+        settings.focus(true)
+      }, 80)
+    }
+    const host = hostModule.clawHost(() => owner, account)
+    const start = Date.now()
+    await host.approve('reveal')
+    assert.ok(Date.now() - start >= 70, 'must wait for the original Settings window to regain focus')
+    assert.deepEqual(approvals, ['gatewayReveal'])
+  } finally {
+    approve = async () => {}
+    restore()
+  }
+})
+
+test('Linux OpenClaw approval refuses when the original window is replaced during the prompt', async () => {
+  const restore = setPlatform('linux')
+  try {
+    approvals = []
+    const original = mockWindow(true)
+    const replacement = mockWindow(true)
+    let owner: Electron.BrowserWindow | null = original.win
+    approve = async () => {
+      original.focus(false)
+      owner = replacement.win
+      replacement.focus(true)
+    }
+    const host = hostModule.clawHost(() => owner, account)
+    const start = Date.now()
+    await assert.rejects(
+      host.approve('pairing'),
+      (error: unknown) =>
+        error instanceof Error && error.message === 'Return to this gateway window to continue.',
+    )
+    assert.ok(Date.now() - start >= 540, 'must wait for the original window before refusing')
+    assert.deepEqual(approvals, ['gatewayPairing'])
+  } finally {
+    approve = async () => {}
+    restore()
+  }
+})

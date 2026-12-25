@@ -77,6 +77,14 @@ clean_stale_stages() {
   done
 }
 
+backup_has_entries() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    if [[ -e "$entry" || -L "$entry" ]]; then return 0; fi
+  done
+  return 1
+}
+
 cleanup() {
   status=$?
   trap '' INT TERM HUP
@@ -133,21 +141,54 @@ fi
 if ! mkdir "$LOCK" 2>/dev/null; then
   if [[ -d "$LOCK" && ! -L "$LOCK" ]]; then
     printf 'Another HQ Bot install or removal is running.\n' >&2
-    printf 'If no installer is running, remove the lock folder and try again:\n' >&2
-    printf '  rmdir "%s"\n' "$LOCK" >&2
+    valid_backups=()
+    named_backups=()
+    dest_missing=0
+    if [[ ! -e "$DEST" && ! -L "$DEST" ]]; then dest_missing=1; fi
     for backup in "$DATA_ROOT"/hq-bot.old.*; do
       [[ -d "$backup" && ! -L "$backup" ]] || continue
-      if [[ -e "$backup/old" || -L "$backup/old" ]]; then
-        saved="$backup/old"
+      backup_has_entries "$backup" || continue
+      saved="$backup/old"
+      if [[ ! -e "$saved" && ! -L "$saved" ]]; then saved="$backup"; fi
+      if [[ "$dest_missing" -eq 1 && -f "$backup/old/hq-bot" && ! -L "$backup/old/hq-bot" && -x "$backup/old/hq-bot" ]]; then
+        valid_backups+=("$backup")
       else
-        saved="$backup"
+        named_backups+=("$saved")
       fi
-      printf '\nA previous HQ Bot copy is saved at:\n  %s\n' "$saved" >&2
-      printf 'To restore it after confirming no installer is running:\n' >&2
-      printf '  rmdir "%s"\n' "$LOCK" >&2
-      printf '  rm -rf -- "%s"\n' "$DEST" >&2
-      printf '  mv -- "%s" "%s"\n' "$saved" "$DEST" >&2
     done
+    if [[ "${#valid_backups[@]}" -eq 1 && "${#named_backups[@]}" -eq 0 ]]; then
+      saved="${valid_backups[0]}/old"
+      printf '\nA previous HQ Bot copy is saved at:\n  ' >&2
+      printf '%q\n' "$saved" >&2
+      printf 'To restore it, first make sure no installer is running, then run:\n' >&2
+      printf '  rmdir %q\n' "$LOCK" >&2
+      printf '  mv -- %q %q\n' "$saved" "$DEST" >&2
+      printf '  rmdir %q\n' "${valid_backups[0]}" >&2
+    else
+      if [[ "${#valid_backups[@]}" -gt 1 ]]; then
+        printf 'If no installer is running, remove the lock folder and try again.\n' >&2
+        printf 'The lock folder is:\n  ' >&2
+        printf '%q\n' "$LOCK" >&2
+      else
+        printf 'If no installer is running, remove the lock folder and try again:\n' >&2
+        printf '  rmdir %q\n' "$LOCK" >&2
+      fi
+      if [[ "${#valid_backups[@]}" -gt 0 || "${#named_backups[@]}" -gt 0 ]]; then
+        printf '\nPrevious HQ Bot copies:\n' >&2
+        if [[ "${#valid_backups[@]}" -gt 0 ]]; then
+          for backup in "${valid_backups[@]}"; do
+            printf '  ' >&2
+            printf '%q\n' "$backup/old" >&2
+          done
+        fi
+        if [[ "${#named_backups[@]}" -gt 0 ]]; then
+          for saved in "${named_backups[@]}"; do
+            printf '  ' >&2
+            printf '%q\n' "$saved" >&2
+          done
+        fi
+      fi
+    fi
     exit 1
   fi
   printf 'The HQ Bot data folder is not writable:\n  %s\n' "$DATA_ROOT" >&2
