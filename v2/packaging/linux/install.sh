@@ -125,11 +125,33 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-mkdir -p "$DATA_ROOT"
+if ! mkdir -p "$DATA_ROOT" 2>/dev/null; then
+  printf 'The HQ Bot data folder is not writable or cannot be created:\n  %s\n' "$DATA_ROOT" >&2
+  printf 'Check the folder and its parent permissions and try again.\n' >&2
+  exit 1
+fi
 if ! mkdir "$LOCK" 2>/dev/null; then
-  printf 'Another HQ Bot install or removal is running.\n' >&2
-  printf 'If no installer is running, remove the lock folder and try again:\n' >&2
-  printf '  rmdir "%s"\n' "$LOCK" >&2
+  if [[ -d "$LOCK" && ! -L "$LOCK" ]]; then
+    printf 'Another HQ Bot install or removal is running.\n' >&2
+    printf 'If no installer is running, remove the lock folder and try again:\n' >&2
+    printf '  rmdir "%s"\n' "$LOCK" >&2
+    for backup in "$DATA_ROOT"/hq-bot.old.*; do
+      [[ -d "$backup" && ! -L "$backup" ]] || continue
+      if [[ -e "$backup/old" || -L "$backup/old" ]]; then
+        saved="$backup/old"
+      else
+        saved="$backup"
+      fi
+      printf '\nA previous HQ Bot copy is saved at:\n  %s\n' "$saved" >&2
+      printf 'To restore it after confirming no installer is running:\n' >&2
+      printf '  rmdir "%s"\n' "$LOCK" >&2
+      printf '  rm -rf -- "%s"\n' "$DEST" >&2
+      printf '  mv -- "%s" "%s"\n' "$saved" "$DEST" >&2
+    done
+    exit 1
+  fi
+  printf 'The HQ Bot data folder is not writable:\n  %s\n' "$DATA_ROOT" >&2
+  printf 'Check its permissions and try again.\n' >&2
   exit 1
 fi
 LOCK_OWNED=1

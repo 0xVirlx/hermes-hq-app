@@ -141,7 +141,8 @@ export function deviceSheet(owns: (win: BrowserWindow) => boolean) {
     focused,
     async approve() {
       await approveDevice('reveal')
-      if (!(await waitForFocus(focused))) throw Error('Return to this Bot before continuing.')
+      const restored = await waitForFocus(focused)
+      if (process.platform === 'linux' && !restored) throw Error('Return to this Bot before continuing.')
     },
     hideOnBlur(hide: () => void) {
       win.once('blur', hide)

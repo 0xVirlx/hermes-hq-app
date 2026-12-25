@@ -47,7 +47,10 @@ adds `~/.local/share/applications/com.hqbot.linux.desktop`. Install, uninstall
 and purge first take one portable `mkdir` lock at
 `~/.local/share/hq-bot.lock`; a second run exits non-zero with the lock path and
 a `rmdir` command, without touching the app. If an earlier run crashed, remove
-that folder manually only after checking no installer is still running. Running
+that folder manually only after checking no installer is still running. If a
+saved `hq-bot.old.*` copy exists alongside the lock, the message names that
+backup and prints the commands to restore it. An unwritable data folder is
+reported separately instead of as another running installer. Running
 the installed copy of `install.sh` (directly, through a symlink or with a
 trailing slash) leaves that folder in place. An update copies the new build
 aside before replacing an existing install, keeps the old copy until the whole

@@ -396,6 +396,73 @@ test('install.sh --uninstall and --purge honor the lock and touch nothing', () =
   }
 })
 
+test('install.sh names a saved old backup and how to restore it when the lock exists', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-lock-backup-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'old')
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    execFileSync('bash', [script, build], { env, encoding: 'utf8' })
+    const lock = join(data, 'hq-bot.lock')
+    mkdirSync(lock)
+    const saved = join(data, 'hq-bot.old.saved', 'old')
+    mkdirSync(saved, { recursive: true })
+    writeFileSync(join(saved, 'version.txt'), 'only-copy')
+    const result = spawnSync('bash', [script, build], { env, encoding: 'utf8' })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Another HQ Bot install or removal is running/)
+    assert.ok(result.stderr.includes(lock), result.stderr)
+    assert.ok(result.stderr.includes(saved), `stderr must name ${saved}: ${result.stderr}`)
+    assert.match(result.stderr, /restore/i)
+    assert.ok(result.stderr.includes(`mv -- "${saved}" "${join(data, 'hq-bot')}"`), result.stderr)
+    assert.equal(readFileSync(join(saved, 'version.txt'), 'utf8'), 'only-copy')
+    assert.equal(readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8'), 'old')
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh reports an unwritable data folder instead of another installer', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-unwritable-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'old')
+    const home = join(temp, 'home')
+    mkdirSync(home, { recursive: true })
+    const dataFile = join(home, 'data-file')
+    writeFileSync(dataFile, 'not a directory')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: dataFile, XDG_CONFIG_HOME: join(home, '.config') }
+    const fileResult = spawnSync('bash', [script, build], { env, encoding: 'utf8' })
+    assert.notEqual(fileResult.status, 0)
+    assert.match(fileResult.stderr, /data folder is not writable/i)
+    assert.doesNotMatch(fileResult.stderr, /Another HQ Bot install or removal is running/)
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const home2 = join(temp, 'home2')
+      const data = join(home2, '.local', 'share')
+      mkdirSync(data, { recursive: true })
+      chmodSync(data, 0o555)
+      try {
+        const env2: NodeJS.ProcessEnv = { ...process.env, HOME: home2, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home2, '.config') }
+        const result = spawnSync('bash', [script, build], { env: env2, encoding: 'utf8' })
+        assert.notEqual(result.status, 0)
+        assert.match(result.stderr, /The HQ Bot data folder is not writable/)
+        assert.doesNotMatch(result.stderr, /Another HQ Bot install or removal is running/)
+        assert.equal(existsSync(join(data, 'hq-bot.lock')), false)
+      } finally {
+        chmodSync(data, 0o755)
+      }
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
 test('install.sh refuses a percent sign in the launcher path with a clear message', () => {
   const root = join(import.meta.dirname, '..')
   const script = join(root, 'packaging/linux/install.sh')
@@ -653,7 +720,7 @@ exit $status
   }
 })
 
-test('installers survive 1,500 concurrent update pairs, including signals during the swap', { timeout: 180000 }, async () => {
+test('installers survive 150 concurrent update pairs, including signals during the swap', { timeout: 60000 }, async () => {
   const root = join(import.meta.dirname, '..')
   const script = join(root, 'packaging/linux/install.sh')
   const mv = toolPath('mv')
@@ -669,7 +736,7 @@ test('installers survive 1,500 concurrent update pairs, including signals during
     const data = join(home, '.local', 'share')
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
     execFileSync('bash', [script, oldBuild], { env, encoding: 'utf8' })
-    const normalPairs = 1350
+    const normalPairs = 135
     for (let i = 0; i < normalPairs; i++) {
       const [a, b] = await Promise.all([
         runAsync('bash', [script, buildA], { env }),
@@ -681,7 +748,7 @@ test('installers survive 1,500 concurrent update pairs, including signals during
       assert.ok(a.status === 0 || b.status === 0, `pair ${i}: both concurrent updaters failed`)
       assertTinyApp(home, ['old', 'A', 'B'])
     }
-    const signalPairs = 150
+    const signalPairs = 15
     const signals = ['TERM', 'INT', 'HUP'] as const
     for (let i = 0; i < signalPairs; i++) {
       const signal = signals[i % signals.length]

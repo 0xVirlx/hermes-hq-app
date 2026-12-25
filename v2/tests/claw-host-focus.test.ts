@@ -5,7 +5,9 @@ import { createRequire } from 'node:module'
 import { workbench } from './support/claw-tools'
 
 test('OpenClaw approval waits for focus after the system prompt and pairing creates no code before focus returns', async () => {
+  const previousPlatform = process.platform
   const approvals: string[] = []
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
   const loader = Module as unknown as {
     _load: (request: string, parent: unknown, isMain: boolean) => unknown
   }
@@ -45,6 +47,7 @@ test('OpenClaw approval waits for focus after the system prompt and pairing crea
     hostModule = req('../electron/claw/host')
   } finally {
     loader._load = original
+    Object.defineProperty(process, 'platform', { value: previousPlatform, configurable: true })
   }
   let focused = false
   const win = {

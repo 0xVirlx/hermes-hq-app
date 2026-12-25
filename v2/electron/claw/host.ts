@@ -26,6 +26,13 @@ export function clawHost(
     if (!usable(win)) throw Error('Return to this gateway window to continue.')
     return win
   }
+  const approveOnLinux = async (scope?: 'reveal' | 'pairing') => {
+    const win = owner()
+    await approveDevice(clawApprovalScope(scope))
+    if (!win || win.isDestroyed() || owner() !== win) throw Error('Return to this gateway window to continue.')
+    if (!(await waitForFocus(() => usable(win) && owner() === win)))
+      throw Error('Return to this gateway window to continue.')
+  }
   return {
     deviceId: () => openClawDeviceId(account().device),
     gateway: () => account().base,
@@ -149,10 +156,9 @@ export function clawHost(
       })
       return result.response === 1 && current() === win
     },
-    approve: async (scope) => {
-      await approveDevice(clawApprovalScope(scope))
-      await waitForFocus(() => usable(owner()))
-      current()
+    approve: (scope) => {
+      if (process.platform !== 'linux') return approveDevice('gatewayEdit')
+      return approveOnLinux(scope)
     },
     async reveal(title, detail, qr, command) {
       const win = current()
