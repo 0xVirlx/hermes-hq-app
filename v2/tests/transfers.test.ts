@@ -98,7 +98,7 @@ test('cancelling stops the read and says so, and the id can be used again', asyn
   )
 })
 
-test('a download that goes quiet stops, and one that keeps arriving does not', async (t) => {
+test('a download that goes quiet stops, and one that keeps arriving does not', { timeout: 5000 }, async (t) => {
   const quiet = gateway(10)
   // The quiet timer is unref'd so it never keeps the app alive; hold the test loop open for it.
   const hold = setInterval(() => {}, 1000)
