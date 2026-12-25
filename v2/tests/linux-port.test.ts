@@ -130,7 +130,8 @@ test('Linux packaging assets and desktop entry are present', () => {
   assert.throws(() => linuxArch(['--arch=ia32'], 'x64'), /x64 or arm64/)
   const desktop = readFileSync(join(root, 'packaging/linux/hq-bot.desktop'), 'utf8')
   assert.match(desktop, /StartupWMClass=com\.hqbot\.linux/)
-  assert.match(desktop, /Exec=hq-bot/)
+  assert.match(desktop, /Exec=hq-bot %U/)
+  assert.match(desktop, /MimeType=x-scheme-handler\/hermes;/)
 })
 
 test('install.sh --uninstall keeps HQ Bot data unless --purge is explicit', () => {
@@ -935,6 +936,143 @@ exec "$real" "$@"
       rmSync(ready, { force: true })
       rmSync(release, { force: true })
     }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('a signal to a refused installer while another copies leaves the first install complete', { timeout: 30000 }, async () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const cp = toolPath('cp')
+  const mkdir = toolPath('mkdir')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-refused-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'new')
+    const signals = ['INT', 'TERM', 'HUP'] as const
+    for (const signal of signals) {
+      const home = join(temp, `home-${signal}`)
+      const data = join(home, '.local', 'share')
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+      const fakeBin = join(temp, `bin-${signal}`)
+      mkdirSync(fakeBin)
+      const cpWrapper = join(fakeBin, 'cp')
+      writeFileSync(
+        cpWrapper,
+        `#!/bin/sh
+real=${JSON.stringify(cp)}
+if [ -n "\${HQ_COPY_READY:-}" ] && [ ! -e "$HQ_COPY_READY" ]; then
+  : > "$HQ_COPY_READY"
+  while [ ! -e "$HQ_COPY_RESUME" ]; do sleep 0.01; done
+fi
+exec "$real" "$@"
+`,
+      )
+      const mkdirWrapper = join(fakeBin, 'mkdir')
+      writeFileSync(
+        mkdirWrapper,
+        `#!/bin/sh
+real=${JSON.stringify(mkdir)}
+if [ "$1" = "$HQ_TEST_LOCK" ]; then
+  "$real" "$@"
+  status=$?
+  if [ "$status" -ne 0 ] && [ -n "\${HQ_SIGNAL_ON_LOCK_FAIL:-}" ]; then
+    kill -"\$HQ_SIGNAL" "\$PPID"
+  fi
+  exit "$status"
+fi
+exec "$real" "$@"
+`,
+      )
+      chmodSync(cpWrapper, 0o755)
+      chmodSync(mkdirWrapper, 0o755)
+      const ready = join(temp, `ready-${signal}`)
+      const resume = join(temp, `resume-${signal}`)
+      const path = `${fakeBin}:${env.PATH ?? '/usr/bin:/bin'}`
+      const lock = join(data, 'hq-bot.lock')
+      const first = runAsync('bash', [script, build], {
+        env: { ...env, PATH: path, HQ_COPY_READY: ready, HQ_COPY_RESUME: resume },
+      })
+      await waitForPath(ready)
+      assert.equal(existsSync(lock), true)
+      const stage = readdirSync(data).find((name) => name.startsWith('hq-bot.install.'))
+      assert.ok(stage, 'first installer must have a staged copy while copying')
+      const second = spawnSync('bash', [script, build], {
+        env: { ...env, PATH: path, HQ_TEST_LOCK: lock, HQ_SIGNAL: signal, HQ_SIGNAL_ON_LOCK_FAIL: '1' },
+        encoding: 'utf8',
+      })
+      assert.notEqual(second.status, 0, `${signal}: refused installer must fail`)
+      assert.equal(existsSync(lock), true, `${signal}: lock must belong to the first installer`)
+      assert.equal(existsSync(join(data, stage)), true, `${signal}: staged copy must survive`)
+      writeFileSync(resume, 'go')
+      const firstResult = await first
+      assert.equal(firstResult.status, 0, `${signal}: ${firstResult.stderr}`)
+      assertTinyApp(home, ['new'])
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('an interrupted update leaves a desktop entry that starts the restored app', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const desktopSource = readFileSync(join(root, 'packaging/linux/hq-bot.desktop'), 'utf8')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-desktop-entry-'))
+  try {
+    const oldBuild = join(temp, 'old-build')
+    const newBuild = join(temp, 'new-build')
+    tinyBuild(oldBuild, 'old')
+    tinyBuild(newBuild, 'new')
+    writeFileSync(join(oldBuild, 'hq-bot.desktop'), desktopSource.replace(/^MimeType=.*\n/m, ''))
+    writeFileSync(join(newBuild, 'hq-bot.desktop'), desktopSource)
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    execFileSync('bash', [script, oldBuild], { env, encoding: 'utf8' })
+    const fakeBin = join(temp, 'bin')
+    mkdirSync(fakeBin)
+    const refresh = join(fakeBin, 'update-desktop-database')
+    writeFileSync(refresh, '#!/bin/sh\nkill -TERM "$PPID"\nexit 0\n')
+    chmodSync(refresh, 0o755)
+    const result = spawnSync('bash', [script, newBuild], {
+      env: { ...env, PATH: `${fakeBin}:${env.PATH ?? '/usr/bin:/bin'}` },
+      encoding: 'utf8',
+    })
+    assert.notEqual(result.status, 0, result.stderr)
+    assert.equal(readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8'), 'old')
+    const desktop = readFileSync(join(data, 'applications', 'com.hqbot.linux.desktop'), 'utf8')
+    const binPath = join(home, '.local', 'bin', 'hq-bot')
+    assert.ok(desktop.includes(`Exec=${quotedExec(binPath)}\n`), desktop)
+    assert.match(desktop, /^MimeType=x-scheme-handler\/hermes;$/m)
+    assert.equal(existsSync(binPath), true)
+    const started = spawnSync(binPath, [], { encoding: 'utf8' })
+    assert.equal(started.status, 0, started.stderr)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh --uninstall leaves mimeapps.list untouched', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-mimeapps-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'build')
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const config = join(home, '.config')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: config }
+    execFileSync('bash', [script, build], { env, encoding: 'utf8' })
+    mkdirSync(config, { recursive: true })
+    const mimeapps = join(config, 'mimeapps.list')
+    const before = '[Default Applications]\nx-scheme-handler/hermes=com.hqbot.linux.desktop;org.example.Other.desktop;\n'
+    writeFileSync(mimeapps, before)
+    execFileSync('bash', [script, '--uninstall'], { env, encoding: 'utf8' })
+    assert.equal(readFileSync(mimeapps, 'utf8'), before)
+    assert.equal(existsSync(join(data, 'hq-bot')), false)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }

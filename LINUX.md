@@ -31,6 +31,12 @@ bash packaging/linux/install.sh --uninstall           # keeps ~/.config/HQ Bot, 
 bash packaging/linux/install.sh --uninstall --purge   # deletes those too
 ```
 
+## Links and notifications
+
+The installed app opens `hermes://` links. It claims them only when no default handler is set; choose another app with
+`xdg-mime default <app>.desktop x-scheme-handler/hermes`. Uninstalling leaves `mimeapps.list` untouched. Notifications
+appear while HQ is running.
+
 ## Saved sign-ins
 
 HQ keeps sign-ins in the system keyring, so install and start `gnome-keyring`, or KWallet on KDE. On desktops that

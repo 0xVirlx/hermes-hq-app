@@ -109,6 +109,13 @@ import { tileOperations } from './tiles'
 import { MacShortcuts, type ShortcutWindow } from './macShortcuts'
 import type { ShareChat } from '../src/shared/macShare'
 import { connectAddress } from './connectLink'
+import {
+  LINUX_DESKTOP_FILE,
+  focusLinuxWindow,
+  linkArgumentFromArgs,
+  registerLinuxProtocolClient,
+} from './linuxIntegration'
+import { guardOutputStream } from './stdioGuard'
 import { storeFolder, TaskbarBadge, claimConnectLinks, ensureStartShortcut, identifyWindowsApp, linkArgument } from './windowsDesktop'
 import { NotificationAreaIcon, hidesOnClose } from './windowsTray'
 import { WindowsUpdater, acceptsUpdates } from './windowsUpdates'
@@ -349,7 +356,7 @@ if (linuxKeyring) {
   if (process.env.HQ_BOT_TEST_KEYRING) app.commandLine.removeSwitch('password-store')
   app.commandLine.appendSwitch('password-store', linuxKeyring)
 }
-if (linux) app.setDesktopName('com.hqbot.linux')
+if (linux) app.setDesktopName(LINUX_DESKTOP_FILE)
 protocol.registerSchemesAsPrivileged([{scheme:'hq-plugin',privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}},{scheme:'hq-media',privileges:{standard:true,secure:true,stream:true,corsEnabled:true}}])
 installSystemCACertificates()
 
@@ -382,6 +389,15 @@ const timings = new PerformanceLog(join(root, 'logs'), 'HQ Bot Mac ' + app.getVe
 // A line about one gateway only ever goes there. The rest follow the window in front.
 diagnostics.onLine = (category, message, gateway) => timings.note(gateway ?? last, category, message)
 process.on('uncaughtExceptionMonitor', error => diagnostics.crash('HQ error', error?.stack ?? String(error)))
+if (linux) {
+  const reportStreamError = (error: unknown, stream: string) =>
+    diagnostics.crash(
+      `HQ ${stream} error`,
+      error instanceof Error ? (error.stack ?? error.message) : String(error),
+    )
+  guardOutputStream(process.stdout, 'stdout', reportStreamError)
+  guardOutputStream(process.stderr, 'stderr', reportStreamError)
+}
 process.on('unhandledRejection', reason => diagnostics.error('unhandledRejection', rejectionText(reason)))
 let gpuRestarting = false
 app.on('child-process-gone', (_event, details) => {
@@ -588,9 +604,14 @@ let sessionEnding = false
 const gatewayTabs = new GatewayTabs(root, safeStorage, () => accounts.list(), (snapshot) =>
   windows.get(snapshot.id)?.emit({ kind: 'gatewayTabs', snapshot }),
 )
+let unreadCount=0
 function updateBadge(){
   const count=background.unread+[...windows.values()].flatMap(w=>w.presence().bots).reduce((sum,b)=>sum+b.unread,0)
-  if(mac && app.isReady())app.setBadgeCount(Math.min(count,9999))
+  unreadCount=Math.min(count,9999)
+  if((mac||linux)&&app.isReady()){
+    app.setBadgeCount(unreadCount)
+    if(linux)for(const window of windows.values())window.refreshTitle()
+  }
   if(app.isReady())taskbarBadge?.show(BrowserWindow.getAllWindows(),count)
   clockIcon?.unread(count)
 }
@@ -1146,7 +1167,7 @@ function openLink(url:string){
   return true
 }
 function externalEntry(args:string[]){
-  const link=windowsApp ? linkArgument(args) : undefined
+  const link=windowsApp ? linkArgument(args) : linux ? linkArgumentFromArgs(args) : undefined
   if(link&&openLink(link))return
   const action=args.includes('--new-chat')?'desk.new':args.includes('--favorites')?'desk.go.quick-actions':
       args.includes('--search-sessions')?'desk.searchChats':undefined
@@ -1238,6 +1259,12 @@ function desktop(id: string) {
   const sshSignIn=new SSHSignIn()
   const localOnly = 'This tool requires a local Hermes installation. Switch to Local Hermes in Gateways.'
   let win: BrowserWindow | null = null
+  let baseTitle=app.name
+  function refreshTitle(){
+    if(!linux||!win||win.isDestroyed())return
+    const title=unreadCount>0?`(${unreadCount}) ${baseTitle}`:baseTitle
+    if(win.getTitle()!==title)win.setTitle(title)
+  }
   const utilities=new UtilityWindows(()=>win,index,intent=>emit({kind:'utilityOwner',intent}), (kind,tokens)=>{
     for (const token of tokens) live.delete(token)
     if(kind === 'screen') screens.close()
@@ -2190,7 +2217,8 @@ function desktop(id: string) {
     if (!win) return createWindow()
     if (win.isMinimized()) win.restore()
     win.show()
-    win.focus()
+    if (linux) focusLinuxWindow(win)
+    else win.focus()
   }
 
   const localAgent = agentOperations(hermes.profiles)
@@ -4247,6 +4275,11 @@ function desktop(id: string) {
       },
     })
     win = w
+    if(linux)w.on('page-title-updated',(event,title)=>{
+      event.preventDefault()
+      baseTitle=title||app.name
+      refreshTitle()
+    })
     const presented = publishWindowVisibility(w)
     const awake=()=>{suspended=false;hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
@@ -4440,6 +4473,7 @@ function desktop(id: string) {
     show,
     emit,
     createWindow,
+    refreshTitle,
     releaseTools,
     confirmQuit,
     prepareToQuit: () => {
@@ -4835,6 +4869,11 @@ else {
   startupReady = app.whenReady().then(async () => {
     diagnostics.mark('App ready')
     await hydrateMacLoginEnv({ isPackaged: app.isPackaged })
+    if (linux && app.isPackaged)
+      registerLinuxProtocolClient({
+        desktopName: LINUX_DESKTOP_FILE,
+        register: () => app.setAsDefaultProtocolClient('hermes'),
+      })
     if (process.env.HQ_DIAGNOSTIC_STORAGE === '1')
       console.log(
         'HQ secure storage: ' +

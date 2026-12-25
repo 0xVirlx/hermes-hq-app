@@ -11,3 +11,4 @@ Categories=Development;Utility;
 Keywords=ai;agent;assistant;hermes;openclaw;hq;
 StartupNotify=true
 StartupWMClass=com.hqbot.linux
+MimeType=x-scheme-handler/hermes;

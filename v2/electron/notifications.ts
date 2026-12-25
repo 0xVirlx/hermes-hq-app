@@ -1,6 +1,7 @@
 import { Notification, type NativeImage } from 'electron'
 import { alertGroup } from './alertGroup'
 import { uiText } from '../src/shared/localization'
+import { alertFailureDetail } from './alertCopy'
 import type {AlertRouteBook} from './notificationRoutes'
 import type {DesktopEvent} from '../src/shared/types'
 import { notificationPreview } from '../src/shared/notificationPreview'
@@ -95,7 +96,7 @@ export class DesktopAlerts {
     n.once('failed',()=>{
       release()
       this.seen.delete(key)
-      this.emit({kind:'noticeError',detail:'Could not deliver an alert. Check notification permissions in System Settings.'})
+      this.emit({kind:'noticeError',detail:alertFailureDetail()})
     })
     const route=()=>{
       if(notice.page){this.show();return this.emit({kind:'navigate',action:notice.page,profile})}
