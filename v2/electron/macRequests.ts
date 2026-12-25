@@ -1,4 +1,5 @@
 import { millis, record, string } from '../src/shared/identity'
+import { linuxCopy } from '../src/shared/linuxCopy'
 import {
   accessGrants,
   accessKinds,
@@ -364,7 +365,7 @@ function list(
   directory?: string,
 ): DeviceReply {
   const rows = fields[key]
-  if (!Array.isArray(rows)) return failed('The Mac could not return a list.')
+  if (!Array.isArray(rows)) return failed(linuxCopy('The Mac could not return a list.'))
   const items = rows.slice(0, limit).map(project)
   const result: Fields = { [key]: items, count: items.length }
   if (fields.more === true || rows.length > limit) result.more = true
@@ -387,7 +388,7 @@ function location(result: Fields, scopes: string[]): Fields {
   const reply: Fields = { ...pick(result, ['at', 'timezone']), precision, place }
   if (precision === 'approximate') {
     reply.approximate = true
-    reply.note = 'Precise Location is off on this Mac. Only an approximate area is available.'
+    reply.note = linuxCopy('Precise Location is off on this Mac. Only an approximate area is available.')
   }
   if (precision === 'exact')
     reply.coordinates = pick(result.coordinates, ['latitude', 'longitude', 'accuracy_m'])
@@ -397,7 +398,7 @@ function location(result: Fields, scopes: string[]): Fields {
 export function nativeReply(raw: unknown, request: DeviceRequest, scopes: string[]): DeviceReply {
   const { op, args } = request
   const { status, result, file, error } = record(raw)
-  if (status === 'unavailable') return unavailable('Check permissions in System Settings on this Mac.')
+  if (status === 'unavailable') return unavailable(linuxCopy('Check permissions in System Settings on this Mac.'))
   if (status !== 'done') {
     const reason: Record<string, string> = {
       input: 'Check the request details and try again.',
@@ -408,7 +409,7 @@ export function nativeReply(raw: unknown, request: DeviceRequest, scopes: string
     return failed(
       typeof error === 'string' && Object.hasOwn(reason, error)
         ? reason[error]
-        : 'The Mac could not complete this request.',
+        : linuxCopy('The Mac could not complete this request.'),
     )
   }
   if (!result || typeof result !== 'object' || Array.isArray(result) || !fits(result, 60000))
@@ -434,13 +435,13 @@ export function nativeReply(raw: unknown, request: DeviceRequest, scopes: string
     const key = op === 'calendar.create' ? 'event' : 'reminder'
     const item = record(fields[key])
     if (!string(item.id) || (op === 'reminders.update' && item.id !== args.id))
-      return failed('Check the item on this Mac before trying again.')
+      return failed(linuxCopy('Check the item on this Mac before trying again.'))
     const keys = key === 'event' ? eventFields : reminderFields
     return { status: 'done', result: { [key]: scopes.includes('read') ? pick(item, keys) : { id: item.id } } }
   }
   if (op === 'photos.get') {
     const data = string(record(file).data)
-    const invalid = failed('The photo could not be prepared on this Mac.')
+    const invalid = failed(linuxCopy('The photo could not be prepared on this Mac.'))
     if (data.length > 4 * 1024 * 1024 || !data.startsWith('/9j/') || fields.type !== 'image/jpeg')
       return invalid
     const bytes = Buffer.from(data, 'base64')
@@ -462,5 +463,5 @@ export function nativeReply(raw: unknown, request: DeviceRequest, scopes: string
       file: { type: 'image/jpeg', name: 'photo.jpg', data },
     }
   }
-  return failed('The Mac could not complete this request.')
+  return failed(linuxCopy('The Mac could not complete this request.'))
 }

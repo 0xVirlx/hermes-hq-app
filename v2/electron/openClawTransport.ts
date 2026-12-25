@@ -741,7 +741,7 @@ export class OpenClawTransport {
           let nextManagement = this.current.management
           if (receipt.scopes !== undefined) {
             if (!Array.isArray(receipt.scopes) || receipt.scopes.some((s) => typeof s !== 'string' || !s))
-              return reject(terminalError('ROTATION_FAILED','OpenClaw did not return a valid grant for this Mac. Check its pairing.'))
+              return reject(terminalError('ROTATION_FAILED',linuxCopy('OpenClaw did not return a valid grant for this Mac. Check its pairing.')))
             const returned = receipt.scopes as string[]
             const allowed = nextScopes ?? (nextManagement ? managementScopes : chatScopes)
             const effective = returned.includes('operator.admin')

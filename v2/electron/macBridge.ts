@@ -1,4 +1,5 @@
 import { app, pushNotifications, shell, systemPreferences } from 'electron'
+import { linuxCopy } from '../src/shared/linuxCopy'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -63,7 +64,7 @@ export function nativeMacAccess(): MacBridge | undefined {
     try {
       return record(JSON.parse(await native.run(JSON.stringify(request))))
     } catch {
-      throw Error('Could not reach the Mac service.')
+      throw Error(linuxCopy('Could not reach the Mac service.'))
     }
   }
 }

@@ -2,6 +2,7 @@
 // stored values and conversation content stay untouched; only app copy and
 // keyboard hints are adapted before they are shown to the user.
 import catalog from './chinese.json' with { type: 'json' }
+import guide from './hq2Guide.json' with { type: 'json' }
 import { thisComputer } from './computer'
 
 function currentPlatform(): string | undefined {
@@ -77,6 +78,7 @@ const exactCopy: ReadonlyArray<readonly [string, string]> = [
     'If you have a copy of the HQ 1 Application Support folder, keep it in a private location. Look for folders such as lists, drafts or transcripts. If it is missing, stop and check your HQ 1 backup.',
   ],
   ['Review the Mac or Linux guide below before running it.', 'Review the setup guide below before running it.'],
+  ['This service did not return the agreed Mac callback.', 'This service did not return the agreed desktop callback.'],
   ['HQ 2 Preview', 'HQ Bot'],
   ['saves selected Mac preferences only.', 'saves selected preferences on this computer only.'],
   ['Return normally sends. ⇧Return adds a line.', 'Enter sends. Shift+Enter adds a line.'],
@@ -88,6 +90,7 @@ const exactCopy: ReadonlyArray<readonly [string, string]> = [
     'Use arrow keys to move. Press Enter to track a cell or Shift+F10 for copy options.',
   ],
   ['⌥ ⌘ Return', 'Ctrl+Alt+Enter'],
+  ['⌃⇧⌘4', 'Print Screen'],
   ['⌘ Delete', 'Ctrl+Backspace'],
   ['⌘ Return', 'Ctrl+Enter'],
   ['⇧ Return', 'Shift+Enter'],
@@ -305,11 +308,45 @@ for (const [key, pair] of Object.entries(catalog)) {
   for (const value of pair) catalogCopy.add(value)
 }
 
+const guideCopy = new Set<string>()
+for (const topic of guide) {
+  guideCopy.add(topic.title)
+  for (const step of topic.steps) {
+    for (const value of [step.label, 'mac' in step ? step.mac : '', 'text' in step ? step.text : ''])
+      if (value) guideCopy.add(value)
+  }
+}
+
+// Text about a gateway's own Mac. It reads as Mac on every desktop, in every language.
+export const gatewayMacCopy = new Set<string>([
+  'Control needs setup on this Mac before clicks and typing can work.',
+  'The Mac is locked: clicks and typing are ignored until it is unlocked at the Mac.',
+  'A password field has focus on the Mac, so macOS blocks typed text.',
+  'The Mac screen setup files are missing or damaged. Reinstall HQ Bot and try again.',
+  'The Mac screen plugin is not loaded in this gateway.',
+  'Mac screen sharing needs a Mac gateway.',
+  'Enable screen sharing on the gateway Mac.',
+  'Check the screen sharing warning on the gateway Mac.',
+  'Check this Bot’s screen access and finish loading the Mac screen setup.',
+  'Open Hermes HQ Screen on the Mac and check its status.',
+  'Allow Screen Recording for Hermes HQ Screen on the Mac.',
+  'Unlock the Mac and resume sharing in Hermes HQ Screen.',
+  'Allow Accessibility for Hermes HQ Screen on the Mac to use control.',
+  'Secure input is active on the Mac. Finish typing there first.',
+  'The Mac screen helper is ready. Start sharing on the Mac.',
+  'Hermes installs a small helper',
+  'on your Mac and reports its progress in your bot’s chat.',
+  'Your Mac asks you to approve',
+  'Screen Recording to view, and Accessibility to click and type.',
+  'Your whole screen is shared,',
+  'with pointer and keyboard control, with people who have Screen access on your gateway.',
+])
+
 const exactSources = new Set(exactCopy.map(([from]) => from))
 
 /** Whether HQ wrote these exact words rather than a person or a gateway. */
 export const ownCopy = (text: string) =>
-  catalogCopy.has(text) || englishOwnCopy.has(text) || exactSources.has(text)
+  catalogCopy.has(text) || englishOwnCopy.has(text) || exactSources.has(text) || guideCopy.has(text)
 
 const keyReplacements: ReadonlyArray<readonly [RegExp, string]> = [
   [/⌥\s*⇧\s*⌘\s*/g, 'Ctrl+Alt+Shift+'],
@@ -348,19 +385,13 @@ function rewriteLinux(text: string): string {
 
 export function linuxCopy(text: string, platform?: string): string {
   const linux = platform === undefined ? runningOnLinux() : platform === 'linux'
-  if (!linux || !text || !ownCopy(text)) return text
+  if (!linux || !text || !ownCopy(text) || gatewayMacCopy.has(text)) return text
   return rewriteLinux(text)
 }
 
 /** Rewrite text whose original key is already known to be HQ’s own copy. */
 export function linuxCopyOwn(key: string, text: string, platform?: string): string {
   const linux = platform === undefined ? runningOnLinux() : platform === 'linux'
-  if (!linux || !text || !ownCopy(key)) return text
+  if (!linux || !text || !ownCopy(key) || gatewayMacCopy.has(key)) return text
   return rewriteLinux(text)
-}
-
-export function platformDisplayName(platform?: string): string {
-  if (platform === 'darwin') return 'macOS'
-  if (platform === 'linux') return 'Linux'
-  return platform || 'Unknown'
 }

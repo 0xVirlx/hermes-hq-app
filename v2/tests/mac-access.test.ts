@@ -276,7 +276,7 @@ test('Access revoked during an in-flight search prevents delivery and survives o
   const off = a.run({ action: 'stop' })
   // Off completes even if the device never returns from its search.
   const stopped = await off
-  assert.match(stopped.notice!, /off on this Mac/)
+  assert.match(stopped.notice!, process.platform === 'linux' ? /off on this computer/ : /off on this Mac/)
   assert.equal(stopped.recent[0].outcome, 'undelivered')
   assert.doesNotMatch(JSON.stringify(stopped.recent), /Lee|query|00000000/)
   assert.equal(a.native.find((r) => r.action === 'cancel')?.token, a.operations()[0].token)

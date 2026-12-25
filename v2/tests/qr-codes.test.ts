@@ -29,4 +29,5 @@ test('a PC without a code reader finds every QR code in a picture', () => {
 test('the keys that copy part of the screen are the ones this computer has', () => {
   assert.equal(copyScreenKeys('darwin'), '⌃⇧⌘4')
   assert.equal(copyScreenKeys('win32'), 'Windows+Shift+S')
+  assert.equal(copyScreenKeys('linux'), 'Print Screen')
 })

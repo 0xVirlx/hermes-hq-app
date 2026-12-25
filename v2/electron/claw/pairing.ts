@@ -3,7 +3,6 @@ import { record, string } from '../../src/shared/identity'
 import { date, label, ours, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
 import { body, row, screen, type Page } from './page'
 import { linuxCopy } from '../../src/shared/linuxCopy'
-import { thisComputer } from '../../src/shared/computer'
 
 const roles = (d: Data) => [...new Set([...strings(d.roles), text(d.role)].filter(Boolean))]
 const name = (d: Data) => label(d, 'operatorLabel', 'displayName', 'clientId', 'deviceId', 'nodeId', 'id')
@@ -284,7 +283,7 @@ function deviceDetails(selection: Entry) {
     const access = d && parts(roles(d).join(', '), strings(d.scopes).join(', '), d.approvedVia, date(d.approvedAtMs))
     p.group('Pairing', [
       row(
-        self ? thisComputer(process.platform) : title,
+        self ? 'This Mac' : title,
         id,
         !!d &&
           p.operation(
@@ -418,7 +417,7 @@ export async function pairing(p: Page) {
         ...row(
           e.title,
           parts(
-            e.id === self ? thisComputer(process.platform) : '',
+            e.id === self ? 'This Mac' : '',
             e.node ? 'Node' : '',
             e.presence?.platform ?? e.device?.platform ?? e.node?.platform,
             e.device?.remoteIp ?? e.node?.remoteIp,

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { linuxCopy } from '../../src/shared/linuxCopy'
 import { accessSync, constants, statSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { validProfile } from '../connection'
@@ -52,7 +53,7 @@ export interface DeviceHost {
   changed: () => void
 }
 
-const locked = 'This Mac is read-only in HQ Bot.'
+const locked = linuxCopy('This Mac is read-only in HQ Bot.')
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
 /**
@@ -85,7 +86,7 @@ export class UserDevices {
 
   connect(host: DeviceHost) {
     // The local Hermes already runs here.
-    if (!host.gateway || host.gateway === 'local') throw Error('Only a gateway on another machine can ask for this Mac.')
+    if (!host.gateway || host.gateway === 'local') throw Error(linuxCopy('Only a gateway on another machine can ask for this Mac.'))
     const link = new DeviceLink(this, this.authority, host)
     this.checkTarget(host)
     this.links.add(link)
@@ -163,7 +164,7 @@ export class UserDevices {
   private forget(agents: Record<string, UserDeviceMode>, gateway?: string, gone: readonly string[] = []) {
     if (JSON.stringify(agents) !== JSON.stringify(this.settings.agents)) {
       // Access is already gone here. A failed write must not stop the rest of the removal.
-      try { this.save(agents) } catch { console.warn('Could not save who may use this Mac.') }
+      try { this.save(agents) } catch { console.warn(linuxCopy('Could not save who may use this Mac.')) }
     }
     this.changed(gateway, gone)
   }
@@ -275,7 +276,7 @@ export class DeviceLink {
       this.running.set(frame.id, { params, agent })
       this.relay(frame, await pending)
     } catch {
-      frame.fail(-32603, 'This Mac could not run the command.')
+      frame.fail(-32603, linuxCopy('This Mac could not run the command.'))
     } finally {
       this.running.delete(frame.id)
     }

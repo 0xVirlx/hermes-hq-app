@@ -42,6 +42,10 @@ test('a gateway QR code is read from a picture or the clipboard, and opens the r
   await button(page, 'Read a QR code').click()
   const reader = page.getByRole('dialog', { name: 'Read a QR code' })
   await expect(reader).toContainText('HQ Connect')
+  if (process.platform === 'linux') {
+    await expect(reader).toContainText('Print Screen')
+    await expect(reader).not.toContainText('Ctrl+Ctrl')
+  }
   await page.screenshot({ path: info.outputPath('reader.png') })
 
   await choose(page, Buffer.from('not a picture'))

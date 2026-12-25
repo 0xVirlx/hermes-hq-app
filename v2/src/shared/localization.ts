@@ -1,5 +1,5 @@
 import catalog from './chinese.json' with { type: 'json' }
-import { linuxCopyOwn, ownCopy, runningOnLinux } from './linuxCopy'
+import { gatewayMacCopy, linuxCopy, linuxCopyOwn, ownCopy, runningOnLinux } from './linuxCopy'
 
 export type InterfaceLanguage = 'en' | 'zh-Hans' | 'zh-Hant'
 
@@ -21,14 +21,34 @@ export function interfaceLanguage(languages: readonly string[]): InterfaceLangua
 export const language = interfaceLanguage(typeof navigator === 'undefined' ? [] : navigator.languages ?? [navigator.language])
 const translations = new Map<string, string[]>(Object.entries(catalog))
 
+// The main process may have adapted a known English key for Linux before sending
+// an error here. Find the original key so Chinese can translate it first.
+let originalKeys: Map<string, string> | undefined
+function originalKey(text: string): string | undefined {
+  if (!originalKeys) {
+    originalKeys = new Map()
+    for (const key of Object.keys(catalog)) {
+      for (const adapted of [
+        linuxCopy(key, 'linux'),
+        linuxCopyOwn(key, forThisComputer(key, false), 'linux'),
+      ]) {
+        if (adapted !== key) originalKeys.set(adapted, key)
+      }
+    }
+  }
+  return originalKeys.get(text)
+}
+
 // Only pass app-owned labels here. Conversation text, account names and wire values
 // must stay verbatim even when they happen to match a label in the catalog.
 export function uiText(key: string, locale = language): string {
-  const pair = locale === 'en' ? undefined : translations.get(key)
+  const source = locale === 'en' ? key : originalKey(key) ?? key
+  const pair = locale === 'en' ? undefined : translations.get(source)
   const text = pair?.[locale === 'zh-Hant' ? 1 : 0] ?? key
   if (onMac) return text
   if (!runningOnLinux()) return forThisComputer(text)
-  return ownCopy(key) ? linuxCopyOwn(key, forThisComputer(text)) : text
+  if (gatewayMacCopy.has(source)) return text
+  return ownCopy(source) ? linuxCopyOwn(source, forThisComputer(text), 'linux') : text
 }
 
 // The labels are written for the Mac app. The Windows and Linux apps are not on "this Mac".

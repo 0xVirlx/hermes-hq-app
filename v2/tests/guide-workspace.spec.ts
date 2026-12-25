@@ -63,6 +63,10 @@ test('a reader can leave, resume via More, finish and return to the same draft',
   await button(page, process.platform === 'linux' ? 'Bring over local drafts' : 'Bring over local Mac drafts').click()
   const importTitle = process.platform === 'linux' ? 'Bring over local drafts' : topics[3].title
   await expect(title).toHaveText(importTitle)
+  if (process.platform === 'linux') {
+    await expect(panel).toContainText('If you have a copy of the HQ 1 Application Support folder')
+    await expect(panel).not.toContainText('In Finder')
+  }
   await page.keyboard.press('Escape')
   await expect(panel).toBeHidden()
   await expect(button(page, 'Moving from HQ 1?')).toHaveCount(0)

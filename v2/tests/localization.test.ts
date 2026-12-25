@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { forThisComputer, interfaceLanguage, uiText } from '../src/shared/localization'
-import { linuxCopyOwn } from '../src/shared/linuxCopy'
+import { gatewayMacCopy, linuxCopyOwn } from '../src/shared/linuxCopy'
 import { dockCommands, menuState } from '../electron/desktopMenu'
 import catalog from '../src/shared/chinese.json'
 import { destinations } from '../src/workspace'
@@ -20,7 +20,7 @@ test('the preferred supported language and explicit Chinese script take preceden
 test('each Chinese script covers the workspace and preserves placeholders and English fallback', () => {
   for (const [key, pair] of Object.entries(catalog)) {
     assert.equal(pair.length, 2)
-    assert.equal(uiText(key, 'en'), process.platform === 'darwin' ? key : process.platform === 'linux' ? linuxCopyOwn(key, forThisComputer(key)) : forThisComputer(key))
+    assert.equal(uiText(key, 'en'), process.platform === 'darwin' ? key : process.platform === 'linux' ? (gatewayMacCopy.has(key) ? key : linuxCopyOwn(key, forThisComputer(key))) : forThisComputer(key))
     for (const value of pair) {
       assert.ok(value.trim(), key)
       assert.deepEqual(value.match(/%@/g), key.match(/%@/g), key)

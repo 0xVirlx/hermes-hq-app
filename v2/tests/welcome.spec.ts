@@ -374,14 +374,17 @@ test('a locked gateway vault still opens the setup guide and Add gateway', async
   await expect(page.getByRole('heading', { name: 'Welcome to HQ' })).toBeVisible()
   const win = await app.browserWindow(page)
   try {
-    await win.evaluate(({ webContents }) => {
+    const locked =
+      process.platform === 'linux'
+        ? 'HQ couldn’t open your saved gateways. Unlock keyring and reopen HQ.'
+        : 'HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.'
+    await win.evaluate(({ webContents }, locked) => {
       webContents.ipc.handle('hq:call', (_event: unknown, method: string) => {
-        if (method === 'gatewayList')
-          throw Error('HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.')
+        if (method === 'gatewayList') throw Error(locked)
         if (method === 'gatewayBackground') return false
         throw Error('Unexpected call: ' + method)
       })
-    })
+    }, locked)
     await button(page, 'Help me connect my Bot').click()
     await expect(page.getByRole('dialog', { name: 'Find your address' })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -396,6 +399,36 @@ test('a locked gateway vault still opens the setup guide and Add gateway', async
     await add.click()
     await expect(page.getByRole('dialog', { name: 'Add gateway', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await win.evaluate(({ webContents }) => webContents.ipc.removeHandler('hq:call'))
+  } finally {
+    await win.dispose()
+  }
+})
+
+
+test('a locked gateway vault message reads in Chinese on Linux', async ({ hq: { app, page } }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'languages', { value: ['zh-CN'] }))
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '欢迎使用 HQ' })).toBeVisible()
+  const win = await app.browserWindow(page)
+  try {
+    const locked =
+      process.platform === 'linux'
+        ? 'HQ couldn’t open your saved gateways. Unlock keyring and reopen HQ.'
+        : 'HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.'
+    await win.evaluate(({ webContents }, locked) => {
+      webContents.ipc.handle('hq:call', (_event: unknown, method: string) => {
+        if (method === 'gatewayList') throw Error(locked)
+        if (method === 'gatewayBackground') return false
+        throw Error('Unexpected call: ' + method)
+      })
+    }, locked)
+    await page.getByRole('button', { name: /^(?:网关|閘道)$/ }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('钥匙串')
+    await expect(dialog).toContainText('HQ 无法打开已保存的网关')
+    if (process.platform === 'linux') await expect(dialog).not.toContainText('Unlock keyring')
     await page.keyboard.press('Escape')
     await win.evaluate(({ webContents }) => webContents.ipc.removeHandler('hq:call'))
   } finally {

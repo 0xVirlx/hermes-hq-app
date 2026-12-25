@@ -2,7 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { linuxCopy, platformDisplayName, runningOnLinux } from '../src/shared/linuxCopy'
+import { linuxCopy, runningOnLinux } from '../src/shared/linuxCopy'
+import { macScreenNotes } from '../src/shared/macScreen'
+import { desktopThemeFailure } from '../src/shared/desktopThemes'
+import { copyScreenKeys } from '../src/shared/computer'
+import guide from '../src/shared/hq2Guide.json'
+import { nativeReply } from '../electron/macRequests'
 import { keycap } from '../src/shared/menuSearch'
 import { thisComputer } from '../src/shared/computer'
 import { errorText } from '../src/shared/identity'
@@ -134,10 +139,28 @@ test('shared controls and errorText leave names and gateway errors unchanged', (
   )
 })
 
-test('platform names preserve macOS and Windows values while Linux gets a display name', () => {
-  assert.equal(platformDisplayName('darwin'), 'macOS')
-  assert.equal(platformDisplayName('linux'), 'Linux')
-  assert.equal(platformDisplayName('win32'), 'win32')
+test('remote gateway Mac copy, guide copy and Linux errors follow the platform', () => {
   assert.equal(thisComputer('darwin'), 'This Mac')
   assert.equal(thisComputer('linux'), 'This computer')
+  assert.equal(linuxCopy('This Mac', 'win32'), 'This Mac')
+  const note = macScreenNotes({ control: true, inputReady: true, locked: false, secureInput: true })[0]
+  assert.equal(note, 'A password field has focus on the Mac, so macOS blocks typed text.')
+  assert.match(macScreenNotes({ control: true, inputReady: true, locked: false, secureInput: true })[0], /macOS/)
+  const mobile = guide.find((topic) => topic.id === 'import')!
+  assert.equal(linuxCopy(mobile.title, 'linux'), 'Bring over local drafts')
+  assert.doesNotMatch(linuxCopy(mobile.steps[1].mac!, 'linux'), /Finder/)
+  assert.match(linuxCopy(guide.find((topic) => topic.id === 'settings')!.steps[0].mac!, 'linux'), /this computer/)
+  assert.equal(copyScreenKeys('linux'), 'Print Screen')
+  assert.match(errorWords('OpenClaw did not return a valid grant for this Mac. Check its pairing.', 'en', 'linux'), /this computer/)
+  if (process.platform === 'linux') {
+    assert.match(desktopThemeFailure(401), /This computer/)
+    const reply = nativeReply({ status: 'unavailable' }, { op: 'contacts.search', args: {} } as never, ['read'])
+    assert.match(String(reply.error), /this computer/)
+    const prompt = uiText('There is no image on the clipboard. Take a screenshot of the QR code with ⌃⇧⌘4 first.').replace(
+      /⌃⇧⌘4|Print Screen/,
+      copyScreenKeys('linux'),
+    )
+    assert.match(prompt, /Print Screen/)
+    assert.doesNotMatch(prompt, /Ctrl\+Ctrl|⌃/)
+  }
 })

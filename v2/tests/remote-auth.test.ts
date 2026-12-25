@@ -397,6 +397,23 @@ test('network errors classify TLS, HTTP-on-HTTPS, Local Network, refused and DNS
   assert.match(classifyNetworkError(errWithCode('EAI_AGAIN'), 'http://192.168.1.5:9119/api/status'), /gateway.*Tailscale/)
 })
 
+test('unreachable HTTPS gateway advice follows the error kind, not the shown wording', () => {
+  const unknown = () => new TypeError('fetch failed', {
+    cause: Object.assign(new Error('socket closed'), { code: 'EPIPE' }),
+  })
+  const httpsAdvice = classifyNetworkError(unknown(), 'https://studio.example.invalid:9119/api/status')
+  assert.match(httpsAdvice, /Check its address, port and network connection/)
+  assert.match(httpsAdvice, /Keep the other computer awake/)
+  assert.doesNotMatch(
+    classifyNetworkError(unknown(), 'http://192.168.1.5:9119/api/status'),
+    /Keep the other computer awake/,
+  )
+  assert.doesNotMatch(
+    classifyNetworkError(Object.assign(new Error('x'), { code: 'EHOSTUNREACH' }), 'https://studio.example.invalid:9119/api/status'),
+    /Keep the other computer awake/,
+  )
+})
+
 test('password cookies accept valid Domain attributes and trailing-slash subpaths while rejecting unrelated domains', async (t) => {
   const subBase = 'https://sub.studio.example.invalid/app'
   let capturedCookie = ''

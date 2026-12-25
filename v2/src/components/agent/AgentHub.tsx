@@ -1,4 +1,5 @@
 import { thisComputer } from '../../shared/computer'
+import { linuxCopy } from '../../shared/linuxCopy'
 import { uiText } from '../../shared/localization'
 import { canReturnToSearch, returnToSearch } from '../../searchReturn'
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
@@ -177,7 +178,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     : sections
         .map((group) => ({
           ...group,
-          name: group.name === 'This Mac' ? thisComputer(host?.platform)
+          name: group.name === 'This Mac' ? linuxCopy('This Mac')
             : isOpenClaw(host) && group.name === 'Hermes services' ? 'OpenClaw' : group.name,
           items: group.items
             .filter(({ route }) =>
@@ -214,7 +215,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   const active =
     groups.find((group) => group.items.some((item) => same(item.route, route))) ??
     groups.find((group) => group.items.some((item) => same(item.route, destination)))
-  const mac = !reviewOpen && active?.name === thisComputer(host?.platform)
+  const mac = !reviewOpen && active?.name === linuxCopy('This Mac')
   const current =
     active?.items.find((item) => same(item.route, route)) ??
     active?.items.find((item) => same(item.route, destination))

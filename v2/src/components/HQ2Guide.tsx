@@ -115,8 +115,8 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
           topic.steps.map(({ label, mac, text }) =>
             mac || text ? (
               <section key={label}>
-                <h3>{label}</h3>
-                <p>{mac ?? text}</p>
+                <h3>{linuxCopy(label)}</h3>
+                <p>{linuxCopy(mac ?? text ?? '')}</p>
               </section>
             ) : null,
           )

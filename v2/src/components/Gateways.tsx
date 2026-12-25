@@ -1,4 +1,5 @@
 import { macOrWindows } from '../shared/computer'
+import { linuxCopy } from '../shared/linuxCopy'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
@@ -157,7 +158,7 @@ function GatewayRows({
       : undefined
   if (!list.value) return <Feedback {...list} />
   const identity =
-    account && [account.provider === 'nous' ? 'Nous' : account.provider, account.user].join(' · ')
+    account && [account.provider === 'nous' ? 'Nous' : account.provider, linuxCopy(account.user, platform)].join(' · ')
   return (
     <>
       {menu && (

@@ -84,7 +84,7 @@ export async function mcpCallback(port: number, receive: (value: Result) => void
         params.getAll('redirect_uri').length !== 1 ||
         params.get('redirect_uri') !== redirect
       )
-        throw Error('This service did not return the agreed Mac callback.')
+        throw Error(linuxCopy('This service did not return the agreed Mac callback.'))
       expected = state
     },
     close() {

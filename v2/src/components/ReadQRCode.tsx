@@ -72,7 +72,7 @@ export function ReadQRCode({
     const image = await window.hq.call('clipboardImage', undefined)
     if (!image)
       throw Error(
-        uiText('There is no image on the clipboard. Take a screenshot of the QR code with ⌃⇧⌘4 first.').replace('⌃⇧⌘4', keys),
+        uiText('There is no image on the clipboard. Take a screenshot of the QR code with ⌃⇧⌘4 first.').replace(/⌃⇧⌘4|Print Screen/, keys),
       )
     return new Blob([image], { type: 'image/png' })
   }
@@ -123,10 +123,7 @@ export function ReadQRCode({
                 <ClipboardPaste size={16} /> {uiText('Use Copied Image')}
               </button>
               <small>
-                {uiText('Or drop a picture here. To copy a code from the screen, press ⌃⇧⌘4 and select it.').replace(
-                  '⌃⇧⌘4',
-                  keys,
-                )}
+                {uiText('Or drop a picture here. To copy a code from the screen, press ⌃⇧⌘4 and select it.').replace(/⌃⇧⌘4|Print Screen/, keys)}
               </small>
             </>
           )}

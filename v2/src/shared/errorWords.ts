@@ -1,5 +1,6 @@
 import { onThisComputer } from './computer'
-import { ownLabel, uiText, language } from './localization'
+import { ownLabel, uiText, language, forThisComputer } from './localization'
+import { gatewayMacCopy, linuxCopyOwn, ownCopy } from './linuxCopy'
 
 // Written for the Mac and also shown on Windows and Linux. Messages about a gateway’s own Mac stay out of this list.
 export const deviceMessages = [
@@ -18,7 +19,15 @@ export const deviceMessages = [
   'Could not open this Mac’s SSH key.',
   'A sync record exceeds 60 KB. Changes are saved on this Mac.',
 ]
-const system = typeof navigator === 'undefined' || /Mac/.test(navigator.platform) ? 'darwin' : 'other'
+const system =
+  (globalThis as { process?: { platform?: string } }).process?.platform ??
+  (typeof navigator === 'undefined'
+    ? 'darwin'
+    : /Mac/.test(navigator.platform)
+      ? 'darwin'
+      : /Linux/.test(navigator.platform)
+        ? 'linux'
+        : 'other')
 
 // Messages the main process builds around a name or a number. Each %@ is that value,
 // and it shows as it came. The more exact lines go first.
@@ -104,7 +113,27 @@ const shapes = [
 export function errorWords(text: string | undefined, locale = language, platform = system): string {
   if (text && deviceMessages.includes(text)) text = onThisComputer(text, platform)
   if (!text) return ''
-  if (locale === 'en') return platform === system && text.includes('System Settings') && ownLabel(text) ? uiText(text, 'en') : text
+  if (locale === 'en') {
+    if (platform === 'linux') {
+      if (!gatewayMacCopy.has(text) && ownCopy(text))
+        return linuxCopyOwn(text, forThisComputer(text, false), 'linux')
+      for (const { key, shape } of shapes) {
+        const values = shape.exec(text)?.slice(1)
+        if (!values || gatewayMacCopy.has(key) || !ownCopy(key)) continue
+        if (chainedMessages.includes(key)) values.push(errorWords(values.pop(), locale, platform))
+        else if (fieldMessages.includes(key))
+          values.forEach((value, i) => {
+            values[i] = uiText(value, locale)
+          })
+        return linuxCopyOwn(key, forThisComputer(key, false), 'linux').replace(
+          /%@/g,
+          () => values.shift() ?? '',
+        )
+      }
+      return text
+    }
+    return platform === system && text.includes('System Settings') && ownLabel(text) ? uiText(text, 'en') : text
+  }
   const words = uiText(text, locale)
   // Away from a Mac the English line may already read "this computer". That is not a translation.
   if (words !== uiText(text, 'en')) return words

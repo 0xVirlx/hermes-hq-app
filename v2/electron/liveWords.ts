@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { linuxCopy } from '../src/shared/linuxCopy'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
@@ -39,7 +40,7 @@ const clean = (v: unknown) => string(v).replaceAll('\0', '').slice(0, 40000)
 
 export function nativeCommand(packaged: boolean, mode: 'listen' | 'status' | 'install' | 'languages', lang: string) {
   if (process.platform !== 'darwin' || !validLanguage(lang))
-    throw Error('Select a language supported on this Mac.')
+    throw Error(linuxCopy('Select a language supported on this Mac.'))
   return packaged
     ? { bin: join(process.resourcesPath, 'HQLiveWords'), args: [mode, lang] }
     : { bin: '/usr/bin/xcrun', args: ['swift', join(__dirname, 'LiveWords.swift'), mode, lang] }

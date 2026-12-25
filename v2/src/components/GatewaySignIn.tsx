@@ -476,16 +476,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
           discovered(undefined)
         }
       }
-      fail(
-        !options &&
-          message.includes('Couldn’t reach the HTTPS gateway') &&
-          !/Local Network|certificate|plain HTTP|speak HTTPS|refused/i.test(message)
-          ? message +
-              (get().host?.platform === 'darwin'
-                ? ' Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
-                : ' Keep the other computer awake. Check that this computer trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.')
-          : message,
-      )
+      fail(message)
     } finally {
       if (attempt.current === id) {
         attempt.current = undefined

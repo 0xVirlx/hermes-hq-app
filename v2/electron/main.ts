@@ -1,4 +1,5 @@
 import { absoluteFolder } from '../src/shared/folderPath'
+import { linuxCopy } from '../src/shared/linuxCopy'
 import { macOrWindows, thisComputer, onThisComputer } from '../src/shared/computer'
 import { interfaceLanguage, uiText } from '../src/shared/localization'
 import { clearDraft } from '../src/shared/draftNotice'
@@ -2593,7 +2594,7 @@ function desktop(id: string) {
     },
     systemChat:q=>setSystemKey(q.enabled),
     shareMenuSettings:()=>{
-      if(!mac)throw Error('Share Menu is available on Mac.')
+      if(!mac)throw Error(linuxCopy('Share Menu is available on Mac.'))
       return shell.openExternal('x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.share-services')
     },
     // Only the selection already on screen. The renderer names no text and no page.
@@ -3145,14 +3146,14 @@ function desktop(id: string) {
       gatewayTabs.accountsChanged()
       background.forget(other)
       together.sync(false)
-      if (mac) try { macAlarms.forget(accountDigest(identity)) } catch { notify('Alarms set by this gateway could not be removed from this Mac.') }
+      if (mac) try { macAlarms.forget(accountDigest(identity)) } catch { notify(linuxCopy('Alarms set by this gateway could not be removed from this Mac.')) }
       if(hosted&&desktopApp&&!accounts.list().gateways.some(g=>cloudHost(g.base)===cloudHost(hosted)))await cloudDesktop.signOut(hosted,cloud.portal.account).catch(()=>
         notify(onThisComputer('The gateway was removed, but its Hermes Desktop sign-in could not be deleted from this Mac.', process.platform)))
       await quitReminders?.forget(other).catch(() => console.warn('Could not remove task reminders.'))
       backgroundAlerts.forget(other)
       forgetReader(other)
-      if (!revoked) notify('Sharing stopped on this Mac. The gateway could not confirm removal.')
-      if (!pushRemoved) notify('The gateway could not confirm removal of this Mac. Generic push alerts may continue.')
+      if (!revoked) notify(linuxCopy('Sharing stopped on this Mac. The gateway could not confirm removal.'))
+      if (!pushRemoved) notify(linuxCopy('The gateway could not confirm removal of this Mac. Generic push alerts may continue.'))
       const {rm}=await import('node:fs/promises')
       await rm(removed,{force:true,recursive:true})
       // Typed drafts and preferences live in the window's own storage.
@@ -3981,7 +3982,7 @@ function desktop(id: string) {
       })
     },
     liveProgressChoice:q=>{
-      if(!menuBar)throw Error('Menu bar progress is available on Mac.')
+      if(!menuBar)throw Error(linuxCopy('Menu bar progress is available on Mac.'))
       return menuBar.settings(q&&('on' in q||'grouped' in q)?q:undefined)
     },
     resetReminder:({q,ids})=>{
@@ -4027,7 +4028,7 @@ function desktop(id: string) {
     stageMemo:({data,wave,transcript})=>files.memo(data,memoMeta(data,wave,transcript)),
     speechClip:q=>gatewaySpeech(service,q),
     macSpeech:q=>{
-      if(!mac)throw Error('This voice is available on Mac.')
+      if(!mac)throw Error(linuxCopy('This voice is available on Mac.'))
       return macSpeech(q)
     },
     textLanguage:async q=>mac?textLanguage(q):undefined,
@@ -4036,7 +4037,7 @@ function desktop(id: string) {
     microphoneAccess:q=>microphoneAccess(q?.open),
     macShortcut: q => shortcuts.fromWindow(shortcutWindow, q),
     macShare: q => {
-      if (!mac) throw Error('Use the Mac Share menu.')
+      if (!mac) throw Error(linuxCopy('Use the Mac Share menu.'))
       if (q.action === 'pins') {
         pinnedChats = sharePins(q.pins)
         return Promise.resolve({})
@@ -4056,7 +4057,7 @@ function desktop(id: string) {
       })
     },
     dockIcon:q=>{
-      if (!dockIcon) throw Error('Dock icons are only available on a Mac.')
+      if (!dockIcon) throw Error(linuxCopy('Dock icons are only available on a Mac.'))
       return dockIcon.run(q)
     },
     macTasks:q=>{
@@ -4064,7 +4065,7 @@ function desktop(id: string) {
       return macTasks.run(q)
     },
     macAccess:async q=>{
-      if(!mac||claw)throw Error('Device Access needs a Hermes connection on Mac.')
+      if(!mac||claw)throw Error(linuxCopy('Device Access needs a Hermes connection on Mac.'))
       const view=await macAccess.run(q)
       if(q.action==='discard'||q.action==='compose')alerts.clear(clearDraft(q.id))
       return view

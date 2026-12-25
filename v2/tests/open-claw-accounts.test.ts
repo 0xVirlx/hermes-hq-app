@@ -9,6 +9,11 @@ import { WebSocketServer } from 'ws'
 import { toBot } from '../src/shared/identity'
 import { openClawSetup } from '../src/shared/openClaw'
 import { GatewayAccounts } from '../electron/accounts'
+import { phoneFile } from '../electron/phone'
+import { shellConsent } from '../electron/shells'
+import { PrivateRecord } from '../electron/privateRecord'
+import { errorWords } from '../src/shared/errorWords'
+import catalog from '../src/shared/chinese.json'
 import { openClawClient, openClawOperations, OpenClawSignIn } from '../electron/openClawAccount'
 import { OpenClawProfiles } from '../electron/openClawProfiles'
 import {
@@ -77,7 +82,7 @@ test('OpenClaw device grants and Hermes logins on the same host restore to indep
   })
   assert.deepEqual(restored.openClaw(studio), { base, device: first })
   assert.deepEqual(restored.openClaw(personal), { base, device: second })
-  assert.deepEqual(restored.identity(personal), { user: process.platform === 'darwin' ? 'This Mac' : 'This computer', provider: 'OpenClaw' })
+  assert.deepEqual(restored.identity(personal), { user: 'This Mac', provider: 'OpenClaw' })
   assert.equal(restored.nativeAccount(personal), undefined)
   assert.equal(restored.isOpenClaw(remote), false)
   assert.equal(restored.isOpenClaw(''), false)
@@ -87,6 +92,59 @@ test('OpenClaw device grants and Hermes logins on the same host restore to indep
   assert.throws(() => restored.addOpenClaw(base, first, '', remote), /OpenClaw/)
   assert.equal(restored.add({ ...hermes, accessToken: 'a-new-grant' }, ''), remote)
   assert.equal(open().openClaw(studio).device.deviceToken, first.deviceToken)
+})
+
+test('an OpenClaw account keeps its upstream identity, phone path and Terminal owner', (t) => {
+  const { root, open, cipher } = vault(t)
+  const app = open()
+  const id = app.addOpenClaw(base, device(), 'Personal')
+  const account = app.identity(id)
+  assert.deepEqual(account, { user: 'This Mac', provider: 'OpenClaw' })
+  const upstream = JSON.stringify([id, app.base(id), { user: 'This Mac', provider: 'OpenClaw' }])
+  const actual = JSON.stringify([id, app.base(id), account])
+  assert.equal(actual, upstream)
+  const phoneRoot = join(root, 'phone-owner')
+  phoneFile(phoneRoot, upstream, cipher).write({ records: [] })
+  assert.deepEqual(phoneFile(phoneRoot, actual, cipher).read(), { records: [] })
+  const terminalRoot = join(root, 'gateways', id)
+  shellConsent(terminalRoot, cipher, upstream).allow()
+  assert.equal(shellConsent(terminalRoot, cipher, actual).allowed, true)
+  assert.equal(shellConsent(terminalRoot, cipher, 'someone-else').allowed, false)
+})
+
+test('Linux Chinese keeps locked vault and private record errors translated', (t) => {
+  const { root, open, cipher } = vault(t)
+  open().addOpenClaw(base, device(), 'Personal')
+  const locked = { ...cipher, isEncryptionAvailable: () => false }
+  const app = new GatewayAccounts(root, locked)
+  let openError = ''
+  try { app.list() } catch (error) { openError = error instanceof Error ? error.message : String(error) }
+  assert.equal(
+    errorWords(openError, 'zh-Hans', 'linux'),
+    catalog['HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.'][0],
+  )
+  let saveError = ''
+  try { new GatewayAccounts(join(root, 'fresh'), locked).prepareSignIn() } catch (error) { saveError = error instanceof Error ? error.message : String(error) }
+  assert.equal(
+    errorWords(saveError, 'zh-Hans', 'linux'),
+    catalog['HQ couldn’t save your gateway securely. Unlock Keychain and try again.'][0],
+  )
+  let recordError = ''
+  const valid = (value: unknown): value is { records: [] } =>
+    !!value && typeof value === 'object' && Array.isArray((value as { records?: unknown }).records)
+  const failing = {
+    ...cipher,
+    encryptString: (plain: string) => {
+      if (plain.startsWith('{')) throw Error('storage full')
+      return cipher.encryptString(plain)
+    },
+  }
+  const writeRecord = new PrivateRecord(join(root, 'record'), failing, valid)
+  try { writeRecord.write({ records: [] }) } catch (error) { recordError = error instanceof Error ? error.message : String(error) }
+  assert.equal(
+    errorWords(recordError, 'zh-Hans', 'linux'),
+    catalog['Could not save this account securely. Check Keychain access.'][0],
+  )
 })
 
 test('only the current device can rotate its grant, even across rename, reauthentication and removal', (t) => {

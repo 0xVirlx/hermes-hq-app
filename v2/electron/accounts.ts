@@ -9,7 +9,6 @@ import { isHermesCloud } from '../src/shared/browserSetup'
 import type { AccessToken } from '../src/shared/gateways'
 import type { RemoteGatewayState } from '../src/shared/types'
 import { linuxCopy } from '../src/shared/linuxCopy'
-import { thisComputer } from '../src/shared/computer'
 
 type Cipher = {
   isEncryptionAvailable(): boolean
@@ -151,7 +150,7 @@ export class GatewayAccounts {
   }
   identity(id:string){
     const credentials=this.find(id).credentials
-    if ('device' in credentials) return {user: thisComputer(process.platform), provider:'OpenClaw'}
+    if ('device' in credentials) return {user:'This Mac',provider:'OpenClaw'}
     if ('ssh' in credentials) return {user:credentials.ssh.user,provider:'SSH'}
     const {userId,provider='nous'}=credentials
     return {user:userId,provider}

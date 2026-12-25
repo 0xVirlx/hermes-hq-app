@@ -384,7 +384,15 @@ test('self-rotation intersects receipt.scopes with current scopes and clears man
   t.after(() => client.close())
   await client.connect()
   rotatedScopes = [123]
-  await assert.rejects(client.request('device.token.rotate', { deviceId, role: 'operator' }), { code: 'ROTATION_FAILED' })
+  let failure: { code?: string; message?: string } = {}
+  try {
+    await client.request('device.token.rotate', { deviceId, role: 'operator' })
+    assert.fail('rotation should fail')
+  } catch (error) {
+    failure = error as { code?: string; message?: string }
+  }
+  assert.equal(failure.code, 'ROTATION_FAILED')
+  assert.match(failure.message ?? '', process.platform === 'linux' ? /this computer/ : /for this Mac/)
   assert.equal(saved.length, 1)
   rotatedScopes = ['operator.admin']
   await client.request('device.token.rotate', { deviceId, role: 'operator' })

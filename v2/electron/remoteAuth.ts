@@ -228,7 +228,12 @@ export function classifyNetworkError(error: unknown, url: string): string {
     return `Couldn’t find the ${label} host. Check the address, DNS, VPN or Tailscale connection.`
   if (code && connectTimeoutCodes.has(code))
     return 'The gateway took too long to respond. Try again.'
-  return `Couldn’t reach the ${label}. Check its address, port and network connection.`
+  const advice = isHttps
+    ? process.platform === 'darwin'
+      ? ' Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
+      : ' Keep the other computer awake. Check that this computer trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
+    : ''
+  return `Couldn’t reach the ${label}. Check its address, port and network connection.` + advice
 }
 
 const standardTime = 20_000
