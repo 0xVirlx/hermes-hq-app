@@ -21,9 +21,12 @@ npm run package:linux
 ./"release/HQ Bot-linux-x64/hq-bot"
 ```
 
-The packaging output is self-contained under
-`v2/release/HQ Bot-linux-x64/` (`hq-bot` executable, `resources/app.asar`,
-icons, desktop entry, `install.sh`, and license/upstream notices).
+The folder matches the machine architecture: `HQ Bot-linux-x64` or
+`HQ Bot-linux-arm64`. `scripts/package-linux.mjs` also accepts
+`--arch=x64|arm64` (default: the current Node architecture). The packaging
+output is self-contained under `v2/release/HQ Bot-linux-<arch>/` (`hq-bot`
+executable, `resources/app.asar`, icons, desktop entry, `install.sh`, and
+license/upstream notices).
 
 Install for the current user without root (XDG directories):
 
@@ -41,8 +44,11 @@ bash packaging/linux/install.sh --uninstall --purge
 The installer copies the app to `~/.local/share/hq-bot`, links
 `~/.local/bin/hq-bot`, installs icons under `~/.local/share/icons/hicolor/` and
 adds `~/.local/share/applications/com.hqbot.linux.desktop`. Running the
-installed copy of `install.sh` leaves that folder in place. An update copies
-the new build aside before replacing an existing install. Plain `--uninstall`
+installed copy of `install.sh` (directly, through a symlink or with a trailing
+slash) leaves that folder in place. An update copies the new build aside before
+replacing an existing install, keeps the old copy until the whole install
+succeeds, and restores it if anything fails midway. The default build folder is
+chosen for the current architecture (`x64` or `arm64`). Plain `--uninstall`
 keeps `~/.config/HQ Bot`; only the explicit `--purge` flag removes that folder.
 
 Development launch (no packaging):
@@ -76,12 +82,25 @@ npm start
   HQ reports locked secure storage and keeps local-only chat usable; it never
   silently stores credentials with the insecure basic backend.
 - **Linux runtime enablement:** the "Connect with SSH" path is available on
-  Linux in Welcome and Gateways; OpenClaw **Find nearby** uses the same local
-  network search as Windows; OpenClaw management approval uses an explicit
-  Linux confirmation dialog; Terminal hides the device-unlock control because
-  Linux has no Touch ID equivalent; separate viewer windows support Linux
-  title-bar double-click maximize/restore. Revealing a saved value and opening
-  the vault stay unavailable on Linux until a system password prompt is added.
+  Linux in Welcome and Gateways; OpenClaw **Find nearby** queries mDNS on
+  Linux (`5353/udp`, TTL 255, wildcard bind with address reuse so Avahi answers)
+  while Windows keeps its ordinary-port query that avoids a firewall prompt;
+  OpenClaw management approval uses an explicit Linux confirmation dialog;
+  Terminal hides the device-unlock control because the Linux port does not
+  require a device unlock for Terminal; separate viewer windows support Linux
+  title-bar double-click maximize/restore.
+- **Reveal and vault on Linux:** these two actions require the system password
+  prompt through polkit. HQ runs
+  `pkexec --disable-internal-agent /usr/bin/true` (or `/bin/true`) with fixed
+  absolute paths, no shell and no user-supplied arguments. The stock
+  `org.freedesktop.policykit.exec` action asks for administrator authentication
+  (on most desktops, the logged-in user's own password when that user is an
+  administrator). Only a clean exit approves; a cancel (126), not authorised,
+  missing agent or polkit binary (127/ENOENT), timeout, signal or any other exit
+  refuses. A polkit rule that pre-authorises that action (for example
+  passwordless admin policy) can approve without a prompt, just like
+  passwordless `sudo`. Other Linux approvals keep their explicit confirmation
+  dialog, which is never accepted for reveal or vault.
 - **Wayland / X11:** Electron works under Wayland and X11. If a compositor or
   GPU driver behaves badly, launch with `--ozone-platform=x11`.
 
@@ -123,8 +142,10 @@ python3 ../.github/scripts/leak_check.py
 The installer can be exercised in a temporary HOME (see
 `tests/linux-port.test.ts`): `--uninstall` removes the app, launcher, icons and
 desktop entry while keeping `~/.config/HQ Bot`, `--uninstall --purge`
-also removes that folder, and rerunning the installed `install.sh` keeps the
-app.
+also removes that folder, rerunning the installed `install.sh` (also via a
+symlink or trailing slash) keeps the app, and a failed update restores the old
+app. `tests/linux-approval.test.ts` covers polkit approve, cancel (126), not
+authorised (127), missing binary and timeout without opening a real prompt.
 
 ## Repository layout
 

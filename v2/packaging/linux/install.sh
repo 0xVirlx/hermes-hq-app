@@ -3,12 +3,22 @@
 # No root access is needed. Run again to update, or pass --uninstall.
 set -euo pipefail
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  SOURCE_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE_TARGET="$(readlink "$SOURCE")"
+  if [[ "$SOURCE_TARGET" = /* ]]; then
+    SOURCE="$SOURCE_TARGET"
+  else
+    SOURCE="$SOURCE_DIR/$SOURCE_TARGET"
+  fi
+done
+HERE="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
 usage() {
   cat <<'EOF'
 Usage:
-  install.sh [PATH]            Install the unpacked Linux build (default: this build or release/HQ Bot-linux-x64)
+  install.sh [PATH]            Install the unpacked Linux build (default: this build or release/HQ Bot-linux-<arch>)
   install.sh --uninstall       Remove the app, launcher, desktop entry and icons; keep ~/.config/HQ Bot
   install.sh --uninstall --purge
                                Also delete ~/.config/HQ Bot (saved gateways and drafts)
@@ -68,11 +78,16 @@ if [[ "$action" == "uninstall" ]]; then
 fi
 
 if [[ -n "$root_arg" ]]; then
-  ROOT="$(cd "$root_arg" && pwd)"
+  ROOT="$(cd -P "$root_arg" && pwd)"
 elif [[ -x "$HERE/hq-bot" ]]; then
   ROOT="$HERE"
 else
-  ROOT="$(cd "$HERE/../.." && pwd)/release/HQ Bot-linux-x64"
+  case "$(uname -m)" in
+    x86_64|amd64) default_arch=x64 ;;
+    aarch64|arm64) default_arch=arm64 ;;
+    *) default_arch="$(uname -m)" ;;
+  esac
+  ROOT="$(cd -P "$HERE/../.." && pwd)/release/HQ Bot-linux-$default_arch"
 fi
 
 if [[ ! -x "$ROOT/hq-bot" ]]; then
@@ -89,19 +104,47 @@ ICONS="$DATA_ROOT/icons/hicolor"
 mkdir -p "$BIN" "$APPS" "$ICONS/512x512/apps" "$ICONS/256x256/apps" "$ICONS/128x128/apps" "$ICONS/64x64/apps" "$ICONS/32x32/apps"
 
 # The packaged tree includes this script, so a later run can use the installed
-# copy as both source and destination. Copy aside first, then replace.
+# copy as both source and destination. Copy aside first, then replace. Keep the
+# old app in a sibling backup until the whole install succeeds, and restore it
+# if anything fails midway.
+STAGE=""
+BACKUP=""
+SWAPPED=0
+HAD_OLD=0
+cleanup() {
+  status=$?
+  if [[ "$status" -ne 0 && "$SWAPPED" -eq 1 ]]; then
+    if [[ "$HAD_OLD" -eq 1 && -n "$BACKUP" && -e "$BACKUP/old" ]]; then
+      rm -rf "$DEST"
+      mv "$BACKUP/old" "$DEST" || true
+    elif [[ "$HAD_OLD" -eq 0 ]]; then
+      rm -rf "$DEST"
+    fi
+  fi
+  if [[ -n "$BACKUP" && -d "$BACKUP" ]]; then
+    rm -rf "$BACKUP"
+  fi
+  if [[ -n "$STAGE" && -d "$STAGE" ]]; then
+    rm -rf "$STAGE"
+  fi
+}
+trap cleanup EXIT
 same_tree=0
 if [[ -d "$DEST" && "$ROOT" -ef "$DEST" ]]; then
   same_tree=1
 fi
 if [[ "$same_tree" -eq 0 ]]; then
   STAGE="$(mktemp -d "$DATA_ROOT/hq-bot.install.XXXXXX")"
-  cleanup_stage() { rm -rf "$STAGE"; }
-  trap cleanup_stage EXIT
-  cp -a "$ROOT/." "$STAGE/"
-  rm -rf "$DEST"
+  cp -R -p -P "$ROOT/." "$STAGE/"
+  if [[ -e "$DEST" ]]; then
+    BACKUP="$(mktemp -d "$DATA_ROOT/hq-bot.old.XXXXXX")"
+    mv "$DEST" "$BACKUP/old"
+    HAD_OLD=1
+    SWAPPED=1
+  fi
   mv "$STAGE" "$DEST"
-  trap - EXIT
+  STAGE=""
+  SWAPPED=1
 fi
 ln -sfn "$DEST/hq-bot" "$BIN/hq-bot"
 

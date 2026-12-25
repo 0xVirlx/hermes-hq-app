@@ -3,6 +3,7 @@ import { app, BrowserWindow, dialog, systemPreferences } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { approveWithHello } from './windowsApproval'
+import { approveWithPolkit, LinuxApprovalError, polkitScope, type PolkitRun } from './linuxApproval'
 
 function canAuthenticate(){
   try{return systemPreferences.canPromptTouchID()}
@@ -26,7 +27,7 @@ const linuxApproval: Partial<Record<keyof typeof reasons, [string, string, strin
   management: ['Allow OpenClaw management access?', 'OpenClaw can manage this connection after you confirm.', 'Allow'],
   gatewayEdit: ['Approve this OpenClaw change?', 'The selected change applies to the gateway after you confirm.', 'Approve'],
 }
-export async function approveDevice(scope: keyof typeof reasons) {
+export async function approveDevice(scope: keyof typeof reasons, polkitRun?: PolkitRun) {
   const unavailable = 'Unlock isn’t available. Check device sign-in in System Settings.'
   const refused = scope === 'terminal' ? 'Terminal stayed locked.' : 'Device approval cancelled.'
   if (app.isPackaged && process.platform === 'win32') {
@@ -47,17 +48,17 @@ export async function approveDevice(scope: keyof typeof reasons) {
       )
     })
   }
-  if (canAuthenticate()) {
-    try {
-      await systemPreferences.promptTouchID(reasons[scope])
-    } catch {
-      throw Error(refused)
-    }
-    return
-  }
   if (process.platform === 'linux') {
     // Reveal and vault need a real system unlock. A click in a dialog is not enough.
-    if (scope === 'reveal' || scope === 'vault') throw Error(unavailable)
+    if (polkitScope(scope)) {
+      try {
+        await approveWithPolkit(scope, polkitRun)
+      } catch (error) {
+        if (error instanceof LinuxApprovalError && error.outcome === 'cancelled') throw Error(refused)
+        throw Error(unavailable)
+      }
+      return
+    }
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.isVisible())
     if (!win || win.isDestroyed()) throw Error('Return to HQ Bot and try again.')
     const prompt = linuxApproval[scope]
@@ -67,6 +68,14 @@ export async function approveDevice(scope: keyof typeof reasons) {
       type: 'warning', message, detail, buttons: ['Cancel', button], cancelId: 0, defaultId: 0, noLink: true,
     }) === 1
     if (!approved) throw Error(refused)
+    return
+  }
+  if (canAuthenticate()) {
+    try {
+      await systemPreferences.promptTouchID(reasons[scope])
+    } catch {
+      throw Error(refused)
+    }
     return
   }
   throw Error(unavailable)

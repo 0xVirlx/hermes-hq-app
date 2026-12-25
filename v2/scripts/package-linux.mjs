@@ -12,13 +12,23 @@ const { registerPlistCompatHook, fuseConfig } = await import('./package.mjs')
 registerPlistCompatHook()
 const { packager } = await import('@electron/packager')
 
+export function linuxArch(args = process.argv.slice(2), defaultArch = process.arch) {
+  let arch = defaultArch
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].startsWith('--arch=')) arch = args[i].slice(7)
+    else if (args[i] === '--arch') arch = args[++i] ?? ''
+  }
+  if (!['x64', 'arm64'].includes(arch))
+    throw Error(`Unsupported Linux architecture: ${arch || '(missing)'}. Choose x64 or arm64.`)
+  return arch
+}
+
 async function main() {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   const { version: electronVersion } = JSON.parse(
     await readFile(join(root, 'node_modules/electron/package.json'), 'utf8'),
   )
-  const arch = process.arch
-  if (!['x64', 'arm64'].includes(arch)) throw Error(`Unsupported Linux architecture: ${arch}`)
+  const arch = linuxArch()
   const temp = await mkdtemp(join(tmpdir(), 'hq-bot-pack-linux-'))
   const appDir = join(temp, 'app')
   const out = resolve(root, 'release')
