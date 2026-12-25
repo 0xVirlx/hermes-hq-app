@@ -116,12 +116,14 @@ if [[ -d "$ICON_ROOT" ]]; then
       cp "$ICON_ROOT/$size/apps/hq-bot.png" "$ICONS/$size/apps/hq-bot.png"
     fi
   done
-else
-  REPO_ROOT="$(cd "$HERE/../.." && pwd)"
-  cp "$REPO_ROOT/packaging/linux/icons/hq-bot.png" "$ICONS/512x512/apps/hq-bot.png"
+elif [[ -f "$HERE/icons/hq-bot.png" ]]; then
+  cp "$HERE/icons/hq-bot.png" "$ICONS/512x512/apps/hq-bot.png"
   for size in 256x256 128x128 64x64 32x32; do
-    cp "$REPO_ROOT/packaging/linux/icons/$size/hq-bot.png" "$ICONS/$size/apps/hq-bot.png"
+    cp "$HERE/icons/$size/hq-bot.png" "$ICONS/$size/apps/hq-bot.png"
   done
+elif [[ ! -f "$ICONS/512x512/apps/hq-bot.png" ]]; then
+  printf 'No HQ Bot icons found for this build.\n' >&2
+  exit 1
 fi
 
 DESKTOP_SRC="$DEST/hq-bot.desktop"
