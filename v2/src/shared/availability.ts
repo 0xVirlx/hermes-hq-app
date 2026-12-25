@@ -1,3 +1,4 @@
+import { macOrWindows } from './computer'
 import { wordsMode } from './liveWords'
 import { clawSections, desktopTools, sessionWorkspaceKey } from './clawSections'
 import { isSetupArea } from './modelSetup'
@@ -34,10 +35,10 @@ export function canOpenPreference(host: HostInfo | undefined, tab: string) {
 
 type VoicePreferences = Parameters<typeof wordsMode>[0]
 // OpenClaw has no transcription service for apps. Its chats always use speech
-// recognition on this Mac, whatever is chosen for a Hermes gateway.
+// recognition on this computer, whatever is chosen for a Hermes gateway.
 export function voiceWords(host: HostInfo | undefined, prefs: VoicePreferences) {
-  if (isOpenClaw(host)) return host?.platform === 'darwin' ? ('mac' as const) : ('clip' as const)
-  return wordsMode(prefs, host?.platform === 'darwin')
+  if (isOpenClaw(host)) return macOrWindows(host?.platform) ? ('mac' as const) : ('clip' as const)
+  return wordsMode(prefs, macOrWindows(host?.platform), host?.platform === 'darwin')
 }
 export function transcribesOnGateway(host: HostInfo | undefined, prefs: VoicePreferences) {
   return !isOpenClaw(host) && !!prefs.gatewayTranscription
@@ -47,13 +48,13 @@ export function canUseMicrophone(host: HostInfo | undefined, prefs: VoicePrefere
 }
 
 export function canRecord(host: HostInfo | undefined, gatewayTranscription?: boolean, recognition?: string) {
-  if (isOpenClaw(host)) return !host!.readOnly && host!.platform === 'darwin' && recognition === 'mac'
+  if (isOpenClaw(host)) return !host!.readOnly && macOrWindows(host!.platform) && recognition === 'mac'
   return (
     !!host &&
     !host.readOnly &&
     (!isRemote(host) ||
       gatewayTranscription === true ||
-      (host.platform === 'darwin' && recognition === 'mac'))
+      (macOrWindows(host.platform) && recognition === 'mac'))
   )
 }
 

@@ -86,12 +86,15 @@ import {ArtifactLibrary} from './artifactLibrary'
 import {ArtifactThumbnails} from './artifactThumbnails'
 import {artifactGone} from './artifactGone'
 import {mapPicture,PlacePictures} from './placePictures'
+import {mapTiles} from './mapTiles'
 import {Transfers,transferId} from './transfers'
 import {shrinkPicture} from './shrinkPicture'
 import {VideoPosters} from './videoPosters'
 import {OpenedFiles} from './openedFiles'
 import {DocumentPreviews} from './documentPreview'
 import {documentPage} from './convertPicture'
+import {drawDocument} from './documentDraw'
+import {windowsDocumentPage} from './windowsDocument'
 import {RemoteFiles} from './remoteFiles'
 import {RemoteFolders} from './remoteFolders'
 import { ArtifactGrants } from './artifactGrants'
@@ -187,6 +190,8 @@ import { geminiModels, liveAccess, saveLiveAccess } from './liveAccess'
 import { shareDebugReport } from './debugShare'
 import { speechToText, saveSpeechToText } from './speechToText'
 import { LiveWords, openRecognizer, languageModel } from './liveWords'
+import { SpeechModels, spokenLanguages } from './speechModels'
+import { modelRecognizer } from './windowsWords'
 import {remoteMessaging} from './remoteMessaging'
 import {channelSetup} from './channelSetup'
 import * as serviceSettings from './serviceSettings'
@@ -458,6 +463,10 @@ function gatewayStage(
 const mac = process.platform === 'darwin'
 const desktopApp = macOrWindows(process.platform)
 const windowsApp = process.platform === 'win32'
+// Shared by every gateway window, so two never load or download the same model.
+const speechModels = new SpeechModels(join(root, 'speech'), (url, init) => net.fetch(url, { ...init, credentials: 'omit' }),
+  () => app.getPreferredSystemLanguages()[0] ?? app.getLocale())
+const windowsSpeech = windowsApp ? modelRecognizer(speechModels, app.isPackaged) : undefined
 if (windowsApp && app.isPackaged) identifyWindowsApp(app)
 const taskbarBadge = windowsApp ? new TaskbarBadge((pixels, size) => nativeImage.createFromBitmap(pixels, size)) : undefined
 const clockIcon = windowsApp && app.isPackaged ? new NotificationAreaIcon({
@@ -1453,11 +1462,11 @@ function desktop(id: string) {
   const remoteFiles=id?new RemoteFiles(service,(url,init)=>accounts.session(id).authenticatedFetch(url,init),media,ownerRoot):undefined
   const opened=new OpenedFiles(remoteFiles)
   const transfers=new Transfers()
-  const placePictures=new PlacePictures(mapPicture(app.isPackaged))
+  const placePictures=new PlacePictures(mapPicture(app.isPackaged),windowsApp?mapTiles(app.getVersion()):undefined)
   const followed=new Set<keyof Ops>(['remotePreview','artifactPreview','tilePreview','fileExport','linkedChat'])
   files.opened=opened
   const documents=new DocumentPreviews({temp:()=>app.getPath('temp'),opened,
-    firstPage:documentPage,
+    firstPage:windowsApp?path=>windowsDocumentPage(path,drawDocument):documentPage,
     quickLook:(path,name)=>{
       const owner=askingWindow()
       if(!mac||!owner||owner.isDestroyed())throw Error('Reopen the file first.')
@@ -2021,7 +2030,7 @@ function desktop(id: string) {
     return !changingHandle && utilities.canClose(win) && confirmPhoneClose(true) && confirmReleaseTools(true)
   }
   const liveVoice=new LiveVoice(service,localOwnerRoot,emit)
-  const words=new LiveWords(localOwnerRoot,openRecognizer(hermes,app.isPackaged,voiceHost))
+  const words=new LiveWords(localOwnerRoot,openRecognizer(hermes,app.isPackaged,voiceHost,windowsSpeech?.open))
   const groupControls=new RoomControls(hermes)
   const appGroups=new AppGroups(hermes,dataRoot,safeStorage,profile=>{
     const row=hermes.profiles.rows.get(profile)
@@ -2877,7 +2886,7 @@ function desktop(id: string) {
           : 'HQ couldn’t reach that gateway. Check that it’s running, then try again.')
     },
     openClawFind:async()=>{
-      if(!mac)throw Error('Finish the connection in progress first.')
+      if(!desktopApp)throw Error('Finish the connection in progress first.')
       const flight=beginAttempt('probe','Finish the connection in progress first.')
       try{return await discoverOpenClaw(flight.attempt.signal)}
       finally{flight.finish()}
@@ -4022,7 +4031,7 @@ function desktop(id: string) {
       return macSpeech(q)
     },
     textLanguage:async q=>mac?textLanguage(q):undefined,
-    speechLanguages:()=>speechLanguages(app.isPackaged),
+    speechLanguages:async()=>windowsApp?spokenLanguages:speechLanguages(app.isPackaged),
     elevenLabsVoices:({profile})=>elevenLabsVoices(service,profile),
     microphoneAccess:q=>microphoneAccess(q?.open),
     macShortcut: q => shortcuts.fromWindow(shortcutWindow, q),
@@ -4068,10 +4077,10 @@ function desktop(id: string) {
     speechToText:q=>speechToText(service,q),
     saveSpeechToText:q=>saveSpeechToText(service,q),
     liveWords:q=>{
-      if(claw&&q.action==='start'&&q.source!=='mac')throw Error('OpenClaw chats recognize speech on this Mac only.')
+      if(claw&&q.action==='start'&&q.source!=='mac')throw Error('OpenClaw chats recognize speech on this computer only.')
       return words.run(q)
     },
-    languageModel:q=>languageModel(app.isPackaged,q),
+    languageModel:q=>windowsApp?speechModels.status(q):languageModel(app.isPackaged,q),
     talkTiming: async ({ profile }) => {
       const config = await service({ profile, path: '/api/config', includeDefaultProfile: true, timeout: 3500 })
       return {...talkTiming(record(config.voice)),barge:bargeSettings(record(config.voice)),

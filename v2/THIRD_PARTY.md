@@ -49,6 +49,21 @@ The PDF preview uses [pdf.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist` 6
 contributors, under the Apache License, Version 2.0 (<https://www.apache.org/licenses/LICENSE-2.0>). HQ bundles its
 worker, character maps and image decoders unchanged; the license ships in the package.
 
+## Speech recognition on Windows
+
+The Windows app recognizes speech with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4 (Apache License,
+Version 2.0) and the [ONNX Runtime](https://github.com/microsoft/onnxruntime) it contains (MIT, Copyright Microsoft
+Corporation), both unmodified. The speech models are not part of the app. HQ downloads one when a person asks for it:
+
+* English, German, French and Spanish: [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) by Banafo, under
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), as converted for sherpa-onnx.
+* Other languages: Nemotron 3.5 ASR Streaming by NVIDIA, under the OpenMDW License 1.1, as converted for sherpa-onnx.
+
+## OpenStreetMap
+
+Map pictures in the Windows app use tiles and data from [OpenStreetMap](https://www.openstreetmap.org/copyright),
+© OpenStreetMap contributors, available under the Open Database License. Each map shows this credit.
+
 ## Native workspace and simulator preview
 
 The optional Mac companion and iOS simulator target are built from the public Hermes HQ source tree at revision `96104dafcd1227c34a49a52be01d16fe55af7d4c` (GNU General Public License version 3). Each carries the upstream license as `HQ-LICENSE.txt`. The local build script uses a clean Git archive and overlays the Mac route handler and separate bundle settings. The iPhone build applies [local Swift overlays](native/) for navigation, Sessions, Bot Info, faces and model controls to the temporary source tree. The native process and Electron application communicate through an allowlisted destination URL. The source repository, pinned revision, [build script](scripts/workspace.py), [Swift changes](native/WorkspaceRoute.swift), [catalog](native/places.json) and [instructions](docs/hq-0.5.md#reproduce-the-builds) describe the local build. These are development artifacts. Review upstream source, license, trademark, dependency notices and distribution requirements before sharing a package.

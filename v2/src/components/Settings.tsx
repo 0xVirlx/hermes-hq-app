@@ -484,7 +484,7 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
               {uiText('Speech to text')}
             </Row>
           )}
-          <WordSettings mac={useMacKeys} remote={remote} />
+          <WordSettings remote={remote} />
           {!bot.members && <EngineSetting bot={bot} />}
           {!bot.members && (
             <Row
