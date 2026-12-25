@@ -365,7 +365,7 @@ export function allowsRead(key: keyof Ops, payload: unknown) {
     case 'clawSide':
       return q.action === 'history'
     case 'clawSession':
-      return q.action === 'info'
+      return q.action === 'info' || q.action === 'room'
     case 'composio':
       return q.action === 'status' || q.action === 'catalog' || q.action === 'detail' || q.action === 'cancel'
     case 'nous':

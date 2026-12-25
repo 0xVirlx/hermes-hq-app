@@ -193,7 +193,17 @@ test('Bad input from the window never reaches the gateway', async () => {
 })
 test('Only reading is allowed on a read-only gateway', () => {
   assert.ok(openClawOperations.has('clawSession'))
-  assert.equal(allowsRead('clawSession', { action: 'info' }), true)
+  for (const action of ['info', 'room']) assert.equal(allowsRead('clawSession', { action }), true)
   for (const action of ['create', 'snooze', 'group', 'fork', 'compact', 'reset', 'delete'])
     assert.equal(allowsRead('clawSession', { action }), false)
+})
+
+test('Room says how full a chat is, and stays quiet when the gateway does not know', async () => {
+  const b = bench()
+  assert.deepEqual(await b.act({ action: 'room' }), {})
+  Object.assign(b.session, { totalTokens: 50_000, contextTokens: 200_000, totalTokensFresh: false })
+  const { room } = await b.act({ action: 'room' })
+  assert.deepEqual([room?.used, room?.limit, room?.about, room?.row.session_id], [50_000, 200_000, true, sid])
+  await assert.rejects(b.act({ action: 'room', sid: 'agent:ivy:beds' }))
+  assert.equal(b.approvals(), 0)
 })

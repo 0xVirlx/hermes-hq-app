@@ -111,7 +111,7 @@ test('Session dashboard reports, progress edits and isolated widget bridge', asy
     await open('OpenClaw Dashboards')
     await item('Orders').click()
     const chart = page.getByRole('slider', { name: 'Printed sheets' })
-    await chart.press('ArrowRight')
+    await chart.press('ArrowLeft')
     await expect(chart).toHaveAttribute('aria-valuetext', /Afternoon · 37/)
     await expect(page.getByRole('cell', { name: 'Thin' })).toBeVisible()
     // The report and the live widget share the page.

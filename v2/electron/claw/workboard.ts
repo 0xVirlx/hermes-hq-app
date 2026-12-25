@@ -403,7 +403,7 @@ function boardRow(p: Page, d: Data) {
   return row(
     boardTitle(d),
     parts(
-      d.kind,
+      d.kind === 'sessions' ? 'Conversations' : 'Cards',
       d.description,
       d.active !== undefined ? text(d.active) + ' active' : '',
       d.archived ? text(d.archived) + ' archived' : '',

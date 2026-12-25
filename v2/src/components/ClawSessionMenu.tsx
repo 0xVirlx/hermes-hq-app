@@ -112,6 +112,13 @@ async function attempt(problem: string, run: () => Promise<void>) {
     toast(uiText(problem) + ' ' + errorWords(errorText(error)))
   }
 }
+/** Copies the open side chat, history and all, and opens the copy. */
+export const forkClawChat = ({ profile, sid, title }: Pick<Thread, 'profile' | 'sid' | 'title'>) =>
+  attempt('Couldn’t fork the chat.', async () => {
+    if (!sid) return
+    const made = await changeClawSession(profile, { id: sid, session_id: sid, title } as SessionRow, { action: 'fork' })
+    if (made?.sid) await selectBot(profile, made.sid)
+  })
 async function sideChat({ bot, row, main }: ClawTarget) {
   await selectBot(bot.id, main ? undefined : storedId(row), false, row)
   const { key, threads } = get()

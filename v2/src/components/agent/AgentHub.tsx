@@ -24,7 +24,7 @@ import {
 import {
   modal,
   navigate,
-  openAgent,
+  showAgentPage,
   settings,
   set,
   useHQ,
@@ -326,7 +326,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             : route.page === 'system' && route.query?.startsWith('sessionWorkspace/')
               ? 'sessionWorkspace'
               : route.query
-        openAgent(route.page, nextQuery, id)
+        showAgentPage(route.page, nextQuery, id)
       }
     })
   }

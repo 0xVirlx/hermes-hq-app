@@ -65,9 +65,38 @@ export function toolTitle(name?: string) {
     image_generate: 'Created an image',
     video_generate: 'Created a video',
     text_to_speech: 'Generated speech',
+    // OpenClaw's own tools.
+    exec: 'Ran a command',
+    process: 'Checked a background task',
+    read: 'Read a file',
+    write: 'Wrote a file',
+    edit: 'Edited a file',
+    apply_patch: 'Edited files',
+    web_fetch: 'Read a page',
+    browser: 'Used the browser',
+    canvas: 'Updated the canvas',
+    nodes: 'Used a connected device',
+    message: 'Sent a message',
+    cron: 'Updated scheduled jobs',
+    gateway: 'Checked the gateway',
+    image: 'Looked at an image',
+    pdf: 'Read a PDF',
+    tts: 'Generated speech',
+    music_generate: 'Created music',
+    memory_search: 'Searched memory',
+    memory_get: 'Read memory',
+    agents_list: 'Listed agents',
+    sessions_list: 'Listed chats',
+    sessions_history: 'Read a past chat',
+    sessions_send: 'Messaged another chat',
+    sessions_spawn: 'Started a helper',
+    sessions_yield: 'Waited for a helper',
+    session_status: 'Checked this chat',
+    subagents: 'Checked on helpers',
+    update_plan: 'Updated the plan',
   }
   if (!name) return 'Used a tool'
-  return known[name] ?? name.replace(/[_-]/g, ' ').replace(/^\w/, (x) => x.toUpperCase())
+  return Object.hasOwn(known, name) ? known[name] : name.replace(/[_-]/g, ' ').replace(/^\w/, (x) => x.toUpperCase())
 }
 export function short(text: string, max = 120) {
   const value = text.replace(spaces, ' ').trim()

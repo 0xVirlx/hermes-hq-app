@@ -2,7 +2,10 @@ import { record, string } from '../../src/shared/identity'
 import { optionalConfig, patch, type Config } from './config'
 import {
   at,
+  chip,
+  count,
   date,
+  dated,
   integer,
   label,
   numberField,
@@ -17,6 +20,7 @@ import {
   type Data,
   type Values,
 } from './fields'
+import { cronWords } from '../../src/shared/schedule'
 import { dreamScene } from './dreamScene'
 import { memoryHealth, slot } from './memory'
 import { body, row, screen, type Page } from './page'
@@ -92,7 +96,7 @@ async function preferences(p: Page, base: Config, d: Data) {
   p.group('All agents', [
     row(
       enabled ? 'Dreaming is on' : 'Dreaming is off',
-      parts(plugin, frequency, cfg.timezone ?? d.timezone),
+      parts(plugin, cronWords(text(frequency)) ?? frequency, cfg.timezone ?? d.timezone),
       patch(
         p,
         base,
@@ -201,16 +205,15 @@ function stats(p: Page, d: Data) {
     phases.map(([key, name, fields]) => {
       const phase = record(at(d, 'phases', key))
       if (!Object.keys(phase).length) return
-      return row(
+      return { ...row(
         name,
         parts(
-          (phase.enabled ?? d.enabled) ? 'On' : 'Off',
-          phase.cron,
+          cronWords(text(phase.cron)) ?? phase.cron,
           phase.managedCronPresent ? 'Managed schedule' : '',
-          date(phase.nextRunAtMs),
+          dated('Next', phase.nextRunAtMs),
           ...fields.filter((k) => phase[k] !== undefined).map((k) => labels[k] + ' ' + text(phase[k])),
         ),
-      )
+      ), status: chip((phase.enabled ?? d.enabled) ? 'on' : 'off') }
     }),
   )
 }
@@ -229,7 +232,7 @@ async function diary(p: Page) {
   p.group('Diary', [
     row(
       text(data.path) || 'DREAMS.md',
-      parts(blocks.length + ' entries', date(data.updatedAtMs)),
+      parts(count(blocks.length, 'entry', 'entries'), date(data.updatedAtMs)),
       !!content &&
         p.link(
           'Read full diary',

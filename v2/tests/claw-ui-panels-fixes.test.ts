@@ -855,7 +855,7 @@ test('M-42 & M-46: ClawUsageReport gates Limits on usage catalog, resets retries
   assert.equal(analyticsCall.input.profile, 'otto')
   assert.equal(analyticsCall.input.allAgents, true)
   assert.doesNotMatch(view.text(), /Unavailable Bot/)
-  assert.match(view.text(), /Current provider limits · @otto/)
+  assert.match(view.text(), /Current provider limits · Otto/)
 
   // Exhaust all 4 retries on otto (1 initial + 4 retries = 5 calls)
   for (const ms of [1000, 2000, 4000, 6000]) {
@@ -871,7 +871,7 @@ test('M-42 & M-46: ClawUsageReport gates Limits on usage catalog, resets retries
   picker.props.onChange({ target: { value: 'herald' } })
   await flushMicrotasks()
   view.rerender()
-  assert.match(view.text(), /Current provider limits · @herald/)
+  assert.match(view.text(), /Current provider limits · Herald/)
   assert.match(view.text(), /Updating provider limits…/)
   t.mock.timers.tick(1000)
   await flushMicrotasks()

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
-import { date, label, longField, parts, rows, safe, text } from './fields'
+import { chip, date, label, longField, parts, rows, safe, text } from './fields'
 import { body, row, screen, type Page } from './page'
 import { matches, type BoardRef } from './widget'
 import { chats } from './sessions'
@@ -87,14 +87,15 @@ export async function progressRows(p: Page, ref: BoardRef, linked = false, title
   ]
   return {
     main,
-    checklist: steps.map((d) =>
-      row(label(d, 'step', 'title'), text(d.status).replaceAll('_', ' ') || 'pending'),
-    ),
+    checklist: steps.map((d) => ({
+      ...row(label(d, 'step', 'title')),
+      status: chip(text(d.status) === 'pending' || !d.status ? 'not-started' : d.status),
+    })),
   }
 }
-export function progress(ref: BoardRef, linked = false) {
+export function progress(ref: BoardRef, linked = false, title?: string) {
   return screen(linked ? 'Linked progress' : 'Task progress', async (p) => {
-    const { main, checklist } = await progressRows(p, ref, linked)
+    const { main, checklist } = await progressRows(p, ref, linked, title)
     p.group(linked ? 'Linked task' : 'Task progress', main)
     p.group('Checklist', checklist)
     p.refreshAfter = 10000
@@ -107,7 +108,7 @@ export async function taskProgress(p: Page) {
     'Conversations',
     list.length
       ? list.map(([sessionKey, title]) =>
-          row(title, sessionKey, p.link('View progress', progress({ sessionKey, agentId: p.profile }))),
+          row(title, '', p.link('View progress', progress({ sessionKey, agentId: p.profile }, false, title))),
         )
       : [row('No conversations available')],
   )

@@ -208,6 +208,7 @@ export class ClawService {
         id,
         title: safe(route.title),
         groups,
+        empty: page.empty,
         live: page.live?.view,
         dashboard: page.dashboard,
         feed: page.feed?.(),

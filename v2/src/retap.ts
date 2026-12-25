@@ -1,3 +1,4 @@
+import { placeOnShow } from './rail'
 import { get, guardWorkspace, requestCloseBotInfo } from './store'
 
 /** The page's own list: the shallowest scrolling area at least half as tall as the page. */
@@ -22,7 +23,7 @@ export function mainScroll(root: HTMLElement) {
 
 /** Whether this place is already the one on screen. */
 export function onShow(id: string, s = get()) {
-  const page = s.workspace?.page ?? (s.sessionPanel ? 'sessions' : undefined)
+  const page = placeOnShow(s)
   // The list beside a chat. A narrow or read-only window opens the full page instead.
   if (
     page === 'sessions' &&

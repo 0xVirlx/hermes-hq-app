@@ -94,7 +94,7 @@ test('Session columns move with the arrows, and answered questions stay listed f
     await click('Matte')
     const answered = page.locator('.section').filter({ hasText: 'Just answered' })
     await expect(answered).toContainText('Which paper?')
-    await expect(answered).toContainText('@main · Answered · Matte')
+    await expect(answered).toContainText('Nova · Answered · Matte')
     studio.event('question.resolved', { id: 'q1', status: 'expired' })
     questions = []
     await expect(answered).toContainText('Expired', { timeout: 10000 })
@@ -403,7 +403,7 @@ test('Setup, search, configuration and pairing shortcuts work from their own pag
     await expect(manage.getByRole('button', { name: 'Memory Wiki', exact: true })).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('bot-info.png') })
     await manage.getByRole('button', { name: 'Dreaming', exact: true }).click()
-    await expect(page.locator('.agent-top h2')).toHaveText('Dreaming')
+    await expect(page.getByRole('main', { name: 'Dreaming' })).toBeVisible()
   } finally {
     studio.close()
   }

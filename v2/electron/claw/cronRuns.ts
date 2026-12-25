@@ -4,6 +4,7 @@ import { jobID } from './cron'
 import {
   at,
   date,
+  dated,
   label,
   longField,
   parts,
@@ -239,7 +240,7 @@ export function schedulerWords(d: Data) {
   return parts(
     typeof d.enabled === 'boolean' ? (d.enabled ? 'Enabled' : 'Disabled') : '',
     typeof d.jobs === 'number' ? d.jobs + (d.jobs === 1 ? ' job' : ' jobs') : '',
-    next > 0 ? 'Next wake ' + (next > Date.now() ? date(next) : 'now') : '',
+    next > 0 ? (next > Date.now() ? dated('Next wake', next) : 'Next wake now') : '',
   )
 }
 export function everyRun(agentId: string, f: RunFilter = allRuns) {

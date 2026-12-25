@@ -3,22 +3,27 @@ import { suggestsBetterVoice, usualVoice } from '../shared/localVoices'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpRight,
+  BookOpen,
   Bookmark,
   ChevronDown,
   File,
   FileImage,
+  FolderGit2,
   FolderOpen,
+  Grid2X2Plus,
   Link2,
   Maximize2,
   Monitor,
   Play,
   RefreshCw,
   Search,
+  Server,
   Settings,
   SquarePen,
   Users,
   Volume2,
   X,
+  type LucideIcon,
 } from 'lucide-react'
 import {
   chooseInfo,
@@ -28,6 +33,7 @@ import {
   libraryKey,
   modal,
   newChat,
+  openAgent,
   pref,
   selectBot,
   set,
@@ -35,8 +41,10 @@ import {
   toast,
   useHQ, openOutside } from '../store'
 import { openWork } from '../rail'
+import { ClawRoomRow, useClawRoom } from './ClawRoom'
+import type { ClawSection } from '../shared/clawSections'
 import { workRoute } from '../shared/gatewayActions'
-import { isOpenClaw, isRemote } from '../shared/availability'
+import { canOpenAgent, isOpenClaw, isRemote } from '../shared/availability'
 import { BrowserProfileRow } from './BrowserProfileRow'
 import {DisplayHistory} from './DisplayHistory'
 import { CloudScreen } from './CloudScreen'
@@ -351,12 +359,31 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
     </div>
   )
 }
+const clawBotPlaces: [ClawSection, string, LucideIcon][] = [
+  ['agentFiles', 'Agent files', BookOpen],
+  ['skillManager', 'Skills', navigationIcons.skills],
+  ['memorySettings', 'Memory', navigationIcons.memory],
+  ['channelManager', 'Channels', Grid2X2Plus],
+]
+const clawComputerPlaces: typeof clawBotPlaces = [
+  ['liveWorkspace', 'Browser, terminal and desktop', Monitor],
+  ['systems', 'Computers', Server],
+]
 function Activity({ bot, t }: { bot: Bot; t: Thread }) {
   const remote = useHQ((s) => isRemote(s.host))
   const claw = useHQ(s=>s.host?.engine==='openclaw')
   const hasJobs = useHQ((s) => !!workRoute(s.host, 'jobs'))
   const canGroup=useHQ(s=>s.status==='online'&&!s.host?.readOnly)
   const groups=useHQ(s=>s.bots).filter(b=>b.members?.includes(bot.id)&&!b.hidden)
+  const host = useHQ(s=>s.host)
+  // OpenClaw keeps these on the gateway. A connection lists only what it may open.
+  const places = (list: typeof clawBotPlaces) => !claw ? [] : list
+    .filter(([section]) => canOpenAgent(host, 'system', section))
+    .map(([section, name, icon]) => <Row key={section} icon={icon} action={() => openAgent('system', section, bot.id)}>{uiText(name)}</Row>)
+  const computer = places(clawComputerPlaces)
+  const session = claw && t.sid?.startsWith('agent:' + bot.id + ':') ? 'sessionWorkspace/' + t.sid : undefined
+  const workspace = session && canOpenAgent(host, 'system', session) ? session : undefined
+  const room = useClawRoom(bot.id, t, claw)
   const { recent, tools, files } = useMemo(() => {
     const recent: Message[] = []
     let tools = false
@@ -402,10 +429,12 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
         </Section>
       )}
       <SavedProgress t={t}/>
-      {(!!t.helpers?.length||files||tools)&&<Section title={uiText("In this chat")}>
+      {(!!t.helpers?.length||files||tools||workspace||room.value)&&<Section title={uiText("In this chat")}>
         {tools&&<Row icon={navigationIcons.workspace} action={()=>chooseInfo('tools')}>{uiText("Steps")}</Row>}
         {files&&<Row icon={navigationIcons.files} action={()=>chooseInfo('library')}>{uiText("Files")}</Row>}
         {!!t.helpers?.length&&<Row icon={navigationIcons.activity} action={()=>chooseInfo('helpers')}>{uiText("Helpers")}</Row>}
+        {workspace&&<Row icon={FolderGit2} detail={uiText("Its files, changes and history")} action={()=>openAgent('system',workspace,bot.id)}>{uiText("Session workspace")}</Row>}
+        {room.value&&<ClawRoomRow room={room.value} bot={bot} t={t} reload={room.reload}/>}
       </Section>}
       <Section title={uiText("Bot")}>
         {hasJobs && (
@@ -416,7 +445,9 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
         <Row icon={navigationIcons.history} action={() => modal('sessions', bot.id)}>
           {uiText("Chat history")}
         </Row>
+        {places(clawBotPlaces)}
       </Section>
+      {computer.length>0&&<Section title={uiText("Computer")}>{computer}</Section>}
       {(groups.length>0||!claw)&&<Section title={uiText("Group chats")}>{groups.map(room=>
         <Row key={room.id} action={()=>modal('roomInfo',room.id)}><span className="member"><GroupFace bot={room} size={28}/>{room.name}</span></Row>)}
         {!claw&&<Row icon={Users} action={canGroup?()=>modal('addToGroup',bot.id):undefined}>{uiText("Add to Group Chat…")}</Row>}</Section>}

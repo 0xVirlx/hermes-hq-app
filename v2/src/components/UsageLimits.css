@@ -77,6 +77,10 @@
   font-weight: 600;
   color: var(--muted);
 }
+/* A stand-in for a missing logo, so it is drawn and never read as the button’s text. */
+.limit-initials::before {
+  content: attr(data-initials);
+}
 .limit-initials {
   font-size: var(--type-badge);
   font-weight: 600;

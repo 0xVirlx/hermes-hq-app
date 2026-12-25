@@ -400,7 +400,7 @@ function board(session: Data) {
     p.group('Dashboard', [
       row(
         sessionTitle(session),
-        parts(ref.agentId, ref.sessionKey, b.revision !== undefined ? 'Revision ' + text(b.revision) : ''),
+        parts('@' + ref.agentId, ref.sessionKey, b.revision !== undefined ? 'Revision ' + text(b.revision) : ''),
         open,
         p.can('progressCard.get') && p.link('Task progress', progress(ref)),
         newTab,
@@ -589,7 +589,7 @@ async function gallery(
           return row(
             sessionTitle(s),
             parts(
-              author(s),
+              author(s) === agentOf(s) ? '@' + agentOf(s) : author(s),
               date(updated(s)),
               archived ? 'Archived' : s.status,
               previews[i] || s.lastMessagePreview,

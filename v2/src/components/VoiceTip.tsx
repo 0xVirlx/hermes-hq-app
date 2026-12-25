@@ -5,6 +5,7 @@ import { voiceTip } from '../shared/voiceTips'
 import { useHQ } from '../store'
 import { learn, useLesson } from '../voiceLessons'
 import { Button } from './ui'
+import './talkBar.css'
 
 /** One-time tips above the message field. They take no clicks from anything else and wait until closed or learned. */
 export function VoiceTip({

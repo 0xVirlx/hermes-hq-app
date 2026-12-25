@@ -1,6 +1,6 @@
 import type { SettingsRoute, State } from '../store'
 import type { Bot } from './types'
-import type { Workspace } from '../workspace'
+import type { SharedPage, Workspace } from '../workspace'
 
 export type ViewerKind = 'screen' | 'watchBrowser'
 export function isViewer(kind?: string): kind is ViewerKind {
@@ -20,7 +20,7 @@ export type UtilityIntent =
   | { type: 'draft'; profile: string; text: string }
   /** A plugin page whose routes need the web server restarted. */
   | { type: 'pluginRestart'; profile: string; plugin: string; label: string }
-  | { type: 'work'; page: Workspace['page'] | 'chat'; profile?: string }
+  | { type: 'work'; page: SharedPage | 'chat'; profile?: string }
   | { type: 'tasksChanged' }
   | { type: 'planTaken'; offer: string }
   | { type: 'goalUpdate'; goal: string }

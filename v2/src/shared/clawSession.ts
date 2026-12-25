@@ -1,3 +1,4 @@
+import type { CanonicalSessionListRow } from '../../vendor/hermes/gateway-contract.generated'
 import type { ReviewStamp } from './sessionReview'
 import type { ClawGroupName } from './clawSessionList'
 
@@ -12,11 +13,14 @@ type Row = { profile: string; sid: string }
 export type ClawSessionRequest =
   | { action: 'info'; profile: string }
   | { action: 'create'; profile: string; group: string }
+  | (Row & { action: 'room' })
   | (Row & { action: 'snooze'; until: number | null })
   | (Row & { action: 'group'; group: string | null })
   | (Row & { action: 'fork' })
   | (Row & { action: 'compact' | 'reset' | 'delete'; listed?: ReviewStamp })
-export type ClawSessionResult = { info?: ClawSessionInfo; sid?: string; notice?: string }
+// How much of the model's memory a chat fills. `about`: the gateway has not counted since the last reply.
+export type ClawRoom = { used: number; limit: number; about: boolean; row: CanonicalSessionListRow }
+export type ClawSessionResult = { room?: ClawRoom; info?: ClawSessionInfo; sid?: string; notice?: string }
 export type ClawSessionOps = { clawSession: [ClawSessionRequest, ClawSessionResult] }
 
 export type SnoozeChoice = { label: string; until: number }

@@ -143,6 +143,13 @@ export type ClawRow = {
   // Another section of this gateway that settles the row.
   open?: ClawTool
   tone?: 'good' | 'idle' | 'wait' | 'bad'
+  // The agent this row is about. HQ draws its face.
+  bot?: string
+  emoji?: string
+  // A state in one or two of HQ’s own words, at the end of the row.
+  status?: { label: string; tone?: 'good' | 'wait' | 'bad' }
+  // How full something is, from 0 to 100.
+  meter?: number
   // Offer the gateway's own web page, for what HQ cannot settle safely.
   controlUi?: boolean
   // A person must answer: draw the text as the headline.
@@ -153,6 +160,8 @@ export type ClawRow = {
   markdown?: boolean
   diff?: boolean
   body?: string
+  // Raw output most people never need. It stays closed until they ask.
+  fold?: boolean
   audio?: string
   move?: ClawAction
   completedAt?: number
@@ -251,6 +260,8 @@ export type ClawPanel = {
   log?: ClawLog
   scene?: ClawScene
   groups: ClawGroup[]
+  // Shown in place of the lists when there is nothing in them.
+  empty?: { title: string; detail?: string }
   refreshAfter?: number
   access: string
   notice?: string

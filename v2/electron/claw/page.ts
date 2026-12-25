@@ -117,6 +117,8 @@ export const body = (title: string, content: string, ...actions: Choice[]): Claw
   ...row(title, '', ...actions),
   body: safe(content, 160000),
 })
+/** The same for raw output: closed until someone asks for it. */
+export const folded = (...from: Parameters<typeof body>): ClawRow => ({ ...body(...from), fold: true })
 export const expired =
   'The gateway, account or selection changed. Refresh this view and review the action again.'
 // Stop, Reject and Take over stay in view. These remove something for good.
@@ -132,6 +134,8 @@ export function refusal(method: string, params: Data) {
   if (method === 'environments.destroy' && params.force === true)
     return 'Force-destroying cloud worker environments with attached sessions is disabled from HQ.'
 }
+// Red on a row means it ends or removes something. Anything else that needs care says so when it is reviewed.
+const ends = /^(Delete|Remove|Revoke|Uninstall|Destroy|Forget|Clear|Log out|Sign out|Disconnect|Unlink|Stop|Reject|Reset|Close|Discard|Undo|Quarantine|Merge)\b/
 export class Page {
   readonly id = randomUUID()
   live?: Surface
@@ -189,6 +193,8 @@ export class Page {
     this.signal.addEventListener('abort', stop, { once: true })
   }
   readonly groups: ClawGroup[] = []
+  // What to say when the page has no rows at all.
+  empty?: { title: string; detail?: string }
   dashboard?: import('../../src/shared/clawTools').ClawDashboard
   // Read when the page is sent, so nothing that arrived while it was drawn is missed.
   feed?: () => import('../../src/shared/clawTools').ClawFeed
@@ -234,9 +240,10 @@ export class Page {
         this.errors.map((message) => row(message)),
       )
     if (!this.groups.length && !this.live && !this.log)
-      this.group('OpenClaw', [
-        row('No available items', 'Check the connected gateway’s features and device permissions.'),
-      ])
+      this.empty ??= {
+        title: 'Nothing here yet',
+        detail: 'Check the connected gateway’s features and device permissions.',
+      }
     return this.groups
   }
   can(method: string, grant: Grant = 'read') {
@@ -286,7 +293,7 @@ export class Page {
       hint: safe(hint),
       edit: op.kind === 'edit',
       ...(op.kind === 'here' && { here: true }),
-      danger: op.kind === 'edit' && op.danger && !/^Enable\b/.test(label),
+      danger: op.kind === 'edit' && op.danger && ends.test(label),
       tucked: tucked || (op.kind === 'edit' && op.danger && destructive.test(label)),
     }
     this.controls.set(id, { view, op })

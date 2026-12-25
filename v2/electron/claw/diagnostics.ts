@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { record } from '../../src/shared/identity'
-import { ours, pick, toggle, textField, date, label, parts, pretty, rows, safe, scrub } from './fields'
-import { body, row, screen, type Page } from './page'
+import { size, ours, pick, toggle, textField, date, label, parts, pretty, rows, safe, scrub } from './fields'
+import { body, folded, row, screen, type Page } from './page'
 import { eventLog, gatewayLog } from './logs'
 import { manualCall } from './manualCall'
 import { captured } from './profileCapture'
@@ -49,15 +49,15 @@ export async function diagnostics(p: Page) {
             date(status.startedAtMs),
           ),
         ),
-        !!status.channelSummary && body('Channels', pretty(status.channelSummary)),
-        body('Gateway details', pretty(status)),
+        !!status.channelSummary && folded('Channels', pretty(status.channelSummary)),
+        folded('Gateway details', pretty(status)),
       ])
     })
   if (p.can('health'))
     await p.part('Health', async () => {
       const health = await p.call('health', { probe: false })
       p.group('Health', [
-        body(
+        folded(
           'Last health check',
           pretty(health),
           p.operation(
@@ -82,7 +82,7 @@ export async function diagnostics(p: Page) {
     })
   await p.part('System information', async () => {
     const system = await p.optional('system.info')
-    if (system) p.group('System information', [body('Gateway host', pretty(system))])
+    if (system) p.group('System information', [folded('Gateway host', pretty(system))])
   })
   await p.part('Presence', async () => {
     const current = await p.optional('system-presence')
@@ -98,6 +98,12 @@ export async function diagnostics(p: Page) {
   })
 }
 
+const about: Record<string, string> = {
+  'diagnostics.lanes': 'What is running now and what waits its turn.',
+  'diagnostics.stability': 'Recent restarts, slow moments and errors.',
+  'last-heartbeat': 'When agents last checked in by themselves.',
+  'commands.list': 'Every slash command this gateway offers.',
+}
 // The named checks need no parameters and change nothing. Any other goes through
 // review, management access and approval on this Mac, and HQ's own refusals still apply.
 function advanced(p: Page) {
@@ -114,7 +120,7 @@ function advanced(p: Page) {
     page.group('Response',[body(title,pretty(data))])
   })
   p.group('Diagnostics',[
-    ...reads.filter(([method])=>!['health','status','system.info'].includes(method)).map(([method,title])=>row(title,method,p.link('View ' + title.toLowerCase(),inspect(method,title)))),
+    ...reads.filter(([method])=>!['health','status','system.info'].includes(method)).map(([method,title])=>row(title,about[method],p.link('View ' + title.toLowerCase(),inspect(method,title)))),
     manualCall(p,reads,inspect),
     !!p.wire.recentEvents && ours(row('Connection events','Latest gateway events.',
       p.link('Event log',screen('Event log',eventLog)))),
@@ -130,10 +136,10 @@ function advanced(p: Page) {
       'Profile the gateway for five seconds. This can slow active sessions.',params,{
         danger:snapshot, sensitive:true, timeout:45000,
         done:result=>snapshot ? {notice:'Capture complete.', next:screen(name,page=>page.group('Result',[
-          body(name,parts(result.path,result.bytes) || 'Saved on gateway'),
+          body(name,parts(result.path,size(result.bytes)) || 'Saved on gateway'),
         ]))} : captured(name,method,result),
       })
-    return !!action && row(name,'',action)
+    return !!action && row(name,snapshot ? 'What is in the gateway’s memory now.' : 'Five seconds of what the gateway spends its time on.',action)
   }))
   const actions = [
     p.operation('Set heartbeats','set-heartbeats',[toggle('enabled','Enable heartbeats')],
@@ -143,5 +149,5 @@ function advanced(p: Page) {
     p.operation('Wake gateway','wake',[textField('text','Wake message'),pick('mode','When',['now','next-heartbeat'])],
       'Trigger a gateway wake with this message.',v=>({text:v.text,mode:v.mode})),
   ]
-  if (actions.some(Boolean)) p.group('Gateway actions',[row('Scheduling and events','',...actions)])
+  if (actions.some(Boolean)) p.group('Gateway actions',[row('Scheduling and events','For testing how agents wake up and react.',...actions)])
 }

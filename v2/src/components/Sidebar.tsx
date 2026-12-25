@@ -602,6 +602,8 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
       groups.push('Hidden Bots')
     return { main, pins, rows, hidden, groups }
   }, [bots, claw, prefs.main, prefs.botVisibility, prefs.pinned, prefs.botSort, prefs.rowOrder, prefs.flatBots, prefs.sections, prefs.showHiddenBots, kind, activity, working, now, other.enabled, other.sections])
+  // Without sections of their own, “Unassigned” tells an OpenClaw owner nothing.
+  const onlyLoose = claw && groups.every((name) => name === unassigned || name === 'Hidden Bots')
   const linkedSections = new Map(prefs.flatBots || kind === 'groups' ? [] : groups.filter(name => name !== 'Hidden Bots')
     .map(name => [name, rows.filter(b => b.section === name).length] as const))
   const linked = useLinkedBotRows(pins.length, linkedSections)
@@ -966,7 +968,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
                   onKeyDown={isHidden?undefined:keyboardContext}
                   onClick={() => pref({ collapsed: toggle(prefs.collapsed, section) })}
                 >
-                  {section}
+                  {onlyLoose && section === unassigned ? uiText(pins.length ? 'Other Bots' : 'All Bots') : section}
                   {isHidden ? ' ' + (members.length + remote.hidden.length) : ''}
                   {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} className="on-hover" />}
                 </button>
@@ -995,8 +997,8 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
         })}
         {linked.group}
         {showsRemote && <GatewayRoster other={other} groups={remote.groups} filtered={filtered} />}
-        {!claw && status === 'online' && !rows.length && !empty && (
-          <button className="side-create" onClick={() => modal('new')}>
+        {status === 'online' && !rows.length && !empty && (!claw || canOpenAgent(host, 'system', 'agentManager')) && (
+          <button className="side-create" onClick={() => claw ? openAgent('system', 'agentManager') : modal('new')}>
             <Plus size={16} />
             {uiText("New Bot")}
           </button>

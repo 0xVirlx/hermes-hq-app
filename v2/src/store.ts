@@ -95,6 +95,7 @@ import { insertReceipt, restoreQuestion, withToolExplanation } from './shared/qu
 import { slashTurn, turnBlocker, turnBoundary, type TurnAction } from './shared/sessionTurns'
 import { rememberPages, usePages, closeTab, browserEvent, newTab, startPages, relinkBrowser } from './browser'
 import { pageCommand } from './pageCommands'
+import { clawWorkSection } from './shared/clawSections'
 import { defaultPins, destinations, readPins, type Destination, type Workspace } from './workspace'
 import {
   filterHistory,
@@ -1390,7 +1391,22 @@ export function openAgent(
       isOpenClaw(host) ? 'This tool is unavailable on this gateway.' : 'Open Local Hermes to use this tool.',
     )
   const target = profile || workProfile()
+  if (page === 'system' && isOpenClaw(host) && clawWorkSection(query) && !window.hq?.utility) return openClawWork(query!, target)
+  showAgentPage(page, query, target, commandDraft)
+}
+/** Keeps the page inside Settings, for a choice made there. */
+export function showAgentPage(page: import('./shared/agent').AgentPage, query: string | undefined, target: string, commandDraft?: string) {
   set({ modal: 'agent', target, agentRoute: { page, query, commandDraft } })
+}
+/** An OpenClaw work page, in the main window like the Hermes ones. */
+function openClawWork(section: string, profile: string) {
+  const { recording, workspace } = get()
+  if (recording) return toast('Finish or discard your recording before leaving Chat.')
+  if (workspace?.page === 'openclaw' && workspace.section === section && workspace.profile === profile) return modal()
+  guardWorkspace(() => set({
+    workspace: { page: 'openclaw', section, profile },
+    modal: undefined, target: undefined, agentRoute: undefined, sidebarOpen: false,
+  }))
 }
 export function settings(tab: SettingsTab = 'General', target = workProfile(), focus?: string) {
   if (!canOpenPreference(get().host, tab)) return toast('This setting requires a Hermes gateway.')
@@ -6396,8 +6412,9 @@ export function start() {
   // The page left open here, for Settings › Open at launch › Last page. Each gateway window has its own.
   const stopPlace = useHQ.subscribe((s, old) => {
     if (s.workspace === old.workspace && s.sessionPanel === old.sessionPanel) return
-    const place = s.workspace?.page ?? (s.sessionPanel ? 'sessions' : 'chat')
-    if (place !== (old.workspace?.page ?? (old.sessionPanel ? 'sessions' : 'chat'))) save('lastPage', place)
+    const at = (page?: string, panel?: string) => page === 'openclaw' ? 'chat' : page ?? (panel ? 'sessions' : 'chat')
+    const place = at(s.workspace?.page, s.sessionPanel)
+    if (place !== at(old.workspace?.page, old.sessionPanel)) save('lastPage', place)
   })
   const myBoot = ++bootGeneration
   const hostStarted = captureHostVersion()

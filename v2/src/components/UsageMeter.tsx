@@ -102,7 +102,7 @@ function Rings({ groups }: { groups: ProviderLimits[] }) {
         <ProviderMark
           brand={providerMark(group.slug)}
           size={drawn.length > 1 ? 13 : 16}
-          fallback={<span className="limit-initials">{Array.from(group.name).slice(0, 2).join('')}</span>}
+          fallback={<span className="limit-initials" data-initials={Array.from(group.name).slice(0, 2).join('')} />}
         />
       )}
     </>

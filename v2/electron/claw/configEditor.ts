@@ -2,14 +2,15 @@ import { schemaForm, environment } from './schemaForm'
 import { record } from '../../src/shared/identity'
 import {
   at,
+  chip,
   label,
   longField,
-  parts,
   pathPatch,
   pick,
   pretty,
   safe,
   sensitive,
+  sentence,
   text,
   textField,
   toggle,
@@ -18,10 +19,51 @@ import {
   type Values,
 } from './fields'
 import { applyConfig } from './applyConfig'
-import { body, row, screen, type Page } from './page'
+import { body, folded, row, screen, type Page } from './page'
 import { configFacts, showConfigState } from './configState'
 import { changedLists, config, patch, removedKeys, withRemovals, type Config } from './config'
 
+// The gateway’s own keys, as a person would say them.
+const sectionNames: Record<string, string> = {
+  acp: 'Agent client protocol',
+  auth: 'Sign-in',
+  cloudWorkers: 'Cloud workers',
+  controlUi: 'Control page',
+  cron: 'Scheduled jobs',
+  env: 'Environment',
+  mcp: 'MCP',
+  meta: 'About this file',
+  ui: 'Appearance',
+  tts: 'Text to speech',
+}
+const sectionAbout: Record<string, string> = {
+  agents: 'Names, models and workspaces',
+  auth: 'Accounts and sign-in order',
+  bindings: 'Which agent answers where',
+  browser: 'The browser agents use',
+  channels: 'Messaging accounts',
+  cloudWorkers: 'Machines that run work elsewhere',
+  commands: 'Slash commands',
+  cron: 'When jobs may run',
+  desktop: 'Desktop control',
+  env: 'Variables services start with',
+  gateway: 'Address, access and control page',
+  hooks: 'Calls from other services',
+  logging: 'What is written to the logs',
+  mcp: 'Servers that add tools',
+  memory: 'What agents remember',
+  messages: 'How messages are sent and grouped',
+  meta: 'When it was last changed',
+  models: 'Providers and custom models',
+  plugins: 'Installed extensions',
+  session: 'How conversations are kept',
+  skills: 'What agents know how to do',
+  talk: 'Voice conversations',
+  tools: 'What agents may use',
+  update: 'Release channel and automatic updates',
+}
+const sectionName = (key: string) =>
+  sectionNames[key] ?? sentence(key.replace(/([a-z0-9])([A-Z])/g, (_, a, b) => a + ' ' + b.toLowerCase()))
 export function jsonValue(raw: string): unknown {
   let value: unknown
   try {
@@ -134,7 +176,7 @@ export async function configuration(p: Page) {
   p.group('Configuration', [
     row(
       base.valid ? 'Gateway settings' : 'Check configuration',
-      base.hash ? 'Revision · ' + base.hash.slice(0, 14) : 'No revision available',
+      base.hash ? 'Every setting this gateway reads when it starts.' : 'No revision available',
       schemaForm(p),
       p.can('config.schema', 'admin') &&
         p.link(
@@ -175,14 +217,16 @@ export async function configuration(p: Page) {
     Object.keys(base.value)
       .sort()
       .map((key) =>
-        sensitive(key) ? row(key, 'Protected') : row(key, '', p.link('Inspect ' + key, branch([key]))),
+        sensitive(key)
+          ? row(sectionName(key), 'Protected')
+          : row(sectionName(key), sectionAbout[key], p.link('Inspect ' + key, branch([key]))),
       ),
   )
   environment(p, base.value.env)
   const full = JSON.stringify(base.value, null, 2)
   const replace = !!base.hash && full === contents && !/__openclaw_redacted__|\[redacted\]/i.test(contents)
   p.group('Raw configuration', [
-    body(
+    folded(
       'Protected fields are hidden',
       contents,
       ...(['config.set', 'config.apply'] as const).map(
@@ -284,9 +328,9 @@ export async function labs(p: Page) {
     'Experimental features',
     features.map(([title, key, description]) => {
       const state = labState(base.value, key)
-      return row(
+      return { ...row(
         title,
-        parts(state.enabled ? 'On' : 'Off', description),
+        description,
         patch(
           p,
           base,
@@ -301,7 +345,7 @@ export async function labs(p: Page) {
           patch(p, base, 'Restore default', 'Remove the saved override for ' + title + '.', [], () =>
             state.restore(),
           ),
-      )
+      ), status: chip(state.enabled ? 'on' : 'off') }
     }),
   )
   const execution = at(base.value, 'tools', 'codeMode')

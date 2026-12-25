@@ -75,7 +75,7 @@ import { ReadAloudStrip } from './ReadAloudStrip'
 import { readsAloud } from '../shared/voicePreferences'
 import { setReadReplies } from '../replyReader'
 import { PullRequestMark } from './PullRequestStatus'
-import { clawParentActions } from './ClawSessionMenu'
+import { clawParentActions, forkClawChat, useClawSessionInfo } from './ClawSessionMenu'
 
 const stampFormats = new Map<string, Intl.DateTimeFormat>()
 const dayFormats = new Map<string, Intl.DateTimeFormat>()
@@ -178,6 +178,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
   const claw=useHQ(s=>s.host?.engine==='openclaw')
   const online=useHQ(s=>s.status==='online')
   const readOnly=useHQ(s=>s.host?.readOnly)
+  const canDraft=online&&!readOnly
   const canConnect=useHQ(s=>s.host?.engine!=='openclaw'&&s.status==='online'&&!s.host?.readOnly)
   const { reactionTouched, reactionEnabled } = prefs
   useEffect(()=>{
@@ -185,6 +186,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       reflectReactions(t.profile,t.sid,reactionEnabled)
   },[reactionTouched,reactionEnabled,canConnect,t.sid,t.profile,t.cachedAt,t.loading,t.error,t.readonly])
   const [at, menu] = useState<MenuPoint>()
+  const clawCan=useClawSessionInfo(undefined,claw&&!!at)?.can
   const reads=useHQ(s=>readsAloud(s.prefs))
   const [readMenu, showReadMenu] = useState<MenuPoint>()
   const hasFolder=!!(t.cwd||t.draftProject||t.projectId)
@@ -526,6 +528,8 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
             ...(t.next || t.rows.length > 30 ? [{ label: uiText("Go to first message"), icon: ArrowUpToLine, hint: '⌘ Home', disabled: !!t.next && !online, action: () => void toStart() }] : []),
             ...(claw && t.sid ? [{ label: uiText("Side Chat"), hint: '/btw', disabled: !online, action: () => openSide(key) }] : []),
             ...(claw ? clawParentActions(t) : []),
+            ...(claw && t.requested && t.sid && !readOnly && !t.readonly && !t.archived && clawCan?.fork
+              ? [{ label: uiText("Fork chat"), icon: GitBranch, disabled: !online || t.running, action: () => void forkClawChat(t) }] : []),
             ...(!bot.members ? [{ label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', action: newChat }] : []),
             ...(!claw && !bot.members && t.sid && !t.readonly && !t.archived
               ? [{ label: uiText("Branch chat"), icon: GitBranch, action: () => void branchChat(key) }]
@@ -610,10 +614,10 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               <GroupFace bot={bot} size={84} />
               <h1>{bot.name}</h1>
               <p>{bot.description || uiText("What can I help you with?")}</p>
-              {canConnect && !bot.members && !t.readonly && !t.cachedAt &&
-                (!t.sid && !t.requested && !t.modelOverride && key === keyFor(bot.id)
+              {canDraft && !bot.members && !t.readonly && !t.cachedAt &&
+                (canConnect && !t.sid && !t.requested && !t.modelOverride && key === keyFor(bot.id)
                   ? <FirstChat key={key} bot={bot} thread={t} />
-                  : <ChatStarters bot={bot} thread={t} />)}
+                  : <ChatStarters bot={bot} thread={t} first={claw && key === keyFor(bot.id)} />)}
               {!bot.members && !prefs.hideChatTips && (
                 <div className="intro-actions">
                   <button className="pill small" disabled={readOnly || !!t.readonly} onClick={() => void chooseFiles()}>
@@ -649,7 +653,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           : <div className="dock-float"><ReadAloudStrip/>{jumpButton}</div>}
         {starting && <SessionHeading bot={bot} />}
         <Composer t={t} bot={bot} starting={starting} />
-        {starting && canConnect && !prefs.hideChatIntro && !prefs.hideChatTips && (
+        {starting && canDraft && !prefs.hideChatIntro && !prefs.hideChatTips && (
           <div className="session-starters">
             <ChatStarters bot={bot} thread={t} session />
           </div>

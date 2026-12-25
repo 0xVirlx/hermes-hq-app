@@ -7,7 +7,9 @@ import { ChevronDown, Maximize2, Search, SquarePen } from 'lucide-react'
 import { startFiltered } from '../filteredStart'
 import { guardWorkspace, modal, navigate, openAgent, openSessionDraft, set, settings, startDraft, useHQ } from '../store'
 import type { Bot, Thread } from '../shared/types'
-import { destinations, type Workspace } from '../workspace'
+import type { Workspace } from '../workspace'
+import { workspaceLabel } from '../workspaceLabel'
+import { ClawSections } from './agent/ClawSections'
 import type { FeatureProps } from './agent/AgentHub'
 import { Inbox, Projects } from './agent/Projects'
 import { Conversation } from './agent/Conversation'
@@ -68,7 +70,7 @@ export default function WorkPage({
     if (page === 'sessions' && bot) return
     title.current?.focus({ preventScroll: true })
   }, [page])
-  const label = uiText(destinations[page].label)
+  const label = workspaceLabel(route)
   function content(bot: Bot) {
     const props: FeatureProps = {
       bot,
@@ -81,6 +83,8 @@ export default function WorkPage({
       invalidate: () => {},
     }
     switch (page) {
+      case 'openclaw':
+        return <ClawSections key={bot.id} work profile={bot.id} initial={route.section} protect={protect} go={props.go} />
       case 'sessions':
         return <Sessions bot={bot} panel={panel} />
       case 'terminal':
@@ -136,7 +140,7 @@ export default function WorkPage({
             <select
               value={bot?.id || ''}
               aria-label={uiText("Workspace Bot")}
-              onChange={(e) => navigate(page, e.target.value)}
+              onChange={(e) => page === 'openclaw' ? openAgent('system', route.section?.split('/')[0], e.target.value) : navigate(page, e.target.value)}
             >
               {!bot && (
                 <option value="" disabled>

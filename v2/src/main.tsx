@@ -66,7 +66,7 @@ import {
   useHQ,
 } from './store'
 import { useKanbanCards } from './components/KanbanCards'
-import { destinations } from './workspace'
+import { workspaceLabel } from './workspaceLabel'
 import { WorkspaceRail, ConfirmWorkspaceExit } from './components/WorkspaceRail'
 import { WindowTabs, EmptyChat } from './components/WindowTabs'
 import { BrowserPane } from './components/BrowserPane'
@@ -444,7 +444,7 @@ function App() {
     }
   }, [drawer, sessionPanel])
   useEffect(() => {
-    const name = workspace ? destinations[workspace.page].label : noChat ? undefined : bot?.name
+    const name = workspace ? workspaceLabel(workspace) : noChat ? undefined : bot?.name
     document.title = [name, gatewayName, 'HQ Bot'].filter(Boolean).join(' · ')
   }, [bot?.name, workspace, gatewayName, noChat])
   useEffect(() => {
@@ -608,7 +608,7 @@ function App() {
                 <div className="work-page">
                   <div className="work-header window-drag">
                     <div className="page-heading">
-                      <h2>{destinations[workspace.page].label}</h2>
+                      <h2>{workspaceLabel(workspace)}</h2>
                     </div>
                   </div>
                   <div className="work-canvas empty-state">

@@ -18,6 +18,7 @@ import {
   validKey,
   type Data,
   type Values,
+  dated,
 } from './fields'
 import { row, screen, type Page } from './page'
 import { openLink } from './wizard'
@@ -165,7 +166,7 @@ function detail(id: string) {
     const { fields, build, summary } = questionFields(d)
     const optional = questions.every((q) => q.allowEmpty)
     const secret = questions.some(privateInput)
-    const target = parts(d.agentId, d.sessionKey, d.expiresAtMs ? 'Expires ' + date(d.expiresAtMs) : '')
+    const target = parts(d.agentId && '@' + text(d.agentId), d.sessionKey, dated('Expires', d.expiresAtMs))
     const submit = async (params: Data, word: string, note = '') => {
       const latest = await current(p, id)
       if (!sameQuestion(d, latest))
@@ -286,6 +287,7 @@ export async function questions(p: Page) {
               p.link('Open question', detail(text(d.id))),
             ),
             tone: 'wait' as const,
+            ...(d.agentId ? { bot: text(d.agentId) } : {}),
             ask: true,
           }
         })

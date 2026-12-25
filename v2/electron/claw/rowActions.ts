@@ -61,6 +61,13 @@ export async function clawSession(
   }
   const sid = q.sid
   if (typeof sid !== 'string' || !sessionOf(sid, p.profile)) throw Error(refresh)
+  if (q.action === 'room') {
+    const session = await current(p, sid)
+    const used = Number(session.totalTokens)
+    const limit = Number(session.contextTokens)
+    if (!(used > 0 && limit > 0 && Number.isFinite(used + limit))) return {}
+    return { room: { used, limit, about: session.totalTokensFresh === false, row: listedRow(session) } }
+  }
   let label: string
   const values: Values = {}
   if (q.action === 'snooze') {

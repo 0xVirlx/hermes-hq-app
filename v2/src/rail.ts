@@ -3,7 +3,7 @@ import {nativeTools,openNative,type NativeTool} from './native'
 import {isGatewayTool} from './shared/gatewayTools'
 import {isPluginPage,pluginPageLabel} from './shared/pluginPages'
 import {openPluginPlace} from './pluginPages'
-import {clawPlaces} from './shared/clawSections'
+import {clawPlaces,clawWorkSection} from './shared/clawSections'
 import {settings,get,modal,workProfile,navigate,openAgent,returnToBots} from './store'
 import {destinations, type Destination} from './workspace'
 import {workRoute} from './shared/gatewayActions'
@@ -65,6 +65,15 @@ export function railItem(id:string){
   const description = external ? label + ' · Choose an account in the separate window'
     : claw || inWindow(id) ? label : label+' · HQ Workspace'
   return {label,icon:Object.hasOwn(nativeTools,id)?nativeTools[id as NativeTool]:LayoutGrid,description}
+}
+/** The pin for the page on show. An OpenClaw page is known by its section. */
+export function placeOnShow(s = get()): string | undefined {
+  const { workspace } = s
+  if (workspace?.page !== 'openclaw') return workspace?.page ?? (s.sessionPanel ? 'sessions' : undefined)
+  const section = clawWorkSection(workspace.section)
+  if (section === 'schedules') return 'jobs'
+  if (section === 'projects') return 'projects'
+  return Object.keys(clawPlaces).find((id) => clawPlaces[id] === section) ?? 'openclaw'
 }
 export function openWorkRoute(route: NonNullable<ReturnType<typeof workRoute>>, profile?: string) {
   if ('section' in route) return openAgent('system', route.section, profile || workProfile())

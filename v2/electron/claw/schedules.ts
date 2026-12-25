@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { record } from '../../src/shared/identity'
-import type { ClawField } from '../../src/shared/clawTools'
-import { everyRun, runHistory, scheduler, schedulerWords, scratchpad } from './cronRuns'
+import type { ClawField, ClawRow } from '../../src/shared/clawTools'
+import { everyRun, outcome, runHistory, scheduler, schedulerWords, scratchpad } from './cronRuns'
 import {
   editableTarget,
   modelChoices,
@@ -24,7 +24,9 @@ import {
 } from './cron'
 import {
   at,
-  date,
+  chip,
+  count,
+  dated,
   label,
   ours,
   parts,
@@ -51,16 +53,21 @@ function timingSummary(j: Data) {
 }
 const state = (j: Data) => {
   const d = record(j.state)
-  const next = date(d.nextRunAtMs),
-    last = date(d.lastRunAtMs)
   return parts(
-    d.runningAtMs ? 'Running' : '',
     turnedOff(j),
-    next ? 'Next ' + next : '',
-    last ? 'Last ' + last : '',
-    d.lastRunStatus || d.lastStatus,
+    dated('Next', d.nextRunAtMs),
+    dated('Last ran', d.lastRunAtMs),
     d.lastError,
   )
+}
+// How the job is doing: running now, or how its last run went.
+const health = (j: Data): ClawRow['status'] => {
+  const d = record(j.state)
+  if (d.runningAtMs) return chip('running')
+  const last = text(d.lastRunStatus || d.lastStatus)
+  return outcome(last) === 'ok' ? { label: 'Last run OK', tone: 'good' }
+    : outcome(last) === 'error' ? { label: 'Last run failed', tone: 'bad' }
+    : chip(last)
 }
 const updated = 'This schedule or its owner changed. Refresh and review the latest job.'
 async function load(p: Page, id: string, agentId: string) {
@@ -352,13 +359,15 @@ function groups(p: Page, list: Data[], owner: (j: Data) => string, named = false
       enabled ? 'Enabled' : 'Paused',
       list
         .filter((j) => (j.enabled !== false) === enabled)
-        .map((j) =>
-          row(
+        .map((j) => ({
+          ...row(
             jobTitle(j),
             parts(named ? '@' + owner(j) : '', timingSummary(j), state(j)),
             validKey(jobID(j)) && p.link('Open job', detail(owner(j), jobID(j))),
           ),
-        ),
+          ...(named && { bot: owner(j) }),
+          status: health(j),
+        })),
     )
   }
 }
@@ -401,11 +410,11 @@ export async function schedules(p: Page, agentId = p.profile) {
   const current = list.filter((j) => jobOwner(j, fallback) === agentId)
   const others = list.length - current.length
   p.group('Scheduled jobs', [
-    row(
+    { ...row(
       '@' + agentId,
-      parts(current.length + ' jobs', 'Run history stays separate from ordinary chats.'),
+      parts(count(current.length, 'job'), 'Run history stays separate from ordinary chats.'),
       canAdd && create(p, 'New job', agentId, offered),
-    ),
+    ), bot: agentId },
     others > 0 && ours(row('All Bots', list.length + ' jobs', p.link('All jobs', everyJob(agentId)))),
     (!!status || p.can('cron.runs')) &&
       ours(

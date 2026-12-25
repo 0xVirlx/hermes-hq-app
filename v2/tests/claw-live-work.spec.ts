@@ -160,7 +160,7 @@ test('A job is built from pickers, copied, and its run and notes open', async ({
     await expect(
       page
         .locator('.claw-panel')
-        .getByText(/@maple/)
+        .getByText(/Maple/)
         .first(),
     ).toBeVisible()
     await page.screenshot({ path: info.outputPath('all.png') })

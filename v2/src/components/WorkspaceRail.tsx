@@ -27,7 +27,7 @@ import { useWaitingReads } from '../liveWaiting'
 import { get, hasUnread, modal, openOutside, pref, returnToBots, set, settings, toast, useHQ } from '../store'
 import {filesPlaces,inWindow,kanbanKey,kanbanMode,railLayout,sidebarLayout,railAvailable,moveRail,saveRail,defaultRail,visibleRail,isDivider,isWork} from '../shared/rail'
 import { filesDetails } from '../filesPlaces'
-import { appProviders, retiredTools, marketplaceGroup, railItem, openRail } from '../rail'
+import { appProviders, retiredTools, marketplaceGroup, railItem, openRail, placeOnShow } from '../rail'
 import { desktopGroups as nativeGroups } from '../shared/clawSections'
 import { destinations, workPages } from '../workspace'
 import { isOpenClaw } from '../shared/availability'
@@ -152,7 +152,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
       {label:uiText("Gateways…"),icon:navigationIcons.gateway,action:()=>set({gatewayOpen:true})})
     return items
   }
-  const page = useHQ((s) => s.modal === 'skills' ? 'skills' : s.workspace?.page ?? (s.sessionPanel && 'sessions'))
+  const page = useHQ((s) => s.modal === 'skills' ? 'skills' : placeOnShow(s))
   // OpenClaw's own Jobs page lists every agent's jobs.
   useEffect(() => { if (claw && page === 'jobs' && jobIssues && !windowHidden()) sawJobs(jobProfiles) }, [claw, page, jobIssues, jobProfiles])
   const changes = useHQ((s) => s.filesView?.page === 'changes')
@@ -309,7 +309,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           {...moreBadge(connectorIssues.length, needs)}
           data-place="more"
           ref={more}
-          title={hidden ? uiText('More') + ' · ' + uiText(destinations[hidden].label) : uiText("More")}
+          title={hidden ? uiText('More') + ' · ' + uiText(hidden === 'openclaw' ? 'OpenClaw' : railItem(hidden).label) : uiText("More")}
           aria-label={uiText("More")}
           aria-expanded={expanded}
           aria-controls="workspace-more"

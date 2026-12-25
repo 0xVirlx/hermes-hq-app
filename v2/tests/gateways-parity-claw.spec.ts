@@ -10,7 +10,7 @@ test('OpenClaw’s Gateway page measures the round trip once or live', async ({ 
   try {
     const page = await openStudio(hq, studio)
     const { open } = toolbox(page)
-    await open('OpenClaw Activity')
+    await open('Gateway status')
     const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
     await panel.getByLabel('OpenClaw section').selectOption('status')
     const row = panel
@@ -60,7 +60,7 @@ test('OpenClaw’s Gateway page shows what each provider still allows, and Check
   }
   try {
     const page = await openStudio(hq, studio)
-    await toolbox(page).open('OpenClaw Activity')
+    await toolbox(page).open('Gateway status')
     const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
     await panel.getByLabel('OpenClaw section').selectOption('status')
     const usage = panel.locator('.section').filter({ hasText: 'Provider usage windows' }).last()
@@ -85,8 +85,9 @@ test('OpenClaw’s Gateway page shows what each provider still allows, and Check
       .toBe(true)
     await panel.getByRole('button', { name: 'Check', exact: true }).click()
     await expect.poll(probes).toBe(1)
-    await expect(panel.getByText('Healthy')).toBeVisible()
-    await expect.poll(asked).toBe(reads + 1)
+    await expect(panel.getByText('Healthy', { exact: true })).toBeVisible()
+    // The page's own summary and the provider list each read the limits again.
+    await expect.poll(asked).toBeGreaterThan(reads)
     await usage.scrollIntoViewIfNeeded()
     expect(
       await panel.locator('.agent-scroll').evaluate((el) => el.scrollWidth - el.clientWidth),

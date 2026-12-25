@@ -1,6 +1,6 @@
 import type { ClawNeed as Need, ClawRow } from '../../src/shared/clawTools'
 import { record } from '../../src/shared/identity'
-import { at, date, label, parts, rows, text, type Data } from './fields'
+import { at, dated, label, parts, rows, text, type Data } from './fields'
 import { row, type Page } from './page'
 import { approvalFamilies, decisionInfo, decisionRows, prefix } from './decision'
 import { jobList, jobTitle, scheduleWords } from './cron'
@@ -108,7 +108,7 @@ export async function nextJobs(p: Page): Promise<ClawRow[]> {
     .sort((a, b) => a.next - b.next)
     .slice(0, 3)
     .map(({ job, next }) => ({
-      ...row(jobTitle(job), parts('Next ' + date(next), scheduleWords(job.schedule))),
+      ...row(jobTitle(job), parts(dated('Next', next), scheduleWords(job.schedule))),
       open: 'schedules' as const,
     }))
 }

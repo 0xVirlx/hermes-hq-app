@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { record, string } from '../../src/shared/identity'
 import {
   at,
+  chip,
   label,
   longField,
   parts,
@@ -249,9 +250,9 @@ async function configuration(p: Page, base: Config) {
       editor(p, base, false),
       editor(p, base, true),
     ),
-    row(
+    { ...row(
       'MCP apps',
-      enabled ? 'Enabled' : 'Disabled',
+      'Apps that servers can open inside a conversation.',
       patch(
         p,
         base,
@@ -262,7 +263,7 @@ async function configuration(p: Page, base: Config) {
         undefined,
         true,
       ),
-    ),
+    ), status: chip(enabled ? 'on' : 'off') },
   ])
   p.group(
     'Configured servers',
@@ -280,10 +281,9 @@ async function configuration(p: Page, base: Config) {
           d.auth === 'oauth' &&
           at(d, 'oauth', 'identity') !== 'per-requester' &&
           !at(d, 'oauth', 'authProfileId')
-        const entry = row(
+        const entry = { ...row(
           name,
           parts(
-            on ? 'Enabled' : 'Disabled',
             d.transport || (stdio ? 'stdio' : 'sse'),
             host?.origin || d.command,
             d.auth,
@@ -316,7 +316,7 @@ async function configuration(p: Page, base: Config) {
               () => paths,
               true,
             ),
-        )
+        ), status: chip(on ? 'on' : 'off') }
         return d.auth === 'oauth'
           ? { ...entry, copy: { label: 'Copy login command', text: 'openclaw mcp login ' + name } }
           : entry
