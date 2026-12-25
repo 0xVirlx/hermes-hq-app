@@ -1,3 +1,6 @@
+import { storeVersion } from './storeApp'
+import { storeUpdates } from './storeUpdates'
+import { noPayments, paymentsAvailable } from '../src/shared/payments'
 import { absoluteFolder } from '../src/shared/folderPath'
 import { macOrWindows, thisComputer, onThisComputer } from '../src/shared/computer'
 import { interfaceLanguage, uiText } from '../src/shared/localization'
@@ -106,7 +109,7 @@ import { tileOperations } from './tiles'
 import { MacShortcuts, type ShortcutWindow } from './macShortcuts'
 import type { ShareChat } from '../src/shared/macShare'
 import { connectAddress } from './connectLink'
-import { TaskbarBadge, claimConnectLinks, ensureStartShortcut, identifyWindowsApp, linkArgument } from './windowsDesktop'
+import { storeFolder, TaskbarBadge, claimConnectLinks, ensureStartShortcut, identifyWindowsApp, linkArgument } from './windowsDesktop'
 import { NotificationAreaIcon, hidesOnClose } from './windowsTray'
 import { WindowsUpdater, acceptsUpdates } from './windowsUpdates'
 import { appLink, type AppLink } from '../src/shared/appLinks'
@@ -338,11 +341,13 @@ if (!app.isPackaged) {
   app.setPath('userData', process.env.HQ_BOT_TEST_HOME || join(app.getPath('appData'), 'HQ Bot Development'))
 }
 
+const storeFiles = process.windowsStore ? storeFolder(process.execPath, process.env.LOCALAPPDATA) : undefined
+
 // Use a stable desktop data directory independent of the earlier local-only
 // preview. macOS can run the new desktop without taking over a live old process.
 const privatePreview = app.isPackaged && app.name === 'HQ 2 Preview'
 if (privatePreview && !app.commandLine.hasSwitch('user-data-dir')) {
-  const dir = join(app.getPath('appData'), 'HQ 2 Preview Desktop')
+  const dir = join(storeFiles ? join(storeFiles, 'Roaming') : app.getPath('appData'), 'HQ 2 Preview Desktop')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   app.setPath('userData', dir)
   app.setPath('sessionData', dir)
@@ -466,7 +471,9 @@ const windowsApp = process.platform === 'win32'
 const speechModels = new SpeechModels(join(root, 'speech'), (url, init) => net.fetch(url, { ...init, credentials: 'omit' }),
   () => app.getPreferredSystemLanguages()[0] ?? app.getLocale())
 const windowsSpeech = windowsApp ? modelRecognizer(speechModels, app.isPackaged) : undefined
-if (windowsApp && app.isPackaged) identifyWindowsApp(app)
+// The Microsoft Store's package brings its own app id, Start menu entry, hermes:// links and updates.
+const storeApp = windowsApp && storeVersion
+if (windowsApp && app.isPackaged && !storeApp) identifyWindowsApp(app)
 const taskbarBadge = windowsApp ? new TaskbarBadge((pixels, size) => nativeImage.createFromBitmap(pixels, size)) : undefined
 const clockIcon = windowsApp && app.isPackaged ? new NotificationAreaIcon({
   name: app.name,
@@ -514,8 +521,8 @@ void app.whenReady().then(() => {
   powerMonitor.on('lock-screen', () => stayAwake.locked(true))
   powerMonitor.on('unlock-screen', () => stayAwake.locked(false))
 })
-let updates: ReturnType<typeof betaUpdates> | undefined
-const windowsUpdater = windowsApp && app.isPackaged && acceptsUpdates(app.getAppPath())
+let updates: ReturnType<typeof betaUpdates> | ReturnType<typeof storeUpdates> | undefined
+const windowsUpdater = windowsApp && app.isPackaged && !storeApp && acceptsUpdates(app.getAppPath())
   ? new WindowsUpdater({
       folder: join(app.getPath('userData'), 'Updates'),
       exe: process.execPath,
@@ -3319,7 +3326,10 @@ function desktop(id: string) {
     composio:q=>composio.run(q),
     nous:q=>nous.run(q),
     mcpAccounts:q=>mcpAccounts.run(q),
-    linkWallet:q=>wallet.run(q),
+    linkWallet:q=>{
+      if(!paymentsAvailable())throw Error(noPayments)
+      return wallet.run(q)
+    },
     vault:vaultManager(serviceRpc,localOwnerRoot,vaultChanged),
     onePassword:q=>passwords.run(q),
     providerSignIn: async (q) => {
@@ -4586,6 +4596,7 @@ function setup() {
       (url, init) => net.fetch(url as string, init), recordFailure,
       windowsChannel(process.arch, (manifest) => void windowsUpdater.download(manifest)))
   }
+  if (storeVersion) updates = storeUpdates(url => shell.openExternal(url), error => diagnostics.error('store updates', error))
   let priorMenu=''
   updateMenus=()=>{
   const owner=windows.get(last)
@@ -4776,8 +4787,10 @@ else {
     dockIcon?.start()
     if (windowsApp && app.isPackaged) {
       try {
-        ensureStartShortcut(shell, app.getPath('appData'), app.name, process.execPath)
-        claimConnectLinks(app)
+        if (!storeApp) {
+          ensureStartShortcut(shell, app.getPath('appData'), app.name, process.execPath)
+          claimConnectLinks(app)
+        }
       } catch { /* Alerts and links are unavailable. The app still opens. */ }
       try { clockIcon?.start() }
       catch { /* Without the icon, closing the last window quits. */ }

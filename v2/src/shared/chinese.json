@@ -11606,5 +11606,11 @@
   "Summarize older messages to make room": ["总结较早的消息以腾出空间", "總結較早的訊息以騰出空間"],
   "“%@” didn’t finish attaching. Try again.": ["“%@”未完成附加。请重试。", "「%@」未完成附加。請再試一次。"],
   "“%@” is a name Hermes keeps for itself. Choose another.": ["“%@”是 Hermes 的保留名称。请换一个。", "「%@」是 Hermes 的保留名稱。請換一個。"],
-  "“%@” was saved without its standing instructions or tool limit. Update Hermes to use them.": ["“%@”已保存，但不含固定说明或工具限制。请更新 Hermes 后使用。", "「%@」已儲存，但不含固定指示或工具限制。請更新 Hermes 後使用。"]
+  "“%@” was saved without its standing instructions or tool limit. Update Hermes to use them.": ["“%@”已保存，但不含固定说明或工具限制。请更新 Hermes 后使用。", "「%@」已儲存，但不含固定指示或工具限制。請更新 Hermes 後使用。"],
+  "Payments aren’t available in the Microsoft Store version of HQ.": ["HQ 的 Microsoft Store 版本不支持付款。", "HQ 的 Microsoft Store 版本不支援付款。"],
+  "Report Reply…": ["举报回复…", "檢舉回覆…"],
+  "Report Reply": ["举报回复", "檢舉回覆"],
+  "Copy and Open Support": ["复制并打开支持页面", "複製並開啟支援頁面"],
+  "Tell the people who make HQ about a harmful or inappropriate reply.": ["向 HQ 的开发者反映有害或不当的回复。", "向 HQ 的開發者反映有害或不當的回覆。"],
+  "HQ copies the reply and opens the support page, where you can paste it. Remove anything private first. Nothing is sent until you send it there.": ["HQ 会复制该回复并打开支持页面，供你粘贴。请先删除任何私人内容。在你于该页面发送之前，不会发送任何内容。", "HQ 會複製該回覆並開啟支援頁面，供你貼上。請先刪除任何私人內容。在你於該頁面傳送之前，不會傳送任何內容。"]
 }

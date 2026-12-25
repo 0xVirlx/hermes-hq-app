@@ -1510,6 +1510,8 @@ export type Ops = import('./diagnostics').DiagnosticsOps &
     ]
   }
 export interface Bridge {
+  /** This window belongs to the Microsoft Store version. */
+  storeApp?: boolean
   utility?: import('./utilityWindows').WindowView['kind']
   windowAction(
     command: import('./utilityWindows').UtilityCommand,
