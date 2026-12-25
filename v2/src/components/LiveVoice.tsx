@@ -1,3 +1,4 @@
+import { errorWords } from '../shared/errorWords'
 import { uiText } from '../shared/localization'
 import { autoReadable, defaultEngine, engineKey, talkEngine } from '../shared/voicePreferences'
 import { useEffect, useRef, useState } from 'react'
@@ -393,7 +394,7 @@ export function LiveVoice({
   }
   // The microphone stays with the same conversation. Only the voice changes.
   function fallBack(reason?: string) {
-    if (reason) toast(uiText(reason))
+    if (reason) toast(errorWords(reason))
     const waiting = handing.current || working.current?.key === at()
     const since = startedAt.current
     const record = end() ?? recent
@@ -1143,7 +1144,7 @@ export function LiveVoice({
           {bot.name} · {nameOf(engine)}
         </h2>
         {running && <Elapsed since={startedAt.current} />}
-        {error && <p role="alert">{uiText(error)}</p>}
+        {error && <p role="alert">{errorWords(error)}</p>}
         {stage === 'Paused' && stopped && (
           <div className="call-answer">
             <CopyDetails notice={talkNotice(stopped, bot.name)} />

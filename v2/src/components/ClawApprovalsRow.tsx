@@ -46,7 +46,7 @@ export function ClawApprovalsRow({ profile, disabled }: { profile: string; disab
             ? uiText(words[2]) +
               ' · ' +
               uiText(current?.canEdit ? 'All chats on this gateway' : 'Only an admin device can change this')
-            : current?.note && uiText(current.note)
+            : current?.note && current.note
         }
         right={
           mode && (

@@ -1,3 +1,4 @@
+import { errorWords } from '../shared/errorWords'
 import { uiText } from '../shared/localization'
 import { isPolish } from '../shared/talkEndpoint'
 import { autoReadable, talkEngine, talkOpening } from '../shared/voicePreferences'
@@ -734,7 +735,7 @@ function StandardVoice({bot,t,from}:{bot:Bot;t:Thread;from?:Fallback & {live?:bo
         )}
         {(!asking || error) && (
           <p>
-            {(error && uiText(error)) ||
+            {(error && errorWords(error)) ||
               (muted
                 ? uiText('Microphone muted')
                 : stage === 'Listening'

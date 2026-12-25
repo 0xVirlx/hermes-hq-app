@@ -1,3 +1,4 @@
+import { errorWords } from '../shared/errorWords'
 import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -153,7 +154,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
   )
   const warning = error ? (
     <p role="alert" className="danger">
-      {uiText(error)}
+      {errorWords(error)}
     </p>
   ) : view?.notice ? (
     <p className="settings-note" role="status">

@@ -61,7 +61,7 @@ export function AddToGroup({ bot }: { bot: Bot }) {
         fail({
           error: errorText(e).startsWith('This group changed')
             ? uiText('This group changed. Check its switch and try again.')
-            : uiText(errorText(e)),
+            : errorWords(errorText(e)),
           retry: () => void run(id, work),
         })
       void syncGroups()

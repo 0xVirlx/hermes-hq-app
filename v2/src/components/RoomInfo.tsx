@@ -213,7 +213,7 @@ export function RoomIdentity({bot,editable,afterRename}:{bot:Bot;editable:boolea
    wait(true)
    fail('')
    try{setPhoto(await groupPhoto(value,groupPhotoLimit))}
-   catch(e){fail(uiText(errorText(e)))}
+   catch(e){fail(errorWords(errorText(e)))}
    finally{wait(false);if(file.current)file.current.value=''}
  }
  const renamed=name.trim()!==bot.name

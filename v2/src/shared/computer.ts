@@ -13,10 +13,13 @@ export const onThisComputer = (text: string, platform?: string) =>
 export const copyScreenKeys = (platform?: string) => (platform === 'win32' ? 'Windows+Shift+S' : '⌃⇧⌘4')
 const keyNames: [string, string][] = [['⌘', 'Ctrl'], ['⌃', 'Alt'], ['⌥', 'Alt'], ['⇧', 'Shift']]
 /** Mac shortcuts inside a label, in the keys this computer has. Control with Command is Alt with Ctrl, as in the menus. */
-export const keysHere = (text: string, platform?: string) =>
-  platform === 'darwin'
-    ? text
-    : text
-        .replace(/[⌃⌥⇧⌘](?: ?[⌃⌥⇧⌘])* ?/g, (keys) =>
-          [...new Set(keyNames.filter(([mark]) => keys.includes(mark)).map(([, name]) => name))].join('+') + '+')
-        .replace(/\+(?:Return|↩)/g, '+Enter')
+export const keysHere = (text: string, platform?: string) => {
+  if (platform === 'darwin') return text
+  const converted = text
+    .replace(/[⌃⌥⇧⌘](?: ?[⌃⌥⇧⌘])* ?/g, (keys) =>
+      [...new Set(keyNames.filter(([mark]) => keys.includes(mark)).map(([, name]) => name))].join('+') + '+')
+    .replace(/\+(?:Return|↩)/g, '+Enter')
+  return platform === 'linux'
+    ? converted.replace(/^Return$/, 'Enter').replace(/\+Delete\b/g, '+Backspace')
+    : converted
+}

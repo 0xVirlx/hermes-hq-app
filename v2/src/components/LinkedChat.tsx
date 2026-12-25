@@ -750,7 +750,7 @@ function MainChat({
               )}
               {view?.approval && (
                 <section className="linked-approval" aria-label={uiText("Review approval")}>
-                  <strong>{scheduleTitle(view.approval.card) ? uiText(view.approval.title) : view.approval.title}</strong>
+                  <strong>{(() => { const heading = scheduleTitle(view.approval.card); return heading && view.approval.title === heading ? uiText(heading) : view.approval.title })()}</strong>
                   <ApprovalFacts card={view.approval.card} />
                   {view.approval.detail && <pre>{view.approval.detail}</pre>}
                   <ApprovalWhy card={view.approval.card} />

@@ -6,8 +6,8 @@ import { linuxCopy, platformDisplayName, runningOnLinux } from '../src/shared/li
 import { keycap } from '../src/shared/menuSearch'
 import { thisComputer } from '../src/shared/computer'
 import { errorText } from '../src/shared/identity'
+import { errorWords } from '../src/shared/errorWords'
 import { uiText } from '../src/shared/localization'
-import { forThisComputer } from '../src/shared/localization'
 
 // Every entry is the exact macOS wording from upstream. On macOS linuxCopy
 // must return it byte-for-byte; on Linux it must show the adapted wording.
@@ -106,8 +106,8 @@ test('macOS keycaps stay symbolic and Linux keycaps use Ctrl, Alt and Shift', ()
   assert.equal(keycap('CmdOrCtrl+Shift+Alt+N', false), '⌥⇧⌘N')
   assert.equal(keycap('Command+Plus', false), '⌘+')
   assert.equal(keycap('Control+Command+E', true), 'Ctrl+Alt+E')
-  assert.equal(keycap('CmdOrCtrl+Shift+Alt+N', true), 'Ctrl+Shift+Alt+N')
-  assert.equal(keycap('Command+Plus', true), 'Ctrl +')
+  assert.equal(keycap('CmdOrCtrl+Shift+Alt+N', true), 'Ctrl+Alt+Shift+N')
+  assert.equal(keycap('Command+Plus', true), 'Ctrl++')
   assert.equal(keycap('CmdOrCtrl+K', true), 'Ctrl+K')
 })
 
@@ -116,12 +116,21 @@ test('shared controls and errorText leave names and gateway errors unchanged', (
   assert.equal(ui.includes('linuxCopy'), false)
   for (const name of ['Keychain cleanup', 'macOS release notes', 'Set up the Mac mini']) {
     assert.equal(errorText(Error(name)), name)
+    assert.equal(linuxCopy(name, 'linux'), name)
+    assert.equal(uiText(name, 'en'), name)
+    assert.equal(uiText(name, 'zh-Hans'), name)
+    assert.equal(errorWords(name, 'en'), name)
+    assert.equal(errorWords(name, 'zh-Hans'), name)
+    assert.ok(errorWords('Finish pending replies and requests in ' + name + ' first.', 'zh-Hans').includes(name))
+    assert.ok(errorWords('Job created. Check the first run in Jobs. ' + name, 'zh-Hans').includes(name))
   }
   const gateway = 'Unlock Keychain on the Mac mini before retrying.'
   assert.equal(errorText(Error(gateway)), gateway)
+  assert.equal(errorWords(gateway, 'en'), gateway)
+  assert.equal(errorWords(gateway, 'zh-Hans'), gateway)
   assert.equal(
     uiText('Unlock Keychain', 'en'),
-    linuxCopy(process.platform === 'darwin' ? 'Unlock Keychain' : forThisComputer('Unlock Keychain')),
+    process.platform === 'darwin' ? 'Unlock Keychain' : process.platform === 'linux' ? 'Unlock keyring' : 'Unlock Keychain',
   )
 })
 

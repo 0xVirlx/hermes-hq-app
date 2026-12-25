@@ -22,7 +22,7 @@ export async function openGatewayDesktop() {
   try {
     await window.hq.call('cloud', { kind: 'gatewayDesktop' })
   } catch (error) {
-    toast(uiText(errorText(error)))
+    toast(errorWords(errorText(error)))
   }
 }
 

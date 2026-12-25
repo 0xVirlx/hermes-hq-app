@@ -1,3 +1,4 @@
+import { errorWords } from '../shared/errorWords'
 import { uiText } from '../shared/localization'
 import { useEffect, useState, type DragEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, EyeOff, Info, KeyRound, MessageCircle, MoreHorizontal, Pencil, RefreshCw, Server, Settings2, Shapes, Zap } from 'lucide-react'
@@ -277,7 +278,7 @@ export function GatewayRoster({
     try {
       await window.hq.call('gatewayReconnect', { id })
     } catch (error) {
-      toast(uiText(errorText(error)))
+      toast(errorWords(errorText(error)))
     } finally {
       other.reload()
       connect((ids) => ids.filter((v) => v !== id))
@@ -289,7 +290,7 @@ export function GatewayRoster({
       const up = await window.hq.call('gatewayWake', { id })
       if (up === false) toast(uiText('Couldn’t reach %@. Try again in a moment.').replace('%@', () => other.names.find((g) => g.id === id)?.name ?? ''))
     } catch (error) {
-      toast(uiText(errorText(error)))
+      toast(errorWords(errorText(error)))
     } finally {
       other.reload()
       wake((ids) => ids.filter((v) => v !== id))

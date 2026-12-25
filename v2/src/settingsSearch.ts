@@ -45,7 +45,7 @@ const canonicalSections: Record<SettingsTab, Section> = {
       ['Desktop look','hermes OpenClaw palette'],
       ['Desktop radius','desktop look corners'],
       ['Desktop composer','desktop look glass box'],
-      ['Interface font', 'font family typeface typography serif mona sans oswald ' + interfaceFonts.map(([, label]) => label).join(' ')],
+      ['Interface font', 'font family typeface typography serif mona sans oswald'],
       ['Interface text','scale font size larger'],
       ['Interface spacing','density compact relaxed'],
       ['Interface corners','square rounded'],
@@ -185,6 +185,7 @@ const checkIns = [
   ['Open items & history', 'Check-in history', 'check-in history past items cards dashboard page'],
 ] as const
 
+const fontAliases = interfaceFonts.map(([, label]) => label).join(' ')
 const sections: Record<SettingsTab, Section> = Object.fromEntries(
   Object.entries(canonicalSections).map(([tab, section]) => [
     tab,
@@ -195,7 +196,7 @@ const sections: Record<SettingsTab, Section> = Object.fromEntries(
         ? {
             controls: section.controls.map(([label, aliases]) => [
               linuxCopy(label),
-              linuxCopy(aliases),
+              linuxCopy(aliases) + (label === 'Interface font' ? ' ' + fontAliases : ''),
             ] as [string, string]),
           }
         : {}),

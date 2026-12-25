@@ -1,6 +1,7 @@
 // Platform-aware presentation for the Linux desktop port. The wire contract,
 // stored values and conversation content stay untouched; only app copy and
 // keyboard hints are adapted before they are shown to the user.
+import catalog from './chinese.json' with { type: 'json' }
 import { thisComputer } from './computer'
 
 function currentPlatform(): string | undefined {
@@ -98,6 +99,218 @@ const exactCopy: ReadonlyArray<readonly [string, string]> = [
   [thisComputer('darwin'), localLinux],
 ]
 
+
+// English copy written by HQ that is not in the translation catalog. Names,
+// chat text and gateway answers are not in this list, so they pass through.
+const englishOwnCopy = new Set<string>([
+  " Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.",
+  " MB limit on this Mac. Change Largest attachment in Settings or choose a smaller file.",
+  " days on this Mac.",
+  " on this Mac",
+  " on this Mac.",
+  " on this Mac. Private windows may be visible. Leaving this view releases the connection.",
+  " to the clipboard on this Mac.",
+  " to use this Mac?",
+  "A Bot asks to use this Mac.",
+  "Add this Mac’s public key to the SSH user’s authorized keys on the host, or use a password once to add it.",
+  "Alarms are unavailable on this Mac.",
+  "Alarms set by this gateway could not be removed from this Mac.",
+  "Already handled on this Mac. Check before repeating the request.",
+  "Anyone who unlocks Terminal can run commands.",
+  "Approve on this Mac to use the project key saved for",
+  "Bring over local Mac drafts",
+  "Browsing on this Mac. Nothing is sent to your bot.",
+  "Call status is unavailable. Check the provider or use End call. This Mac won’t redial.",
+  "Check input for eight seconds. Audio stays on this Mac and is never saved.",
+  "Check permissions in System Settings on this Mac.",
+  "Check the item on this Mac before trying again.",
+  "Choose on-device recognition or enable gateway transcription to record.",
+  "Confirm on this Mac to continue.",
+  "Connect this Mac to the existing gateway project to manage apps.",
+  "Copy the returned text to this Mac.",
+  "Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.",
+  "Could not reach the SSH service. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.",
+  "Could not save who may use this Mac.",
+  "Could not sync. Check the connection, secure storage and gateway version. Changes are saved on this Mac.",
+  "Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.",
+  "Couldn’t copy. Open Show the message, select the text and press ⌘ C.",
+  "Couldn’t copy. Select the command and press ⌘ C.",
+  "Couldn’t reach the HTTPS gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.",
+  "Couldn’t verify the HTTPS gateway certificate because its hostname does not match this address. Check the address or certificate in macOS Keychain Access.",
+  "Couldn’t verify the HTTPS gateway certificate. Trust its certificate or CA in macOS Keychain Access, then try again.",
+  "Delete this saved prompt from this Mac?",
+  "Description and face styling stay on this Mac.",
+  "Dismissed on this Mac. Other devices may still show this request.",
+  "Drafts, passwords and notification permissions stay on this Mac.",
+  "Encrypted on this Mac for this gateway. The key goes only to samplehost.",
+  "Enter administrator password on Mac…",
+  "Enter securely on Mac…",
+  "Folder on this Mac",
+  "Follow the Nous and Tailscale sign-in prompts. Join the same Tailscale network on this Mac. Copy the HTTPS address below the QR code and return here.",
+  "HQ 2 Preview",
+  "HQ 2 Preview Desktop",
+  "HQ Bot verifies the key with Composio and encrypts it on this Mac. Bot grants are separate.",
+  "HQ couldn’t save the OpenClaw sign-in. Unlock Keychain and try again.",
+  "HQ saves your Cloud sign-in in secure storage on this Mac. Each dashboard has its own sign-in.",
+  "Help me set up live screen sharing on the Mac running Hermes. Verify the attached screen setup archive before opening it. Expected SHA-256 is ",
+  "Hermes Desktop on this Mac.",
+  "Hermes will run the bundled tools with Node.js on this Mac. This Bot can list, read, create and update its managed Tile files, including files you unpin. You choose what to pin.",
+  "Hide these previews on this Mac",
+  "If this Mac hears no words, the gateway transcribes the recording. ",
+  "Install Tailscale on the host and this Mac. Sign in to the same network. Enable MagicDNS and HTTPS certificates in the Tailscale admin console.",
+  "Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate.",
+  "Keeps your Dock icon and pins.",
+  "Line breaks press Return.",
+  "Mac · macOS",
+  "New Bots will automatically receive the project key when this Mac connects and the gateway includes them.",
+  "On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.",
+  "On this Mac while HQ is open in the background.",
+  "Only a gateway on another machine can ask for this Mac.",
+  "Only local preferences on this Mac are included. Bots, chats, files, prompts, credentials and permissions stay as they are.",
+  "Only the saved details are available on this Mac.",
+  "Open HQ Bot on this Mac to share location.",
+  "OpenClaw did not return a valid grant for this Mac. Check its pairing.",
+  "Pin usage view on this Mac",
+  "Precise Location is off on this Mac. Only an approximate area is available.",
+  "Press ⌘ ,",
+  "Press ⌘ /",
+  "Project name on this Mac",
+  "Ready on this Mac",
+  "Ready on this Mac · ",
+  "Ready on this Mac · English",
+  "Recognize on this Mac as you speak. Voice memos still include audio when sent.",
+  "Remember these previews on this Mac",
+  "Remove the encrypted project key from this Mac? Connected accounts and Bot grants will stay in place.",
+  "Replace this Mac’s operator token. OpenClaw may reconnect immediately.",
+  "Requires approval on this Mac.",
+  "Requires macOS 26 or later and a supported language.",
+  "Review existing drafts on this Mac first.",
+  "Review the Mac or Linux guide below before running it.",
+  "Save a copy of this meeting on your Mac",
+  "Save these display settings on this Mac",
+  "Search only this view. The search text stays on this Mac.",
+  "Send these keystrokes to the active window. Line breaks press Return.",
+  "Send with Ctrl+Enter and ⌘ Return",
+  "Sharing stopped on this Mac. The gateway could not confirm removal.",
+  "Show this environment value privately on this Mac.",
+  "The Mac could not complete this request.",
+  "The Mac could not confirm the change. Check before repeating the request.",
+  "The Mac could not return a list.",
+  "The current key stays in place until the new key verifies this setup. Call history stays on this Mac.",
+  "The gateway could not confirm removal of this Mac. Generic push alerts may continue.",
+  "The gateway responded. Unlock local storage to remember this session on this Mac.",
+  "The photo could not be prepared on this Mac.",
+  "These settings apply to your OpenClaw account. Use Appearance to follow the gateway on this Mac.",
+  "This Mac could not run the command.",
+  "This Mac displays names and host rules. Values stay on the gateway.",
+  "This Mac is not sharing that information.",
+  "This Mac is read-only in HQ Bot.",
+  "This Mac transcribes while you record. ",
+  "This Mac will ask you to unlock Terminal when you open it.",
+  "This Mac will forget your shell tabs.",
+  "This is from me, through HQ Bot, the Mac app I’m chatting with you in; it connects to this Hermes’s web dashboard. ",
+  "This theme has no matching built-in look on this Mac.",
+  "Tile request saved on this Mac. Reopen Tiles to check sync.",
+  "Too many alarms are waiting on this Mac. Cancel one first.",
+  "Too many requests on this Mac.",
+  "Unlock Keychain",
+  "Use this Mac · port 18789",
+  "Use ⌘ K",
+  "Use ⌥ ⇧ ⌘ N",
+  "When you press ⌘N on this Mac.",
+  "With permission, macOS can deliver the next 60 reminders after you close the window or quit.",
+  "app icon macOS artwork",
+  "macOS",
+  "macOS dark light automatic",
+  "on this Mac will be removed. samplehost keeps its own records.",
+  "on this Mac. Hermes masks recognized secrets. Review the text before sharing it.",
+  "speaker: this Mac voice plays on the Mac’s own output",
+  "the chosen microphone is not connected: the Mac’s microphone is used",
+  "this Mac",
+  "this Mac app HQ Bot preferences account",
+  "what macOS reports",
+  "↩",
+  "⇧",
+  "⇧ Return",
+  "⇧ ⌘ ,",
+  "⇧ ⌘ A",
+  "⇧ ⌘ D (Default)",
+  "⇧ ⌘ E",
+  "⇧ ⌘ F",
+  "⇧ ⌘ G",
+  "⇧ ⌘ K",
+  "⇧ ⌘ L",
+  "⇧ ⌘ M",
+  "⇧ ⌘ N",
+  "⇧ ⌘ P",
+  "⇧ ⌘ R",
+  "⇧ ⌘ T",
+  "⇧ ⌘ U",
+  "⇧ ⌘ W",
+  "⇧ ⌘ [ / ]",
+  "⌃",
+  "⌃ Return",
+  "⌃ Tab / ⌃ ⇧ Tab",
+  "⌃ ⌘ A",
+  "⌃ ⌘ D",
+  "⌃ ⌘ E",
+  "⌃ ⌘ L",
+  "⌃ ⌘ M",
+  "⌃ ⌘ S",
+  "⌃⇧⌘4",
+  "⌘",
+  "⌘ + / −",
+  "⌘ + / − / 0",
+  "⌘ ,",
+  "⌘ /",
+  "⌘ 0",
+  "⌘ 1–9",
+  "⌘ B",
+  "⌘ D",
+  "⌘ Delete",
+  "⌘ F",
+  "⌘ G",
+  "⌘ Home",
+  "⌘ I",
+  "⌘ K",
+  "⌘ L",
+  "⌘ N",
+  "⌘ O",
+  "⌘ R",
+  "⌘ Return",
+  "⌘ T",
+  "⌘ Tab / ⌃ ⇧ Tab",
+  "⌘ W",
+  "⌘ [",
+  "⌘ ]",
+  "⌘ ↑ / ↓",
+  "⌘B",
+  "⌘N",
+  "⌥",
+  "⌥ ⇧ ⌘ N",
+  "⌥ ⌘ ",
+  "⌥ ⌘ 1–9",
+  "⌥ ⌘ B",
+  "⌥ ⌘ F",
+  "⌥ ⌘ G",
+  "⌥ ⌘ N",
+  "⌥ ⌘ Return",
+  "⌥ ⌘ T",
+  "⌫",
+])
+
+const catalogCopy = new Set<string>()
+for (const [key, pair] of Object.entries(catalog)) {
+  catalogCopy.add(key)
+  for (const value of pair) catalogCopy.add(value)
+}
+
+const exactSources = new Set(exactCopy.map(([from]) => from))
+
+/** Whether HQ wrote these exact words rather than a person or a gateway. */
+export const ownCopy = (text: string) =>
+  catalogCopy.has(text) || englishOwnCopy.has(text) || exactSources.has(text)
+
 const keyReplacements: ReadonlyArray<readonly [RegExp, string]> = [
   [/⌥\s*⇧\s*⌘\s*/g, 'Ctrl+Alt+Shift+'],
   [/⌃\s*⌥\s*⌘\s*/g, 'Ctrl+Alt+'],
@@ -112,9 +325,7 @@ const keyReplacements: ReadonlyArray<readonly [RegExp, string]> = [
   [/↩/g, 'Enter'],
 ]
 
-export function linuxCopy(text: string, platform?: string): string {
-  const linux = platform === undefined ? runningOnLinux() : platform === 'linux'
-  if (!linux || !text) return text
+function rewriteLinux(text: string): string {
   let next = text
   for (const [from, to] of exactCopy) {
     if (from === to || !next.includes(from)) continue
@@ -133,6 +344,19 @@ export function linuxCopy(text: string, platform?: string): string {
     .replace(/\bmacOS\b/g, 'Linux')
   for (const [pattern, replacement] of keyReplacements) next = next.replace(pattern, replacement)
   return next.replaceAll('\u0000', 'macOS').replaceAll('\u0001', '')
+}
+
+export function linuxCopy(text: string, platform?: string): string {
+  const linux = platform === undefined ? runningOnLinux() : platform === 'linux'
+  if (!linux || !text || !ownCopy(text)) return text
+  return rewriteLinux(text)
+}
+
+/** Rewrite text whose original key is already known to be HQ’s own copy. */
+export function linuxCopyOwn(key: string, text: string, platform?: string): string {
+  const linux = platform === undefined ? runningOnLinux() : platform === 'linux'
+  if (!linux || !text || !ownCopy(key)) return text
+  return rewriteLinux(text)
 }
 
 export function platformDisplayName(platform?: string): string {

@@ -1,3 +1,4 @@
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useState } from 'react'
 import { errorText } from '../shared/identity'
 import { gptLiveModels, liveModel, voiceSummary, type LiveAccessOps, type LivePayment } from '../shared/liveAccess'
@@ -17,7 +18,7 @@ export function VoiceStarts({ name, summary, reason }: {
   if (!summary) return null
   if (summary === 'starts') return <Row>{uiText('Voice chat starts %@ now.').replace('%@', name)}</Row>
   return (
-    <Row detail={[reason && uiText(reason), uiText('You can use Standard for the call instead.')].filter(Boolean).join(' ')}>
+    <Row detail={[reason && errorWords(reason), uiText('You can use Standard for the call instead.')].filter(Boolean).join(' ')}>
       {uiText('%@ can’t start now.').replace('%@', name)}
     </Row>
   )

@@ -1,3 +1,4 @@
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpRight,
@@ -214,7 +215,7 @@ function Editing({
         <>
           {error ? (
             <p className="error" role="alert">
-              {uiText(error)}
+              {errorWords(error)}
             </p>
           ) : (
             note

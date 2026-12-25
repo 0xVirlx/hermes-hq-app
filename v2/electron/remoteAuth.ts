@@ -221,7 +221,7 @@ export function classifyNetworkError(error: unknown, url: string): string {
     return 'Couldn’t reach the HTTPS gateway — this port does not appear to speak HTTPS. Check the port and TLS configuration.'
   }
   if (code && localNetworkCodes.has(code))
-    return linuxCopy(`Couldn’t reach the ${label}. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.`)
+    return 'Couldn’t reach the ' + label + '. ' + linuxCopy('On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.')
   if (code === 'ECONNREFUSED')
     return `Couldn’t reach the ${label} because the connection was refused. Check that Hermes is running and the port is open.`
   if (code && dnsCodes.has(code))

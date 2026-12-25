@@ -1,6 +1,6 @@
-import { macOrWindows } from '../shared/computer'
+import { keysHere, macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
-import { linuxCopy, runningOnLinux } from '../shared/linuxCopy'
+import { runningOnLinux } from '../shared/linuxCopy'
 import {inspectListedChat,type SessionRow} from '../sessionActions'
 import {shareText} from '../store'
 import { dictationShortcut } from '../shared/dictationShortcut'
@@ -259,7 +259,7 @@ export function Shortcuts() {
                 key={text}
                 right={
                   <kbd>
-                    {mac ? keys : runningOnLinux() ? (keys === 'Return' ? 'Enter' : linuxCopy(keys)) : keys.replace('⌘', 'Ctrl').replace('⇧', 'Shift').replace('⌥', 'Alt')}
+                    {mac ? keys : runningOnLinux() ? keysHere(keys, 'linux') : keys.replace('⌘', 'Ctrl').replace('⇧', 'Shift').replace('⌥', 'Alt')}
                   </kbd>
                 }
               >

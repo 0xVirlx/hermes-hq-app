@@ -46,7 +46,7 @@ export function useSkillUpdates(profile: string, changed: () => void) {
         if (!found.length) say('All skills are up to date.')
       }
     } catch (e) {
-      const text = uiText(errorText(e)),
+      const text = errorWords(errorText(e)),
         title = uiText(action === 'update' ? 'Couldn’t Update Skills' : 'Couldn’t Check for Updates')
       if (open.current) fail({ title, text })
       else if (action === 'update') toast(title + ': ' + text)
@@ -143,7 +143,7 @@ export function UninstallSkill({
       await window.hq.call('skillHub', { profile, action: 'uninstall', name })
       if (open.current) removed()
     } catch (e) {
-      const text = uiText(errorText(e))
+      const text = errorWords(errorText(e))
       if (open.current) fail(text)
       else toast(named('Couldn’t Uninstall %@', name) + ' ' + text)
     } finally {

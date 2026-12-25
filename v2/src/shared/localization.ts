@@ -1,5 +1,5 @@
 import catalog from './chinese.json' with { type: 'json' }
-import { linuxCopy } from './linuxCopy'
+import { linuxCopyOwn, ownCopy, runningOnLinux } from './linuxCopy'
 
 export type InterfaceLanguage = 'en' | 'zh-Hans' | 'zh-Hant'
 
@@ -26,7 +26,9 @@ const translations = new Map<string, string[]>(Object.entries(catalog))
 export function uiText(key: string, locale = language): string {
   const pair = locale === 'en' ? undefined : translations.get(key)
   const text = pair?.[locale === 'zh-Hant' ? 1 : 0] ?? key
-  return linuxCopy(onMac ? text : forThisComputer(text))
+  if (onMac) return text
+  if (!runningOnLinux()) return forThisComputer(text)
+  return ownCopy(key) ? linuxCopyOwn(key, forThisComputer(text)) : text
 }
 
 // The labels are written for the Mac app. The Windows and Linux apps are not on "this Mac".
