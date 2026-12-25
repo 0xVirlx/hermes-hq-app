@@ -114,7 +114,6 @@ import { buildNotes } from '../buildNotes'
 import { WordFixes } from './WordFixes'
 import { sendMode } from '../store'
 import { availableMode } from '../shared/busyMode'
-import { PastPromptSettings } from './PastPrompts'
 import { VoiceSelector } from './Inspector'
 import type { FeatureProps } from './agent/AgentHub'
 import { changeCapabilities, changeCapability } from './Skills'
@@ -1238,7 +1237,6 @@ export function SettingsContent(props: PageProps) {
               field="commandSend"
               detail={uiText('When enabled, Return inserts a new line.')}
             />
-            <PastPromptSettings />
             <Row
               detail={uiText(
                 claw

@@ -309,7 +309,6 @@ import { cloudHost } from '../src/shared/cloud'
 import { CloudDesktop, gatewayDesktops } from './cloudDesktop'
 import { PrivateRecord } from './privateRecord'
 import { CommandHistory } from './commandHistory'
-import { PromptHistory } from './promptHistory'
 import { ComposerReferences } from './composerReferences'
 import { accessMessage, approvalRequest } from '../src/shared/hermesCommands'
 import { billing } from './billing'
@@ -1358,10 +1357,8 @@ function desktop(id: string) {
     {root:dataRoot,cipher:safeStorage},
     detail => emit({kind:'noticeError',detail}),
   )
-  const promptHistory=new PromptHistory(profile => {
-    const owner = localOwnerRoot(profile)
-    return owner && JSON.stringify([identityFor(id),owner])
-  },dataRoot,safeStorage)
+  // Earlier builds kept past messages here to suggest text while typing.
+  try{rmSync(join(dataRoot,'past-prompts.bin'),{force:true})}catch{/* The next launch tries again. */}
   const requestService=gatewayHttp(hermes,remoteRequest)
   const service:typeof requestService=async q=>{
     const began=performance.now()
@@ -3264,10 +3261,6 @@ function desktop(id: string) {
       if (claw || !q.sid || !hermes.hasChat(q.profile,q.sid)) throw Error('Open this conversation first.')
       return hermes.commands.run(q)
     },
-    promptHistory: ({profile,add,clear}) => {
-      if (clear) promptHistory.clear()
-      return !profile ? [] : add ? promptHistory.add(profile,add) : promptHistory.list(profile)
-    },
     chatApproval: (q) => {
       if (claw || !q.sid || !hermes.hasChat(q.profile,q.sid)) throw Error('Open this conversation first.')
       return hermes.chatApproval(q)
@@ -3739,7 +3732,6 @@ function desktop(id: string) {
         try{continuity.forget(profile);await offline.forget(profile)}catch{cleanupFailed=true}
         references.forget(profile)
         try{hermes.commandHistory.forget(profile)}catch{cleanupFailed=true}
-        try{promptHistory.forget(profile)}catch{cleanupFailed=true}
         return {bot,cleanupFailed}
       }finally{changingHandle=false}
     },
@@ -3773,7 +3765,7 @@ function desktop(id: string) {
         let cleanupFailed=false
         for(const work of [
           ()=>writeFileSync(marker,fresh,{mode:0o600}),
-          ()=>library.forget(profile),()=>instructions.forget(profile),()=>recovery.forget(profile),()=>outbox.forget(profile),()=>memoTakes.forget(profile),()=>continuity.forget(profile),()=>offline.forget(profile),()=>references.forget(profile),()=>hermes.commandHistory.forget(profile),()=>promptHistory.forget(profile),()=>pages.forget(identity),
+          ()=>library.forget(profile),()=>instructions.forget(profile),()=>recovery.forget(profile),()=>outbox.forget(profile),()=>memoTakes.forget(profile),()=>continuity.forget(profile),()=>offline.forget(profile),()=>references.forget(profile),()=>hermes.commandHistory.forget(profile),()=>pages.forget(identity),
           ()=>browser.forget(profile,dataRoot,identity),
         ])try{await work()}catch{cleanupFailed=true}
         const groupsLeft=!!claw||await appGroups.forgetMember(profile)

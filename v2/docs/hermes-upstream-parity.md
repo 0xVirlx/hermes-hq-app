@@ -113,8 +113,8 @@ Resolving a released turn takes two, **Review** then **End reply**. Pins, search
 
 ### Separate feature decisions
 
-- Keep prompt history and drafts local. HQ does not call `prompt.history.list` or `prompt.history.add`. The Mac completes a draft from its own encrypted list, kept per gateway and Bot.
-- `prompt.suggestion` shares no history, so HQ shows it in an empty draft. Each Bot’s `display.prompt_suggestions` setting turns it off.
+- Keep prompt history and drafts local. HQ does not call `prompt.history.list` or `prompt.history.add`. HQ keeps no list of past messages.
+- HQ never suggests text in the message box: no completion from past messages and no `prompt.suggestion` (owner, 2026-12-25). Don’t add either again without asking the owner. Each Bot’s `display.prompt_suggestions` setting stops Hermes from making suggestions for its other apps.
 - Evaluate `groups.list_all` and `projects.set_agents` when expanding cross-profile room discovery and project membership. Use the current profile for existing views.
 - Existing attachment flows still work. The additional `media.attach`, `media.attach_bytes` and web upload APIs can be evaluated separately for richer media.
 - Multiple OAuth accounts, paused cron drafts, report export and profile transfer have new REST interfaces. This review does not add those management screens.
