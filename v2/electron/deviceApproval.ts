@@ -3,7 +3,8 @@ import { app, BrowserWindow, dialog, systemPreferences } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { approveWithHello } from './windowsApproval'
-import { approveWithPolkit, LinuxApprovalError, polkitScope, type PolkitRun } from './linuxApproval'
+import { approveWithPolkit, LinuxApprovalError, type PolkitRun } from './linuxApproval'
+import { waitForFocus } from './focusWait'
 
 function canAuthenticate(){
   try{return systemPreferences.canPromptTouchID()}
@@ -27,10 +28,15 @@ const linuxApproval: Partial<Record<keyof typeof reasons, [string, string, strin
   management: ['Allow OpenClaw management access?', 'OpenClaw can manage this connection after you confirm.', 'Allow'],
   gatewayEdit: ['Approve this OpenClaw change?', 'The selected change applies to the gateway after you confirm.', 'Approve'],
 }
-const linuxPolkitNotice: Record<'reveal' | 'vault', [string, string]> = {
+type LinuxNoticeScope = 'reveal' | 'vault' | 'pairing'
+const linuxPolkitNotice: Record<LinuxNoticeScope, [string, string]> = {
   reveal: [
     'Reveal a saved value?',
     'An administrator password is needed. Enter it in the system prompt to reveal this value.',
+  ],
+  pairing: [
+    'Create a device invitation?',
+    'An administrator password is needed. Enter it in the system prompt to create this invitation.',
   ],
   vault: [
     'Change access to saved passwords?',
@@ -40,14 +46,25 @@ const linuxPolkitNotice: Record<'reveal' | 'vault', [string, string]> = {
 const linuxUnavailable =
   'Administrator approval was not granted. Check that polkit and an authentication agent are installed and running, and that the administrator password was accepted.'
 type NativeScope = keyof typeof reasons
-export type DeviceApprovalScope = NativeScope | 'gatewayReveal'
+export type DeviceApprovalScope = NativeScope | 'gatewayReveal' | 'gatewayPairing'
 
 /** OpenClaw's reveal actions keep their native approval on Mac/Windows and use polkit on Linux. */
-export function clawApprovalScope(scope?: 'reveal') {
-  return scope === 'reveal' ? ('gatewayReveal' as const) : ('gatewayEdit' as const)
+export function clawApprovalScope(scope?: 'reveal' | 'pairing') {
+  return scope === 'reveal'
+    ? ('gatewayReveal' as const)
+    : scope === 'pairing'
+      ? ('gatewayPairing' as const)
+      : ('gatewayEdit' as const)
 }
 
-function showLinuxPolkitNotice(scope: 'reveal' | 'vault', refused: string) {
+function linuxApprovalAction(scope: DeviceApprovalScope) {
+  if (scope === 'reveal' || scope === 'vault') return { polkit: scope, notice: scope } as const
+  if (scope === 'gatewayReveal') return { polkit: 'reveal', notice: 'reveal' } as const
+  if (scope === 'gatewayPairing') return { polkit: 'reveal', notice: 'pairing' } as const
+  return undefined
+}
+
+function showLinuxPolkitNotice(scope: LinuxNoticeScope, refused: string) {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.isVisible())
   if (!win || win.isDestroyed()) throw Error('Return to HQ Bot and try again.')
   const [message, detail] = linuxPolkitNotice[scope]
@@ -58,8 +75,8 @@ function showLinuxPolkitNotice(scope: 'reveal' | 'vault', refused: string) {
 }
 
 export async function approveDevice(scope: DeviceApprovalScope, polkitRun?: PolkitRun) {
-  const linuxScope = scope === 'gatewayReveal' ? 'reveal' : scope
-  const nativeScope: NativeScope = scope === 'gatewayReveal' ? 'gatewayEdit' : scope
+  const action = linuxApprovalAction(scope)
+  const nativeScope: NativeScope = scope === 'gatewayReveal' || scope === 'gatewayPairing' ? 'gatewayEdit' : scope
   const unavailable = 'Unlock isn’t available. Check device sign-in in System Settings.'
   const refused = nativeScope === 'terminal' ? 'Terminal stayed locked.' : 'Device approval cancelled.'
   if (app.isPackaged && process.platform === 'win32') {
@@ -81,11 +98,11 @@ export async function approveDevice(scope: DeviceApprovalScope, polkitRun?: Polk
     })
   }
   if (process.platform === 'linux') {
-    // Reveal and vault need a real system unlock. A click in a dialog is not enough.
-    if (polkitScope(linuxScope)) {
-      showLinuxPolkitNotice(linuxScope, refused)
+    // Reveal, pairing and vault need a real system unlock. A click in a dialog is not enough.
+    if (action) {
+      showLinuxPolkitNotice(action.notice, refused)
       try {
-        await approveWithPolkit(linuxScope, polkitRun)
+        await approveWithPolkit(action.polkit, polkitRun)
       } catch (error) {
         if (error instanceof LinuxApprovalError && error.outcome === 'cancelled') throw Error(refused)
         throw Error(linuxUnavailable)
@@ -124,7 +141,7 @@ export function deviceSheet(owns: (win: BrowserWindow) => boolean) {
     focused,
     async approve() {
       await approveDevice('reveal')
-      for (let i = 0; i < 15 && !focused(); i++) await new Promise((resolve) => setTimeout(resolve, 40))
+      if (!(await waitForFocus(focused))) throw Error('Return to this Bot before continuing.')
     },
     hideOnBlur(hide: () => void) {
       win.once('blur', hide)

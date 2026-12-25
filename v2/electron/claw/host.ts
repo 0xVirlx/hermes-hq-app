@@ -9,6 +9,7 @@ import { validExternalUrl } from './isolation'
 import { browserLink } from './browserImages'
 import { openClawDeviceId, type OpenClawCredentials } from '../openClawTransport'
 import { approveDevice, clawApprovalScope } from '../deviceApproval'
+import { waitForFocus } from '../focusWait'
 import type { HostOps } from './page'
 
 // Device grants stay out of the app's renderer, logs and navigation history.
@@ -18,10 +19,11 @@ export function clawHost(
   account: () => { base: string; device: OpenClawCredentials; access?: AccessToken },
 ): HostOps & { serve: (url: string) => Response | undefined } {
   const windows = new ClawWindows(account)
+  const usable = (win: BrowserWindow | null): win is BrowserWindow =>
+    !!win && !win.isDestroyed() && win.isVisible() && win.isFocused()
   const current = () => {
     const win = owner()
-    if (!win || win.isDestroyed() || !win.isVisible() || !win.isFocused())
-      throw Error('Return to this gateway window to continue.')
+    if (!usable(win)) throw Error('Return to this gateway window to continue.')
     return win
   }
   return {
@@ -147,7 +149,11 @@ export function clawHost(
       })
       return result.response === 1 && current() === win
     },
-    approve: (scope) => approveDevice(clawApprovalScope(scope)),
+    approve: async (scope) => {
+      await approveDevice(clawApprovalScope(scope))
+      await waitForFocus(() => usable(owner()))
+      current()
+    },
     async reveal(title, detail, qr, command) {
       const win = current()
       const controller = new AbortController()

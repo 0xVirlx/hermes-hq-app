@@ -135,6 +135,7 @@ test('Linux reveal and vault require the system prompt, never the one-click dial
     const req = createRequire(import.meta.url)
     const { approveDevice, clawApprovalScope } = req('../electron/deviceApproval') as typeof import('../electron/deviceApproval')
     assert.equal(clawApprovalScope('reveal'), 'gatewayReveal')
+    assert.equal(clawApprovalScope('pairing'), 'gatewayPairing')
     assert.equal(clawApprovalScope(), 'gatewayEdit')
 
     await approveDevice('reveal', (_file, _args, _options, done) => {
@@ -149,15 +150,21 @@ test('Linux reveal and vault require the system prompt, never the one-click dial
       polkitStarted++
       done(null)
     })
+    await approveDevice('gatewayPairing', (_file, _args, _options, done) => {
+      polkitStarted++
+      done(null)
+    })
     assert.equal(approved, 0)
-    assert.equal(polkitStarted, 3)
-    assert.equal(dialogs.length, 3)
+    assert.equal(polkitStarted, 4)
+    assert.equal(dialogs.length, 4)
     assert.equal(dialogs.every((dialog) => dialog.type === 'info'), true)
     assert.match(dialogs[0].message ?? '', /Reveal a saved value/)
     assert.match(dialogs[0].detail ?? '', /administrator password/i)
     assert.match(dialogs[1].message ?? '', /saved passwords/)
     assert.match(dialogs[1].detail ?? '', /administrator password/i)
     assert.match(dialogs[2].message ?? '', /Reveal a saved value/)
+    assert.match(dialogs[3].message ?? '', /Create a device invitation/)
+    assert.match(dialogs[3].detail ?? '', /administrator password/i)
     assert.equal(touchPrompts, 0)
 
     // Cancelling HQ's explanation does not start polkit and does not approve.
@@ -231,4 +238,40 @@ test('OpenClaw saved-value reveals ask for reveal approval while ordinary edits 
   const configPanel = await a.open('configuration')
   await a.apply(configPanel, 'Show PATH')
   assert.deepEqual(approvals, ['reveal', undefined, 'reveal'])
+})
+
+test('OpenClaw pairing asks for pairing approval and waits for focus before creating a code', async () => {
+  const events: string[] = []
+  let focused = false
+  const a = workbench(
+    {
+      'device.pair.setupCode': () => {
+        events.push('gateway')
+        assert.equal(focused, true)
+        return {
+          setupId: 'abc',
+          setupCode: 'private-code',
+          joinUrl: 'https://hq.test/private-code',
+        }
+      },
+      'device.pair.setupStatus': () => ({}),
+    },
+    {
+      approve: async (scope) => {
+        events.push('approve:' + scope)
+        setTimeout(() => {
+          focused = true
+          events.push('focus')
+        }, 60)
+        const { waitForFocus } = await import('../electron/focusWait')
+        await waitForFocus(() => focused)
+      },
+      reveal: async () => {
+        events.push('reveal')
+      },
+    },
+  )
+  const panel = await a.open('pairing')
+  await a.apply(panel, 'Pair a new device', { access: 'node', link: 'true' })
+  assert.deepEqual(events, ['approve:pairing', 'focus', 'gateway', 'reveal'])
 })

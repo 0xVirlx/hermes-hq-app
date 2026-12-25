@@ -88,7 +88,7 @@ function setup(p: Page) {
           }),
         }
       },
-      { grant: 'pairing', sensitive: true, approval: 'reveal' },
+      { grant: 'pairing', sensitive: true, approval: 'pairing' },
     )
   )
 }

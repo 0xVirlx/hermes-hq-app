@@ -82,6 +82,8 @@ test('Linux nearby discovery reports an occupied mDNS port', { skip: process.pla
     ),
     (error: NodeJS.ErrnoException) => {
       assert.equal(error.code, 'EADDRINUSE')
+      assert.match(error.message, /Could not search for nearby gateways: UDP port \d+ is already in use/)
+      assert.doesNotMatch(error.message, /bind EADDRINUSE/)
       return true
     },
   )

@@ -43,19 +43,25 @@ bash packaging/linux/install.sh --uninstall --purge
 
 The installer copies the app to `~/.local/share/hq-bot`, links
 `~/.local/bin/hq-bot`, installs icons under `~/.local/share/icons/hicolor/` and
-adds `~/.local/share/applications/com.hqbot.linux.desktop`. Running the
-installed copy of `install.sh` (directly, through a symlink or with a trailing
-slash) leaves that folder in place. An update copies the new build aside before
-replacing an existing install, keeps the old copy until the whole install is
-committed, and restores it on failure, a signal (`INT`, `TERM`, `HUP`) or a
-broken `hq-bot` destination symlink. If restoring itself fails, the old copy is
-kept under `~/.local/share/hq-bot.old.*/old` and its path is printed. Interrupted
-staging folders (`hq-bot.install.*`) are cleaned on the next run, while
-`hq-bot.old.*` folders are never deleted automatically. The desktop file's
-`Exec=` path is quoted and escaped per the Desktop Entry specification. The
-default build folder is chosen for the current architecture (`x64` or `arm64`).
-Plain `--uninstall` keeps `~/.config/HQ Bot`; only the explicit `--purge` flag
-removes that folder.
+adds `~/.local/share/applications/com.hqbot.linux.desktop`. Install, uninstall
+and purge first take one portable `mkdir` lock at
+`~/.local/share/hq-bot.lock`; a second run exits non-zero with the lock path and
+a `rmdir` command, without touching the app. If an earlier run crashed, remove
+that folder manually only after checking no installer is still running. Running
+the installed copy of `install.sh` (directly, through a symlink or with a
+trailing slash) leaves that folder in place. An update copies the new build
+aside before replacing an existing install, keeps the old copy until the whole
+install is committed, and restores it on failure, a signal (`INT`, `TERM`, `HUP`)
+or a broken `hq-bot` destination symlink. If restoring itself fails, the old
+copy is kept under `~/.local/share/hq-bot.old.*/old` and its path is printed.
+Interrupted staging folders (`hq-bot.install.*`) are cleaned on the next locked
+run, while `hq-bot.old.*` folders are never deleted automatically. The desktop
+file quotes and escapes `Exec=` per the Desktop Entry specification and escapes
+backslashes in `TryExec=`. A home path containing `%` is refused with a clear
+message because desktop launchers may treat it as a field code. The default
+build folder is chosen for the current architecture (`x64` or `arm64`). Plain
+`--uninstall` keeps `~/.config/HQ Bot`; only the explicit `--purge` flag removes
+that folder.
 
 Development launch (no packaging):
 
@@ -96,7 +102,7 @@ npm start
   require a device unlock for Terminal; separate viewer windows support Linux
   title-bar double-click maximize/restore.
 - **Reveal and vault on Linux:** revealing a saved value, showing an OpenClaw
-  environment value or saved secret, and opening or changing the vault require
+  environment value or saved secret, creating a device invitation, and opening or changing the vault require
   the system password prompt through polkit. Before the system prompt, HQ shows
   its own text naming what is being approved and explaining that an
   administrator password is needed (polkit itself only names `/usr/bin/true`).

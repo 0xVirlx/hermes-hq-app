@@ -64,7 +64,7 @@ export type HostOps = {
   picture?: (title: string, data: Buffer) => Promise<void>
   qr?: (title: string, source: string) => Promise<CodeWindow>
   nostr?: (accountId: string, fields: Data | undefined, signal: AbortSignal) => Promise<Data>
-  approve: (scope?: 'reveal') => Promise<void>
+  approve: (scope?: 'reveal' | 'pairing') => Promise<void>
   confirmExternal?: (url: string, host: string) => Promise<boolean>
   copy?: (value: string) => Promise<void>
   open: (url: string) => Promise<void>
@@ -87,7 +87,7 @@ export type Edit = {
   danger?: boolean
   stoppable?: boolean
   sensitive?: boolean | ((v: Values) => boolean)
-  approval?: 'reveal'
+  approval?: 'reveal' | 'pairing'
   summarize?: (v: Values) => [string, string][]
   complete: Finish
   validate?: (v: Values) => void
@@ -322,7 +322,7 @@ export class Page {
       danger?: boolean
       stoppable?: boolean
       sensitive?: boolean | ((v: Values) => boolean)
-      approval?: 'reveal'
+      approval?: 'reveal' | 'pairing'
       summarize?: (v: Values) => [string, string][]
       validate?: (v: Values) => void
       hint?: string

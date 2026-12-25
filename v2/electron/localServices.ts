@@ -97,7 +97,15 @@ export async function localServices(
     sockets.push(socket)
     let bound = false
     socket.on('error', (error) => {
-      if (!bound) rejectBind(error)
+      if (bound) return
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') return rejectBind(error)
+      const busy = new Error(
+        `Could not search for nearby gateways: UDP port ${linuxBindPort} is already in use. ` +
+          'Close the app using it and try again.',
+        { cause: error },
+      ) as NodeJS.ErrnoException
+      busy.code = 'EADDRINUSE'
+      rejectBind(busy)
     })
     socket.on('message', (packet) => {
       try {

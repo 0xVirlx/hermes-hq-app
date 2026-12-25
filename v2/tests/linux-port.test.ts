@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { linuxKeyringSwitch } from '../electron/linuxKeyring'
@@ -19,6 +19,46 @@ function quotedExec(path: string) {
 }
 function toolPath(name: string) {
   return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim()
+}
+
+function runAsync(file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string }) {
+  return new Promise<{ status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(file, args, { env: options.env, cwd: options.cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk })
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk })
+    child.on('error', (error) => resolve({ status: 1, signal: null, stdout, stderr: String(error) }))
+    child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }))
+  })
+}
+async function waitForPath(path: string, timeout = 8000) {
+  const start = Date.now()
+  while (!existsSync(path)) {
+    if (Date.now() - start > timeout) throw Error('Timed out waiting for ' + path)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+function tinyBuild(dir: string, version: string) {
+  mkdirSync(join(dir, 'share/icons/hicolor/512x512/apps'), { recursive: true })
+  writeFileSync(join(dir, 'hq-bot'), '#!/bin/sh\nexit 0\n')
+  chmodSync(join(dir, 'hq-bot'), 0o755)
+  writeFileSync(join(dir, 'version.txt'), version)
+  writeFileSync(join(dir, 'payload.txt'), 'payload-' + version)
+  writeFileSync(join(dir, 'hq-bot.desktop'), '[Desktop Entry]\nType=Application\nName=HQ Bot\nExec=hq-bot\nTryExec=hq-bot\n')
+  writeFileSync(join(dir, 'share/icons/hicolor/512x512/apps/hq-bot.png'), 'png')
+}
+function assertTinyApp(home: string, versions: readonly string[]) {
+  const data = join(home, '.local', 'share')
+  const installed = join(data, 'hq-bot')
+  assert.ok(existsSync(installed), 'app folder must exist')
+  assert.ok(statSync(installed).isDirectory() && !lstatSync(installed).isSymbolicLink())
+  const version = readFileSync(join(installed, 'version.txt'), 'utf8')
+  assert.ok(versions.includes(version), `unexpected version ${version}`)
+  assert.equal(readFileSync(join(installed, 'payload.txt'), 'utf8'), 'payload-' + version)
+  assert.ok(statSync(join(installed, 'hq-bot')).isFile())
+  assert.ok(statSync(join(data, 'applications', 'com.hqbot.linux.desktop')).isFile())
+  assert.equal(existsSync(join(data, 'hq-bot.lock')), false)
 }
 function makeBuild(dir: string, version: string) {
   mkdirSync(dir)
@@ -260,7 +300,7 @@ test('install.sh escapes Exec paths and replaces a dangling destination symlink'
     writeFileSync(join(build, 'hq-bot'), '#!/bin/sh\nexit 0\n')
     chmodSync(join(build, 'hq-bot'), 0o755)
     writeFileSync(join(build, 'hq-bot.desktop'), readFileSync(join(root, 'packaging/linux/hq-bot.desktop'), 'utf8'))
-    const home = join(temp, 'home $ ` \\ " 100%')
+    const home = join(temp, 'home $ ` \\ " 100')
     const data = join(home, '.local', 'share')
     mkdirSync(data, { recursive: true })
     const installed = join(data, 'hq-bot')
@@ -281,8 +321,9 @@ test('install.sh escapes Exec paths and replaces a dangling destination symlink'
     assert.ok(expected.includes('\\`'))
     assert.ok(expected.includes('\\\\'))
     assert.ok(expected.includes('\\"'))
-    assert.ok(expected.includes('%%'))
     assert.ok(desktop.includes(`Exec=${expected}\n`), desktop)
+    const tryExec = binPath.replaceAll('\\', '\\\\')
+    assert.ok(desktop.includes(`TryExec=${tryExec}\n`), desktop)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
@@ -316,6 +357,67 @@ test('install.sh cleans stale staging folders but keeps old backups and symlinks
     assert.equal(readFileSync(join(oldKeep, 'version.txt'), 'utf8'), 'only copy')
     assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'keep symlink target')
     assert.equal(lstatSync(join(data, 'hq-bot.install.link')).isSymbolicLink(), true)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh --uninstall and --purge honor the lock and touch nothing', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-uninstall-lock-'))
+  try {
+    const build = join(temp, 'build')
+    tinyBuild(build, 'old')
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const config = join(home, '.config', 'HQ Bot')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    execFileSync('bash', [script, build], { env, encoding: 'utf8' })
+    mkdirSync(config, { recursive: true })
+    writeFileSync(join(config, 'gateway.json'), 'keep')
+    const lock = join(data, 'hq-bot.lock')
+    mkdirSync(lock)
+    writeFileSync(join(lock, 'owner'), 'someone')
+    for (const args of [['--uninstall'], ['--uninstall', '--purge']]) {
+      const result = spawnSync('bash', [script, ...args], { env, encoding: 'utf8' })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /Another HQ Bot install or removal is running/)
+      assert.ok(result.stderr.includes(lock))
+      assert.match(result.stderr, /rmdir/)
+      assert.equal(readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8'), 'old')
+      assert.ok(existsSync(join(data, 'applications', 'com.hqbot.linux.desktop')))
+      assert.equal(readFileSync(join(config, 'gateway.json'), 'utf8'), 'keep')
+      assert.equal(readFileSync(join(lock, 'owner'), 'utf8'), 'someone')
+      assert.equal(existsSync(join(home, '.local', 'bin', 'hq-bot')), true)
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh refuses a percent sign in the launcher path with a clear message', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-percent-'))
+  try {
+    const build = join(temp, 'build')
+    mkdirSync(build)
+    writeFileSync(join(build, 'hq-bot'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(build, 'hq-bot'), 0o755)
+    writeFileSync(join(build, 'hq-bot.desktop'), readFileSync(join(root, 'packaging/linux/hq-bot.desktop'), 'utf8'))
+    const home = join(temp, 'home 100%')
+    const data = join(home, '.local', 'share')
+    const old = join(data, 'hq-bot')
+    mkdirSync(old, { recursive: true })
+    writeFileSync(join(old, 'version.txt'), 'old')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    const result = spawnSync('bash', [script, build], { env, encoding: 'utf8' })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /home path contains "%"/)
+    assert.match(result.stderr, /without "%"/)
+    assert.equal(readFileSync(join(old, 'version.txt'), 'utf8'), 'old')
+    assert.equal(existsSync(join(data, 'hq-bot.lock')), false)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
@@ -364,6 +466,7 @@ exec ${JSON.stringify(mv)} "$@"
       assert.notEqual(result.status, 0, `${signal} must stop the update: ${result.stderr}`)
       assert.equal(readFileSync(join(installed, 'version.txt'), 'utf8'), 'old')
       assert.equal(readdirSync(data).some((name) => name.startsWith('hq-bot.old.')), false)
+      assert.equal(existsSync(join(data, 'hq-bot.lock')), false)
     }
   } finally {
     rmSync(temp, { recursive: true, force: true })
@@ -466,6 +569,164 @@ exec ${JSON.stringify(mv)} "$@"
       (name) => name.startsWith('com.hqbot.linux.desktop.') && name !== 'com.hqbot.linux.desktop',
     )
     assert.deepEqual(leftovers, [])
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('a second installer fails clearly without touching a paused first installer at every swap step', { timeout: 60000 }, async () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const mv = toolPath('mv')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-paused-'))
+  try {
+    const oldBuild = join(temp, 'old-build')
+    const newBuild = join(temp, 'new-build')
+    tinyBuild(oldBuild, 'old')
+    tinyBuild(newBuild, 'new')
+    const steps = ['old', 'new', 'desktop']
+    for (const mode of ['before', 'after']) {
+      for (const step of steps) {
+        const home = join(temp, `${mode}-${step}`)
+        const data = join(home, '.local', 'share')
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+        execFileSync('bash', [script, oldBuild], { env, encoding: 'utf8' })
+        const fakeBin = join(temp, `bin-${mode}-${step}`)
+        mkdirSync(fakeBin)
+        const wrapper = join(fakeBin, 'mv')
+        writeFileSync(
+          wrapper,
+          `#!/bin/sh
+real=${JSON.stringify(mv)}
+step=""
+if [ "$1" != "--" ]; then
+  if [ "$1" = "$HQ_TEST_DEST" ]; then step=old
+  elif [ "$2" = "$HQ_TEST_DEST" ]; then step=new
+  elif [ "$2" = "$HQ_TEST_APPS/com.hqbot.linux.desktop" ]; then step=desktop
+  fi
+fi
+if [ -n "$step" ] && [ "$HQ_PAUSE_MODE" = "before-$step" ]; then
+  : > "$HQ_READY"
+  while [ ! -e "$HQ_RESUME" ]; do sleep 0.01; done
+fi
+"$real" "$@" || exit $?
+status=$?
+if [ -n "$step" ] && [ "$HQ_PAUSE_MODE" = "after-$step" ]; then
+  : > "$HQ_READY"
+  while [ ! -e "$HQ_RESUME" ]; do sleep 0.01; done
+fi
+exit $status
+`,
+        )
+        chmodSync(wrapper, 0o755)
+        const ready = join(temp, `ready-${mode}-${step}`)
+        const resume = join(temp, `resume-${mode}-${step}`)
+        const envA: NodeJS.ProcessEnv = {
+          ...env,
+          PATH: `${fakeBin}:${env.PATH ?? '/usr/bin:/bin'}`,
+          HQ_TEST_DEST: join(data, 'hq-bot'),
+          HQ_TEST_APPS: join(data, 'applications'),
+          HQ_PAUSE_MODE: `${mode}-${step}`,
+          HQ_READY: ready,
+          HQ_RESUME: resume,
+        }
+        const first = runAsync('bash', [script, newBuild], { env: envA })
+        await waitForPath(ready)
+        const before = existsSync(join(data, 'hq-bot')) ? readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8') : 'none'
+        const lock = join(data, 'hq-bot.lock')
+        const second = spawnSync('bash', [script, newBuild], { env, encoding: 'utf8' })
+        assert.notEqual(second.status, 0, `${mode}-${step}: second installer must fail`)
+        assert.match(second.stderr, /Another HQ Bot install or removal is running/)
+        assert.ok(second.stderr.includes(lock), second.stderr)
+        assert.match(second.stderr, /rmdir/)
+        const after = existsSync(join(data, 'hq-bot')) ? readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8') : 'none'
+        assert.equal(after, before, `${mode}-${step}: second installer changed the app`)
+        assert.equal(existsSync(lock), true)
+        writeFileSync(resume, 'go')
+        const firstResult = await first
+        assert.equal(firstResult.status, 0, `${mode}-${step}: ${firstResult.stderr}`)
+        assertTinyApp(home, ['new'])
+      }
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('installers survive 1,500 concurrent update pairs, including signals during the swap', { timeout: 180000 }, async () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const mv = toolPath('mv')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-stress-'))
+  try {
+    const oldBuild = join(temp, 'old-build')
+    const buildA = join(temp, 'a-build')
+    const buildB = join(temp, 'b-build')
+    tinyBuild(oldBuild, 'old')
+    tinyBuild(buildA, 'A')
+    tinyBuild(buildB, 'B')
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    execFileSync('bash', [script, oldBuild], { env, encoding: 'utf8' })
+    const normalPairs = 1350
+    for (let i = 0; i < normalPairs; i++) {
+      const [a, b] = await Promise.all([
+        runAsync('bash', [script, buildA], { env }),
+        runAsync('bash', [script, buildB], { env }),
+      ])
+      assert.ok(a.status !== null && b.status !== null, `pair ${i} did not exit`)
+      assert.ok(a.status === 0 || a.status === 1, `pair ${i} A exited ${a.status}: ${a.stderr}`)
+      assert.ok(b.status === 0 || b.status === 1, `pair ${i} B exited ${b.status}: ${b.stderr}`)
+      assert.ok(a.status === 0 || b.status === 0, `pair ${i}: both concurrent updaters failed`)
+      assertTinyApp(home, ['old', 'A', 'B'])
+    }
+    const signalPairs = 150
+    const signals = ['TERM', 'INT', 'HUP'] as const
+    for (let i = 0; i < signalPairs; i++) {
+      const signal = signals[i % signals.length]
+      const fakeBin = join(temp, 'signal-bin')
+      rmSync(fakeBin, { recursive: true, force: true })
+      mkdirSync(fakeBin)
+      const wrapper = join(fakeBin, 'mv')
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh
+real=${JSON.stringify(mv)}
+if [ "$1" != "--" ] && [ "$1" = "$HQ_TEST_DEST" ]; then
+  "$real" "$@" || exit $?
+  : > "$HQ_READY"
+  while [ ! -e "$HQ_RELEASE" ]; do sleep 0.005; done
+  kill -${signal} "$PPID"
+  exit 0
+fi
+exec "$real" "$@"
+`,
+      )
+      chmodSync(wrapper, 0o755)
+      const ready = join(temp, `signal-ready-${i}`)
+      const release = join(temp, `signal-release-${i}`)
+      const envA: NodeJS.ProcessEnv = {
+        ...env,
+        PATH: `${fakeBin}:${env.PATH ?? '/usr/bin:/bin'}`,
+        HQ_TEST_DEST: join(data, 'hq-bot'),
+        HQ_READY: ready,
+        HQ_RELEASE: release,
+      }
+      const beforeSignal = readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8')
+      const first = runAsync('bash', [script, buildA], { env: envA })
+      await waitForPath(ready)
+      const second = spawnSync('bash', [script, buildB], { env, encoding: 'utf8' })
+      assert.notEqual(second.status, 0, `signal pair ${i}: second installer must fail`)
+      assert.match(second.stderr, /Another HQ Bot install or removal is running/)
+      writeFileSync(release, 'go')
+      const firstResult = await first
+      assert.notEqual(firstResult.status, 0, `signal pair ${i}: signalled installer must fail`)
+      assertTinyApp(home, [beforeSignal])
+      assert.equal(readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8'), beforeSignal)
+      rmSync(ready, { force: true })
+      rmSync(release, { force: true })
+    }
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
