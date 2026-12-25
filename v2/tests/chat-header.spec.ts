@@ -281,3 +281,18 @@ test('search opens Browser, resizing stays separate from Inspector, and small sc
     await expect(page.getByRole('button', { name: 'Browser', exact: true })).toBeFocused()
   }
 })
+
+test('a new chat applies the title pushed by session.info', async ({ hq: { page, server } }) => {
+  await jasper(page)
+  const heading = page.locator('.chat-title .chat-name')
+  await page.getByRole('button', { name: 'Chat actions' }).press('Enter')
+  await page.getByRole('menuitem', { name: /^New chat/ }).press('Enter')
+  await page.locator('#composer').fill('Compare the samples')
+  await page.locator('#composer').press('Enter')
+  const sid = server.calls.filter((call) => call.method === 'prompt.submit').at(-1)!.params.session_id
+  await expect(heading).toHaveText('New chat')
+  server.send('jasper', sid, 'session.info', { title: 'Compare the brass finishes' })
+  await expect(heading).toHaveText('Compare the brass finishes')
+  server.send('jasper', sid, 'session.info', { title: 'Brass finish review' })
+  await expect(heading).toHaveText('Brass finish review')
+})

@@ -1010,6 +1010,7 @@ export class Hermes {
             yolo: p.yolo,
             context_length: p.context_length,
             provider: p.provider,
+            ...(typeof p.title === 'string' ? { title: p.title } : {}),
             pending: p.pending_submissions ?? p.pending,
             queue_held: p.queue_held,
           }

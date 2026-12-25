@@ -400,6 +400,15 @@ test('session info arms first-chat reviews and ignores older or unrelated revisi
   assert.equal(eventIn(t, event('session.info', {revision: 1}, 1, 1, 'two')).revision, 1)
 })
 
+test('session info applies a generated title and keeps it across blank updates', () => {
+  let t = eventIn(fresh(), event('session.info', { title: 'Compare the brass finishes' }, 1))
+  assert.equal(t.title, 'Compare the brass finishes')
+  t = eventIn(t, event('session.info', { title: '   ' }, 2))
+  assert.equal(t.title, 'Compare the brass finishes')
+  t = eventIn(t, event('session.title', { title: 'Brass finish samples' }, 3))
+  assert.equal(t.title, 'Brass finish samples')
+})
+
 test('canCancelQueuedMessage allows only live queued non-steering non-active admissions', () => {
   const row = (admission_id: string, sequence: number, status: 'queued' | 'started', text: string, steering = false) => ({
     admission_id,

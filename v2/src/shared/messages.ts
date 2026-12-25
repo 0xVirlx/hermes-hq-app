@@ -1414,6 +1414,7 @@ export function eventIn(
       if (typeof p.approval_mode === 'string') next.approvalMode = p.approval_mode
       if (typeof p.yolo === 'boolean') next.fullAccess = p.yolo
       if (typeof p.context_length === 'number' && p.context_length > 0) next.contextLength = p.context_length
+      if (typeof p.title === 'string' && p.title.trim()) next.title = string(p.title)
       break
     }
   }
