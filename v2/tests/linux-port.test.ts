@@ -1,12 +1,32 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { linuxKeyringSwitch } from '../electron/linuxKeyring'
 // @ts-expect-error Build scripts are plain JavaScript.
 import { linuxArch } from '../scripts/package-linux.mjs'
+
+function quotedExec(path: string) {
+  const escaped = path
+    .replaceAll('%', '%%')
+    .replaceAll('\\', '\\\\\\\\')
+    .replaceAll('"', '\\\\"')
+    .replaceAll('`', '\\\\`')
+    .replaceAll('$', '\\\\$')
+  return `"${escaped}" %U`
+}
+function toolPath(name: string) {
+  return execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim()
+}
+function makeBuild(dir: string, version: string) {
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'hq-bot'), '#!/bin/sh\nexit 0\n')
+  chmodSync(join(dir, 'hq-bot'), 0o755)
+  writeFileSync(join(dir, 'hq-bot.desktop'), 'placeholder')
+  writeFileSync(join(dir, 'version.txt'), version)
+}
 
 test('Linux keyring selection avoids basic_text on unrecognised desktops and honours explicit switches', () => {
   assert.equal(linuxKeyringSwitch({ platform: 'darwin', env: {} }), undefined)
@@ -100,7 +120,7 @@ test('install.sh --uninstall keeps HQ Bot data unless --purge is explicit', () =
     assert.ok(existsSync(join(data, 'applications', 'com.hqbot.linux.desktop')))
     assert.ok(existsSync(join(data, 'icons', 'hicolor', '512x512', 'apps', 'hq-bot.png')))
     const desktop = readFileSync(join(data, 'applications', 'com.hqbot.linux.desktop'), 'utf8')
-    assert.match(desktop, new RegExp(`^Exec=${join(home, '.local', 'bin', 'hq-bot')} %U$`, 'm'))
+    assert.ok(desktop.includes(`Exec=${quotedExec(join(home, '.local', 'bin', 'hq-bot'))}\n`))
     assert.doesNotMatch(desktop, /sed -i/)
 
     copyFileSync(script, join(data, 'hq-bot', 'install.sh'))
@@ -230,3 +250,223 @@ test('install.sh restores the old app when an update fails midway', () => {
   }
 })
 
+test('install.sh escapes Exec paths and replaces a dangling destination symlink', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-exec-'))
+  try {
+    const build = join(temp, 'build')
+    mkdirSync(build)
+    writeFileSync(join(build, 'hq-bot'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(build, 'hq-bot'), 0o755)
+    writeFileSync(join(build, 'hq-bot.desktop'), readFileSync(join(root, 'packaging/linux/hq-bot.desktop'), 'utf8'))
+    const home = join(temp, 'home $ ` \\ " 100%')
+    const data = join(home, '.local', 'share')
+    mkdirSync(data, { recursive: true })
+    const installed = join(data, 'hq-bot')
+    symlinkSync(join(temp, 'missing-target'), installed)
+    const env = {
+      ...process.env,
+      HOME: home,
+      XDG_DATA_HOME: data,
+      XDG_CONFIG_HOME: join(home, '.config'),
+    }
+    execFileSync('bash', [script, build], { env, encoding: 'utf8' })
+    assert.equal(lstatSync(installed).isSymbolicLink(), false)
+    assert.ok(existsSync(join(installed, 'hq-bot')))
+    const desktop = readFileSync(join(data, 'applications', 'com.hqbot.linux.desktop'), 'utf8')
+    const binPath = join(home, '.local', 'bin', 'hq-bot')
+    const expected = quotedExec(binPath)
+    assert.ok(expected.includes('\\$'))
+    assert.ok(expected.includes('\\`'))
+    assert.ok(expected.includes('\\\\'))
+    assert.ok(expected.includes('\\"'))
+    assert.ok(expected.includes('%%'))
+    assert.ok(desktop.includes(`Exec=${expected}\n`), desktop)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh cleans stale staging folders but keeps old backups and symlinks safe', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-stale-'))
+  try {
+    const build = join(temp, 'build')
+    mkdirSync(build)
+    writeFileSync(join(build, 'hq-bot'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(build, 'hq-bot'), 0o755)
+    writeFileSync(join(build, 'hq-bot.desktop'), readFileSync(join(root, 'packaging/linux/hq-bot.desktop'), 'utf8'))
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const stale = join(data, 'hq-bot.install.stale')
+    const oldKeep = join(data, 'hq-bot.old.keep', 'old')
+    const target = join(temp, 'important-target')
+    mkdirSync(join(stale, 'nested'), { recursive: true })
+    writeFileSync(join(stale, 'nested', 'junk'), 'remove')
+    mkdirSync(oldKeep, { recursive: true })
+    writeFileSync(join(oldKeep, 'version.txt'), 'only copy')
+    mkdirSync(target)
+    writeFileSync(join(target, 'keep.txt'), 'keep symlink target')
+    symlinkSync(target, join(data, 'hq-bot.install.link'))
+    const env = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    execFileSync('bash', [script, build], { env, encoding: 'utf8' })
+    assert.equal(existsSync(stale), false)
+    assert.equal(readFileSync(join(oldKeep, 'version.txt'), 'utf8'), 'only copy')
+    assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'keep symlink target')
+    assert.equal(lstatSync(join(data, 'hq-bot.install.link')).isSymbolicLink(), true)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh restores the old app on INT, TERM and HUP in the swap window', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const mv = toolPath('mv')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-signal-'))
+  try {
+    const oldBuild = join(temp, 'old-build')
+    const newBuild = join(temp, 'new-build')
+    makeBuild(oldBuild, 'old')
+    makeBuild(newBuild, 'new')
+    for (const signal of ['INT', 'TERM', 'HUP'] as const) {
+      const home = join(temp, `home-${signal}`)
+      const data = join(home, '.local', 'share')
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+      execFileSync('bash', [script, oldBuild], { env, encoding: 'utf8' })
+      const installed = join(data, 'hq-bot')
+      const fakeBin = join(temp, `bin-${signal}`)
+      mkdirSync(fakeBin)
+      const fakeMv = join(fakeBin, 'mv')
+      writeFileSync(
+        fakeMv,
+        `#!/bin/sh
+case "$1" in
+  --) exec ${JSON.stringify(mv)} "$@" ;;
+esac
+case "$2" in
+  */hq-bot.old.*/old)
+    ${JSON.stringify(mv)} "$@" || exit $?
+    kill -${signal} "$PPID"
+    exit 0
+    ;;
+esac
+exec ${JSON.stringify(mv)} "$@"
+`,
+      )
+      chmodSync(fakeMv, 0o755)
+      const result = spawnSync('bash', [script, newBuild], {
+        env: { ...env, PATH: `${fakeBin}:${env.PATH ?? '/usr/bin:/bin'}` },
+        encoding: 'utf8',
+      })
+      assert.notEqual(result.status, 0, `${signal} must stop the update: ${result.stderr}`)
+      assert.equal(readFileSync(join(installed, 'version.txt'), 'utf8'), 'old')
+      assert.equal(readdirSync(data).some((name) => name.startsWith('hq-bot.old.')), false)
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh keeps the old backup and reports its path when restoring fails', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const mv = toolPath('mv')
+  const mktemp = toolPath('mktemp')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-restore-fail-'))
+  try {
+    const oldBuild = join(temp, 'old-build')
+    const newBuild = join(temp, 'new-build')
+    makeBuild(oldBuild, 'old')
+    makeBuild(newBuild, 'new')
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    execFileSync('bash', [script, oldBuild], { env, encoding: 'utf8' })
+    const fakeBin = join(temp, 'bin')
+    mkdirSync(fakeBin)
+    const fakeMv = join(fakeBin, 'mv')
+    writeFileSync(
+      fakeMv,
+      `#!/bin/sh
+if [ "$1" = "--" ]; then
+  case "$2" in
+    */hq-bot.old.*/old) echo "simulated restore failure" >&2; exit 1 ;;
+  esac
+fi
+exec ${JSON.stringify(mv)} "$@"
+`,
+    )
+    chmodSync(fakeMv, 0o755)
+    const fakeMktemp = join(fakeBin, 'mktemp')
+    writeFileSync(
+      fakeMktemp,
+      `#!/bin/sh
+case "$*" in
+  *com.hqbot.linux.desktop*) exit 1 ;;
+esac
+exec ${JSON.stringify(mktemp)} "$@"
+`,
+    )
+    chmodSync(fakeMktemp, 0o755)
+    const result = spawnSync('bash', [script, newBuild], {
+      env: { ...env, PATH: `${fakeBin}:${env.PATH ?? '/usr/bin:/bin'}` },
+      encoding: 'utf8',
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Could not restore the previous HQ Bot installation/)
+    const backupDir = readdirSync(data).find((name) => name.startsWith('hq-bot.old.'))
+    assert.ok(backupDir, `backup must remain: ${result.stderr}`)
+    const kept = join(data, backupDir, 'old')
+    assert.ok(result.stderr.includes(kept), `stderr must name ${kept}: ${result.stderr}`)
+    assert.equal(readFileSync(join(kept, 'version.txt'), 'utf8'), 'old')
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('install.sh removes the temporary desktop file when the final move fails', () => {
+  const root = join(import.meta.dirname, '..')
+  const script = join(root, 'packaging/linux/install.sh')
+  const mv = toolPath('mv')
+  const temp = mkdtempSync(join(tmpdir(), 'hq-bot-install-desktop-tmp-'))
+  try {
+    const oldBuild = join(temp, 'old-build')
+    const newBuild = join(temp, 'new-build')
+    makeBuild(oldBuild, 'old')
+    makeBuild(newBuild, 'new')
+    writeFileSync(join(newBuild, 'hq-bot.desktop'), readFileSync(join(root, 'packaging/linux/hq-bot.desktop'), 'utf8'))
+    const home = join(temp, 'home')
+    const data = join(home, '.local', 'share')
+    const apps = join(data, 'applications')
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_DATA_HOME: data, XDG_CONFIG_HOME: join(home, '.config') }
+    execFileSync('bash', [script, oldBuild], { env, encoding: 'utf8' })
+    const fakeBin = join(temp, 'bin')
+    mkdirSync(fakeBin)
+    const fakeMv = join(fakeBin, 'mv')
+    writeFileSync(
+      fakeMv,
+      `#!/bin/sh
+case "$1" in
+  */com.hqbot.linux.desktop.*) exit 1 ;;
+esac
+exec ${JSON.stringify(mv)} "$@"
+`,
+    )
+    chmodSync(fakeMv, 0o755)
+    const result = spawnSync('bash', [script, newBuild], {
+      env: { ...env, PATH: `${fakeBin}:${env.PATH ?? '/usr/bin:/bin'}` },
+      encoding: 'utf8',
+    })
+    assert.notEqual(result.status, 0)
+    assert.equal(readFileSync(join(data, 'hq-bot', 'version.txt'), 'utf8'), 'old')
+    const leftovers = readdirSync(apps).filter(
+      (name) => name.startsWith('com.hqbot.linux.desktop.') && name !== 'com.hqbot.linux.desktop',
+    )
+    assert.deepEqual(leftovers, [])
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})

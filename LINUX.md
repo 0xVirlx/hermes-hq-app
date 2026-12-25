@@ -46,10 +46,16 @@ The installer copies the app to `~/.local/share/hq-bot`, links
 adds `~/.local/share/applications/com.hqbot.linux.desktop`. Running the
 installed copy of `install.sh` (directly, through a symlink or with a trailing
 slash) leaves that folder in place. An update copies the new build aside before
-replacing an existing install, keeps the old copy until the whole install
-succeeds, and restores it if anything fails midway. The default build folder is
-chosen for the current architecture (`x64` or `arm64`). Plain `--uninstall`
-keeps `~/.config/HQ Bot`; only the explicit `--purge` flag removes that folder.
+replacing an existing install, keeps the old copy until the whole install is
+committed, and restores it on failure, a signal (`INT`, `TERM`, `HUP`) or a
+broken `hq-bot` destination symlink. If restoring itself fails, the old copy is
+kept under `~/.local/share/hq-bot.old.*/old` and its path is printed. Interrupted
+staging folders (`hq-bot.install.*`) are cleaned on the next run, while
+`hq-bot.old.*` folders are never deleted automatically. The desktop file's
+`Exec=` path is quoted and escaped per the Desktop Entry specification. The
+default build folder is chosen for the current architecture (`x64` or `arm64`).
+Plain `--uninstall` keeps `~/.config/HQ Bot`; only the explicit `--purge` flag
+removes that folder.
 
 Development launch (no packaging):
 
@@ -89,18 +95,24 @@ npm start
   Terminal hides the device-unlock control because the Linux port does not
   require a device unlock for Terminal; separate viewer windows support Linux
   title-bar double-click maximize/restore.
-- **Reveal and vault on Linux:** these two actions require the system password
-  prompt through polkit. HQ runs
-  `pkexec --disable-internal-agent /usr/bin/true` (or `/bin/true`) with fixed
-  absolute paths, no shell and no user-supplied arguments. The stock
+- **Reveal and vault on Linux:** revealing a saved value, showing an OpenClaw
+  environment value or saved secret, and opening or changing the vault require
+  the system password prompt through polkit. Before the system prompt, HQ shows
+  its own text naming what is being approved and explaining that an
+  administrator password is needed (polkit itself only names `/usr/bin/true`).
+  HQ then runs `pkexec --disable-internal-agent /usr/bin/true` (or `/bin/true`)
+  with fixed absolute paths, no shell and no user-supplied arguments. The stock
   `org.freedesktop.policykit.exec` action asks for administrator authentication
   (on most desktops, the logged-in user's own password when that user is an
   administrator). Only a clean exit approves; a cancel (126), not authorised,
   missing agent or polkit binary (127/ENOENT), timeout, signal or any other exit
-  refuses. A polkit rule that pre-authorises that action (for example
-  passwordless admin policy) can approve without a prompt, just like
-  passwordless `sudo`. Other Linux approvals keep their explicit confirmation
-  dialog, which is never accepted for reveal or vault.
+  refuses. Exit 127 reports that polkit or its authentication agent may be
+  missing or that the password was not accepted. A polkit rule that
+  pre-authorises that action (for example passwordless admin policy) can approve
+  without a prompt, just like passwordless `sudo`. Other Linux approvals keep
+  their explicit confirmation dialog, which is never accepted for reveal or
+  vault. **NixOS is unsupported for reveal and vault:** it has no
+  `/usr/bin/pkexec` or `/bin/pkexec`; those actions fail closed there.
 - **Wayland / X11:** Electron works under Wayland and X11. If a compositor or
   GPU driver behaves badly, launch with `--ozone-platform=x11`.
 

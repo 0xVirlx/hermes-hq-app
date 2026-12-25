@@ -77,7 +77,7 @@ function interfaces() {
 
 /** Every service of this kind that answers in time, with the details it publishes about itself. */
 export async function localServices(
-  service: string, signal: AbortSignal, wait = 2600, to = group, from = interfaces(),
+  service: string, signal: AbortSignal, wait = 2600, to = group, from = interfaces(), linuxBindPort = 5353,
 ): Promise<{ name: string; fields: Record<string, string> }[]> {
   const kind = service.split('.')
   const found = new Map<string, { name: string; fields?: Record<string, string> }>()
@@ -87,11 +87,18 @@ export async function localServices(
   const linux = process.platform === 'linux'
   const addresses = from.slice(0, 16)
   let discover = (_packet: Buffer) => {}
+  let rejectBind: (error: Error) => void = () => {}
+  const bindFailure = new Promise<never>((_, reject) => {
+    rejectBind = reject
+  })
 
   if (linux) {
     const socket = createSocket({ type: 'udp4', reuseAddr: true })
     sockets.push(socket)
-    socket.on('error', () => {}) // An adapter that is off, or a virtual one.
+    let bound = false
+    socket.on('error', (error) => {
+      if (!bound) rejectBind(error)
+    })
     socket.on('message', (packet) => {
       try {
         const all = answers(packet)
@@ -140,7 +147,8 @@ export async function localServices(
           }),
       )
     }
-    socket.bind(5353, () => {
+    socket.bind(linuxBindPort, () => {
+      bound = true
       try { socket.setMulticastTTL(255) } catch { /* Not supported here. */ }
       for (const address of addresses) {
         try { socket.addMembership(group.address, address) } catch { /* It is gone again. */ }
@@ -181,11 +189,14 @@ export async function localServices(
     }
   }
   try {
-    await new Promise<void>((resolve) => {
-      if (signal.aborted) return resolve()
-      signal.addEventListener('abort', () => resolve(), { once: true })
-      timers.push(setTimeout(resolve, wait))
-    })
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve()
+        signal.addEventListener('abort', () => resolve(), { once: true })
+        timers.push(setTimeout(resolve, wait))
+      }),
+      bindFailure,
+    ])
     return [...found.values()].flatMap((row) => (row.fields ? [{ name: row.name, fields: row.fields }] : []))
   } finally {
     timers.forEach(clearTimeout)

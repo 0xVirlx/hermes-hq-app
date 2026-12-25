@@ -64,3 +64,25 @@ test('looking for gateways stops at once when it is cancelled', async () => {
   assert.deepEqual(await localServices(kind, stop.signal, 5000, { address: '127.0.0.1', port: 9 }, ['127.0.0.1']), [])
   assert(Date.now() - began < 2000)
 })
+
+test('Linux nearby discovery reports an occupied mDNS port', { skip: process.platform !== 'linux' }, async (t) => {
+  const holder = createSocket('udp4')
+  t.after(() => holder.close())
+  holder.bind(0, '0.0.0.0')
+  await once(holder, 'listening')
+  const port = holder.address().port
+  await assert.rejects(
+    localServices(
+      kind,
+      new AbortController().signal,
+      500,
+      { address: '127.0.0.1', port: 9 },
+      ['127.0.0.1'],
+      port,
+    ),
+    (error: NodeJS.ErrnoException) => {
+      assert.equal(error.code, 'EADDRINUSE')
+      return true
+    },
+  )
+})

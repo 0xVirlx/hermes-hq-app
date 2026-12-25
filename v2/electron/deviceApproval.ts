@@ -27,19 +27,51 @@ const linuxApproval: Partial<Record<keyof typeof reasons, [string, string, strin
   management: ['Allow OpenClaw management access?', 'OpenClaw can manage this connection after you confirm.', 'Allow'],
   gatewayEdit: ['Approve this OpenClaw change?', 'The selected change applies to the gateway after you confirm.', 'Approve'],
 }
-export async function approveDevice(scope: keyof typeof reasons, polkitRun?: PolkitRun) {
+const linuxPolkitNotice: Record<'reveal' | 'vault', [string, string]> = {
+  reveal: [
+    'Reveal a saved value?',
+    'An administrator password is needed. Enter it in the system prompt to reveal this value.',
+  ],
+  vault: [
+    'Change access to saved passwords?',
+    'An administrator password is needed. Enter it in the system prompt to continue.',
+  ],
+}
+const linuxUnavailable =
+  'Administrator approval was not granted. Check that polkit and an authentication agent are installed and running, and that the administrator password was accepted.'
+type NativeScope = keyof typeof reasons
+export type DeviceApprovalScope = NativeScope | 'gatewayReveal'
+
+/** OpenClaw's reveal actions keep their native approval on Mac/Windows and use polkit on Linux. */
+export function clawApprovalScope(scope?: 'reveal') {
+  return scope === 'reveal' ? ('gatewayReveal' as const) : ('gatewayEdit' as const)
+}
+
+function showLinuxPolkitNotice(scope: 'reveal' | 'vault', refused: string) {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.isVisible())
+  if (!win || win.isDestroyed()) throw Error('Return to HQ Bot and try again.')
+  const [message, detail] = linuxPolkitNotice[scope]
+  const choice = dialog.showMessageBoxSync(win, {
+    type: 'info', message, detail, buttons: ['Cancel', 'Continue'], cancelId: 0, defaultId: 0, noLink: true,
+  })
+  if (choice !== 1) throw Error(refused)
+}
+
+export async function approveDevice(scope: DeviceApprovalScope, polkitRun?: PolkitRun) {
+  const linuxScope = scope === 'gatewayReveal' ? 'reveal' : scope
+  const nativeScope: NativeScope = scope === 'gatewayReveal' ? 'gatewayEdit' : scope
   const unavailable = 'Unlock isn’t available. Check device sign-in in System Settings.'
-  const refused = scope === 'terminal' ? 'Terminal stayed locked.' : 'Device approval cancelled.'
+  const refused = nativeScope === 'terminal' ? 'Terminal stayed locked.' : 'Device approval cancelled.'
   if (app.isPackaged && process.platform === 'win32') {
     const win = BrowserWindow.getFocusedWindow()
     if (!win) throw Error('Return to this window and try again.')
-    return approveWithHello(scope, win.getNativeWindowHandle(), refused, process.resourcesPath)
+    return approveWithHello(nativeScope, win.getNativeWindowHandle(), refused, process.resourcesPath)
   }
   if (app.isPackaged && process.platform === 'darwin') {
     return new Promise<void>((resolve, reject) => {
       execFile(
         join(process.resourcesPath, 'HQTerminalUnlock'),
-        scope === 'terminal' ? [] : [scope],
+        nativeScope === 'terminal' ? [] : [nativeScope],
         { timeout: 90_000 },
         (err) => {
           if (!err) return resolve()
@@ -50,19 +82,20 @@ export async function approveDevice(scope: keyof typeof reasons, polkitRun?: Pol
   }
   if (process.platform === 'linux') {
     // Reveal and vault need a real system unlock. A click in a dialog is not enough.
-    if (polkitScope(scope)) {
+    if (polkitScope(linuxScope)) {
+      showLinuxPolkitNotice(linuxScope, refused)
       try {
-        await approveWithPolkit(scope, polkitRun)
+        await approveWithPolkit(linuxScope, polkitRun)
       } catch (error) {
         if (error instanceof LinuxApprovalError && error.outcome === 'cancelled') throw Error(refused)
-        throw Error(unavailable)
+        throw Error(linuxUnavailable)
       }
       return
     }
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.isVisible())
     if (!win || win.isDestroyed()) throw Error('Return to HQ Bot and try again.')
-    const prompt = linuxApproval[scope]
-    if (!prompt) throw Error(unavailable)
+    const prompt = linuxApproval[nativeScope]
+    if (!prompt) throw Error(linuxUnavailable)
     const [message, detail, button] = prompt
     const approved = dialog.showMessageBoxSync(win, {
       type: 'warning', message, detail, buttons: ['Cancel', button], cancelId: 0, defaultId: 0, noLink: true,
@@ -72,7 +105,7 @@ export async function approveDevice(scope: keyof typeof reasons, polkitRun?: Pol
   }
   if (canAuthenticate()) {
     try {
-      await systemPreferences.promptTouchID(reasons[scope])
+      await systemPreferences.promptTouchID(reasons[nativeScope])
     } catch {
       throw Error(refused)
     }

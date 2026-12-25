@@ -9,6 +9,7 @@ import {
   type PolkitRun,
   type PolkitRunOptions,
 } from '../electron/linuxApproval'
+import { workbench } from './support/claw-tools'
 
 const programs = { pkexec: '/usr/bin/pkexec', harmless: '/usr/bin/true' }
 
@@ -97,8 +98,10 @@ test('Linux reveal and vault require the system prompt, never the one-click dial
     _load: (request: string, parent: unknown, isMain: boolean) => unknown
   }
   const original = loader._load
-  let dialogs = 0
+  const dialogs: { type?: string; message?: string; detail?: string }[] = []
+  let dialogChoice = 1
   let approved = 0
+  let polkitStarted = 0
   let touchPrompts = 0
   const win = {
     isDestroyed: () => false,
@@ -112,9 +115,9 @@ test('Linux reveal and vault require the system prompt, never the one-click dial
         app: { isPackaged: false },
         BrowserWindow: { getFocusedWindow: () => win, getAllWindows: () => [win] },
         dialog: {
-          showMessageBoxSync: () => {
-            dialogs++
-            return 1
+          showMessageBoxSync: (_win: unknown, options: { type?: string; message?: string; detail?: string }) => {
+            dialogs.push(options)
+            return dialogChoice
           },
         },
         systemPreferences: {
@@ -130,37 +133,102 @@ test('Linux reveal and vault require the system prompt, never the one-click dial
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
   try {
     const req = createRequire(import.meta.url)
-    const { approveDevice } = req('../electron/deviceApproval') as typeof import('../electron/deviceApproval')
+    const { approveDevice, clawApprovalScope } = req('../electron/deviceApproval') as typeof import('../electron/deviceApproval')
+    assert.equal(clawApprovalScope('reveal'), 'gatewayReveal')
+    assert.equal(clawApprovalScope(), 'gatewayEdit')
 
     await approveDevice('reveal', (_file, _args, _options, done) => {
-      approved++
+      polkitStarted++
       done(null)
     })
     await approveDevice('vault', (_file, _args, _options, done) => {
-      approved++
+      polkitStarted++
       done(null)
     })
-    assert.equal(approved, 2)
-    assert.equal(dialogs, 0)
+    await approveDevice('gatewayReveal', (_file, _args, _options, done) => {
+      polkitStarted++
+      done(null)
+    })
+    assert.equal(approved, 0)
+    assert.equal(polkitStarted, 3)
+    assert.equal(dialogs.length, 3)
+    assert.equal(dialogs.every((dialog) => dialog.type === 'info'), true)
+    assert.match(dialogs[0].message ?? '', /Reveal a saved value/)
+    assert.match(dialogs[0].detail ?? '', /administrator password/i)
+    assert.match(dialogs[1].message ?? '', /saved passwords/)
+    assert.match(dialogs[1].detail ?? '', /administrator password/i)
+    assert.match(dialogs[2].message ?? '', /Reveal a saved value/)
     assert.equal(touchPrompts, 0)
 
+    // Cancelling HQ's explanation does not start polkit and does not approve.
+    dialogChoice = 0
+    const before = polkitStarted
     await assert.rejects(
-      approveDevice('reveal', (_file, _args, _options, done) => done({ code: 126 })),
+      approveDevice('reveal', () => {
+        polkitStarted++
+      }),
+      /Device approval cancelled/,
+    )
+    assert.equal(polkitStarted, before)
+    dialogChoice = 1
+
+    await assert.rejects(
+      approveDevice('reveal', (_file, _args, _options, done) => {
+        polkitStarted++
+        done({ code: 126 })
+      }),
       /Device approval cancelled/,
     )
     await assert.rejects(
-      approveDevice('vault', (_file, _args, _options, done) => done({ code: 127 })),
-      /Unlock isn/,
+      approveDevice('vault', (_file, _args, _options, done) => {
+        polkitStarted++
+        done({ code: 127 })
+      }),
+      /Administrator approval was not granted.*polkit and an authentication agent.*administrator password/,
     )
-    assert.equal(approved, 2)
-    assert.equal(dialogs, 0)
+    assert.equal(approved, 0)
     assert.equal(touchPrompts, 0)
 
     // Other scopes still use the explicit Linux confirmation dialog.
+    const beforeOther = dialogs.length
     await approveDevice('management')
-    assert.equal(dialogs, 1)
+    assert.equal(dialogs.length, beforeOther + 1)
+    assert.equal(dialogs.at(-1)?.type, 'warning')
+    assert.match(dialogs.at(-1)?.message ?? '', /Allow OpenClaw management access/)
   } finally {
     loader._load = original
     Object.defineProperty(process, 'platform', { value: previous, configurable: true })
   }
+})
+
+test('OpenClaw saved-value reveals ask for reveal approval while ordinary edits keep their approval', async () => {
+  const approvals: (string | undefined)[] = []
+  const a = workbench(
+    {
+      'secrets.store.list': () => ({
+        entries: [{ name: 'PATH', kind: 'env', value: '/Users/me/bin' }],
+      }),
+      'secrets.store.delete': () => ({ ok: true }),
+      'config.get': () => ({
+        hash: 'v1',
+        sourceConfig: { env: { PATH: '/Users/me/bin' } },
+      }),
+    },
+    {
+      approve: async (scope) => {
+        approvals.push(scope)
+      },
+      reveal: async () => {},
+    },
+  )
+  const secretsPanel = await a.open('secrets')
+  await a.apply(secretsPanel, 'Show value')
+  assert.deepEqual(approvals, ['reveal'])
+  const freshSecrets = await a.open('secrets')
+  await a.apply(freshSecrets, 'Delete entry')
+  assert.deepEqual(approvals, ['reveal', undefined])
+
+  const configPanel = await a.open('configuration')
+  await a.apply(configPanel, 'Show PATH')
+  assert.deepEqual(approvals, ['reveal', undefined, 'reveal'])
 })

@@ -8,7 +8,7 @@ import { ClawWindows } from './windows'
 import { validExternalUrl } from './isolation'
 import { browserLink } from './browserImages'
 import { openClawDeviceId, type OpenClawCredentials } from '../openClawTransport'
-import { approveDevice } from '../deviceApproval'
+import { approveDevice, clawApprovalScope } from '../deviceApproval'
 import type { HostOps } from './page'
 
 // Device grants stay out of the app's renderer, logs and navigation history.
@@ -147,7 +147,7 @@ export function clawHost(
       })
       return result.response === 1 && current() === win
     },
-    approve: () => approveDevice('gatewayEdit'),
+    approve: (scope) => approveDevice(clawApprovalScope(scope)),
     async reveal(title, detail, qr, command) {
       const win = current()
       const controller = new AbortController()

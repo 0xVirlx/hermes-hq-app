@@ -51,18 +51,30 @@ if [[ "$purge" -eq 1 && "$action" != "uninstall" ]]; then
 fi
 
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/HQ Bot"
+DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}"
+
+# Remove interrupted staging copies, but never an old backup: it may be the
+# only copy of a working installation after a failed update.
+clean_stale_stages() {
+  local stale
+  for stale in "$DATA_ROOT"/hq-bot.install.*; do
+    [[ -d "$stale" && ! -L "$stale" ]] || continue
+    rm -rf -- "$stale" || true
+  done
+}
 
 if [[ "$action" == "uninstall" ]]; then
-  rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/hq-bot"
+  rm -rf "$DATA_ROOT/hq-bot"
   rm -f "${HOME}/.local/bin/hq-bot"
-  rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/hq-bot.desktop"
-  rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/com.hqbot.linux.desktop"
-  rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps/hq-bot.png"
+  rm -f "$DATA_ROOT/applications/hq-bot.desktop"
+  rm -f "$DATA_ROOT/applications/com.hqbot.linux.desktop"
+  rm -f "$DATA_ROOT/icons/hicolor/512x512/apps/hq-bot.png"
   for size in 256x256 128x128 64x64 32x32; do
-    rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/${size}/apps/hq-bot.png"
+    rm -f "$DATA_ROOT/icons/hicolor/${size}/apps/hq-bot.png"
   done
+  clean_stale_stages
   if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications" >/dev/null 2>&1 || true
+    update-desktop-database "$DATA_ROOT/applications" >/dev/null 2>&1 || true
   fi
   if [[ "$purge" -eq 1 ]]; then
     rm -rf "$CONFIG_DIR"
@@ -96,12 +108,12 @@ if [[ ! -x "$ROOT/hq-bot" ]]; then
   exit 1
 fi
 
-DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}"
 DEST="$DATA_ROOT/hq-bot"
 BIN="$HOME/.local/bin"
 APPS="$DATA_ROOT/applications"
 ICONS="$DATA_ROOT/icons/hicolor"
 mkdir -p "$BIN" "$APPS" "$ICONS/512x512/apps" "$ICONS/256x256/apps" "$ICONS/128x128/apps" "$ICONS/64x64/apps" "$ICONS/32x32/apps"
+clean_stale_stages
 
 # The packaged tree includes this script, so a later run can use the installed
 # copy as both source and destination. Copy aside first, then replace. Keep the
@@ -109,26 +121,51 @@ mkdir -p "$BIN" "$APPS" "$ICONS/512x512/apps" "$ICONS/256x256/apps" "$ICONS/128x
 # if anything fails midway.
 STAGE=""
 BACKUP=""
-SWAPPED=0
-HAD_OLD=0
+DESKTOP_TMP=""
+COMMITTED=0
+FRESH_DEST=0
 cleanup() {
   status=$?
-  if [[ "$status" -ne 0 && "$SWAPPED" -eq 1 ]]; then
-    if [[ "$HAD_OLD" -eq 1 && -n "$BACKUP" && -e "$BACKUP/old" ]]; then
-      rm -rf "$DEST"
-      mv "$BACKUP/old" "$DEST" || true
-    elif [[ "$HAD_OLD" -eq 0 ]]; then
-      rm -rf "$DEST"
+  trap - EXIT INT TERM HUP
+  local restore_failed=0
+  if [[ "$COMMITTED" -ne 1 && -n "$BACKUP" && ( -e "$BACKUP/old" || -L "$BACKUP/old" ) ]]; then
+    if [[ -e "$DEST" || -L "$DEST" ]]; then
+      if ! rm -rf -- "$DEST"; then
+        restore_failed=1
+      fi
+    fi
+    if [[ "$restore_failed" -eq 0 ]]; then
+      if ! mv -- "$BACKUP/old" "$DEST"; then
+        restore_failed=1
+      fi
+    fi
+    if [[ "$restore_failed" -eq 1 ]]; then
+      printf 'Could not restore the previous HQ Bot installation.\n' >&2
+      printf 'The previous copy is kept at %s\n' "$BACKUP/old" >&2
+      if [[ "$status" -eq 0 ]]; then status=1; fi
     fi
   fi
-  if [[ -n "$BACKUP" && -d "$BACKUP" ]]; then
-    rm -rf "$BACKUP"
+  if [[ "$COMMITTED" -eq 1 && -n "$BACKUP" && -d "$BACKUP" && ! -L "$BACKUP" ]]; then
+    rm -rf -- "$BACKUP" || true
   fi
-  if [[ -n "$STAGE" && -d "$STAGE" ]]; then
-    rm -rf "$STAGE"
+  if [[ "$COMMITTED" -ne 1 && -n "$BACKUP" && -d "$BACKUP" && ! -L "$BACKUP" && ! -e "$BACKUP/old" && ! -L "$BACKUP/old" ]]; then
+    rm -rf -- "$BACKUP" || true
   fi
+  if [[ "$COMMITTED" -ne 1 && "$FRESH_DEST" -eq 1 && -z "$BACKUP" ]]; then
+    rm -rf -- "$DEST" || true
+  fi
+  if [[ -n "$DESKTOP_TMP" && ( -e "$DESKTOP_TMP" || -L "$DESKTOP_TMP" ) ]]; then
+    rm -f -- "$DESKTOP_TMP" || true
+  fi
+  if [[ -n "$STAGE" && -d "$STAGE" && ! -L "$STAGE" ]]; then
+    rm -rf -- "$STAGE" || true
+  fi
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 same_tree=0
 if [[ -d "$DEST" && "$ROOT" -ef "$DEST" ]]; then
   same_tree=1
@@ -136,15 +173,13 @@ fi
 if [[ "$same_tree" -eq 0 ]]; then
   STAGE="$(mktemp -d "$DATA_ROOT/hq-bot.install.XXXXXX")"
   cp -R -p -P "$ROOT/." "$STAGE/"
-  if [[ -e "$DEST" ]]; then
+  if [[ -e "$DEST" || -L "$DEST" ]]; then
     BACKUP="$(mktemp -d "$DATA_ROOT/hq-bot.old.XXXXXX")"
     mv "$DEST" "$BACKUP/old"
-    HAD_OLD=1
-    SWAPPED=1
   fi
   mv "$STAGE" "$DEST"
   STAGE=""
-  SWAPPED=1
+  FRESH_DEST=1
 fi
 ln -sfn "$DEST/hq-bot" "$BIN/hq-bot"
 
@@ -169,24 +204,45 @@ elif [[ ! -f "$ICONS/512x512/apps/hq-bot.png" ]]; then
   exit 1
 fi
 
+# Desktop Entry Exec quoting: field codes use %%, then quote escaping for
+# double quote, backquote, dollar and backslash, then general string escaping
+# of every backslash (so a literal backslash becomes four backslashes).
+desktop_exec_quote() {
+  local input="$1" output="" i ch
+  for ((i = 0; i < ${#input}; i++)); do
+    ch="${input:i:1}"
+    case "$ch" in
+      '%') output+='%%' ;;
+      '\') output+='\\\\' ;;
+      '"') output+='\\"' ;;
+      '`') output+='\\`' ;;
+      '$') output+='\\$' ;;
+      *) output+="$ch" ;;
+    esac
+  done
+  printf '"%s"' "$output"
+}
 DESKTOP_SRC="$DEST/hq-bot.desktop"
 [[ -f "$DESKTOP_SRC" ]] || DESKTOP_SRC="$ROOT/hq-bot.desktop"
 [[ -f "$DESKTOP_SRC" ]] || DESKTOP_SRC="$(cd "$HERE/.." && pwd)/hq-bot.desktop"
-desktop_tmp="$(mktemp "$APPS/com.hqbot.linux.desktop.XXXXXX")"
+DESKTOP_EXEC_BIN="$(desktop_exec_quote "$BIN/hq-bot")"
+DESKTOP_TMP="$(mktemp "$APPS/com.hqbot.linux.desktop.XXXXXX")"
 while IFS= read -r line || [[ -n "$line" ]]; do
   case "$line" in
-    Exec=*) printf 'Exec=%s/hq-bot %%U\n' "$BIN" ;;
+    Exec=*) printf 'Exec=%s %%U\n' "$DESKTOP_EXEC_BIN" ;;
     TryExec=*) printf 'TryExec=%s/hq-bot\n' "$BIN" ;;
     *) printf '%s\n' "$line" ;;
   esac
-done < "$DESKTOP_SRC" > "$desktop_tmp"
-mv "$desktop_tmp" "$APPS/com.hqbot.linux.desktop"
+done < "$DESKTOP_SRC" > "$DESKTOP_TMP"
+mv "$DESKTOP_TMP" "$APPS/com.hqbot.linux.desktop"
+DESKTOP_TMP=""
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$APPS" >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$ICONS" >/dev/null 2>&1 || true
 fi
+COMMITTED=1
 
 printf 'Installed HQ Bot to %s\n' "$DEST"
 printf 'Run hq-bot or launch HQ Bot from your application launcher.\n'
