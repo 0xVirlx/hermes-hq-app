@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import { linuxCopy } from '../src/shared/linuxCopy'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +14,7 @@ export async function macSpeech(
   const { text, voice, speed } = q ?? {}
   if (typeof text !== 'string' || !text.trim() || text.length > 40000) throw Error('Read a shorter passage.')
   if (typeof voice !== 'string' || !/^[\p{L}\p{N}][^\p{C}]{0,199}$/u.test(voice))
-    throw Error(linuxCopy('Choose a voice on this Mac.'))
+    throw Error('Choose a voice on this Mac.')
   if (typeof speed !== 'number' || !(speed >= 0.25 && speed <= 4))
     throw Error('Choose a supported speaking speed.')
   const dir = await mkdtemp(join(tmpdir(), 'hqbot-speech-'))

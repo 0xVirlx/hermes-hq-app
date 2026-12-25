@@ -340,6 +340,7 @@ export const gatewayMacCopy = new Set<string>([
   'Screen Recording to view, and Accessibility to click and type.',
   'Your whole screen is shared,',
   'with pointer and keyboard control, with people who have Screen access on your gateway.',
+  'Your Mac is blocking Hermes from reading Chrome’s profiles. On the Mac, open System Settings › Privacy & Security › Full Disk Access, click +, press Command-Shift-G and add %@, then quit and reopen Hermes.',
 ])
 
 const exactSources = new Set(exactCopy.map(([from]) => from))

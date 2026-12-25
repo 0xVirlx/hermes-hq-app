@@ -198,7 +198,7 @@ function inspectNetworkError(error: unknown, depth = 0): { code?: string; messag
   return { message }
 }
 
-export function classifyNetworkError(error: unknown, url: string): string {
+export function classifyNetworkError(error: unknown, url: string, probe = false): string {
   const parsed = URL.parse(url)
   const isHttps = !parsed || parsed.protocol === 'https:'
   const label = isHttps ? 'HTTPS gateway' : 'gateway'
@@ -228,7 +228,7 @@ export function classifyNetworkError(error: unknown, url: string): string {
     return `Couldn’t find the ${label} host. Check the address, DNS, VPN or Tailscale connection.`
   if (code && connectTimeoutCodes.has(code))
     return 'The gateway took too long to respond. Try again.'
-  const advice = isHttps
+  const advice = probe && isHttps
     ? process.platform === 'darwin'
       ? ' Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
       : ' Keep the other computer awake. Check that this computer trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
@@ -239,7 +239,7 @@ export function classifyNetworkError(error: unknown, url: string): string {
 const standardTime = 20_000
 // Sign-in steps and calls without a limit of their own get the standard one.
 // `budgeted` means the caller's signal already limits the reply and its body.
-async function request(url: string, init: RequestInit = {}, bearer?: string, access?:AccessToken, budgeted=false): Promise<Response> {
+async function request(url: string, init: RequestInit = {}, bearer?: string, access?:AccessToken, budgeted=false, probe=false): Promise<Response> {
   const service=accessHeaders(access)
   const timeout = budgeted ? undefined : AbortSignal.timeout(standardTime)
   const signal = timeout && init.signal ? AbortSignal.any([init.signal, timeout]) : timeout ?? init.signal
@@ -254,7 +254,7 @@ async function request(url: string, init: RequestInit = {}, bearer?: string, acc
     const timedOut = timeout?.aborted || init.signal?.reason instanceof Error && init.signal.reason.name === 'TimeoutError'
     if (init.signal?.aborted && !timedOut) throw new Error(cancelled)
     if (timedOut) throw new Error('The gateway took too long to respond. Try again.')
-    throw new Error(classifyNetworkError(err, url))
+    throw new Error(classifyNetworkError(err, url, probe))
   }
 }
 
@@ -431,10 +431,10 @@ function hasChallenge(r:Response, base:string, hasAccess=false){
   return false
 }
 type Provider={name:string;display_name?:string;supports_password?:boolean}
-async function getFollowingSameOrigin(base:string, path:string, signal:AbortSignal, access?:AccessToken){
+async function getFollowingSameOrigin(base:string, path:string, signal:AbortSignal, access?:AccessToken, probe=false){
   const baseUrl=new URL(base)
   let currentUrl=base+path
-  let response=await request(currentUrl,{signal},undefined,access)
+  let response=await request(currentUrl,{signal},undefined,access,false,probe)
   for(let hop=0; hop<3 && [301,307,308].includes(response.status) && !hasChallenge(response,base,!!access); hop++){
     const loc=response.headers.get('location')
     const next=loc ? URL.parse(loc, currentUrl) : null
@@ -442,12 +442,12 @@ async function getFollowingSameOrigin(base:string, path:string, signal:AbortSign
       break
     void response.body?.cancel().catch(()=>{})
     currentUrl=next.href
-    response=await request(currentUrl,{signal},undefined,access)
+    response=await request(currentUrl,{signal},undefined,access,false,probe)
   }
   return response
 }
-async function providers(base:string, signal:AbortSignal,access?:AccessToken){
-  const response=await getFollowingSameOrigin(base,'/api/auth/providers',signal,access)
+async function providers(base:string, signal:AbortSignal,access?:AccessToken, probe=false){
+  const response=await getFollowingSameOrigin(base,'/api/auth/providers',signal,access,probe)
   if(hasChallenge(response,base,!!access)){
     void response.body?.cancel()
     throw Error(challenged)
@@ -460,9 +460,9 @@ async function providers(base:string, signal:AbortSignal,access?:AccessToken){
   const data=await object(response)
   return (Array.isArray(data.providers)?data.providers:[]).filter((item):item is Provider=>!!item && providerName(item.name))
 }
-async function statusOf(base:string, signal:AbortSignal,access?:AccessToken){
+async function statusOf(base:string, signal:AbortSignal,access?:AccessToken, probe=false){
   if(signal.aborted)throw Error(cancelled)
-  const response=await getFollowingSameOrigin(base,'/api/status',signal,access)
+  const response=await getFollowingSameOrigin(base,'/api/status',signal,access,probe)
   if(hasChallenge(response,base,!!access)){
     void response.body?.cancel()
     throw Error(challenged)
@@ -485,7 +485,7 @@ export function olderRelease(status: Record<string, unknown>) {
 export async function inspectGateway(address:string,signal:AbortSignal,access?:AccessToken):Promise<SignInOptions>{
   const base=normalizeGateway(address)
   try {
-    const s=await statusOf(base,signal,access)
+    const s=await statusOf(base,signal,access,true)
     const version=typeof s.version==='string'?s.version.slice(0,48):undefined
     const native=Array.isArray(s.auth_flows) && s.auth_flows.includes('native_pkce')
     const older = olderRelease(s)
@@ -496,7 +496,7 @@ export async function inspectGateway(address:string,signal:AbortSignal,access?:A
     // handoff. They may not expose the separate provider directory.
     const nous = native && advertised.includes('nous')
     if (nous && advertised.length === 1) return {...summary,password:false,outdated:false,browser:'Nous'}
-    const ways=await providers(base,signal,access)
+    const ways=await providers(base,signal,access,true)
     const browser=ways.find(w=>!w.supports_password && advertised.includes(w.name))
     const password=ways.some(w=>w.supports_password===true)
     const label = nous ? 'Nous' : native && browser ? String(browser.display_name||browser.name).slice(0,80) : undefined

@@ -78,6 +78,7 @@ test('unreadable Chrome sign-ins come with the Full Disk Access steps and the ex
     help,
     /Full Disk Access, click \+, press Command-Shift-G and add “\/Users\/me\/hermes\/bin\/python3”, then quit/,
   )
+  assert.match(chromeProfilesHelp('no_access'), /^Your Mac is blocking Hermes from reading Chrome’s profiles\. On the Mac, open System Settings/)
   assert.match(chromeProfilesHelp('no_access'), /add Hermes’s Python, then/)
   assert.match(chromeProfilesHelp('no_chrome'), /isn’t installed/)
   assert.match(chromeProfilesHelp(), /Open Chrome there once/)

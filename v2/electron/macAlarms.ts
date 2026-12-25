@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { linuxCopy } from '../src/shared/linuxCopy'
 import { record, string } from '../src/shared/identity'
 import type { MacAlarm } from '../src/shared/macAccess'
 import type { PrivateRecord } from './privateRecord'
@@ -259,7 +258,7 @@ export class MacAlarms {
       .replace(/[\x00-\x1f\x7f]+/g, ' ')
     const add = (alarm: Omit<StoredAlarm, 'id' | 'owner' | 'profile' | 'label'>, problem: string) => {
       if (this.view(owner).length >= perAccount)
-        return failed(linuxCopy('Too many alarms are waiting on this Mac. Cancel one first.'))
+        return failed('Too many alarms are waiting on this Mac. Cancel one first.')
       const next: StoredAlarm = { ...alarm, id: randomUUID().toUpperCase(), owner, profile, label }
       try {
         this.save([...this.alarms, next])

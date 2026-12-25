@@ -1,5 +1,4 @@
 import { plainFolder } from '../src/shared/folderPath'
-import { linuxCopy } from '../src/shared/linuxCopy'
 import { taskRunner } from '../src/shared/taskRunner'
 import { maskSecrets } from '../src/shared/maskSecrets'
 import { websiteOrigin } from '../src/shared/vault'
@@ -1513,7 +1512,7 @@ export class Hermes {
               m.target?.profile !== m.profile,
           )
         ) {
-          throw new Error(linuxCopy('Choose two to six different Bots from this Mac.'))
+          throw new Error('Choose two to six different Bots from this Mac.')
         }
       }
       if (this.makeClient === clientFor && bootstrap('default')) {

@@ -42,7 +42,7 @@ function originalKey(text: string): string | undefined {
 // Only pass app-owned labels here. Conversation text, account names and wire values
 // must stay verbatim even when they happen to match a label in the catalog.
 export function uiText(key: string, locale = language): string {
-  const source = locale === 'en' ? key : originalKey(key) ?? key
+  const source = locale !== 'en' && runningOnLinux() && !translations.has(key) ? originalKey(key) ?? key : key
   const pair = locale === 'en' ? undefined : translations.get(source)
   const text = pair?.[locale === 'zh-Hant' ? 1 : 0] ?? key
   if (onMac) return text

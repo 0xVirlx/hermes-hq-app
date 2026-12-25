@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { linuxCopy } from '../src/shared/linuxCopy'
 import { isDeepStrictEqual } from 'node:util'
 import type { ReminderInput, ReminderOutput, ReminderCandidate } from '../src/shared/macTasks'
 import { serializeTaskFields, type TaskFields } from '../src/shared/tasks'
@@ -97,7 +96,7 @@ export class MacTasks {
     }
     const owner = this.host.owner(q.profile)
     if (!owner) throw Error('Open Tasks on the selected Hermes account first.')
-    if (!this.host.native) throw Error(linuxCopy('Use the installed Mac app to import Apple reminders.'))
+    if (!this.host.native) throw Error('Use the installed Mac app to import Apple reminders.')
     if (q.action === 'preview') {
       this.close()
       const version = this.version,
@@ -108,7 +107,7 @@ export class MacTasks {
       const permission = await this.host.native({ action: 'authorize', kind: 'reminders' })
       this.check(q.profile, owner, version)
       if (permission.permission !== 'allowed')
-        throw Error(linuxCopy('Allow Reminders in System Settings, then try again.'))
+        throw Error('Allow Reminders in System Settings, then try again.')
       const { page, total } = await this.read(offset, repeats)
       this.check(q.profile, owner, version)
       const seen = new Set(known)

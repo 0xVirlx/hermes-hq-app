@@ -125,6 +125,14 @@ export function gatewayAddress(gateway: Gateway, platform?: string) {
   return prefix + base
 }
 
+export function gatewayIdentity(account: { user: string; provider: string } | undefined, platform?: string) {
+  if (!account) return undefined
+  return [
+    account.provider === 'nous' ? 'Nous' : account.provider,
+    account.provider === 'OpenClaw' ? linuxCopy(account.user, platform) : account.user,
+  ].join(' · ')
+}
+
 function GatewayRows({
   directory,
   controls,
@@ -157,8 +165,7 @@ function GatewayRows({
         }
       : undefined
   if (!list.value) return <Feedback {...list} />
-  const identity =
-    account && [account.provider === 'nous' ? 'Nous' : account.provider, linuxCopy(account.user, platform)].join(' · ')
+  const identity = gatewayIdentity(account, platform)
   return (
     <>
       {menu && (

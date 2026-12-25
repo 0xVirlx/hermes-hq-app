@@ -1,5 +1,4 @@
 import { app, nativeImage, nativeTheme } from 'electron'
-import { linuxCopy } from '../src/shared/linuxCopy'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -76,7 +75,7 @@ export class DockIcon {
         renameSync(staged, this.preference)
       } catch {
         this.install(this.selected)
-        throw Error(linuxCopy('Could not save this Dock icon on your Mac.'))
+        throw Error('Could not save this Dock icon on your Mac.')
       }
       this.selected = next
       this.customized = true

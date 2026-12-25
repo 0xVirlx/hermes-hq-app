@@ -117,19 +117,6 @@ export function errorWords(text: string | undefined, locale = language, platform
     if (platform === 'linux') {
       if (!gatewayMacCopy.has(text) && ownCopy(text))
         return linuxCopyOwn(text, forThisComputer(text, false), 'linux')
-      for (const { key, shape } of shapes) {
-        const values = shape.exec(text)?.slice(1)
-        if (!values || gatewayMacCopy.has(key) || !ownCopy(key)) continue
-        if (chainedMessages.includes(key)) values.push(errorWords(values.pop(), locale, platform))
-        else if (fieldMessages.includes(key))
-          values.forEach((value, i) => {
-            values[i] = uiText(value, locale)
-          })
-        return linuxCopyOwn(key, forThisComputer(key, false), 'linux').replace(
-          /%@/g,
-          () => values.shift() ?? '',
-        )
-      }
       return text
     }
     return platform === system && text.includes('System Settings') && ownLabel(text) ? uiText(text, 'en') : text

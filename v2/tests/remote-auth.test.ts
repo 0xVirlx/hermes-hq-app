@@ -397,20 +397,26 @@ test('network errors classify TLS, HTTP-on-HTTPS, Local Network, refused and DNS
   assert.match(classifyNetworkError(errWithCode('EAI_AGAIN'), 'http://192.168.1.5:9119/api/status'), /gateway.*Tailscale/)
 })
 
-test('unreachable HTTPS gateway advice follows the error kind, not the shown wording', () => {
+test('only the gateway probe shows unreachable HTTPS advice', async (t) => {
   const unknown = () => new TypeError('fetch failed', {
     cause: Object.assign(new Error('socket closed'), { code: 'EPIPE' }),
   })
-  const httpsAdvice = classifyNetworkError(unknown(), 'https://studio.example.invalid:9119/api/status')
-  assert.match(httpsAdvice, /Check its address, port and network connection/)
-  assert.match(httpsAdvice, /Keep the other computer awake/)
+  const httpsUrl = 'https://studio.example.invalid:9119/api/status'
+  assert.doesNotMatch(classifyNetworkError(unknown(), httpsUrl), /Keep the other computer awake/)
+  assert.doesNotMatch(classifyNetworkError(unknown(), httpsUrl), /Check its address, port and network connection.*Keep/)
+  assert.match(classifyNetworkError(unknown(), httpsUrl, true), /Keep the other computer awake/)
+  assert.doesNotMatch(classifyNetworkError(unknown(), 'http://192.168.1.5:9119/api/status', true), /Keep the other computer awake/)
   assert.doesNotMatch(
-    classifyNetworkError(unknown(), 'http://192.168.1.5:9119/api/status'),
+    classifyNetworkError(Object.assign(new Error('x'), { code: 'EHOSTUNREACH' }), httpsUrl, true),
     /Keep the other computer awake/,
   )
-  assert.doesNotMatch(
-    classifyNetworkError(Object.assign(new Error('x'), { code: 'EHOSTUNREACH' }), 'https://studio.example.invalid:9119/api/status'),
-    /Keep the other computer awake/,
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw unknown()
+  })
+  await assert.rejects(inspectGateway(base, AbortSignal.timeout(2000)), /Keep the other computer awake/)
+  await assert.rejects(
+    signInRemote(base, async () => {}, AbortSignal.timeout(2000)),
+    (error: Error) => !/Keep the other computer awake/.test(error.message),
   )
 })
 

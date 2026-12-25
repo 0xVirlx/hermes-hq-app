@@ -7,7 +7,6 @@ import { macScreenNotes } from '../src/shared/macScreen'
 import { desktopThemeFailure } from '../src/shared/desktopThemes'
 import { copyScreenKeys } from '../src/shared/computer'
 import guide from '../src/shared/hq2Guide.json'
-import { nativeReply } from '../electron/macRequests'
 import { keycap } from '../src/shared/menuSearch'
 import { thisComputer } from '../src/shared/computer'
 import { errorText } from '../src/shared/identity'
@@ -133,6 +132,7 @@ test('shared controls and errorText leave names and gateway errors unchanged', (
   assert.equal(errorText(Error(gateway)), gateway)
   assert.equal(errorWords(gateway, 'en'), gateway)
   assert.equal(errorWords(gateway, 'zh-Hans'), gateway)
+  assert.equal(errorWords('Choose Keychain.', 'en', 'linux'), 'Choose Keychain.')
   assert.equal(
     uiText('Unlock Keychain', 'en'),
     process.platform === 'darwin' ? 'Unlock Keychain' : process.platform === 'linux' ? 'Unlock keyring' : 'Unlock Keychain',
@@ -154,8 +154,6 @@ test('remote gateway Mac copy, guide copy and Linux errors follow the platform',
   assert.match(errorWords('OpenClaw did not return a valid grant for this Mac. Check its pairing.', 'en', 'linux'), /this computer/)
   if (process.platform === 'linux') {
     assert.match(desktopThemeFailure(401), /This computer/)
-    const reply = nativeReply({ status: 'unavailable' }, { op: 'contacts.search', args: {} } as never, ['read'])
-    assert.match(String(reply.error), /this computer/)
     const prompt = uiText('There is no image on the clipboard. Take a screenshot of the QR code with ⌃⇧⌘4 first.').replace(
       /⌃⇧⌘4|Print Screen/,
       copyScreenKeys('linux'),

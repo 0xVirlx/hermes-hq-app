@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { linuxCopy } from '../src/shared/linuxCopy'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { AuthenticatedFetch } from './remoteTransport'
@@ -116,7 +115,7 @@ export function callMac(native: MacBridge, request: Record<string, unknown>, sig
   const limit = AbortSignal.timeout(Math.max(1, Math.min(timeout, remaining)))
   const stop = signal ? AbortSignal.any([limit, signal]) : limit
   return new Promise<Record<string, unknown>>((resolve, reject) => {
-    const expired = () => reject(Error(linuxCopy('The Mac service timed out or access changed. Try again.')))
+    const expired = () => reject(Error('The Mac service timed out or access changed. Try again.'))
     if (stop.aborted) return expired()
     const end = () => {
       expired()
@@ -129,10 +128,10 @@ export function callMac(native: MacBridge, request: Record<string, unknown>, sig
   })
 }
 
-const denied = linuxCopy('Device Access is paused on this Mac. Check the account and read-only setting.')
+const denied = 'Device Access is paused on this Mac. Check the account and read-only setting.'
 const changed = 'Device Access changed. Reload it and review your choices.'
 const missing = 'Install or update Hermes HQ Push on the gateway to use Device Access.'
-const localOnly = linuxCopy('Sharing is off on this Mac. Reconnect to remove this Mac from the gateway.')
+const localOnly = 'Sharing is off on this Mac. Reconnect to remove this Mac from the gateway.'
 const disconnected = 'Could not reach Device Access. Reconnect and check the gateway plugin.'
 const stamp = () => Date.now()
 const day = 86400000
@@ -310,7 +309,7 @@ export class MacAccess {
               { action: 'compose', draft },
               this.lifecycle.signal,
             )
-            if (result.status !== 'done') throw Error(linuxCopy(draft.kind === 'text' ? 'Set up Messages on this Mac and try again.' : 'Open a mail app on this Mac and try again.'))
+            if (result.status !== 'done') throw Error(draft.kind === 'text' ? 'Set up Messages on this Mac and try again.' : 'Open a mail app on this Mac and try again.')
           } finally {
             this.composing.delete(draft.id)
           }
@@ -337,7 +336,7 @@ export class MacAccess {
     const more = grants.filter((key) => !this.data.grants.includes(key))
     // Stop is always available, including during a grant prompt or an offline period.
     if (grants.length) {
-      if (!native) throw Error(linuxCopy('Use the installed Mac app to share device data.'))
+      if (!native) throw Error('Use the installed Mac app to share device data.')
       if (this.saving) throw Error('Wait for the current access change to finish.')
       this.saving = true
       const generation = this.generation
@@ -356,7 +355,7 @@ export class MacAccess {
             )
             this.ensure(generation)
             if (!permitted(kind, permission, scopes))
-              throw Error(linuxCopy('Allow %@ access in System Settings, then try again.').replace('%@', () => macSharing[kind].title))
+              throw Error('Allow ' + macSharing[kind].title + ' access in System Settings, then try again.')
           }
         }
         if (this.data.revision !== revision) throw Error(changed)
@@ -492,8 +491,8 @@ export class MacAccess {
       let entry: MacRequestEvent | undefined
       let response: DeviceReply
       if (kept.some((item) => item.id === id))
-        response = failed(linuxCopy('Already handled on this Mac. Check before repeating the request.'))
-      else if (kept.length >= 4096) response = unavailable(linuxCopy('Too many requests on this Mac.'))
+        response = failed('Already handled on this Mac. Check before repeating the request.')
+      else if (kept.length >= 4096) response = unavailable('Too many requests on this Mac.')
       else {
         // Reserve before any side effect, including a photo transfer. A pause,
         // crash or loss of the result still leaves a redacted local receipt.
@@ -510,7 +509,7 @@ export class MacAccess {
       let delivered = false
       try {
         if (op === 'location.get' && !this.host.visible() && !grants.includes('location.locked'))
-          response = unavailable(linuxCopy('Open HQ Bot on this Mac to share location.'))
+          response = unavailable('Open HQ Bot on this Mac to share location.')
         if (response.status === 'done' && expired(request, this.data.since))
           response = unavailable('This request expired. Check before repeating the request.')
         if (response.file) {
@@ -551,7 +550,7 @@ export class MacAccess {
     const { grants, since } = this.data
     if (expired(r, since)) return unavailable('This request expired. Ask again.')
     let scopes = scopesFor(r, grants, this.host.visible())
-    if (!scopes.length) return unavailable(linuxCopy('This Mac is not sharing that information.'))
+    if (!scopes.length) return unavailable('This Mac is not sharing that information.')
     if (!validArguments(r))
       return failed(
         r.op === 'drafts.create'
@@ -561,7 +560,7 @@ export class MacAccess {
     try {
       if (r.op === 'drafts.create') {
         this.pruneDrafts()
-        if (this.data.drafts.length >= 20) return unavailable(linuxCopy('Review existing drafts on this Mac first.'))
+        if (this.data.drafts.length >= 20) return unavailable('Review existing drafts on this Mac first.')
         let draft: StoredMail
         try {
           draft = mailDraft(r)
@@ -575,20 +574,20 @@ export class MacAccess {
           result: {
             draft: 'waiting',
             kind: draft.kind ?? 'email',
-            note: linuxCopy('Waiting for review on this Mac. Only the user can send it.'),
+            note: 'Waiting for review on this Mac. Only the user can send it.',
           },
         }
       }
       if (r.op.startsWith('alarms.'))
         return this.host.alarms?.answer(accountDigest(this.host.account), r.profile, r.op, r.args) ??
-          unavailable(linuxCopy('Alarms are unavailable on this Mac.'))
+          unavailable('Alarms are unavailable on this Mac.')
       const kind = r.op.split('.')[0] as AccessKind
       const native = this.host.native!
       const signal = this.lifecycle.signal
       const permission = async () => (await callMac(native, { action: 'status', kind }, signal))[kind]
       const before = await permission()
       this.ensure(generation)
-      const blocked = unavailable(linuxCopy('Check permissions in System Settings on this Mac.'))
+      const blocked = unavailable('Check permissions in System Settings on this Mac.')
       if (kind === 'calendar' && before === 'limited') {
         if (r.op !== 'calendar.create' || r.args.calendar !== undefined) return blocked
         // A downgrade can leave a saved read grant. Never use it with write-only EventKit access.
@@ -627,8 +626,8 @@ export class MacAccess {
     } catch {
       return failed(
         changes.has(r.op)
-          ? linuxCopy('The Mac could not confirm the change. Check before repeating the request.')
-          : linuxCopy('The Mac could not complete this request.'),
+          ? 'The Mac could not confirm the change. Check before repeating the request.'
+          : 'The Mac could not complete this request.',
       )
     }
   }
