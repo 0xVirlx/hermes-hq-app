@@ -1,4 +1,3 @@
-import { errorWords } from './shared/errorWords'
 import { useSyncExternalStore } from 'react'
 import { errorText } from './shared/identity'
 import { uiText } from './shared/localization'
@@ -42,6 +41,6 @@ export async function runToolSetup(q: Target) {
       await new Promise((next) => setTimeout(next, 1200))
     }
   } catch (e) {
-    put(key, { state: 'failed', line: '', error: errorWords(errorText(e)) })
+    put(key, { state: 'failed', line: '', error: uiText(errorText(e)) })
   }
 }

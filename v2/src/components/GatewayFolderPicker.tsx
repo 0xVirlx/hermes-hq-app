@@ -1,4 +1,3 @@
-import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { CornerLeftUp, Folder } from 'lucide-react'
@@ -97,7 +96,7 @@ export function GatewayFolderPicker({
                 </button>
               }
             >
-              <span role="alert">{errorWords(reason)}</span>
+              <span role="alert">{uiText(reason)}</span>
             </Row>
           ) : (
             page?.folders.map((name) => (

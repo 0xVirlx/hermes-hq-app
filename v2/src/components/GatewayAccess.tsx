@@ -1,4 +1,3 @@
-import { errorWords } from '../shared/errorWords'
 import { computerText } from '../computerText'
 import { useEffect, useId, useState } from 'react'
 import { errorText } from '../shared/identity'
@@ -142,7 +141,7 @@ function AccessForm({
         <p className="hint">{uiText('HQ reconnects to this gateway after you save.')}</p>
         {error && (
           <p className="error" role="alert">
-            {errorWords(error)}
+            {uiText(error)}
           </p>
         )}
       </div>

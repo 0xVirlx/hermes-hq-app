@@ -1,4 +1,3 @@
-import { errorWords } from '../../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { errorText } from '../../shared/identity'
 import { uiText } from '../../shared/localization'
@@ -46,7 +45,7 @@ export function useGatewayRestart(profile: string, finished: () => void) {
         done.current()
       }
     } catch (e) {
-      if (live.current) step({ kind: 'failed', reason: errorWords(errorText(e)) })
+      if (live.current) step({ kind: 'failed', reason: uiText(errorText(e)) })
     }
   }
   return {

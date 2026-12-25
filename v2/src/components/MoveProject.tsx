@@ -116,7 +116,7 @@ export function MoveProject({
         choose(ready)
         projectsChanged()
       } catch (e) {
-        fail(uiText('Couldn’t create project.') + ' ' + errorWords(errorText(e)))
+        fail(uiText('Couldn’t create project.') + ' ' + uiText(errorText(e)))
         return wait(false)
       }
     }
@@ -144,7 +144,7 @@ export function MoveProject({
       flushSync(close)
       toast(uiText('Moved to') + ' ' + ready.label)
     } catch (e) {
-      fail(uiText('Couldn’t move chat.') + ' ' + errorWords(errorText(e)))
+      fail(uiText('Couldn’t move chat.') + ' ' + uiText(errorText(e)))
       wait(false)
     }
   }

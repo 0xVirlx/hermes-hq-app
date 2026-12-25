@@ -1,4 +1,3 @@
-import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { ClipboardPaste, ImageUp } from 'lucide-react'
 import { codeErrors, firstGatewayCode, type GatewayCode } from '../shared/gatewayCode'
@@ -142,7 +141,7 @@ export function ReadQRCode({
         />
         {error && (
           <p className="error" role="alert">
-            {errorWords(error)}
+            {uiText(error)}
           </p>
         )}
       </div>

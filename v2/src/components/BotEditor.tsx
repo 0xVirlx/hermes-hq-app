@@ -781,7 +781,7 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
     read(true)
     fail('')
     try { setPhoto(await groupPhoto(file, groupPhotoLimit)) }
-    catch (e) { fail(errorWords(errorText(e))) }
+    catch (e) { fail(uiText(errorText(e))) }
     finally { read(false); if (photoInput.current) photoInput.current.value = '' }
   }
   const [room_id] = useState(() => existing?.id.slice(5) ?? crypto.randomUUID())

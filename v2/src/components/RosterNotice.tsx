@@ -1,4 +1,3 @@
-import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { EyeOff, Users, type LucideIcon } from 'lucide-react'
 import { needsReauth } from '../shared/gateways'
@@ -36,7 +35,7 @@ export function RosterNotice() {
           ? uiText('Still loading your bots… Your gateway is taking longer than usual.')
           : staleNote(!reason, rosterRead(host?.gatewayId))}
       </p>
-      {!slow && reason && <p>{errorWords(reason)}</p>}
+      {!slow && reason && <p>{uiText(reason)}</p>}
       <div className="roster-note-actions">
         <button className="secondary" disabled={busy} onClick={() => void loadRoster('retry')}>
           {busy && <Spinner size={14} />}

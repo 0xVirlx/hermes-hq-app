@@ -1,4 +1,3 @@
-import { errorWords } from '../shared/errorWords'
 import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { ArchiveRestore } from 'lucide-react'
@@ -31,7 +30,7 @@ export function ArchivedChat({ t }: { t: Thread }) {
     try {
       await changeSession(t.profile, await archivedRow(t, sid), 'restore')
     } catch (e) {
-      fail(errorWords(errorText(e)))
+      fail(uiText(errorText(e)))
     } finally {
       wait(false)
     }

@@ -1,4 +1,3 @@
-import { errorWords } from '../shared/errorWords'
 import { useState } from 'react'
 import { computerText } from '../computerText'
 import { desktopThemeFailure, desktopThemeLink } from '../shared/desktopThemes'
@@ -34,7 +33,7 @@ export function DesktopThemes() {
             failed: true,
           }
     } catch (error) {
-      result = { text: errorWords(errorText(error)), failed: true }
+      result = { text: uiText(errorText(error)), failed: true }
     }
     note((all) => ({ ...all, [gateway]: result }))
     add((ids) => ids.filter((id) => id !== gateway))

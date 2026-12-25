@@ -1,4 +1,3 @@
-import { errorWords } from './shared/errorWords'
 import { useSyncExternalStore } from 'react'
 import { Dialog } from './components/ui'
 import { hasSessionDraft } from './sessionActions'
@@ -103,7 +102,7 @@ async function adopt(profile: string, message: string | undefined, choice: Proje
     ;({ id } = await window.hq.call('createProject', { profile, name: choice.name, folder: choice.key }))
     projectsChanged()
   } catch (error) {
-    return newChatProblem(uiText('Couldn’t start a new chat.') + ' ' + errorWords(errorText(error)))
+    return newChatProblem(uiText('Couldn’t start a new chat.') + ' ' + uiText(errorText(error)))
   }
   if (get().host?.gatewayId !== gateway) return
   if (busy()) return toast(uiText('Finish the open action, then open the link again.'))

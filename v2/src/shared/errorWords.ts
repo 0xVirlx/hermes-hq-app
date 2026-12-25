@@ -129,7 +129,7 @@ export function errorWords(text: string | undefined, locale = language, platform
     if (values && chainedMessages.includes(key)) values.push(errorWords(values.pop(), locale, platform))
     else if (values && fieldMessages.includes(key))
       values.forEach((value, i) => {
-        values[i] = uiText(value, locale)
+        values[i] = platform === 'linux' && !ownLabel(value) ? value : uiText(value, locale)
       })
     if (values) return uiText(key, locale).replace(/%@/g, () => values.shift() ?? '')
   }

@@ -44,7 +44,7 @@ export function ProjectStart({
         item = await window.hq.call('createProject', { profile, name: holders[0].item.name, folder: key })
         projectsChanged()
       } catch (e) {
-        fail(uiText('Couldn’t start a new chat.') + ' ' + errorWords(errorText(e)))
+        fail(uiText('Couldn’t start a new chat.') + ' ' + uiText(errorText(e)))
         return wait('')
       }
     }

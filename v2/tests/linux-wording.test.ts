@@ -133,6 +133,8 @@ test('shared controls and errorText leave names and gateway errors unchanged', (
   assert.equal(errorWords(gateway, 'en'), gateway)
   assert.equal(errorWords(gateway, 'zh-Hans'), gateway)
   assert.equal(errorWords('Choose Keychain.', 'en', 'linux'), 'Choose Keychain.')
+  assert.equal(errorWords('Choose Keychain.', 'zh-Hans', 'linux'), '请选择“Keychain”。')
+  assert.equal(errorWords('Choose Keychain.', 'zh-Hant', 'linux'), '請選擇「Keychain」。')
   assert.equal(
     uiText('Unlock Keychain', 'en'),
     process.platform === 'darwin' ? 'Unlock Keychain' : process.platform === 'linux' ? 'Unlock keyring' : 'Unlock Keychain',
