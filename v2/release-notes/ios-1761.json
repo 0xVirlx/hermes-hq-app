@@ -11,7 +11,7 @@
     }
   ],
   "test": [
-    "Turn on Show Quick Action Field in Appearance. Open a chat from Bots, keep the keyboard open, then go back with the Back button, a quick swipe and a slow swipe. Check that the text box is at the bottom the whole time.",
+    "With Show Quick Action Field on, open a chat from Bots and go back with the keyboard open. Tap Back, then try quick and slow swipes. The box should not jump.",
     "Do the same from Sessions.",
     "Search on Bots. Check that the text box still moves up and down with the keyboard."
   ]
