@@ -332,8 +332,9 @@ import { setNetworkProxy } from './networkProxy'
 import { linuxKeyringSwitch } from './linuxKeyring'
 import {
   chooseSoftwareRendering,
+  gpuRecovery,
+  gpuRetrySwitch,
   hardwareAccelerationEnabled,
-  shouldRestartWithoutGpu,
   softwareRenderingPath,
 } from './gpuFallback'
 import { mkdirSync, rmSync } from 'node:fs'
@@ -386,24 +387,36 @@ let gpuRestarting = false
 app.on('child-process-gone', (_event, details) => {
   if (details.reason === 'clean-exit' || details.reason === 'killed') return
   diagnostics.crash(details.type + ' process ended', details.reason, details.exitCode)
-  if (!shouldRestartWithoutGpu(details, { hardwareEnabled: startupHardware, handled: gpuRestarting })) return
+  const recovery = gpuRecovery(details, {
+    hardwareEnabled: startupHardware,
+    retried: app.commandLine.hasSwitch(gpuRetrySwitch),
+    uptimeMs: process.uptime() * 1000,
+    handled: gpuRestarting,
+  })
+  if (recovery === 'none') return
   gpuRestarting = true
-  try {
-    chooseSoftwareRendering(root)
-  } catch {
-    // Without the saved choice a restart would meet the same launch failure.
-    return
+  if (recovery === 'software') {
+    try {
+      chooseSoftwareRendering(root)
+    } catch {
+      // Without the saved choice a restart would meet the same launch failure.
+      return
+    }
   }
   // Chromium aborts the process once every GPU fallback mode fails, so hand over
   // to the relauncher before this launch reaches that fatal path.
-  diagnostics.note('launch', 'GPU process could not start · restarting with software rendering')
+  const how = recovery === 'software' ? ' with software rendering' : ''
+  diagnostics.note('launch', 'GPU process could not start · restarting' + how)
   try {
-    app.relaunch()
+    const flag = '--' + gpuRetrySwitch
+    app.relaunch({ args: [...process.argv.slice(1).filter(arg => arg !== flag), flag] })
   } catch {
-    diagnostics.error('launch', 'The restart with software rendering did not start.')
+    diagnostics.error('launch', 'The restart after the GPU failure did not start.')
   }
   diagnostics.closed()
-  process.exit(0)
+  // app.exit and process.exit only ask for a shutdown, and Chromium reaches its
+  // fatal abort a few milliseconds later, before that shutdown happens.
+  process.kill(process.pid, 'SIGKILL')
 })
 app.on('web-contents-created', (_event, web) => {
   web.on('render-process-gone', (_gone, details) => {

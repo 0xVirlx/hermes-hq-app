@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import {
   chooseSoftwareRendering,
   hardwareAccelerationEnabled,
-  shouldRestartWithoutGpu,
+  gpuRecovery,
   softwareRenderingPath,
 } from '../electron/gpuFallback'
 
@@ -21,9 +21,18 @@ test('choosing software rendering keeps it until hardware acceleration is turned
   assert.equal(readFileSync(file, 'utf8'), '1')
 })
 
-test('only a GPU process that could not launch asks for a restart without hardware acceleration', () => {
-  const hardware = { hardwareEnabled: true, handled: false }
-  assert.equal(shouldRestartWithoutGpu({ type: 'GPU', reason: 'launch-failed' }, hardware), true)
+const failed = { type: 'GPU', reason: 'launch-failed' }
+const first = { hardwareEnabled: true, retried: false, uptimeMs: 5_000, handled: false }
+
+test('a GPU process that could not launch restarts HQ Bot before giving up on hardware acceleration', () => {
+  assert.equal(gpuRecovery(failed, first), 'restart')
+  assert.equal(gpuRecovery(failed, { ...first, retried: true }), 'software')
+  assert.equal(gpuRecovery(failed, { ...first, retried: true, uptimeMs: 3_600_000 }), 'restart')
+  assert.equal(gpuRecovery(failed, { ...first, hardwareEnabled: false }), 'restart')
+  assert.equal(gpuRecovery(failed, { ...first, hardwareEnabled: false, retried: true }), 'none')
+})
+
+test('other process endings and a restart already under way change nothing', () => {
   for (const ended of [
     { type: 'GPU', reason: 'crashed' },
     { type: 'GPU', reason: 'clean-exit' },
@@ -31,14 +40,7 @@ test('only a GPU process that could not launch asks for a restart without hardwa
     { type: 'Renderer', reason: 'launch-failed' },
     { type: 'Utility', reason: 'oom' },
   ]) {
-    assert.equal(shouldRestartWithoutGpu(ended, hardware), false)
+    assert.equal(gpuRecovery(ended, first), 'none')
   }
-  assert.equal(
-    shouldRestartWithoutGpu({ type: 'GPU', reason: 'launch-failed' }, { hardwareEnabled: false, handled: false }),
-    false,
-  )
-  assert.equal(
-    shouldRestartWithoutGpu({ type: 'GPU', reason: 'launch-failed' }, { hardwareEnabled: true, handled: true }),
-    false,
-  )
+  assert.equal(gpuRecovery(failed, { ...first, handled: true }), 'none')
 })

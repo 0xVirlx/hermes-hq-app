@@ -18,18 +18,26 @@ export function chooseSoftwareRendering(root: string): void {
 
 type Gone = { type?: string; reason?: string }
 
+/** Marks a launch that is itself the retry after a GPU process that could not start. */
+export const gpuRetrySwitch = 'hq-gpu-retry'
+
+/** A retry that fails this soon did not help; later failures are a new problem. */
+const retryWindowMs = 60_000
+
+export type GpuRecovery = 'restart' | 'software' | 'none'
+
 /**
  * Chromium tries every GPU fallback mode and then aborts the whole app with
- * "GPU process isn't usable. Goodbye." when its GPU process cannot start. A
- * computer under memory pressure, or without a usable render node, can reject
- * the launch again and again. Restarting with software rendering avoids that
- * fatal abort, but only while this launch still has hardware acceleration on
- * and only once.
+ * "GPU process isn't usable. Goodbye." when its GPU process cannot start. The
+ * usual cause passes with a restart, for example Chromium's zygote process
+ * having been killed, so restart as is first. Only when that restart fails
+ * right away too is hardware acceleration worth turning off.
  */
-export function shouldRestartWithoutGpu(
+export function gpuRecovery(
   ended: Gone,
-  options: { hardwareEnabled: boolean; handled: boolean },
-): boolean {
-  if (options.handled || !options.hardwareEnabled) return false
-  return ended.type === 'GPU' && ended.reason === 'launch-failed'
+  options: { hardwareEnabled: boolean; retried: boolean; uptimeMs: number; handled: boolean },
+): GpuRecovery {
+  if (options.handled || ended.type !== 'GPU' || ended.reason !== 'launch-failed') return 'none'
+  if (!options.retried || options.uptimeMs >= retryWindowMs) return 'restart'
+  return options.hardwareEnabled ? 'software' : 'none'
 }
