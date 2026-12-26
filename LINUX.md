@@ -55,3 +55,10 @@ Other approvals use a confirmation box. Terminal has no device unlock on Linux.
 - speech recognition on the computer itself; recording uses the gateway's transcription
 
 If the window misbehaves under Wayland, start it with `--ozone-platform=x11`.
+
+## Graphics recovery
+
+HQ Bot uses the graphics card when it can. If the GPU process cannot start (for example while the computer is out of
+memory), Chromium would normally abort the whole app. HQ Bot saves the software-rendering choice, restarts itself
+once in that mode and keeps running. The **Hardware acceleration** switch under Settings → Troubleshooting then
+shows off; turn it back on there and restart HQ Bot when the graphics driver or memory is sorted.
