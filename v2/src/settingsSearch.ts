@@ -408,16 +408,17 @@ export function gatewayResults(query: string, host?: HostInfo) {
       )
     )
       matches.push({ name: 'Hermes Cloud', detail: 'Manage hosted agents and desktops', entry: 'cloud' })
-    if (
-      translated('Connect with SSH') || (/ssh|tunnel|forward/.test(term) &&
-      matchWords('Connect with SSH key tunnel forwarded private previews remote gateway add', term))
-    )
-      matches.push({
-        name: 'Connect with SSH',
-        detail: 'Connect to a private Hermes dashboard',
-        entry: 'ssh',
-      })
   }
+  if (
+    (macOrWindows(host?.platform) || host?.platform === 'linux') &&
+    (translated('Connect with SSH') || (/ssh|tunnel|forward/.test(term) &&
+    matchWords('Connect with SSH key tunnel forwarded private previews remote gateway add', term)))
+  )
+    matches.push({
+      name: 'Connect with SSH',
+      detail: 'Connect to a private Hermes dashboard',
+      entry: 'ssh',
+    })
   if (
     translated('Connect to OpenClaw') || (/open ?claw/.test(term) &&
     matchWords('Connect to OpenClaw Open Claw gateway setup code token password sign in chat add', term))
