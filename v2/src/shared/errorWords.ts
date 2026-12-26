@@ -17,6 +17,12 @@ export const deviceMessages = [
   'Unlock secure storage on this Mac and try again.',
   'Could not open this Mac’s SSH key.',
   'A sync record exceeds 60 KB. Changes are saved on this Mac.',
+  'Couldn’t verify the HTTPS gateway certificate because its hostname does not match this address. Check the address or certificate in macOS Keychain Access.',
+  'Couldn’t verify the HTTPS gateway certificate. Trust its certificate or CA in macOS Keychain Access, then try again.',
+  'Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.',
+  ...['Couldn’t reach the HTTPS gateway.', 'Couldn’t reach the gateway.', 'Could not reach the OpenClaw gateway.', 'Could not reach the SSH service.'].map(
+    (problem) => problem + ' On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.',
+  ),
 ]
 const system = typeof navigator === 'undefined' || /Mac/.test(navigator.platform) ? 'darwin' : 'other'
 
@@ -132,7 +138,7 @@ const shapes = [
 export function errorWords(text: string | undefined, locale = language, platform = system): string {
   if (text && deviceMessages.includes(text)) text = onThisComputer(text, platform)
   if (!text) return ''
-  if (locale === 'en') return platform === system && text.includes('System Settings') && ownLabel(text) ? uiText(text, 'en') : text
+  if (locale === 'en') return platform === system && /System Settings|Keychain|Finder/.test(text) && ownLabel(text) ? uiText(text, 'en') : text
   const words = uiText(text, locale)
   // Away from a Mac the English line may already read "this computer". That is not a translation.
   if (words !== uiText(text, 'en')) return words

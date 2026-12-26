@@ -6,6 +6,7 @@ import type { NearbyClaw, OpenClawLogin } from '../shared/gateways'
 import type { RemoteGatewayState } from '../shared/types'
 import { macOrWindows } from '../shared/computer'
 import { errorText } from '../shared/identity'
+import { errorWords } from '../shared/errorWords'
 import { useHQ } from '../store'
 import { Button, copy, Dialog, Spinner } from './ui'
 import { Field } from './GatewaySignIn'
@@ -585,7 +586,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
             )}
             {(error || codeError || ((checkedAddress || secret) && addressError)) && (
               <p className="error" role="alert">
-                {error || codeError || addressError}
+                {errorWords(error || codeError || addressError)}
               </p>
             )}
             {!setup &&

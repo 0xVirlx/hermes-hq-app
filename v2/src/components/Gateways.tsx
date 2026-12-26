@@ -1,4 +1,4 @@
-import { macOrWindows } from '../shared/computer'
+import { macOrWindows, thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
@@ -157,7 +157,10 @@ function GatewayRows({
       : undefined
   if (!list.value) return <Feedback {...list} />
   const identity =
-    account && [account.provider === 'nous' ? 'Nous' : account.provider, account.user].join(' · ')
+    account && [
+      account.provider === 'nous' ? 'Nous' : account.provider,
+      account.provider === 'OpenClaw' && account.user === 'This Mac' ? thisComputer(platform) : account.user,
+    ].join(' · ')
   return (
     <>
       {menu && (

@@ -11659,5 +11659,19 @@
   "Credit access is paused or restored.": ["额度访问已暂停或已恢复。", "額度存取已暫停或已恢復。"],
   "Makes text, faces and rows larger or smaller, on top of the text size set in iOS Settings.": ["在 iOS 设置的文字大小基础上，放大或缩小文字、头像和行高。", "在 iOS 設定的文字大小基礎上，放大或縮小文字、頭像和行高。"],
   "Move the provider usage rings from More.": ["把服务商用量圆环从“更多”移到这里。", "把服務商用量圓環從「更多」移到這裡。"],
-  "Turn this on to choose a quick action for each page. Your choices are saved. Chats always keep their message field.": ["打开后可为每个页面选择一个快捷操作，你的选择会被保存。聊天页始终保留消息输入框。", "開啟後可為每個頁面選擇一個快速操作，你的選擇會被儲存。聊天頁始終保留訊息輸入框。"]
+  "Turn this on to choose a quick action for each page. Your choices are saved. Chats always keep their message field.": ["打开后可为每个页面选择一个快捷操作，你的选择会被保存。聊天页始终保留消息输入框。", "開啟後可為每個頁面選擇一個快速操作，你的選擇會被儲存。聊天頁始終保留訊息輸入框。"],
+  "Couldn’t reach the HTTPS gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.": ["无法连接到 HTTPS 网关。在 Mac 上，请在“系统设置”→“隐私与安全性”→“本地网络”中允许 HQ，并检查网络或 VPN。", "無法連線至 HTTPS 閘道。在 Mac 上，請在「系統設定」→「隱私權與安全性」→「區域網路」中允許 HQ，並檢查網路或 VPN。"],
+  "Couldn’t reach the HTTPS gateway. Check your firewall, network or VPN.": ["无法连接到 HTTPS 网关。请检查防火墙、网络或 VPN。", "無法連線至 HTTPS 閘道。請檢查防火牆、網路或 VPN。"],
+  "Couldn’t reach the gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.": ["无法连接到网关。在 Mac 上，请在“系统设置”→“隐私与安全性”→“本地网络”中允许 HQ，并检查网络或 VPN。", "無法連線至閘道。在 Mac 上，請在「系統設定」→「隱私權與安全性」→「區域網路」中允許 HQ，並檢查網路或 VPN。"],
+  "Couldn’t reach the gateway. Check your firewall, network or VPN.": ["无法连接到网关。请检查防火墙、网络或 VPN。", "無法連線至閘道。請檢查防火牆、網路或 VPN。"],
+  "Could not reach the OpenClaw gateway. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.": ["无法连接到 OpenClaw 网关。在 Mac 上，请在“系统设置”→“隐私与安全性”→“本地网络”中允许 HQ，并检查网络或 VPN。", "無法連線至 OpenClaw 閘道。在 Mac 上，請在「系統設定」→「隱私權與安全性」→「區域網路」中允許 HQ，並檢查網路或 VPN。"],
+  "Could not reach the OpenClaw gateway. Check your firewall, network or VPN.": ["无法连接到 OpenClaw 网关。请检查防火墙、网络或 VPN。", "無法連線至 OpenClaw 閘道。請檢查防火牆、網路或 VPN。"],
+  "Could not reach the SSH service. On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.": ["无法连接到 SSH 服务。在 Mac 上，请在“系统设置”→“隐私与安全性”→“本地网络”中允许 HQ，并检查网络或 VPN。", "無法連線至 SSH 服務。在 Mac 上，請在「系統設定」→「隱私權與安全性」→「區域網路」中允許 HQ，並檢查網路或 VPN。"],
+  "Could not reach the SSH service. Check your firewall, network or VPN.": ["无法连接到 SSH 服务。请检查防火墙、网络或 VPN。", "無法連線至 SSH 服務。請檢查防火牆、網路或 VPN。"],
+  "Couldn’t verify the HTTPS gateway certificate because its hostname does not match this address. Check the address or certificate in macOS Keychain Access.": ["无法验证 HTTPS 网关证书，因为证书的主机名与此地址不符。请在 macOS 的“钥匙串访问”中检查地址或证书。", "無法驗證 HTTPS 閘道憑證，因為憑證的主機名稱與此位址不符。請在 macOS 的「鑰匙圈存取」中檢查位址或憑證。"],
+  "Couldn’t verify the HTTPS gateway certificate because its hostname does not match this address. Check the address or certificate on this computer.": ["无法验证 HTTPS 网关证书，因为证书的主机名与此地址不符。请在这台电脑上检查地址或证书。", "無法驗證 HTTPS 閘道憑證，因為憑證的主機名稱與此位址不符。請在這台電腦上檢查位址或憑證。"],
+  "Couldn’t verify the HTTPS gateway certificate. Trust its certificate or CA in macOS Keychain Access, then try again.": ["无法验证 HTTPS 网关证书。请在 macOS 的“钥匙串访问”中信任其证书或 CA，然后重试。", "無法驗證 HTTPS 閘道憑證。請在 macOS 的「鑰匙圈存取」中信任其憑證或 CA，然後重試。"],
+  "Couldn’t verify the HTTPS gateway certificate. Trust its certificate or CA on this computer, then try again.": ["无法验证 HTTPS 网关证书。请在这台电脑上信任其证书或 CA，然后重试。", "無法驗證 HTTPS 閘道憑證。請在這台電腦上信任其憑證或 CA，然後重試。"],
+  "Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.": ["无法验证 OpenClaw 的 TLS 证书。请使用“检查证书”固定它，或在 macOS 的“钥匙串访问”中信任其 CA。", "無法驗證 OpenClaw 的 TLS 憑證。請使用「檢查憑證」固定它，或在 macOS 的「鑰匙圈存取」中信任其 CA。"],
+  "Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA on this computer.": ["无法验证 OpenClaw 的 TLS 证书。请使用“检查证书”固定它，或在这台电脑上信任其 CA。", "無法驗證 OpenClaw 的 TLS 憑證。請使用「檢查憑證」固定它，或在這台電腦上信任其 CA。"]
 }
